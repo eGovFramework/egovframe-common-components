@@ -76,7 +76,7 @@
 	<bean id="egov.defaultTraceHandler" class="org.egovframe.rte.fdl.cmmn.trace.handler.DefaultTraceHandler" />
 
 	<!-- 파일 업로드 (Multipart) : CommonsMultipartResolver 계열 (commons-fileupload 1.5) -->
-	<!-- 확장자 제한 : globals.properties > Globals.fileUpload.Extensions, 크기/개수 : Globals.fileUpload.maxSize / maxFileCount -->
+	<!-- 확장자 제한 : globals.properties > Globals.fileUpload.Extensions, 크기/개수 : Globals.fileUpload.maxSize / maxFileCount / maxPartCount, 화이트리스트 미설정 시 업로드 차단 -->
 	<bean id="multipartResolver" class="egovframework.com.cmm.web.EgovMultipartResolver">
 		<property name="maxUploadSize" value="${Globals.fileUpload.maxRequestSize:104857600}" />
 		<property name="maxInMemorySize" value="${Globals.fileUpload.fileSizeThreshold:1048576}" />
