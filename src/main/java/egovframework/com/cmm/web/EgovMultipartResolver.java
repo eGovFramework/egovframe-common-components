@@ -48,6 +48,7 @@ import jakarta.servlet.http.HttpServletRequest;
  *  2020.10.27   신용호              예외처리 수정
  *  2020.10.29   신용호              허용되지 않는 확장자 업로드 제한 (globals.properties > Globals.fileUpload.Extensions)
  *  2025.07.01   유지보수            Spring Framework 6.2.8, JDK 17 기반으로 업데이트
+ *  2026.11.30   유지보수            화이트리스트 미설정 시 업로드 차단(fail-closed) (enterprise 와 동일)
  *
  *      </pre>
  */
@@ -137,29 +138,29 @@ public class EgovMultipartResolver extends StandardServletMultipartResolver {
 			throw new SecurityException("[No file extension] File extension not allowed.");
 		}
 
+		// 화이트리스트 미설정 시 업로드를 허용하지 않는다(fail-closed).
+		if (whiteListFileUploadExtensions == null || whiteListFileUploadExtensions.trim().isEmpty()) {
+			LOGGER.warn("No file extension whitelist configured (Globals.fileUpload.Extensions)");
+			throw new SecurityException("File extension whitelist is not configured.");
+		}
+
 		// 화이트리스트 검증
-		if (whiteListFileUploadExtensions != null && !whiteListFileUploadExtensions.trim().isEmpty()) {
-			String[] allowedExtensions = whiteListFileUploadExtensions.split(",");
-			boolean isAllowed = false;
-
-			for (String allowedExt : allowedExtensions) {
-				String trimmedExt = allowedExt.trim().toLowerCase();
-				// 점(.)으로 시작하는 경우 제거
-				if (trimmedExt.startsWith(".")) {
-					trimmedExt = trimmedExt.substring(1);
-				}
-				if (trimmedExt.equals(fileExtension.toLowerCase())) {
-					isAllowed = true;
-					break;
-				}
+		boolean isAllowed = false;
+		for (String allowedExt : whiteListFileUploadExtensions.split(",")) {
+			String trimmedExt = allowedExt.trim().toLowerCase();
+			// 점(.)으로 시작하는 경우 제거
+			if (trimmedExt.startsWith(".")) {
+				trimmedExt = trimmedExt.substring(1);
 			}
-
-			if (!isAllowed) {
-				LOGGER.warn("File extension [{}] not allowed for file: {}", fileExtension, fileName);
-				throw new SecurityException("[" + fileExtension + "] File extension not allowed.");
+			if (trimmedExt.equals(fileExtension.toLowerCase())) {
+				isAllowed = true;
+				break;
 			}
-		} else {
-			LOGGER.debug("No file extension whitelist configured, allowing all extensions");
+		}
+
+		if (!isAllowed) {
+			LOGGER.warn("File extension [{}] not allowed for file: {}", fileExtension, fileName);
+			throw new SecurityException("[" + fileExtension + "] File extension not allowed.");
 		}
 
 		// 파일 크기 검증 (기본값: 10MB)
@@ -207,7 +208,7 @@ public class EgovMultipartResolver extends StandardServletMultipartResolver {
 		String maxFileCountStr = EgovProperties.getProperty("Globals.fileUpload.maxFileCount");
 		if (StringUtils.hasText(maxFileCountStr)) {
 			try {
-				return Integer.parseInt(maxFileCountStr);
+				return Integer.parseInt(maxFileCountStr.trim());
 			} catch (NumberFormatException e) {
 				LOGGER.warn("Invalid maxFileCount configuration: {}, using default", maxFileCountStr);
 			}
@@ -225,13 +226,13 @@ public class EgovMultipartResolver extends StandardServletMultipartResolver {
 		String maxFileSizeStr = EgovProperties.getProperty("Globals.fileUpload.maxSize");
 		if (StringUtils.hasText(maxFileSizeStr)) {
 			try {
-				return Long.parseLong(maxFileSizeStr);
+				return Long.parseLong(maxFileSizeStr.trim());
 			} catch (NumberFormatException e) {
 				LOGGER.warn("Invalid maxFileSize configuration: {}, using default", maxFileSizeStr);
 			}
 		}
 		// 기본값: 100MB (수정됨)
-		return 100 * 1024 * 1024;
+		return 100L * 1024 * 1024;
 	}
 
 	/**
