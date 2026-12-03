@@ -1,45 +1,44 @@
-# Compiled class file #
+# ===== Maven 빌드 =====
+target/
+# Eclipse 컴파일 출력
+bin/
+# Eclipse(m2e) 가 만드는 매니페스트. 같은 폴더의 license, osslicenses, readme 는 war 에 들어가는 라이선스 고지이므로 올린다
+src/main/webapp/META-INF/MANIFEST.MF
+
+# ===== 컴파일·패키지 산출물 =====
 *.class
-
-# Log file #
-*.log
-
-# BlueJ files #
-*.ctxt
-
-# Mobile Tools for Java (J2ME) #
-.mtj.tmp/
-
-# Package Files #
-*.jar
-!src/main/webapp/WEB-INF/lib/**/*.jar
 *.war
-*.nar
-*.ear
+*.jar
+# 중앙 저장소에 없어 동봉하는 3rd party jar (smeapi, JDBC 드라이버, GPKI 등)
+!src/main/webapp/WEB-INF/lib/**/*.jar
 *.zip
+# 압축 해제 테스트(TestDecompress)가 쓰는 샘플 파일
+!src/test/resources/**/*.zip
 *.tar.gz
-*.rar
 
-# Setting Files #
+# ===== 암호화 키 초기화 도구(init-crypto-key) 백업 - 옛 키가 들어 있으므로 커밋하지 않는다 =====
+/crypto-key-backup/
+
+# ===== 실행 중 생기는 파일 =====
+*.log
+# JVM 크래시 로그
+hs_err_pid*
+# Windows 가 아닌 OS 에서 테스트를 돌리면 Globals.fileStorePath(C:/egovframework/upload/) 가 프로젝트 루트 아래에 생긴다
+/C:/
+# docker compose 환경 변수 (APP_VERSION 등)
+.env
+
+# ===== IDE 설정 =====
 .idea/
+*.iml
 .settings/
 .project
 .classpath
 .factorypath
+.apt_generated/
+.vscode/
 
-.git/
-.svn/
-
-# Build #
-target/
-bin/
-src/main/webapp/META-INF/
-
-# OS
+# ===== OS·편집기 =====
 .DS_Store
-
-# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml #
-hs_err_pid*
-
-# 암호화 키 초기화 도구(init-crypto-key) 백업 - 옛 키가 들어 있으므로 커밋하지 않는다
-/crypto-key-backup/
+Thumbs.db
+.svn/

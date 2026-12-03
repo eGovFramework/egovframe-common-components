@@ -84,6 +84,7 @@ public class EgovTroblProcessController {
 	 */
 	@IncludedInfo(name = "장애처리결과관리", order = 1190, gid = 60)
 	@RequestMapping(value = "/sym/tbm/tbp/selectTroblProcessList.do")
+	@RequireAdmin
 	public String selectTroblProcessList(@ModelAttribute("troblProcessVO") TroblProcessVO troblProcessVO,
 			ModelMap model) throws Exception {
 

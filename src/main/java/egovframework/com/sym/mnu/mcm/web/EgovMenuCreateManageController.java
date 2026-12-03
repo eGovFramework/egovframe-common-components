@@ -80,6 +80,7 @@ public class EgovMenuCreateManageController {
 	 */
 	@IncludedInfo(name = "메뉴생성관리", order = 1100, gid = 60)
 	@RequestMapping(value = "/sym/mnu/mcm/EgovMenuCreatManageSelect.do")
+	@RequireAdmin
 	public String selectMenuCreatManagList(@ModelAttribute("searchVO") ComDefaultVO searchVO, ModelMap model)
 			throws Exception {
 		String resultMsg = "";

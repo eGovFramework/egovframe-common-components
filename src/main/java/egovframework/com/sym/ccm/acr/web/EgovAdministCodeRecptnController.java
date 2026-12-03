@@ -139,6 +139,7 @@ public class EgovAdministCodeRecptnController {
      */
 	@IncludedInfo(name="행정코드관리", listUrl="/sym/ccm/acr/getAdministCodeRecptnList.do", order = 1010 ,gid = 60)
     @RequestMapping(value = "/sym/ccm/acr/getAdministCodeRecptnList.do")
+	@RequireAdmin
 	public String selectAdministCodeRecptnList (@ModelAttribute("searchVO") AdministCodeRecptnVO searchVO
 			, ModelMap model
 			) throws Exception {

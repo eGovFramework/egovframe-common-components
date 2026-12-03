@@ -120,6 +120,7 @@ public class EgovBackupResultController {
 	 */
 	@IncludedInfo(name="백업결과관리", order = 1151 ,gid = 60)
 	@RequestMapping("/sym/sym/bak/getBackupResultList.do")
+	@RequireAdmin
 	public String selectBackupResultList(@ModelAttribute("searchVO")BackupResult searchVO, ModelMap model)
 	  throws Exception{
 		searchVO.setPageUnit(propertyService.getInt("pageUnit"));

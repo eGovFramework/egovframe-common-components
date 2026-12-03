@@ -74,6 +74,7 @@ public class EgovCcmCmmnCodeManageController {
 	 */
 	@IncludedInfo(name = "공통코드", listUrl = "/sym/ccm/cca/SelectCcmCmmnCodeList.do", order = 980, gid = 60)
 	@RequestMapping(value = "/sym/ccm/cca/SelectCcmCmmnCodeList.do")
+	@RequireAdmin
 	public String selectCmmnCodeList(@ModelAttribute("searchVO") CmmnCodeVO searchVO, ModelMap model) throws Exception {
 		/** EgovPropertyService.sample */
 		searchVO.setPageUnit(propertiesService.getInt("pageUnit"));

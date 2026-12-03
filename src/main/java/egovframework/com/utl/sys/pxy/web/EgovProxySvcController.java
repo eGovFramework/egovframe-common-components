@@ -96,6 +96,7 @@ public class EgovProxySvcController {
 	 */
 	@IncludedInfo(name = "프록시서비스", order = 2140, gid = 90)
 	@RequestMapping(value = "/utl/sys/pxy/selectProxySvcList.do")
+	@RequireAdmin
 	public String selectProxySvcList(@ModelAttribute("proxySvc") ProxySvc proxySvc, Model model) throws Exception {
 
 		/** paging */

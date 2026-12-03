@@ -74,6 +74,7 @@ public class EgovFileSysMntrngController {
 	 */
 	@IncludedInfo(name = "파일시스템모니터링", order = 2130, gid = 90)
 	@RequestMapping("/utl/sys/fsm/selectFileSysMntrngList.do")
+	@RequireAdmin
 	public String selectFileSysMntrngList(@ModelAttribute("searchVO") FileSysMntrngVO fileSysMntrngVO, ModelMap model) throws Exception {
 		//로그인 객체 선언
 		//LoginVO loginVO = (LoginVO) EgovUserDetailsHelper.getAuthenticatedUser();

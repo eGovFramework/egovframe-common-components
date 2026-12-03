@@ -185,7 +185,13 @@ src/main/resources/egovframework/egovProps/conf/egov-crypto-config.properties
 - 표준프레임워크 실행환경 5.1.0 적용 (`egovframe-web-config-parent` 5.1.0, Spring Framework 6.2.19-egov.2, Spring Security 6.5.11-egov.2)
 - 암호화 키 기동 가드 및 키 초기화 도구(`init-crypto-key`) 추가 : 배포 기본 키로는 서비스되지 않음
 - 초기 계정 보호 : 초기 비밀번호 변경 안내 팝업, `TEST1` 외 초기 계정 잠금
-- 배포 패키징 스크립트(`build-script`) 및 컨테이너 실행 설정(`Dockerfile`, `docker-compose.yml`, `k8s`) 정비
+- 컨테이너 실행 설정(`Dockerfile`, `docker-compose.yml`, `k8s`) 정비
+
+## 라이선스
+
+- 공통컴포넌트는 [Apache License 2.0](LICENSE)으로 배포됩니다.
+- 공통컴포넌트에 포함된 오픈소스소프트웨어(CKEditor, jQuery, jsTree 등 소스에 동봉된 것과 war 에 들어가는 라이브러리)의 목록과 라이선스 전문은 [`src/main/webapp/META-INF/osslicenses`](src/main/webapp/META-INF/osslicenses) 에 있습니다.
+- 같은 폴더의 `license`(Apache License 2.0 전문), `readme`, `osslicenses` 는 war 와 배포 패키지의 `META-INF` 에 함께 들어갑니다. 공통컴포넌트를 수정·재배포할 때에도 이 파일들을 그대로 포함하십시오.
 
 ## 참조
 
