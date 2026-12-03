@@ -107,6 +107,7 @@ public class EgovProgrmManageController {
 	 */
 	@IncludedInfo(name = "프로그램관리", order = 1111, gid = 60)
 	@RequestMapping(value = "/sym/prm/EgovProgramListManageSelect.do")
+	@RequireAdmin
 	public String selectProgrmList(@ModelAttribute("searchVO") ComDefaultVO searchVO, ModelMap model) throws Exception {
 		// 0. Spring Security 사용자권한 처리
 		Boolean isAuthenticated = EgovUserDetailsHelper.isAuthenticated();
@@ -302,6 +303,7 @@ public class EgovProgrmManageController {
 	 */
 	@IncludedInfo(name = "프로그램변경요청관리", order = 1112, gid = 60)
 	@RequestMapping(value = "/sym/prm/EgovProgramChangeRequstSelect.do")
+	@RequireAdmin
 	public String selectProgrmChangeRequstList(@ModelAttribute("searchVO") ComDefaultVO searchVO, ModelMap model)
 			throws Exception {
 		// 0. Spring Security 사용자권한 처리
@@ -520,6 +522,7 @@ public class EgovProgrmManageController {
 	 */
 	@IncludedInfo(name = "프로그램변경요청처리", order = 1113, gid = 60)
 	@RequestMapping(value = "/sym/prm/EgovProgramChangeRequstProcessListSelect.do")
+	@RequireAdmin
 	public String selectProgrmChangeRequstProcessList(@ModelAttribute("searchVO") ComDefaultVO searchVO, ModelMap model)
 			throws Exception {
 		// 0. Spring Security 사용자권한 처리
@@ -717,6 +720,7 @@ public class EgovProgrmManageController {
 	 */
 	@IncludedInfo(name = "프로그램변경이력", order = 1114, gid = 60)
 	@RequestMapping(value = "/sym/prm/EgovProgramChgHstListSelect.do")
+	@RequireAdmin
 	public String selectProgrmChgHstList(@ModelAttribute("searchVO") ComDefaultVO searchVO, ModelMap model)
 			throws Exception {
 		// 0. Spring Security 사용자권한 처리

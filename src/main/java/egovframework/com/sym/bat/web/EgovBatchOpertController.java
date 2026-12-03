@@ -205,6 +205,7 @@ public class EgovBatchOpertController {
 	 */
 	@IncludedInfo(name = "배치작업관리", listUrl = "/sym/bat/getBatchOpertList.do", order = 1120, gid = 60)
 	@RequestMapping("/sym/bat/getBatchOpertList.do")
+	@RequireAdmin
 	public String selectBatchOpertList(@ModelAttribute("searchVO") BatchOpert searchVO, ModelMap model, @RequestParam(value = "popupAt", required = false) String popupAt)
 			throws Exception {
 		searchVO.setPageUnit(propertyService.getInt("pageUnit"));

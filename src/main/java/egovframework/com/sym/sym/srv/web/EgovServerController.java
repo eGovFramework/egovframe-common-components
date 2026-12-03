@@ -101,6 +101,7 @@ public class EgovServerController {
 	 */
 	@IncludedInfo(name = "서버정보관리", order = 1170, gid = 60)
 	@RequestMapping(value = "/sym/sym/srv/selectServerEqpmnList.do")
+	@RequireAdmin
 	public String selectServerEqpmnList(@ModelAttribute("serverEqpmnVO") ServerEqpmnVO serverEqpmnVO, ModelMap model)
 			throws Exception {
 
@@ -289,6 +290,7 @@ public class EgovServerController {
 	 */
 	@IncludedInfo(name = "서버(S/W)목록", order = 1171, gid = 60)
 	@RequestMapping(value = "/sym/sym/srv/selectServerList.do")
+	@RequireAdmin
 	public String selectServerList(@ModelAttribute("serverVO") ServerVO serverVO, ModelMap model) throws Exception {
 
 		/** paging */

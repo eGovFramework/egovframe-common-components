@@ -80,6 +80,7 @@ public class EgovHttpMonController {
 	 */
 	@IncludedInfo(name = "HTTP서비스모니터링", order = 2100, gid = 90)
 	@RequestMapping(value = "/utl/sys/htm/EgovComUtlHttpMonList.do")
+	@RequireAdmin
 	public String selectHttpMonList(@ModelAttribute("loginVO") LoginVO loginVO,
 			@ModelAttribute("searchVO") HttpMonVO searchVO, ModelMap model) throws Exception {
 		/** EgovPropertyService.sample */

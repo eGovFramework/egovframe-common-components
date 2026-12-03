@@ -71,6 +71,7 @@ public class EgovTrsmrcvLogController {
      */
     @IncludedInfo(name = "송/수신로그관리", listUrl = "/sym/log/tlg/SelectTrsmrcvLogList.do", order = 1050, gid = 60)
     @RequestMapping(value = "/sym/log/tlg/SelectTrsmrcvLogList.do")
+    @RequireAdmin
     public String selectTrsmrcvLogInf(@ModelAttribute("searchVO") TrsmrcvLog trsmrcvLog, ModelMap model)
             throws Exception {
 

@@ -243,6 +243,7 @@ public class EgovBackupOpertController {
      */
     @IncludedInfo(name = "백업관리", order = 1150, gid = 60)
     @RequestMapping("/sym/sym/bak/getBackupOpertList.do")
+    @RequireAdmin
     public String selectBackupOpertList(@ModelAttribute("searchVO") BackupOpert searchVO, ModelMap model)
             throws Exception {
         searchVO.setPageUnit(propertyService.getInt("pageUnit"));

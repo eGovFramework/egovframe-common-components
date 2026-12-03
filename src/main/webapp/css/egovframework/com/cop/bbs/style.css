@@ -1,16 +1,5 @@
 @charset "utf-8";
 
-@font-face {
-	font-family: "NanumGothic";
-	src: url("../../../../../fonts/NanumGothic.eot");
-	src:local(※), url("../../../../../fonts/NanumGothic.woff") format("woff");
-}
-@font-face {
-	font-family:"NanumGothicExtraBold";
-	src:url("../../../../../fonts/NanumGothicExtraBold.eot");
-	src:local(※), url("../../../../../fonts/NanumGothicExtraBold.woff") format("woff");
-}
-
 /* Base Style *****************************/
 * { margin: 0; padding: 0; border: 0; }
 body { overflow-y:scroll; }

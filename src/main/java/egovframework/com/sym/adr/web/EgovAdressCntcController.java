@@ -128,6 +128,7 @@ public class EgovAdressCntcController {
 	 */
 	@IncludedInfo(name = "주소정보연계", listUrl = "/sym/adr/getAdressCntcInitPage.do", order = 2180, gid = 90)
 	@RequestMapping(value = "/sym/adr/getAdressCntcInitPage.do")
+	@RequireAdmin
 	public String selectMainMenuHome() {
 
 		return "egovframework/com/sym/adr/EgovAdressCntc";
