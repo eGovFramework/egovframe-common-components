@@ -12,9 +12,11 @@ import org.egovframe.rte.fdl.property.EgovPropertyService;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import egovframework.com.cmm.LoginVO;
 import egovframework.com.cmm.service.EgovFileMngService;
 import egovframework.com.cmm.service.EgovFileMngUtil;
 import egovframework.com.cmm.service.FileVO;
+import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.cop.bbs.service.Board;
 import egovframework.com.cop.bbs.service.BoardMasterVO;
 import egovframework.com.cop.bbs.service.BoardVO;
@@ -56,6 +58,11 @@ public class EgovArticleServiceImpl extends EgovAbstractServiceImpl implements E
 
 	@Override
 	public Map<String, Object> selectArticleList(BoardVO boardVO) {
+		// 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) - 본문 검색이 남의 비밀글에 걸리지 않도록 조회자를 로그인 정보로 정한다.
+		Object principal = EgovUserDetailsHelper.getAuthenticatedUser();
+		String readerUniqId = principal instanceof LoginVO ? ((LoginVO) principal).getUniqId() : null;
+		boardVO.setReaderUniqId(readerUniqId == null ? "" : readerUniqId);
+
 		List<BoardVO> list = egovArticleDao.selectArticleList(boardVO);
 
 		int cnt = egovArticleDao.selectArticleListCnt(boardVO);

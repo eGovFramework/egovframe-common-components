@@ -6,6 +6,11 @@
 	xsi:schemaLocation="http://www.springframework.org/schema/beans http://www.springframework.org/schema/beans/spring-beans.xsd
 		http://www.springframework.org/schema/context http://www.springframework.org/schema/context/spring-context.xsd
 		http://www.springframework.org/schema/mvc http://www.springframework.org/schema/mvc/spring-mvc.xsd">
+	<!-- 2026.12.10 KVE-2026-3639: 임시 비밀번호로 로그인한 사용자는 비밀번호를 바꾸기 전까지 다른 화면을 쓸 수 없다 (인증 방식과 무관하게 동작) -->
+	<mvc:interceptors>
+		<bean class="egovframework.com.uat.uia.web.EgovTmprPasswordChangeInterceptor" />
+	</mvc:interceptors>
+
 	<!-- 세션 인증 시에만 동작 (profile: dummy, session, security) -->
 	<beans profile="session">
 		<mvc:interceptors>

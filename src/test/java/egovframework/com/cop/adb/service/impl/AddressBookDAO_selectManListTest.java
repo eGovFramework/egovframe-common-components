@@ -28,6 +28,7 @@ public class AddressBookDAO_selectManListTest extends EgovTestV1 {
 		adbkUserVO.setSearchWrd("테스트1");
 		adbkUserVO.setFirstIndex(0);
 		adbkUserVO.setRecordCountPerPage(10);
+		adbkUserVO.setAdminAt("Y"); // 조회 범위: 관리자(전체). 화면에서는 컨트롤러가 로그인 정보로 정한다
 
 		// when
 		List<AddressBookUserVO> manList = addressBookDAO.selectManList(adbkUserVO);

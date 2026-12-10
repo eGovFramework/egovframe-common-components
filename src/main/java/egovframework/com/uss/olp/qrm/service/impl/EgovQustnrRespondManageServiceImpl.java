@@ -1,5 +1,6 @@
 package egovframework.com.uss.olp.qrm.service.impl;
 
+import egovframework.com.cmm.ComOwnerScopeVO;
 import java.util.List;
 
 import org.egovframe.rte.fdl.cmmn.EgovAbstractServiceImpl;
@@ -46,7 +47,7 @@ public class EgovQustnrRespondManageServiceImpl extends EgovAbstractServiceImpl 
 	 * @throws Exception
 	 */
 	@Override
-	public List<EgovMap> selectQustnrRespondManageList(ComDefaultVO searchVO) throws Exception{
+	public List<EgovMap> selectQustnrRespondManageList(ComOwnerScopeVO searchVO) throws Exception{
 		return dao.selectQustnrRespondManageList(searchVO);
 	}
 
@@ -68,7 +69,7 @@ public class EgovQustnrRespondManageServiceImpl extends EgovAbstractServiceImpl 
 	 * @throws Exception
 	 */
 	@Override
-	public int selectQustnrRespondManageListCnt(ComDefaultVO searchVO) throws Exception{
+	public int selectQustnrRespondManageListCnt(ComOwnerScopeVO searchVO) throws Exception{
 		return dao.selectQustnrRespondManageListCnt(searchVO);
 	}
 

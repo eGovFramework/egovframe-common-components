@@ -23,6 +23,9 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -59,12 +62,14 @@ public class EgovXMLDoc {
 	static final String ACCESS_EXTERNAL_STYLESHEET = "http://javax.xml.XMLConstants/property/accessExternalStylesheet";
 	static final String EXTERNAL_GENERAL_ENTITIES = "http://xml.org/sax/features/external-general-entities";
 	static final String EXTERNAL_PARAMETER_ENTITIES = "http://xml.org/sax/features/external-parameter-entities";
+	static final String DISALLOW_DOCTYPE_DECL = "http://apache.org/xml/features/disallow-doctype-decl";
 
 	/**
 	 * XML파일을 파싱하여 메일발송 클래스(임의)에 내용을 담아 반환
 	 * @param file XML파일
 	 * @return SndngMailDocument mailDoc 메일발송 클래스(XML스키마를 통해 생성된 자바클래스)
 	 */
+	@Deprecated // sndng-mail-1.0.jar 의 생성 클래스가 현재 XMLBeans 에서 동작하지 않는다. writeElementsToXML / readElementsFromXML 을 쓴다.
 	public static SndngMailDocument getXMLToClass(String file) {
 		SndngMailDocument mailDoc = null;
 
@@ -91,6 +96,7 @@ public class EgovXMLDoc {
 	 * @param file 저장될 파일
 	 * @return boolean 저장여부 True / False
 	 */
+	@Deprecated // sndng-mail-1.0.jar 의 생성 클래스가 현재 XMLBeans 에서 동작하지 않는다. writeElementsToXML / readElementsFromXML 을 쓴다.
 	public static boolean getClassToXML(SndngMailDocument mailDoc, String file) {
 		boolean result = false;
 
@@ -116,6 +122,108 @@ public class EgovXMLDoc {
 		}
 
 		return result;
+	}
+
+	/**
+	 * 요소 이름과 값의 목록을 루트 요소 하나짜리 XML 파일로 저장한다.
+	 * 2026.12.10 메일 발송요청 XML 저장용. sndng-mail-1.0.jar 의 XMLBeans 생성 클래스는 현재 XMLBeans 버전에서
+	 * 형식 정보를 읽지 못해 SndngMailDocument 로 변환되지 않으므로(ClassCastException) 생성 클래스를 거치지 않는다.
+	 *
+	 * @param rootName 루트 요소 이름
+	 * @param elements 하위 요소 이름과 값(순서 유지)
+	 * @param file     저장될 파일. 파일명만 쓰며 Globals.fileStorePath 아래에 저장한다.
+	 * @return boolean 저장여부 True / False
+	 */
+	public static boolean writeElementsToXML(String rootName, Map<String, String> elements, String file) {
+		String storePathString = EgovProperties.getProperty("Globals.fileStorePath");
+		return writeElementsToXML(rootName, elements, new File(storePathString, FilenameUtils.getName(file)));
+	}
+
+	static boolean writeElementsToXML(String rootName, Map<String, String> elements, File xmlFile) {
+		StringBuilder xml = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+		xml.append('<').append(rootName).append(">\n");
+		for (Map.Entry<String, String> element : elements.entrySet()) {
+			xml.append("    <").append(element.getKey()).append('>');
+			xml.append(escapeXmlText(element.getValue()));
+			xml.append("</").append(element.getKey()).append(">\n");
+		}
+		xml.append("</").append(rootName).append(">\n");
+
+		try {
+			File parent = xmlFile.getParentFile();
+			if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+				throw new IOException("Cannot create directory for XML file");
+			}
+			Files.write(xmlFile.toPath(), xml.toString().getBytes(StandardCharsets.UTF_8));
+		} catch (IOException e) {
+			throw new BaseRuntimeException(e);
+		}
+		return true;
+	}
+
+	/**
+	 * writeElementsToXML 로 저장한 XML 파일을 읽어 루트 바로 아래 요소의 이름과 값을 반환한다.
+	 * DOCTYPE 선언이 있는 문서는 거부한다(XXE 방지).
+	 *
+	 * @param file XML파일. 파일명만 쓰며 Globals.fileStorePath 아래에서 찾는다.
+	 * @return 요소 이름과 값. 파일이 없으면 null
+	 */
+	public static Map<String, String> readElementsFromXML(String file) {
+		String storePathString = EgovProperties.getProperty("Globals.fileStorePath");
+		return readElementsFromXML(new File(storePathString, FilenameUtils.getName(file)));
+	}
+
+	static Map<String, String> readElementsFromXML(File xmlFile) {
+		if (!xmlFile.exists() || !xmlFile.isFile()) {
+			return null;
+		}
+		Map<String, String> elements = new LinkedHashMap<>();
+		try {
+			DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+			factory.setFeature(DISALLOW_DOCTYPE_DECL, true);
+			factory.setFeature(EXTERNAL_GENERAL_ENTITIES, false);
+			factory.setFeature(EXTERNAL_PARAMETER_ENTITIES, false);
+			factory.setXIncludeAware(false);
+			factory.setExpandEntityReferences(false);
+			Document document = factory.newDocumentBuilder().parse(xmlFile);
+			for (Node node = document.getDocumentElement().getFirstChild(); node != null; node = node.getNextSibling()) {
+				if (node.getNodeType() == Node.ELEMENT_NODE) {
+					elements.put(node.getNodeName(), node.getTextContent());
+				}
+			}
+		} catch (ParserConfigurationException | SAXException | IOException e) {
+			throw new BaseRuntimeException(e);
+		}
+		return elements;
+	}
+
+	/** XML 텍스트로 쓸 수 없는 문자는 버리고 &amp; &lt; &gt; 와 CR 을 이스케이프한다. */
+	private static String escapeXmlText(String text) {
+		if (text == null) {
+			return "";
+		}
+		StringBuilder escaped = new StringBuilder(text.length() + 16);
+		for (int i = 0; i < text.length();) {
+			int c = text.codePointAt(i);
+			i += Character.charCount(c);
+			boolean valid = c == 0x9 || c == 0xA || c == 0xD || (c >= 0x20 && c <= 0xD7FF) || (c >= 0xE000 && c <= 0xFFFD)
+					|| (c >= 0x10000 && c <= 0x10FFFF);
+			if (!valid) {
+				continue;
+			}
+			if (c == '&') {
+				escaped.append("&amp;");
+			} else if (c == '<') {
+				escaped.append("&lt;");
+			} else if (c == '>') {
+				escaped.append("&gt;");
+			} else if (c == 0xD) {
+				escaped.append("&#13;");
+			} else {
+				escaped.appendCodePoint(c);
+			}
+		}
+		return escaped.toString();
 	}
 
 	/**
