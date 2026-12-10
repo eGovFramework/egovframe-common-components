@@ -146,6 +146,7 @@ public class SmsDAOTest extends EgovTestAbstractDAO {
 		smsVO.setFirstIndex(0);
 		smsVO.setRecordCountPerPage(1);
 
+		smsVO.setAdminAt("Y"); // 관리자 조회(전체) - 목록·건수는 보낸 사람 본인 또는 관리자로 제한된다
 		smsVO.setSearchCnd(null);
 
 //        smsVO.setSearchCnd("0");
@@ -185,6 +186,7 @@ public class SmsDAOTest extends EgovTestAbstractDAO {
 
 		final SmsVO smsVO = new SmsVO();
 
+		smsVO.setAdminAt("Y"); // 관리자 조회(전체) - 목록·건수는 보낸 사람 본인 또는 관리자로 제한된다
 		smsVO.setSearchCnd(null);
 
 //        smsVO.setSearchCnd("0");

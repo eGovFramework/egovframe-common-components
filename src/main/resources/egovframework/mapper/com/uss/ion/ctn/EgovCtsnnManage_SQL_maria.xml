@@ -34,7 +34,8 @@
                  (select info.ORGNZT_NM from COMTNORGNZTINFO info where  info.ORGNZT_ID = C.ORGNZT_ID )  AS orgnztNm
          FROM    (select @RNUM:=0) R, COMTNCTSNNMANAGE A, COMVNUSERMASTER C
          WHERE    1=1 
-         AND      A.USER_ID = C.ESNTL_ID  
+         AND      A.USER_ID = C.ESNTL_ID
+		 AND      (#{adminAt,jdbcType=VARCHAR} = 'Y' OR A.USER_ID = #{scopeUniqId,jdbcType=VARCHAR})  
                <if test="searchKeyword != null and searchKeyword != ''">AND
           A.CTSNN_CODE = #{searchKeyword} 
                </if>
@@ -59,7 +60,8 @@
             SELECT  COUNT(*) totcnt
             FROM    COMTNCTSNNMANAGE A, COMVNUSERMASTER C
             WHERE    1=1 
-            AND      A.USER_ID = C.ESNTL_ID  
+            AND      A.USER_ID = C.ESNTL_ID
+		 AND      (#{adminAt,jdbcType=VARCHAR} = 'Y' OR A.USER_ID = #{scopeUniqId,jdbcType=VARCHAR})  
                <if test="searchKeyword != null and searchKeyword != ''">AND
           A.CTSNN_CODE = #{searchKeyword} 
                </if>

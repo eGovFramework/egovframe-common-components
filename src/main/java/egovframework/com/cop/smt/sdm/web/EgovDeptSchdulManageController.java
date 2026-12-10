@@ -283,6 +283,7 @@ public class EgovDeptSchdulManageController {
 		model.addAttribute("month", iNowMonth);
 		model.addAttribute("day", iNowDay);
 
+		applyListScope(commandMap);
 		List<EgovMap> resultList = egovDeptSchdulManageService.selectDeptSchdulManageRetrieve(commandMap);
 		model.addAttribute("resultList", resultList);
 
@@ -423,6 +424,7 @@ public class EgovDeptSchdulManageController {
 		commandMap.put("schdulBgnde", listWeek.get(0));
 		commandMap.put("schdulEndde", listWeek.get(listWeek.size() - 1));
 
+		applyListScope(commandMap);
 		List<?> resultList = egovDeptSchdulManageService.selectDeptSchdulManageRetrieve(commandMap);
 		model.addAttribute("resultList", resultList);
 
@@ -481,6 +483,7 @@ public class EgovDeptSchdulManageController {
 		model.addAttribute("schdulSe", listComCode);
 
 		commandMap.put("searchMode", "MONTH");
+		applyListScope(commandMap);
 		List<EgovMap> resultList = egovDeptSchdulManageService.selectDeptSchdulManageRetrieve(commandMap);
 		model.addAttribute("resultList", resultList);
 
@@ -957,4 +960,17 @@ public class EgovDeptSchdulManageController {
 		DeptSchdulManageVO stored = egovDeptSchdulManageService.selectDeptSchdulManageDetailVO(deptSchdulManageVO);
 		return EgovAuthorizationHelper.requireTarget(stored != null && "1".equals(stored.getSchdulKindCode()) ? stored : null);
 	}
+
+	/**
+	 * 2026.12.10 부서일정 목록(일·주·월) 조회 범위.
+	 * 관리자는 전체, 그 외에는 본인 부서의 일정과 본인이 담당·등록한 일정만 조회한다. 요청 값은 쓰지 않고 로그인 정보로 덮어쓴다.
+	 */
+	private void applyListScope(Map<String, String> commandMap) {
+		LoginVO loginVO = EgovAuthorizationHelper.assertLoginUser();
+		String orgnztId = loginVO.getOrgnztId();
+		commandMap.put("adminAt", EgovAuthorizationHelper.isAdmin() ? "Y" : "N");
+		commandMap.put("uniqId", loginVO.getUniqId());
+		commandMap.put("orgnztId", orgnztId == null || orgnztId.trim().isEmpty() ? null : orgnztId);
+	}
+
 }

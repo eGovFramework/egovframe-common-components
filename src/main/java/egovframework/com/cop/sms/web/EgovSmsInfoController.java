@@ -75,6 +75,8 @@ public class EgovSmsInfoController {
         }
 
 		smsVO.setUniqId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
+		// 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) - 목록·건수도 상세와 같이 보낸 사람 본인 또는 관리자로 제한한다.
+		smsVO.setAdminAt(EgovAuthorizationHelper.isAdmin() ? "Y" : "N");
 
 		smsVO.setPageUnit(propertyService.getInt("pageUnit"));
 		smsVO.setPageSize(propertyService.getInt("pageSize"));

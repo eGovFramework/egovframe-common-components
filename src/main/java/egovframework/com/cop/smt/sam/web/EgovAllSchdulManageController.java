@@ -13,6 +13,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 
 import egovframework.com.cmm.ComDefaultVO;
+import egovframework.com.cmm.ComOwnerScopeVO;
+import egovframework.com.cmm.LoginVO;
+import egovframework.com.cmm.util.EgovAuthorizationHelper;
 import egovframework.com.cmm.EgovMessageSource;
 import egovframework.com.cmm.annotation.IncludedInfo;
 import egovframework.com.cop.smt.sam.service.EgovAllSchdulManageService;
@@ -75,13 +78,17 @@ public class EgovAllSchdulManageController {
 		searchVO.setLastIndex(paginationInfo.getLastRecordIndex());
 		searchVO.setRecordCountPerPage(paginationInfo.getRecordCountPerPage());
 
-        List<EgovMap> resultList = egovAllSchdulManageService.selectAllSchdulManageeList(searchVO);
+		// 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) - 다른 사람의 개인일정은 목록·건수에서 제외한다(개인일정 상세·목록과 같은 기준).
+		LoginVO loginVO = EgovAuthorizationHelper.assertLoginUser();
+		ComOwnerScopeVO scopeVO = ComOwnerScopeVO.of(searchVO, loginVO.getUniqId(), EgovAuthorizationHelper.isAdmin());
+
+        List<EgovMap> resultList = egovAllSchdulManageService.selectAllSchdulManageeList(scopeVO);
         model.addAttribute("resultList", resultList);
 
         model.addAttribute("searchKeyword", commandMap.get("searchKeyword") == null ? "" : (String)commandMap.get("searchKeyword"));
         model.addAttribute("searchCondition", commandMap.get("searchCondition") == null ? "" : (String)commandMap.get("searchCondition"));
 
-        int totCnt = egovAllSchdulManageService.selectAllSchdulManageListCnt(searchVO);
+        int totCnt = egovAllSchdulManageService.selectAllSchdulManageListCnt(scopeVO);
 		paginationInfo.setTotalRecordCount(totCnt);
         model.addAttribute("paginationInfo", paginationInfo);
 

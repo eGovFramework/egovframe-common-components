@@ -4,7 +4,7 @@ import java.util.List;
 
 import org.egovframe.rte.psl.dataaccess.util.EgovMap;
 
-import egovframework.com.cmm.ComDefaultVO;
+import egovframework.com.cmm.ComOwnerScopeVO;
 /**
  * 전체일정을 처리하는 Service Class 구현
  * @author 공통서비스 장동한
@@ -28,13 +28,13 @@ public interface EgovAllSchdulManageService {
 	 * @param searchVO - 조회할 정보가 담긴 VO
 	 * @return List
 	 */
-	public List<EgovMap> selectAllSchdulManageeList(ComDefaultVO searchVO);
+	public List<EgovMap> selectAllSchdulManageeList(ComOwnerScopeVO searchVO);
 	
     /**
 	 * 전체일정를(을) 목록 전체 건수를(을) 조회한다.
 	 * @param searchVO - 조회할 정보가 담긴 VO
 	 * @return int
 	 */
-	public int selectAllSchdulManageListCnt(ComDefaultVO searchVO);
+	public int selectAllSchdulManageListCnt(ComOwnerScopeVO searchVO);
 	
 }

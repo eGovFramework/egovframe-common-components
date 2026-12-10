@@ -12,7 +12,7 @@
 <mapper namespace="AllSchdulManage">
 
 	<!-- 전제일정::목록조회_게시물정보 -->
-	<select id="selectIndvdlSchdulManage" parameterType="comDefaultVO" resultType="egovMap">
+	<select id="selectIndvdlSchdulManage" parameterType="egovframework.com.cmm.ComOwnerScopeVO" resultType="egovMap">
 	
 		
 	SELECT *
@@ -43,6 +43,8 @@
 			A.REPTIT_SE_CODE 
 		FROM COMTNSCHDULINFO A
 		WHERE 1=1
+		<!-- 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) -->
+		AND (#{adminAt} = 'Y' OR A.SCHDUL_KND_CODE &lt;&gt; '2' OR A.SCHDUL_CHARGER_ID = #{uniqId} OR A.FRST_REGISTER_ID = #{uniqId})
 	 
 	 <if test='searchKeyword != null and searchKeyword != ""'>
 	 	
@@ -68,11 +70,13 @@
 	</select>
 	
 	<!-- 전제일정::목록조회_게시물 총개수  -->
-	<select id="selectIndvdlSchdulManageCnt" parameterType="comDefaultVO" resultType="int">
+	<select id="selectIndvdlSchdulManageCnt" parameterType="egovframework.com.cmm.ComOwnerScopeVO" resultType="int">
 		SELECT 
 		COUNT(*) totcnt
 		FROM COMTNSCHDULINFO
 		WHERE 1=1
+		<!-- 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) -->
+		AND (#{adminAt} = 'Y' OR SCHDUL_KND_CODE &lt;&gt; '2' OR SCHDUL_CHARGER_ID = #{uniqId} OR FRST_REGISTER_ID = #{uniqId})
 	 <if test='searchKeyword != null and searchKeyword != ""'>
 	 	
 	 		<if test='searchCondition == "SCHDUL_NM"'>
