@@ -5,7 +5,7 @@ import java.util.List;
 import org.egovframe.rte.psl.dataaccess.util.EgovMap;
 import org.springframework.stereotype.Repository;
 
-import egovframework.com.cmm.ComDefaultVO;
+import egovframework.com.cmm.ComOwnerScopeVO;
 import egovframework.com.cmm.service.impl.EgovComAbstractDAO;
 /**
  * 전체일정을 처리하는 Dao Class 구현
@@ -32,7 +32,7 @@ public class AllSchdulManageDao extends EgovComAbstractDAO {
 	 * @param searchVO - 조회할 정보가 담긴 VO
 	 * @return List
 	 */
-	public List<EgovMap> selectAllSchdulManageeList(ComDefaultVO searchVO) {
+	public List<EgovMap> selectAllSchdulManageeList(ComOwnerScopeVO searchVO) {
 		return selectList("AllSchdulManage.selectIndvdlSchdulManage", searchVO);
 	}
 	
@@ -42,7 +42,7 @@ public class AllSchdulManageDao extends EgovComAbstractDAO {
 	 * @param searchVO - 조회할 정보가 담긴 VO
 	 * @return int
 	 */
-	public int selectAllSchdulManageListCnt(ComDefaultVO searchVO) {
+	public int selectAllSchdulManageListCnt(ComOwnerScopeVO searchVO) {
 		return (Integer)selectOne("AllSchdulManage.selectIndvdlSchdulManageCnt", searchVO);
 	}
 }

@@ -73,7 +73,7 @@
 	</select>
 
 	<!-- 응답자결과(설문조사)::목록조회_게시물정보 -->
-	<select id="selectQustnrRespondManage" parameterType="comDefaultVO" resultType="egovMap">
+	<select id="selectQustnrRespondManage" parameterType="egovframework.com.cmm.ComOwnerScopeVO" resultType="egovMap">
 	<![CDATA[
 	SELECT *
 	FROM (
@@ -106,6 +106,7 @@
 		LEFT OUTER JOIN COMVNUSERMASTER B
 		ON B.ESNTL_ID = A.FRST_REGISTER_ID
 		WHERE 1=1
+		AND (#{adminAt,jdbcType=VARCHAR} = 'Y' OR A.FRST_REGISTER_ID = #{uniqId,jdbcType=VARCHAR})
 	]]> 
 	 <if test="searchKeyword != null and searchKeyword != ''">
 	 	
@@ -128,7 +129,7 @@
 	</select>
 
 	<!-- 응답자결과(설문조사)::목록조회_게시물 총개수  -->
-	<select id="selectQustnrRespondManageCnt" parameterType="comDefaultVO" resultType="int">
+	<select id="selectQustnrRespondManageCnt" parameterType="egovframework.com.cmm.ComOwnerScopeVO" resultType="int">
 		<![CDATA[
 		SELECT
 		COUNT(*) totcnt
@@ -136,6 +137,7 @@
 		LEFT OUTER JOIN COMVNUSERMASTER B
 		ON B.ESNTL_ID = A.FRST_REGISTER_ID
 		WHERE 1=1
+		AND (#{adminAt,jdbcType=VARCHAR} = 'Y' OR A.FRST_REGISTER_ID = #{uniqId,jdbcType=VARCHAR})
 		]]>
 	 <if test="searchKeyword != null and searchKeyword != ''">
 	 	

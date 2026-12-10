@@ -1,5 +1,7 @@
 package egovframework.com.cop.adb.service.impl;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 
 import org.springframework.stereotype.Repository;
@@ -149,7 +151,14 @@ public class AddressBookDAO extends EgovComAbstractDAO{
      * @param AddressBookUser
      */
     public AddressBookUser selectManUser(String id) {
-        return (AddressBookUser)selectOne("AdressBookDAO.selectManUser", id);
+        return selectManUser(unscoped(id));
+    }
+
+    /**
+     * 조회 범위(adminAt, uniqId, orgnztId)를 적용해 사용자의 정보를 조회한다. 범위 밖이면 null.
+     */
+    public AddressBookUser selectManUser(Map<String, Object> param) {
+        return (AddressBookUser)selectOne("AdressBookDAO.selectManUser", param);
     }
     
     /**
@@ -158,7 +167,23 @@ public class AddressBookDAO extends EgovComAbstractDAO{
      * @param AddressBookUser
      */
     public AddressBookUser selectCardUser(String id) {
-        return (AddressBookUser)selectOne("AdressBookDAO.selectCardUser", id);
+        return selectCardUser(unscoped(id));
+    }
+
+    /**
+     * 조회 범위(cardAllAt, uniqId)를 적용해 명함의 정보를 조회한다. 범위 밖이면 null.
+     */
+    public AddressBookUser selectCardUser(Map<String, Object> param) {
+        return (AddressBookUser)selectOne("AdressBookDAO.selectCardUser", param);
+    }
+
+    /** 조회 범위를 적용하지 않는 조건. 화면 요청이 아닌 내부 호출에만 쓴다. */
+    private static Map<String, Object> unscoped(String id) {
+        Map<String, Object> param = new HashMap<>();
+        param.put("id", id);
+        param.put("adminAt", "Y");
+        param.put("cardAllAt", "Y");
+        return param;
     }
 
 }

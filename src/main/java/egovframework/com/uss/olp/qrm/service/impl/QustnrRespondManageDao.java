@@ -1,5 +1,6 @@
 package egovframework.com.uss.olp.qrm.service.impl;
 
+import egovframework.com.cmm.ComOwnerScopeVO;
 import java.util.List;
 
 import org.egovframe.rte.psl.dataaccess.util.EgovMap;
@@ -33,7 +34,7 @@ public class QustnrRespondManageDao extends EgovComAbstractDAO {
 	 * @param searchVO - 조회할 정보가 담긴 VO
 	 * @return List
 	 */
-	public List<EgovMap> selectQustnrRespondManageList(ComDefaultVO searchVO) {
+	public List<EgovMap> selectQustnrRespondManageList(ComOwnerScopeVO searchVO) {
 		return selectList("QustnrRespondManage.selectQustnrRespondManage", searchVO);
 	}
 
@@ -51,7 +52,7 @@ public class QustnrRespondManageDao extends EgovComAbstractDAO {
 	 * @param searchVO - 조회할 정보가 담긴 VO
 	 * @return int
 	 */
-	public int selectQustnrRespondManageListCnt(ComDefaultVO searchVO) {
+	public int selectQustnrRespondManageListCnt(ComOwnerScopeVO searchVO) {
 		return (Integer)selectOne("QustnrRespondManage.selectQustnrRespondManageCnt", searchVO);
 	}
 

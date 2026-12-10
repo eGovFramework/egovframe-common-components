@@ -241,7 +241,9 @@
 					a.NTT_SJ LIKE '%' || #{searchWrd} || '%' 		
 			</if>
 			<if test="searchCnd == 1">AND
-					a.NTT_CN LIKE '%' || #{searchWrd} || '%' 		
+					a.NTT_CN LIKE '%' || #{searchWrd} || '%'
+					<!-- 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) - 남의 비밀글은 본문 검색에서 제외 -->
+					AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 			</if>	
 			<if test="searchCnd == 2">AND
 					b.USER_NM LIKE '%' || #{searchWrd} || '%' 		
@@ -269,7 +271,9 @@
 					a.NTT_SJ LIKE '%' || #{searchWrd} || '%' 		
 			</if>
 			<if test="searchCnd == 1">AND
-					a.NTT_CN LIKE '%' || #{searchWrd} || '%' 		
+					a.NTT_CN LIKE '%' || #{searchWrd} || '%'
+					<!-- 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) - 남의 비밀글은 본문 검색에서 제외 -->
+					AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 			</if>	
 			<if test="searchCnd == 2">AND
 					b.USER_NM LIKE '%' || #{searchWrd} || '%' 		

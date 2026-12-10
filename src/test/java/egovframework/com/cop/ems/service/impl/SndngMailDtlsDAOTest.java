@@ -1,6 +1,7 @@
 package egovframework.com.cop.ems.service.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -28,7 +29,6 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.web.multipart.MultipartFile;
 
-import egovframework.com.cmm.ComDefaultVO;
 import egovframework.com.cmm.LoginVO;
 import egovframework.com.cmm.config.EgovConfigCryptoTest;
 import egovframework.com.cmm.service.EgovFileMngService;
@@ -37,6 +37,7 @@ import egovframework.com.cmm.service.FileVO;
 import egovframework.com.cmm.service.impl.EgovFileMngServiceImpl;
 import egovframework.com.cmm.service.impl.FileManageDAO;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
+import egovframework.com.cop.ems.service.SndngMailSearchVO;
 import egovframework.com.cop.ems.service.SndngMailVO;
 import egovframework.com.test.EgovTestAbstractDAO;
 import egovframework.com.utl.fcc.service.EgovStringUtil;
@@ -224,7 +225,8 @@ public class SndngMailDtlsDAOTest extends EgovTestAbstractDAO {
 		testData(sndngMailVO, loginVO);
 
 		// when
-		ComDefaultVO comDefaultVO = new ComDefaultVO();
+		SndngMailSearchVO comDefaultVO = new SndngMailSearchVO();
+		comDefaultVO.setAdminSearch(true); // 관리자 조회(전체)
 		comDefaultVO.setFirstIndex(0);
 		List<SndngMailVO> resultList = new ArrayList<SndngMailVO>();
 		try {
@@ -269,7 +271,8 @@ public class SndngMailDtlsDAOTest extends EgovTestAbstractDAO {
 		testData(sndngMailVO, loginVO);
 
 		// when
-		ComDefaultVO comDefaultVO = new ComDefaultVO();
+		SndngMailSearchVO comDefaultVO = new SndngMailSearchVO();
+		comDefaultVO.setAdminSearch(true); // 관리자 조회(전체)
 		int result = 0;
 		try {
 			result = sndngMailDtlsDAO.selectSndngMailListTotCnt(comDefaultVO);
@@ -284,6 +287,82 @@ public class SndngMailDtlsDAOTest extends EgovTestAbstractDAO {
 
 		// then
 		assertEquals(1, result, egovMessageSource.getMessage(FAIL_COMMON_SELECT));
+	}
+
+	// ------------------------------------------------------------------
+	// 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639) - 목록·건수 조회 범위
+	// ------------------------------------------------------------------
+
+	private static final String SECRET_BODY = "고객님의 임시 비밀번호는 ab1cd2ef 입니다.";
+
+	/** 다른 사람(webmaster)이 보낸, 본문에 비밀 값이 든 메일을 넣는다. */
+	private String insertOtherSendersMail() {
+		SndngMailVO other = new SndngMailVO();
+		try {
+			other.setMssageId(egovMailMsgIdGnrService.getNextStringId());
+		} catch (FdlException e) {
+			fail("FdlException egovMailMsgIdGnrService");
+		}
+		other.setDsptchPerson("webmaster");
+		other.setRecptnPerson("victim@example.com");
+		other.setSj("[MOIS] 임시 비밀번호를 발송했습니다.");
+		other.setEmailCn(SECRET_BODY);
+		other.setSndngResultCode("F");
+		sndngMailRegistDAO.insertSndngMail(other);
+		return other.getMssageId();
+	}
+
+	private SndngMailSearchVO scopeOf(String dsptchPerson, boolean adminSearch) {
+		SndngMailSearchVO searchVO = new SndngMailSearchVO();
+		searchVO.setFirstIndex(0);
+		searchVO.setRecordCountPerPage(100);
+		searchVO.setDsptchPerson(dsptchPerson);
+		searchVO.setAdminSearch(adminSearch);
+		return searchVO;
+	}
+
+	private boolean contains(List<SndngMailVO> list, String mssageId) {
+		for (SndngMailVO vo : list) {
+			if (mssageId.equals(vo.getMssageId())) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * 관리자가 아니면 다른 사람이 보낸 메일은 목록·건수에 나오지 않는다. 본문 검색으로도 걸리지 않는다.
+	 */
+	@Test
+	void otherSendersMailIsNotListedForNonAdmin() {
+		String otherMssageId = insertOtherSendersMail();
+
+		SndngMailSearchVO all = scopeOf("attacker01", false);
+		assertFalse(contains(sndngMailDtlsDAO.selectSndngMailList(all), otherMssageId));
+		assertEquals(0, sndngMailDtlsDAO.selectSndngMailListTotCnt(all));
+
+		// 신고서의 본문 검색(searchCondition=2) - 일치하는 접두어를 넣어도 0건이어야 한다
+		SndngMailSearchVO bodySearch = scopeOf("attacker01", false);
+		bodySearch.setSearchCondition("2");
+		bodySearch.setSearchKeyword("고객님의 임시 비밀번호는 a");
+		assertFalse(contains(sndngMailDtlsDAO.selectSndngMailList(bodySearch), otherMssageId));
+		assertEquals(0, sndngMailDtlsDAO.selectSndngMailListTotCnt(bodySearch));
+	}
+
+	/**
+	 * 보낸 사람 본인과 관리자에게는 조회된다.
+	 */
+	@Test
+	void mailIsListedForSenderAndAdmin() {
+		String otherMssageId = insertOtherSendersMail();
+
+		SndngMailSearchVO owner = scopeOf("webmaster", false);
+		assertTrue(contains(sndngMailDtlsDAO.selectSndngMailList(owner), otherMssageId));
+		assertEquals(1, sndngMailDtlsDAO.selectSndngMailListTotCnt(owner));
+
+		SndngMailSearchVO admin = scopeOf("someAdmin", true);
+		assertTrue(contains(sndngMailDtlsDAO.selectSndngMailList(admin), otherMssageId));
+		assertEquals(1, sndngMailDtlsDAO.selectSndngMailListTotCnt(admin));
 	}
 
 }
