@@ -99,7 +99,7 @@ public class EgovPdfCnvr {
 					newName = EgovStringUtil.getTimeStamp();
 					writeFile(mFile, newName);
 
-					File inputFile = new File(EgovWebUtil.filePathBlackList(STORE_FILE_PATH + FilenameUtils.getName(newName)));
+					File inputFile = new File(EgovWebUtil.filePathBlackList(STORE_FILE_PATH + File.separator + FilenameUtils.getName(newName)));
 
 					if (inputFile.exists()) {
 
