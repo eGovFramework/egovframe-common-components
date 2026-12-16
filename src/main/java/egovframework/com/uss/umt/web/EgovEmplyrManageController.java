@@ -202,6 +202,11 @@ public class EgovEmplyrManageController {
 			return "index";
 		}
 
+		// KISA 보안취약점 조치(KVE-2026-3649) - 아이디 중복은 화면 스크립트가 아니라 서버에서 다시 확인한다(세 유형 전체).
+		if (!bindingResult.hasErrors() && emplyrManageService.isUserIdInUse(emplyrManageInsertVO.getEmplyrId())) {
+			bindingResult.rejectValue("emplyrId", "fail.user.idDuplicate", "이미 사용 중인 아이디입니다.");
+		}
+
 		if (bindingResult.hasErrors()) {
 
 			ComDefaultCodeVO comDefaultCodeVO = new ComDefaultCodeVO();
@@ -240,7 +245,13 @@ public class EgovEmplyrManageController {
 			if ("".equals(emplyrManageInsertVO.getGroupId())) {// KISA 보안약점 조치 (2018-10-29, 윤창원)
 				emplyrManageInsertVO.setGroupId(null);
 			}
-			emplyrManageService.insertEmplyr(emplyrManageInsertVO);
+			// KISA 보안취약점 조치(유사 기능 추가 조치) - 같은 아이디의 동시 등록이 중복 확인을 함께 통과하지 못하게 한다.
+			java.util.concurrent.locks.Lock userIdLock = egovframework.com.uss.umt.service.EgovUserIdLock.acquire(emplyrManageInsertVO.getEmplyrId());
+			try {
+				emplyrManageService.insertEmplyr(emplyrManageInsertVO);
+			} finally {
+				userIdLock.unlock();
+			}
 			// Exception 없이 진행시 등록성공메시지
 			model.addAttribute("resultMsg", "success.common.insert");
 		}

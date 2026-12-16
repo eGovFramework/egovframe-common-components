@@ -20,6 +20,8 @@
 		<context:include-filter type="annotation" expression="org.springframework.stereotype.Repository"/>
 		<context:exclude-filter type="annotation" expression="org.springframework.stereotype.Controller"/>
 		<context:exclude-filter type="assignable" expression="egovframework.com.utl.wed.web.EgovCkEditorControllerAdvice"/>
+		<!-- IDE(WTP) 가 src/test/java 까지 배포해도 테스트 클래스(*Test, *Test_*)를 빈으로 읽지 않도록 제외 -->
+		<context:exclude-filter type="regex" expression="egovframework\..*Test([_$].*)?"/>
 	</context:component-scan>
 
 	<context:annotation-config/>

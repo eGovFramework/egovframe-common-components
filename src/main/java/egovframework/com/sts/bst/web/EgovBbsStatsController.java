@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 
 import egovframework.com.cmm.ComDefaultCodeVO;
 import egovframework.com.cmm.annotation.IncludedInfo;
+import egovframework.com.cmm.annotation.RequireAdmin;
 import egovframework.com.cmm.service.CmmnDetailCode;
 import egovframework.com.cmm.service.EgovCmmUseService;
 import egovframework.com.sts.bst.service.EgovBbsStatsService;
@@ -57,6 +58,8 @@ public class EgovBbsStatsController {
 	 * @return String
 	 * @exception Exception
 	 */
+	// KISA 보안취약점 조치(KVE-2026-3620) - 관리자 전용
+	@RequireAdmin
 	@IncludedInfo(name = "게시물통계", listUrl = "/sts/bst/selectBbsStats.do", order = 120, gid = 30)
 	@RequestMapping(value = "/sts/bst/selectBbsStats.do")
 	public String selectBbsStats(@ModelAttribute("statsVO") StatsVO statsVO, ModelMap model) throws Exception {

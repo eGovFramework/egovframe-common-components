@@ -47,12 +47,15 @@ import egovframework.com.test.EgovTestAbstractDAO;
 		"egovframework.com.cop.smt.dsm.service.impl", "egovframework.com.cop.smt.sam.service.impl",
 		"egovframework.com.cop.bbs.service.impl", "egovframework.com.cop.smt.sdm.service.impl",
 		"egovframework.com.uss.ion.ctn.service.impl", "egovframework.com.uss.ion.rwd.service.impl",
-		"egovframework.com.uss.olp.qrm.service.impl", "egovframework.com.cop.adb.service.impl", }, includeFilters = {
+		"egovframework.com.uss.olp.qrm.service.impl", "egovframework.com.cop.adb.service.impl",
+		"egovframework.com.cop.com.service.impl", }, includeFilters = {
 				@Filter(type = FilterType.ASSIGNABLE_TYPE, classes = { SmsDAO.class, DiaryManageDao.class,
 						AllSchdulManageDao.class, EgovArticleDAO.class,
 						// OwnListScopeMapperTest 가 같은 컨텍스트를 함께 쓴다(DB 연결 수를 늘리지 않기 위해)
 						DeptSchdulManageDao.class, CtsnnManageDAO.class, RwardManageDAO.class,
-						QustnrRespondManageDao.class, AddressBookDAO.class, }) })
+						QustnrRespondManageDao.class, AddressBookDAO.class,
+						// Kve261214MapperTest 도 같은 컨텍스트를 쓴다
+						egovframework.com.cop.com.service.impl.EgovUserInfManageDAO.class, }) })
 public class OwnerScopedListMapperTest extends EgovTestAbstractDAO {
 
 	private static final String OWNER = "USRCNFRM_OWNER000001";
@@ -154,8 +157,18 @@ public class OwnerScopedListMapperTest extends EgovTestAbstractDAO {
 	void allScheduleListHidesOthersPrivateSchedule() {
 		List<EgovMap> forOther = allSchdulManageDao.selectAllSchdulManageeList(scope(OTHER, false, "SCHDUL_CN"));
 		assertFalse(has(forOther, "schdulId", "SCHDUL_TEST000000001"), "다른 사람의 개인일정은 본문 검색에 걸리면 안 된다.");
-		assertTrue(has(forOther, "schdulId", "SCHDUL_TEST000000002"), "부서일정은 종전대로 조회된다.");
-		assertEquals(1, allSchdulManageDao.selectAllSchdulManageListCnt(scope(OTHER, false, "SCHDUL_CN")));
+		// KVE-2026-3620 조치 - 다른 부서의 부서일정도 나오지 않는다(부서일정 목록과 같은 기준)
+		assertFalse(has(forOther, "schdulId", "SCHDUL_TEST000000002"), "다른 부서의 부서일정은 조회되면 안 된다.");
+		assertEquals(0, allSchdulManageDao.selectAllSchdulManageListCnt(scope(OTHER, false, "SCHDUL_CN")));
+
+		jdbc.update("UPDATE COMTNSCHDULINFO SET SCHDUL_DEPT_ID = 'ORGNZT_TESTDEPT00009' WHERE SCHDUL_ID LIKE 'SCHDUL_TEST00000000_'");
+		ComOwnerScopeVO sameDept = ComOwnerScopeVO.of(scope(OTHER, false, "SCHDUL_CN"), OTHER, "ORGNZT_TESTDEPT00009", false);
+		List<EgovMap> forSameDept = allSchdulManageDao.selectAllSchdulManageeList(sameDept);
+		assertTrue(has(forSameDept, "schdulId", "SCHDUL_TEST000000002"), "본인 부서의 부서일정은 조회된다.");
+		assertFalse(has(forSameDept, "schdulId", "SCHDUL_TEST000000001"), "같은 부서라도 남의 개인일정은 조회되면 안 된다.");
+		assertEquals(1, allSchdulManageDao.selectAllSchdulManageListCnt(sameDept));
+		ComOwnerScopeVO noDept = ComOwnerScopeVO.of(scope(OTHER, false, "SCHDUL_CN"), OTHER, " ", false);
+		assertEquals(0, allSchdulManageDao.selectAllSchdulManageListCnt(noDept), "부서가 없는 사용자에게 부서일정이 나오면 안 된다.");
 
 		List<EgovMap> forOwner = allSchdulManageDao.selectAllSchdulManageeList(scope(OWNER, false, "SCHDUL_CN"));
 		assertTrue(has(forOwner, "schdulId", "SCHDUL_TEST000000001"));

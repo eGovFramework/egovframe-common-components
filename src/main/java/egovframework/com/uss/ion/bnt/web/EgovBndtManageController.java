@@ -124,6 +124,8 @@ public class EgovBndtManageController {
 	 * @exception Exception
 	 */
 	@IncludedInfo(name = "당직관리", order = 910, gid = 50)
+	// KISA 보안취약점 조치(KVE-2026-3620 유사) - 같은 컨트롤러의 다른 기능과 같이 관리자 전용
+	@RequireAdmin
 	@RequestMapping("/uss/ion/bnt/EgovBndtManageList.do")
 	public String selectBndtManageListView(@ModelAttribute("bndtManageVO") BndtManageVO bndtManageVO,
 			@RequestParam Map<?, ?> commandMap, ModelMap model) throws Exception {
@@ -325,6 +327,8 @@ public class EgovBndtManageController {
 	 * @return String - 리턴 Url
 	 */
 	@IncludedInfo(name = "당직체크관리", order = 911, gid = 50)
+	// KISA 보안취약점 조치(KVE-2026-3620 유사) - 같은 컨트롤러의 다른 기능과 같이 관리자 전용
+	@RequireAdmin
 	@RequestMapping(value = "/uss/ion/bnt/EgovBndtCeckManageList.do")
 	public String selectBndtCeckManageList(@ModelAttribute("bndtCeckManageVO") BndtCeckManageVO bndtCeckManageVO,
 			ModelMap model) throws Exception {

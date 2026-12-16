@@ -67,6 +67,8 @@ public class EgovReprtStatsController {
 	 * @return String
 	 * @exception Exception
 	 */
+    // KISA 보안취약점 조치(KVE-2026-3620 유사) - 같은 컨트롤러의 다른 기능과 같이 관리자 전용
+    @RequireAdmin
     @RequestMapping("/sts/rst/selectReprtStatsListView.do")
     public String selectReprtStatsListView(@ModelAttribute("comDefaultCodeVO") ComDefaultCodeVO comDefaultCodeVO,
     		                               @ModelAttribute("pmReprtStats") ReprtStatsVO reprtStatsVO,

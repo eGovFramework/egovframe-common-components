@@ -107,4 +107,40 @@ public class UserInfVO implements Serializable {
 	public String toString() {
 		return ToStringBuilder.reflectionToString(this);
 	}
+
+	/**
+	 * KISA 보안취약점 조치(KVE-2026-3619) - 조회 범위. 요청 값이 아니라 컨트롤러가 로그인 정보로 덮어쓴다.
+	 * adminAt 이 Y 가 아니면 본인(scopeUniqId)과 같은 부서(scopeOrgnztId) 사용자만 조회된다. 기본값으로는 아무 것도 조회되지 않는다.
+	 */
+	private String adminAt = "N";
+
+	/** 조회자 고유 ID */
+	private String scopeUniqId;
+
+	/** 조회자 부서 ID (부서가 없으면 null) */
+	private String scopeOrgnztId;
+
+	public String getAdminAt() {
+		return adminAt;
+	}
+
+	public void setAdminAt(String adminAt) {
+		this.adminAt = adminAt;
+	}
+
+	public String getScopeUniqId() {
+		return scopeUniqId;
+	}
+
+	public void setScopeUniqId(String scopeUniqId) {
+		this.scopeUniqId = scopeUniqId;
+	}
+
+	public String getScopeOrgnztId() {
+		return scopeOrgnztId;
+	}
+
+	public void setScopeOrgnztId(String scopeOrgnztId) {
+		this.scopeOrgnztId = scopeOrgnztId;
+	}
 }

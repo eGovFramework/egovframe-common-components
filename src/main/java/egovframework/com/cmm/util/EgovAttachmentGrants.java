@@ -100,4 +100,43 @@ public final class EgovAttachmentGrants {
 			throw new EgovAccessDeniedException("권한이 없습니다.");
 		}
 	}
+
+	/** 세션 속성: 화면이 목록 토큰을 만든 첨부 ID → 발급받은 사용자 uniqId */
+	private static final String LISTABLE_ATCH_FILE_IDS = "egovListableAtchFileIds";
+
+	/**
+	 * KISA 보안취약점 조치(유사 기능 추가 조치) - 현재 사용자에게 이 세션에서 첨부 그룹의 목록 조회를 허가한다.
+	 * 화면(JSP)이 목록 토큰(egovc:encrypt)을 만들 때 호출된다. 목록 조회는 토큰 복호화와 별개로 이 허가를 확인하므로,
+	 * 다른 세션에서 만든 토큰이나 같은 키로 만든 다른 암호문으로는 첨부 목록을 볼 수 없다.
+	 */
+	public static void allowList(HttpServletRequest request, String atchFileId) {
+		if (atchFileId == null || atchFileId.isEmpty()) {
+			return;
+		}
+		String uniqId = EgovAuthorizationHelper.assertLoginUser().getUniqId();
+		HttpSession session = request.getSession();
+		synchronized (WebUtils.getSessionMutex(session)) {
+			@SuppressWarnings("unchecked")
+			Map<String, String> grants = (Map<String, String>) session.getAttribute(LISTABLE_ATCH_FILE_IDS);
+			if (grants == null) {
+				grants = new ConcurrentHashMap<>();
+				session.setAttribute(LISTABLE_ATCH_FILE_IDS, grants);
+			}
+			grants.put(atchFileId, uniqId);
+		}
+	}
+
+	/**
+	 * 현재 사용자가 이 세션에서 첨부 그룹의 목록 조회 허가를 받지 않았으면 거부한다.
+	 */
+	public static void assertListAllowed(HttpServletRequest request, String atchFileId) {
+		Object principal = EgovUserDetailsHelper.getAuthenticatedUser();
+		LoginVO loginVO = principal instanceof LoginVO ? (LoginVO) principal : null;
+		HttpSession session = request.getSession(false);
+		Map<?, ?> grants = session == null ? null : (Map<?, ?>) session.getAttribute(LISTABLE_ATCH_FILE_IDS);
+		Object grantee = grants == null || atchFileId == null ? null : grants.get(atchFileId);
+		if (loginVO == null || grantee == null || !grantee.equals(loginVO.getUniqId())) {
+			throw new EgovAccessDeniedException("권한이 없습니다.");
+		}
+	}
 }

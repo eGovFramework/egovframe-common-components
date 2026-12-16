@@ -65,6 +65,8 @@ public class EgovUserAbsnceController {
 	 * @return String - 리턴 Url
 	 */
 	@IncludedInfo(name="사용자부재관리", order = 790 ,gid = 50)
+    // KISA 보안취약점 조치(KVE-2026-3620 유사) - 같은 컨트롤러의 다른 기능과 같이 관리자 전용
+    @RequireAdmin
     @RequestMapping("/uss/ion/uas/selectUserAbsnceList.do")
 	public String selectUserAbsnceList(@ModelAttribute("userAbsnceVO") UserAbsnceVO userAbsnceVO,
 			                            ModelMap model) throws Exception {

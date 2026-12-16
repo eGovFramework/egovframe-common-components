@@ -135,6 +135,8 @@ public class EgovCmtManageController {
      * @throws Exception
      */
     @IncludedInfo(name = "출퇴근관리", order = 950, gid = 50)
+    // KISA 보안취약점 조치(KVE-2026-3620 유사) - 같은 컨트롤러의 다른 기능과 같이 관리자 전용
+    @RequireAdmin
     @RequestMapping(value = "/uss/cmt/EgovCmtManageList.do")
     public String selectUserCmtList(@ModelAttribute("cmtSearchVO") CmtDefaultVO cmtSearchVO, ModelMap model) throws Exception {
 

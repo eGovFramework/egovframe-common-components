@@ -109,6 +109,8 @@ public class EgovMemoReprtController {
 	 */
 	@RequestMapping("/cop/smt/mrm/selectReportrList.do")
 	public String selectReportrList(@ModelAttribute("searchVO") ReportrVO reportrVO, ModelMap model) {
+		// KISA 보안취약점 조치(유사 기능 추가 조치) - 직원 정보는 업무사용자와 관리자만 조회한다.
+		EgovAuthorizationHelper.assertEmployeeOrAdmin();
 		// LoginVO user = (LoginVO)EgovUserDetailsHelper.getAuthenticatedUser();
 
 		// reportrVO.setUniqId(user.getUniqId());

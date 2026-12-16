@@ -7,6 +7,7 @@ import org.egovframe.rte.fdl.idgnr.EgovIdGnrService;
 import org.springframework.stereotype.Service;
 
 import egovframework.com.uss.umt.service.EgovEntrprsManageService;
+import egovframework.com.uss.umt.service.EgovUserIdDuplicateException;
 import egovframework.com.uss.umt.service.EntrprsManageVO;
 import egovframework.com.uss.umt.service.EntrprsPasswordManageVO;
 import egovframework.com.uss.umt.service.StplatVO;
@@ -60,6 +61,11 @@ public class EgovEntrprsManageServiceImpl extends EgovAbstractServiceImpl implem
 	 */
     @Override
 	public String insertEntrprsmber(EntrprsManageVO entrprsManageVO) throws Exception  {
+    	// KISA 보안취약점 조치(KVE-2026-3649) - 화면의 중복확인과 별개로, 등록 직전에 세 유형 전체에서 아이디 중복을 확인한다.
+    	if (isUserIdInUse(entrprsManageVO.getEntrprsmberId())) {
+    		throw new EgovUserIdDuplicateException("이미 사용 중인 아이디입니다.");
+    	}
+
         //고유아이디 셋팅
     	String uniqId = idgenService.getNextStringId();
         entrprsManageVO.setUniqId(uniqId);
@@ -191,5 +197,15 @@ public class EgovEntrprsManageServiceImpl extends EgovAbstractServiceImpl implem
     	entrprsManageDAO.updateLockIncorrect(entrprsManageVO);
     }
 
-
+	/**
+	 * KISA 보안취약점 조치(KVE-2026-3649) - 아이디가 일반회원·기업회원·업무사용자 중 어디에서든 쓰이고 있는지 확인한다.
+	 * 비어 있는 아이디는 등록할 수 없으므로 사용 중으로 본다.
+	 */
+	@Override
+	public boolean isUserIdInUse(String userId) {
+		if (userId == null || userId.trim().isEmpty()) {
+			return true;
+		}
+		return emplyrManageDAO.checkIdDplct(userId.trim()) > 0;
+	}
 }

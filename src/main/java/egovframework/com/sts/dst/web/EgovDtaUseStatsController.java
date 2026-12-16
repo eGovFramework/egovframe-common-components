@@ -56,6 +56,8 @@ public class EgovDtaUseStatsController {
 	 * @param reprtStatsVO - 자료이용현황 VO
 	 * @return String
 	 */
+	// KISA 보안취약점 조치(KVE-2026-3620 유사) - 같은 컨트롤러의 다른 기능과 같이 관리자 전용
+	@RequireAdmin
 	@RequestMapping("/sts/dst/selectDtaUseStatsListView.do")
 	public String selectDtaUseStatsListView(@ModelAttribute("comDefaultCodeVO") ComDefaultCodeVO comDefaultCodeVO,
 			                                 @ModelAttribute("pmDtaUseStats") DtaUseStatsVO dtaUseStatsVO,

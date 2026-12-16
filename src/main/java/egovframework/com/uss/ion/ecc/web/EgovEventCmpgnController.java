@@ -312,6 +312,8 @@ public class EgovEventCmpgnController {
 	 * @throws Exception
 	 */
 	@IncludedInfo(name = "외부인사정보", order = 711, gid = 50)
+	// KISA 보안취약점 조치(KVE-2026-3620 유사) - 같은 컨트롤러의 다른 기능과 같이 관리자 전용
+	@RequireAdmin
 	@RequestMapping(value = "/uss/ion/ecc/selectTnextrlHrList.do")
 	public String selectTnextrlHrList(@ModelAttribute("tnextrlHrVO") TnextrlHrVO tnextrlHrVO, ModelMap model)
 			throws Exception {

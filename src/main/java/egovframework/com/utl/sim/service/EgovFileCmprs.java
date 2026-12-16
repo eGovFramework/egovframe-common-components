@@ -95,7 +95,8 @@ public class EgovFileCmprs {
 					entryFilePath = EgovWebUtil.filePathBlackList(entryFilePath);
 					efile = new File(entryFilePath);
 					if (entry.isDirectory()) {
-						EgovFileTool.createDirectories(efile.getAbsolutePath());
+						// efile은 이미 대상 폴더 아래의 절대 경로이므로 저장 경로를 다시 붙이지 않고 직접 생성
+						efile.mkdirs();
 					} else {
 						// 상위 디렉토리가 없으면 생성
 						File parentDir = efile.getParentFile();

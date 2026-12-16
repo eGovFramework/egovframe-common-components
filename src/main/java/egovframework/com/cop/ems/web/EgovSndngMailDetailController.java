@@ -179,7 +179,7 @@ public class EgovSndngMailDetailController {
 		// ".xml";
 
 		String storePathString = EgovProperties.getProperty("Globals.fileStorePath");
-		String xmlFile = storePathString + sndngMailVO.getMssageId() + ".xml";
+		String xmlFile = storePathString + File.separator + sndngMailVO.getMssageId() + ".xml";
 
 		File uFile = new File(EgovWebUtil.filePathBlackList(xmlFile));
 		int fSize = (int) uFile.length();

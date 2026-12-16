@@ -98,4 +98,10 @@ public interface EgovMberManageService {
 	 */
 	public void updateLockIncorrect(MberManageVO mberManageVO) throws Exception;
 
+	/**
+	 * KISA 보안취약점 조치(KVE-2026-3649) - 아이디가 일반회원·기업회원·업무사용자 중 어디에서든 쓰이고 있는지 확인한다.
+	 * @param userId 확인할 아이디
+	 * @return 사용 중이거나 비어 있으면 true
+	 */
+	public boolean isUserIdInUse(String userId);
 }

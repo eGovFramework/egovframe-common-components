@@ -107,7 +107,7 @@ public class EgovFileMntrg extends Thread {
 		// log.debug("EgovFileMntrg start");
 		this.logFile = logFile;
 		this.filename = filename;
-		file = new File(storePathString + FilenameUtils.getName(filename));
+		file = new File(storePathString + File.separator + FilenameUtils.getName(filename));
 		// 1. 최초생성시 현재 디렉토리의 하위정보를 ArrayList에 보관한다. 보관정보 ==> 절대경로 + "," + 최종수정일시 + "," +
 		// 사이즈
 		File[] fList = file.listFiles();
@@ -167,7 +167,7 @@ public class EgovFileMntrg extends Thread {
 		// log.debug("checkAndConfigure start");
 		try {
 			currentList.clear();
-			file = new File(filename);
+			// 감시 대상(file)은 생성자에서 정한 폴더를 그대로 쓴다. 최초 목록과 다른 폴더를 비교하지 않게 한다.
 			// 현재정보를 ArrayList에 담는다.
 			File[] fList = file.listFiles();
 			// 2017.03.06 조성원 시큐어코딩(ES)-Null Pointer 역참조[CWE-476]

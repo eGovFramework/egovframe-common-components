@@ -99,9 +99,11 @@ public class EgovArticleCommentController {
 		parent.setBbsId(commentVO.getBbsId());
 		parent.setNttId(commentVO.getNttId());
 		parent = egovArticleService.selectArticleDetailNoCount(parent);
-		if (parent != null) {
-			EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
+		// KISA 보안취약점 조치(KVE-2026-3650 유사) - 부모 글이 없으면(삭제된 글 포함) 거부한다.
+		if (parent == null) {
+			throw new EgovAccessDeniedException("권한이 없습니다.");
 		}
+		EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
 
 		model.addAttribute("sessionUniqId", user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
 
@@ -165,9 +167,11 @@ public class EgovArticleCommentController {
 		    parent.setBbsId(comment.getBbsId());
 		    parent.setNttId(comment.getNttId());
 		    parent = egovArticleService.selectArticleDetailNoCount(parent);
-		    if (parent != null) {
-		    	EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
+		    // KISA 보안취약점 조치(KVE-2026-3650 유사) - 부모 글이 없으면(삭제된 글 포함) 거부한다.
+		    if (parent == null) {
+		    	throw new EgovAccessDeniedException("권한이 없습니다.");
 		    }
+		    EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
 		    comment.setFrstRegisterId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
 		    comment.setWrterId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
 		    comment.setWrterNm(user == null ? "" : EgovStringUtil.isNullToString(user.getName()));
@@ -255,9 +259,11 @@ public class EgovArticleCommentController {
 	parent.setBbsId(commentVO.getBbsId());
 	parent.setNttId(commentVO.getNttId());
 	parent = egovArticleService.selectArticleDetailNoCount(parent);
-	if (parent != null) {
-		EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
+	// KISA 보안취약점 조치(KVE-2026-3650 유사) - 부모 글이 없으면(삭제된 글 포함) 거부한다.
+	if (parent == null) {
+		throw new EgovAccessDeniedException("권한이 없습니다.");
 	}
+	EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
 
 	commentVO.setWrterNm(user == null ? "" : EgovStringUtil.isNullToString(user.getName()));
 

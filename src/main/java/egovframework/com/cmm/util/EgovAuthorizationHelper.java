@@ -74,6 +74,23 @@ public final class EgovAuthorizationHelper {
 		deny("assertAdmin", null, adminDenyReason());
 	}
 
+	// ------------------------------------------------------------ 업무사용자 또는 관리자
+
+	/**
+	 * 관리자이거나 업무사용자(USER_SE = USR)면 true. 일반회원·기업회원·미로그인은 false.
+	 * 직원 선택 팝업처럼 내부 직원 정보를 보여주는 화면에 쓴다.
+	 */
+	public static boolean isEmployeeOrAdmin() {
+		return employeeOrAdminDenyReason() == null;
+	}
+
+	/**
+	 * 관리자도 업무사용자도 아니면 예외를 던진다.
+	 */
+	public static void assertEmployeeOrAdmin() {
+		deny("assertEmployeeOrAdmin", null, employeeOrAdminDenyReason());
+	}
+
 	// ------------------------------------------------------------ 관리자 또는 소유자
 
 	/**
@@ -203,6 +220,17 @@ public final class EgovAuthorizationHelper {
 		}
 		List<String> auth = EgovUserDetailsHelper.getAuthorities();
 		return (auth != null && auth.contains("ROLE_ADMIN")) ? null : NOT_PERMITTED;
+	}
+
+	private static String employeeOrAdminDenyReason() {
+		String reason = loginDenyReason();
+		if (reason != null) {
+			return reason;
+		}
+		if (adminDenyReason() == null) {
+			return null;
+		}
+		return "USR".equals(currentUser().getUserSe()) ? null : NOT_PERMITTED;
 	}
 
 	private static String adminOrOwnerDenyReason(String ownerId, boolean byLoginId) {

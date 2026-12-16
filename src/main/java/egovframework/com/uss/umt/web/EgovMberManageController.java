@@ -196,6 +196,11 @@ public class EgovMberManageController {
 			return "index";
 		}
 
+		// KISA 보안취약점 조치(KVE-2026-3649) - 아이디 중복은 화면 스크립트가 아니라 서버에서 다시 확인한다(세 유형 전체).
+		if (!bindingResult.hasErrors() && mberManageService.isUserIdInUse(mberManageInsertVO.getMberId())) {
+			bindingResult.rejectValue("mberId", "fail.user.idDuplicate", "이미 사용 중인 아이디입니다.");
+		}
+
 		if (bindingResult.hasErrors()) {
 
 			ComDefaultCodeVO comDefaultCodeVO = new ComDefaultCodeVO();
@@ -223,7 +228,13 @@ public class EgovMberManageController {
 			if ("".equals(mberManageInsertVO.getGroupId())) {// KISA 보안약점 조치 (2018-10-29, 윤창원)
 				mberManageInsertVO.setGroupId(null);
 			}
-			mberManageService.insertMber(mberManageInsertVO);
+			// KISA 보안취약점 조치(유사 기능 추가 조치) - 같은 아이디의 동시 등록이 중복 확인을 함께 통과하지 못하게 한다.
+			java.util.concurrent.locks.Lock userIdLock = egovframework.com.uss.umt.service.EgovUserIdLock.acquire(mberManageInsertVO.getMberId());
+			try {
+				mberManageService.insertMber(mberManageInsertVO);
+			} finally {
+				userIdLock.unlock();
+			}
 			// Exception 없이 진행시 등록 성공메시지
 			model.addAttribute("resultMsg", "success.common.insert");
 		}
@@ -489,6 +500,11 @@ public class EgovMberManageController {
 			BindingResult bindingResult, Model model) throws Exception {
 
 		// 검증 오류 처리
+		// KISA 보안취약점 조치(KVE-2026-3649) - 아이디 중복은 화면 스크립트가 아니라 서버에서 다시 확인한다(세 유형 전체).
+		if (!bindingResult.hasErrors() && mberManageService.isUserIdInUse(mberManageInsertVO.getMberId())) {
+			bindingResult.rejectValue("mberId", "fail.user.idDuplicate", "이미 사용 중인 아이디입니다.");
+		}
+
 		if (bindingResult.hasErrors()) {
 			addSbscrbCodeListToModel(model);
 			return "egovframework/com/uss/umt/EgovMberSbscrb";
@@ -499,7 +515,13 @@ public class EgovMberManageController {
 		// 그룹정보 초기화
 		// mberManageInsertVO.setGroupId("1");
 		// 일반회원가입신청 등록시 일반회원등록기능을 사용하여 등록한다.
-		mberManageService.insertMber(mberManageInsertVO);
+		// KISA 보안취약점 조치(유사 기능 추가 조치) - 같은 아이디의 동시 등록이 중복 확인을 함께 통과하지 못하게 한다.
+		java.util.concurrent.locks.Lock userIdLock = egovframework.com.uss.umt.service.EgovUserIdLock.acquire(mberManageInsertVO.getMberId());
+		try {
+			mberManageService.insertMber(mberManageInsertVO);
+		} finally {
+			userIdLock.unlock();
+		}
 		return "forward:/uat/uia/egovLoginUsr.do";
 	}
 

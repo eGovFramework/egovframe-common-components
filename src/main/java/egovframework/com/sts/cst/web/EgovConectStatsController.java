@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.RequestMapping;
 
 import egovframework.com.cmm.annotation.IncludedInfo;
+import egovframework.com.cmm.annotation.RequireAdmin;
 import egovframework.com.sts.com.StatsVO;
 import egovframework.com.sts.cst.service.EgovConectStatsService;
 import javax.annotation.Resource;
@@ -52,6 +53,8 @@ public class EgovConectStatsController {
 	 * @return String
 	 * @exception Exception
 	 */
+    // KISA 보안취약점 조치(KVE-2026-3620) - 관리자 전용
+    @RequireAdmin
     @IncludedInfo(name="접속통계", listUrl="/sts/cst/selectConectStats.do", order = 140 ,gid = 30)
     @RequestMapping(value = "/sts/cst/selectConectStats.do")
 	public String selectUserStats(@ModelAttribute("statsVO") StatsVO statsVO,

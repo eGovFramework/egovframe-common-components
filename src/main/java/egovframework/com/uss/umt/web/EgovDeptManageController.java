@@ -60,6 +60,7 @@ public class EgovDeptManageController {
 	 * @exception Exception
 	 */
 	@IncludedInfo(name = "부서관리", order = 461, gid = 50)
+	@RequireAdmin
 	@RequestMapping("/uss/umt/dpt/selectDeptManageListView.do")
 	public String selectDeptManageListView() throws Exception {
 
@@ -79,6 +80,7 @@ public class EgovDeptManageController {
 	 * @throws Exception
 	 */
 
+	@RequireAdmin
 	@RequestMapping(value = "/uss/umt/dpt/selectDeptManageList.do")
 	public String selectDeptManageList(@ModelAttribute("deptManageVO") DeptManageVO deptManageVO, ModelMap model) throws Exception {
 		// 2026.07.13 KISA 보안취약점 조치 - 세션 제외(/uss/umt/**)로 인해 인증 없이 접근 가능했던 실제 목록 핸들러에 인증/권한 체크 추가

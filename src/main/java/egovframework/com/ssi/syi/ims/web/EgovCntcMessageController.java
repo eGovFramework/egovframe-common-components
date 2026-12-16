@@ -301,6 +301,8 @@ public class EgovCntcMessageController {
 	 * @throws Exception
 	 */
 	@IncludedInfo(name = "연계메시지관리", listUrl = "/ssi/syi/ims/getCntcMessageList.do", order = 1230, gid = 70)
+	// KISA 보안취약점 조치(KVE-2026-3620 유사) - 같은 컨트롤러의 다른 기능과 같이 관리자 전용
+	@RequireAdmin
 	@RequestMapping(value = "/ssi/syi/ims/getCntcMessageList.do")
 	public String selectCntcMessageList(@ModelAttribute("searchVO") CntcMessageVO searchVO, ModelMap model)
 			throws Exception {

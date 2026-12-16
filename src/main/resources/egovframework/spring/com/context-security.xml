@@ -22,6 +22,9 @@
 	  추측 가능한 값이라 사용하지 않는다. 또한 /egov_security_login 은 필터 내부 요청만 인증 요청으로 처리하도록 제한한다.)
 	- loginUrl : 4.3.x 의미로 로그인 화면 URL. 로그인 처리(/uat/uia/actionLogin.do)는 EgovSpringSecurityLoginFilter 가,
 	  로그아웃(/uat/uia/actionLogout.do)은 EgovSpringSecurityLogoutFilter 가 담당한다(EgovWebApplicationInitializer).
+	- KISA 보안취약점 조치(KVE-2026-3649) : 권한 조회는 아이디(USER_ID)만으로 실행된다. 아이디가 회원 유형 간에 겹치면
+	  다른 계정의 권한이 합쳐지므로, 같은 아이디의 계정 중 하나(USER_SE 가 큰 순서: 업무사용자 USR > 일반회원 GNR > 기업회원 ENT,
+	  같은 유형이면 ESNTL_ID 가 작은 계정)만 로그인(jdbcUsersByUsernameQuery)과 권한 조회(jdbcAuthoritiesByUsernameQuery) 대상으로 한다.
 -->
 
 	<security:http pattern="/css/**" security="none"/>
@@ -41,10 +44,14 @@
 		jdbcUsersByUsernameQuery="SELECT USER_ID, PASSWORD, 1 ENABLED, USER_NM, USER_ZIP,
                                                               USER_ADRES, USER_EMAIL, USER_SE, ORGNZT_ID, ESNTL_ID,
                                                               (select a.ORGNZT_NM from COMTNORGNZTINFO a where a.ORGNZT_ID = m.ORGNZT_ID) ORGNZT_NM
-                                                       FROM COMVNUSERMASTER m WHERE CONCAT(USER_SE, USER_ID) = ?"
+                                                       FROM COMVNUSERMASTER m WHERE CONCAT(USER_SE, USER_ID) = ?
+                                                             AND NOT EXISTS (SELECT 1 FROM COMVNUSERMASTER o WHERE o.USER_ID = m.USER_ID AND o.ESNTL_ID &lt;&gt; m.ESNTL_ID
+                                                                 AND (o.USER_SE &gt; m.USER_SE OR (o.USER_SE = m.USER_SE AND o.ESNTL_ID &lt; m.ESNTL_ID)))"
 		jdbcAuthoritiesByUsernameQuery="SELECT A.SCRTY_DTRMN_TRGET_ID USER_ID, A.AUTHOR_CODE AUTHORITY
                                                              FROM COMTNEMPLYRSCRTYESTBS A, COMVNUSERMASTER B
-                                                             WHERE A.SCRTY_DTRMN_TRGET_ID = B.ESNTL_ID AND B.USER_ID = ?"
+                                                             WHERE A.SCRTY_DTRMN_TRGET_ID = B.ESNTL_ID AND B.USER_ID = ?
+                                                             AND NOT EXISTS (SELECT 1 FROM COMVNUSERMASTER O WHERE O.USER_ID = B.USER_ID AND O.ESNTL_ID &lt;&gt; B.ESNTL_ID
+                                                                 AND (O.USER_SE &gt; B.USER_SE OR (O.USER_SE = B.USER_SE AND O.ESNTL_ID &lt; B.ESNTL_ID)))"
 		jdbcMapClass="egovframework.com.sec.security.common.EgovSessionMapping"
 
 		requestMatcherType="regex"

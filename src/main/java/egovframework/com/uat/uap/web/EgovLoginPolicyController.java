@@ -69,6 +69,8 @@ public class EgovLoginPolicyController {
 	 * @return String - 리턴 Url
 	 */
 	@IncludedInfo(name="로그인정책관리", order = 30 ,gid = 10)
+	// KISA 보안취약점 조치(KVE-2026-3620 유사) - 같은 컨트롤러의 다른 기능과 같이 관리자 전용
+	@RequireAdmin
 	@RequestMapping("/uat/uap/selectLoginPolicyList.do")
 	public String selectLoginPolicyList(@ModelAttribute("loginPolicyVO") LoginPolicyVO loginPolicyVO,
 			                             ModelMap model) throws Exception {

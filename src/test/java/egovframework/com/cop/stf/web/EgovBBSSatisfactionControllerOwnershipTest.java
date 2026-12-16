@@ -104,6 +104,12 @@ class EgovBBSSatisfactionControllerOwnershipTest {
 	private static EgovBBSSatisfactionController controllerWith(StubService service) {
 		EgovBBSSatisfactionController controller = new EgovBBSSatisfactionController();
 		controller.bbsSatisfactionService = service;
+		// 상세·목록은 부모 글 열람 가능 여부를 먼저 확인한다 - 공개 글을 돌려준다.
+		org.springframework.test.util.ReflectionTestUtils.setField(controller, "egovArticleService",
+				java.lang.reflect.Proxy.newProxyInstance(EgovBBSSatisfactionControllerOwnershipTest.class.getClassLoader(),
+						new Class<?>[] { egovframework.com.cop.bbs.service.EgovArticleService.class },
+						(proxy, method, args) -> "selectArticleDetailNoCount".equals(method.getName())
+								? new egovframework.com.cop.bbs.service.BoardVO() : null));
 		controller.egovMessageSource = new EgovMessageSource() {
 			@Override
 			public String getMessage(String code) {

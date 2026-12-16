@@ -457,6 +457,8 @@ public class EgovCntcInsttController {
 	 * @throws Exception
 	 */
 	@IncludedInfo(name = "연계기관관리", listUrl = "/ssi/syi/iis/getCntcInsttList.do", order = 1240, gid = 70)
+	// KISA 보안취약점 조치(KVE-2026-3620 유사) - 같은 컨트롤러의 다른 기능과 같이 관리자 전용
+	@RequireAdmin
 	@RequestMapping(value = "/ssi/syi/iis/getCntcInsttList.do")
 	public String selectCntcInsttList(@ModelAttribute("searchVO") CntcInsttVO searchVO, ModelMap model)
 			throws Exception {

@@ -372,8 +372,9 @@ class EgovSecurityPortTest {
             return null;
         }));
         ReflectionTestUtils.setField(controller, "propertyService", stub(org.egovframe.rte.fdl.property.EgovPropertyService.class, (m,a) -> 10));
-        // KVE-2026-3295 조치로 추가된 부모 글 비밀글 검사용 — 부모 글이 없으면(null) 검사를 건너뛴다.
-        ReflectionTestUtils.setField(controller, "egovArticleService", stub(egovframework.com.cop.bbs.service.EgovArticleService.class, (m,a) -> null));
+        // KVE-2026-3295 조치로 추가된 부모 글 비밀글 검사용 — 부모 글이 없으면 거부하므로 공개 글을 돌려준다.
+        ReflectionTestUtils.setField(controller, "egovArticleService", stub(egovframework.com.cop.bbs.service.EgovArticleService.class,
+                (m,a) -> m.equals("selectArticleDetailNoCount") ? new egovframework.com.cop.bbs.service.BoardVO() : null));
         CommentVO request = new CommentVO();
         assertThrows(IllegalStateException.class, () -> controller.updateArticleCommentView(request, new ModelMap()));
         // 등록은 uniqId 를 WRTER_ID 에 저장하므로 로그인 id(alice)가 아니라 uniqId 로 통과해야 한다.

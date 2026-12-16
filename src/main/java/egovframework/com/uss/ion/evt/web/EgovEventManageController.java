@@ -90,6 +90,8 @@ public class EgovEventManageController {
 	 * @return String - 리턴 Url
 	 */
 	@IncludedInfo(name = "행사신청관리", order = 940, gid = 50)
+	// KISA 보안취약점 조치(KVE-2026-3620 유사) - 같은 컨트롤러의 다른 기능과 같이 관리자 전용
+	@RequireAdmin
 	@RequestMapping(value = "/uss/ion/evt/EgovEventReqstManageList.do")
 	public String selectEventManageList(@ModelAttribute("eventManageVO") EventManageVO eventManageVO, ModelMap model)
 			throws Exception {
@@ -573,6 +575,8 @@ public class EgovEventManageController {
 	 * @return String - 리턴 Url
 	 */
 	// @IncludedInfo(name="행사참가요청자목록", order = 942)
+	// KISA 보안취약점 조치(KVE-2026-3620 유사) - 같은 컨트롤러의 다른 기능과 같이 관리자 전용
+	@RequireAdmin
 	@RequestMapping(value = "/uss/ion/evt/EgovEventReqstAtdrnList.do")
 	public String selectEventReqstAtdrnList(@ModelAttribute("eventManageVO") EventManageVO eventManageVO,
 			ModelMap model) throws Exception {

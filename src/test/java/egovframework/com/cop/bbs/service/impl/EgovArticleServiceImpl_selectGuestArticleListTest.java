@@ -24,6 +24,10 @@ class EgovArticleServiceImpl_selectGuestArticleListTest extends EgovTestV1 {
 	@Autowired
 	private EgovArticleService egovArticleService;
 
+	@Autowired
+	@org.springframework.beans.factory.annotation.Qualifier("egov.dataSource")
+	private javax.sql.DataSource dataSource;
+
 	@Test
 	void selectGuestArticleList() {
 		// given
@@ -31,6 +35,9 @@ class EgovArticleServiceImpl_selectGuestArticleListTest extends EgovTestV1 {
 
 		boardVO.setFirstIndex(0);
 		boardVO.setRecordCountPerPage(10);
+		// KVE-2026-3650 조치 - 방명록 목록은 방명록(BBST03) 게시판의 글만 돌려준다
+		new org.springframework.jdbc.core.JdbcTemplate(dataSource)
+				.update("UPDATE COMTNBBSMASTER SET BBS_TY_CODE = 'BBST03' WHERE BBS_ID = ?", boardVO.getBbsId());
 
 		// when
 		Map<String, Object> guestArticle = egovArticleService.selectGuestArticleList(boardVO);

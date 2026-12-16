@@ -90,6 +90,8 @@ public class EgovLeaderSchdulController {
 	 */
 	@RequestMapping("/cop/smt/lsm/selectEmplyrList.do")
 	public String selectEmplyrList(@ModelAttribute("searchVO") EmplyrVO emplyrVO, ModelMap model) {
+		// KISA 보안취약점 조치(유사 기능 추가 조치) - 직원 정보는 업무사용자와 관리자만 조회한다.
+		EgovAuthorizationHelper.assertEmployeeOrAdmin();
 		//LoginVO user = (LoginVO)EgovUserDetailsHelper.getAuthenticatedUser();
 
 		//emplyrVO.setUniqId(user.getUniqId());
@@ -715,6 +717,8 @@ public class EgovLeaderSchdulController {
 	 */
 	@RequestMapping("/cop/smt/lsm/usr/selectLeaderSttusList.do")
 	public String selectLeaderSttusListView(@ModelAttribute("searchVO") LeaderSttusVO leaderSttusVO, ModelMap model) {
+		// KISA 보안취약점 조치(유사 기능 추가 조치) - 직원 정보는 업무사용자와 관리자만 조회한다.
+		EgovAuthorizationHelper.assertEmployeeOrAdmin();
 		//LoginVO user = (LoginVO)EgovUserDetailsHelper.getAuthenticatedUser();
 		String sLocationUrl = "egovframework/com/cop/smt/lsm/EgovLeaderSttusListView";
 
@@ -765,6 +769,8 @@ public class EgovLeaderSchdulController {
 	 */
 	@RequestMapping("/cop/smt/lsm/mng/selectLeaderSttusList.do")
 	public String selectLeaderSttusList(@ModelAttribute("searchVO") LeaderSttusVO leaderSttusVO, ModelMap model) {
+		// KISA 보안취약점 조치(유사 기능 추가 조치) - 직원 정보는 업무사용자와 관리자만 조회한다.
+		EgovAuthorizationHelper.assertEmployeeOrAdmin();
 		//LoginVO user = (LoginVO)EgovUserDetailsHelper.getAuthenticatedUser();
 		String sLocationUrl = "egovframework/com/cop/smt/lsm/EgovLeaderSttusList";
 

@@ -212,6 +212,8 @@ public class EgovSystemCntcController {
 	 * @throws Exception
 	 */
 	@IncludedInfo(name = "시스템연계관리", listUrl = "/ssi/syi/sim/getSystemCntcList.do", order = 1210, gid = 70)
+	// KISA 보안취약점 조치(KVE-2026-3620 유사) - 같은 컨트롤러의 다른 기능과 같이 관리자 전용
+	@RequireAdmin
 	@RequestMapping(value = "/ssi/syi/sim/getSystemCntcList.do")
 	public String selectSystemCntcList(@ModelAttribute("searchVO") SystemCntcVO searchVO, ModelMap model,
 			RedirectAttributes redirectAttributes) throws Exception {
