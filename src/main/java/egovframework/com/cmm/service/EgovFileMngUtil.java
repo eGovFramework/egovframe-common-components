@@ -416,7 +416,7 @@ public class EgovFileMngUtil {
 
 		String downFileName = resolveRequestAttribute(request, "downFile");
 
-		File file = new File(EgovWebUtil.filePathBlackList(FILE_STORE_PATH + downFileName));
+		File file = new File(EgovWebUtil.filePathBlackList(FILE_STORE_PATH + File.separator + downFileName));
 		// File file = new File(EgovWebUtil.filePathBlackList(downFileName,FILE_STORE_PATH));
 
 		if (!file.exists()) {
@@ -539,7 +539,7 @@ public class EgovFileMngUtil {
 	 * @param orignFileNm
 	 */
 	public void downFile(HttpServletResponse response, String streFileNm, String orignFileNm) {
-		String downFilePath = EgovWebUtil.filePathBlackList(FILE_STORE_PATH + streFileNm);
+		String downFilePath = EgovWebUtil.filePathBlackList(FILE_STORE_PATH + File.separator + streFileNm);
 		// String downFilePath =
 		// EgovWebUtil.filePathBlackList(streFileNm,FILE_STORE_PATH);
 		String orgFileName = orignFileNm;
