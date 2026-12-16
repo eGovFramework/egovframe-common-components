@@ -1,7 +1,9 @@
 package egovframework.com.utl.sim.service;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -60,15 +62,18 @@ class EgovPdfCnvrTest {
 
 	@Test
 	@Order(1)
-	@DisplayName("8100 에 office 가 없으면 false 를 돌려준다")
+	@DisplayName("8100 에 office 가 없으면 업로드 원본을 지우고 false 를 돌려준다")
 	void returnsFalseWhenNoOffice() throws Exception {
 		assumeFalse(isListening(), "8100 이 이미 사용 중");
+		File store = new File(EgovProperties.getProperty("Globals.fileStorePath"));
+		List<String> before = list(store);
 
 		long start = System.nanoTime();
 		boolean status = EgovPdfCnvr.getPDF("noOffice", multipartRequest(), null);
 
 		assertFalse(status);
 		assertTrue(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - start) < 30, "연결 실패 판정이 30초 안에 끝나야 한다");
+		assertEquals(before, list(store), "저장 폴더에 남은 파일");
 	}
 
 	@Test
@@ -108,6 +113,41 @@ class EgovPdfCnvrTest {
 
 		assertFalse(status);
 		assertEquals(before, list(store), "저장 폴더에 남은 파일");
+	}
+
+	@Test
+	@Order(4)
+	@DisplayName("변환 중 예외가 나도 업로드 원본을 지우고 연결을 닫는다")
+	void cleansUpWhenConversionFails() throws Exception {
+		assumeTrue(onPath("soffice"), "soffice 없음");
+		startOfficeOn8100();
+		File store = new File(EgovProperties.getProperty("Globals.fileStorePath"));
+		List<String> before = list(store);
+		long connections = officeConnections();
+
+		// 확장자는 xls 인데 내용은 엑셀이 아니다
+		RuntimeException e = assertThrows(RuntimeException.class,
+			() -> EgovPdfCnvr.getPDF("brokenXls", multipartRequest("sample.xls"), null));
+
+		assertAll(e.toString(),
+			() -> assertEquals(before, list(store), "저장 폴더에 남은 파일"),
+			() -> assertTrue(connections < 0 || connections == officeConnections(), "8100 에 남은 연결 수 (변환 전 " + connections + ", 후 " + officeConnections() + ")"));
+	}
+
+	/** /proc/net/tcp, tcp6 에서 8100 으로 붙어 있는(ESTABLISHED) 연결 수. 못 읽으면 -1 */
+	private static long officeConnections() {
+		long count = 0;
+		for (String table : List.of("/proc/net/tcp", "/proc/net/tcp6")) {
+			try {
+				count += Files.readAllLines(new File(table).toPath()).stream()
+					.map(line -> line.trim().split("\\s+"))
+					.filter(f -> f.length > 3 && f[2].endsWith(":" + String.format("%04X", PORT)) && "01".equals(f[3]))
+					.count();
+			} catch (IOException e) {
+				return -1;
+			}
+		}
+		return count;
 	}
 
 	private static List<String> list(File dir) {
