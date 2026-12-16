@@ -402,6 +402,9 @@
 				a.FRST_REGISTER_ID = b.ESNTL_ID
 			AND
 				a.USE_AT = 'Y'
+			<!-- 방명록 게시판의 글만, 비밀글은 작성자 본인에게만 -->
+			AND EXISTS (SELECT 1 FROM COMTNBBSMASTER m WHERE m.BBS_ID = a.BBS_ID AND m.BBS_TY_CODE = 'BBST03')
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 			ORDER BY a.SORT_ORDR DESC, a.NTT_NO ASC
 		) TB ) WHERE rn BETWEEN #{firstIndex} + 1 AND #{firstIndex} + #{recordCountPerPage}
 						
@@ -417,6 +420,9 @@
 				BBS_ID = #{bbsId}	
 			AND
 				USE_AT = 'Y'
+			<!-- 방명록 게시판의 글만, 비밀글은 작성자 본인에게만 -->
+			AND EXISTS (SELECT 1 FROM COMTNBBSMASTER m WHERE m.BBS_ID = COMTNBBS.BBS_ID AND m.BBS_TY_CODE = 'BBST03')
+			AND (SECRET_AT IS NULL OR SECRET_AT &lt;&gt; 'Y' OR FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 					
 	</select>
 	

@@ -457,6 +457,7 @@ public class EgovCntcInsttController {
 	 * @throws Exception
 	 */
 	@IncludedInfo(name = "연계기관관리", listUrl = "/ssi/syi/iis/getCntcInsttList.do", order = 1240, gid = 70)
+	@RequireAdmin
 	@RequestMapping(value = "/ssi/syi/iis/getCntcInsttList.do")
 	public String selectCntcInsttList(@ModelAttribute("searchVO") CntcInsttVO searchVO, ModelMap model)
 			throws Exception {

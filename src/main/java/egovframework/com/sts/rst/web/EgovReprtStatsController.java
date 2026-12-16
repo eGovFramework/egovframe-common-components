@@ -67,6 +67,7 @@ public class EgovReprtStatsController {
 	 * @return String
 	 * @exception Exception
 	 */
+    @RequireAdmin
     @RequestMapping("/sts/rst/selectReprtStatsListView.do")
     public String selectReprtStatsListView(@ModelAttribute("comDefaultCodeVO") ComDefaultCodeVO comDefaultCodeVO,
     		                               @ModelAttribute("pmReprtStats") ReprtStatsVO reprtStatsVO,

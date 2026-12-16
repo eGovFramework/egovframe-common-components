@@ -124,6 +124,7 @@ public class EgovBndtManageController {
 	 * @exception Exception
 	 */
 	@IncludedInfo(name = "당직관리", order = 910, gid = 50)
+	@RequireAdmin
 	@RequestMapping("/uss/ion/bnt/EgovBndtManageList.do")
 	public String selectBndtManageListView(@ModelAttribute("bndtManageVO") BndtManageVO bndtManageVO,
 			@RequestParam Map<?, ?> commandMap, ModelMap model) throws Exception {
@@ -325,6 +326,7 @@ public class EgovBndtManageController {
 	 * @return String - 리턴 Url
 	 */
 	@IncludedInfo(name = "당직체크관리", order = 911, gid = 50)
+	@RequireAdmin
 	@RequestMapping(value = "/uss/ion/bnt/EgovBndtCeckManageList.do")
 	public String selectBndtCeckManageList(@ModelAttribute("bndtCeckManageVO") BndtCeckManageVO bndtCeckManageVO,
 			ModelMap model) throws Exception {

@@ -24,6 +24,7 @@ import egovframework.com.cmm.SessionVO;
 import egovframework.com.cmm.exception.EgovAccessDeniedException;
 import egovframework.com.cmm.service.EgovFileMngService;
 import egovframework.com.cmm.service.FileVO;
+import egovframework.com.cmm.util.EgovAttachmentGrants;
 import egovframework.com.cmm.util.EgovResourceCloseHelper;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import jakarta.annotation.Resource;
@@ -110,6 +111,10 @@ public class EgovImageProcessController extends HttpServlet {
 			throw new EgovAccessDeniedException("권한이 없습니다.");
 		}
 
+		// FileDown.do 와 같이, 서버가 이 세션에 토큰을 발급한 첨부만 허용한다.
+		// 허가는 화면이 토큰을 만들 때(EgovFileMngController.encryptSession) 발급된다.
+		EgovAttachmentGrants.assertDownloadAllowed(request, decodedFileId);
+
 		FileVO vo = new FileVO();
 
 		vo.setAtchFileId(decodedFileId);
@@ -133,6 +138,12 @@ public class EgovImageProcessController extends HttpServlet {
 			throw new EgovAccessDeniedException("권한이 없습니다.");
 		}
 
+		// 이미지 미리보기 전용이다. 이미지가 아닌 첨부는 내려주지 않는다.
+		String imageExtsn = fvo.getFileExtsn() == null ? "" : fvo.getFileExtsn().toLowerCase();
+		if (!SAFE_INLINE_IMAGE_EXTENSIONS.contains(imageExtsn)) {
+			throw new EgovAccessDeniedException("권한이 없습니다.");
+		}
+
 		// String fileLoaction = fvo.getFileStreCours() + fvo.getStreFileNm();
 
 		String fileStreCours = EgovWebUtil.filePathBlackList(fvo.getFileStreCours());
@@ -146,19 +157,10 @@ public class EgovImageProcessController extends HttpServlet {
 
 			FileCopyUtils.copy(in, bStream);
 
-			String extsn = fvo.getFileExtsn() == null ? "" : fvo.getFileExtsn().toLowerCase();
-
-			// 화이트리스트에 없는 확장자(svg, html 등)는 브라우저가 인라인으로 해석해
-			// 저장형 XSS로 이어질 수 있으므로, image/* 콘텐츠 타입 대신 다운로드(attachment)로 처리한다.
-			if (!SAFE_INLINE_IMAGE_EXTENSIONS.contains(extsn)) {
-				response.setHeader("Content-Type", "application/octet-stream");
-				response.setHeader("Content-Disposition", "attachment");
-				response.setHeader("X-Content-Type-Options", "nosniff");
-			} else {
-				String type = "jpg".equals(extsn) ? "image/jpeg" : "image/" + extsn;
-				response.setHeader("Content-Type", EgovWebUtil.removeCRLF(type));
-				response.setHeader("X-Content-Type-Options", "nosniff");
-			}
+			// 화이트리스트에 없는 확장자(svg, html 등)는 위에서 이미 거부했다.
+			String type = "jpg".equals(imageExtsn) ? "image/jpeg" : "image/" + imageExtsn;
+			response.setHeader("Content-Type", EgovWebUtil.removeCRLF(type));
+			response.setHeader("X-Content-Type-Options", "nosniff");
 
 			response.setContentLength(bStream.size());
 

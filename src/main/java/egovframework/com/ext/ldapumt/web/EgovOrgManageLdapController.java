@@ -57,6 +57,7 @@ public class EgovOrgManageLdapController {
      * @return
      * @throws Exception
      */
+	@RequireAdmin
 	@PostMapping("/ext/ldapumt/dpt/getDeptManageSublist.do")
 	public ModelAndView selectDeptManageSublist(@RequestParam("dn") String dn, ModelMap model) throws Exception {
 		validateDn(dn);
@@ -276,6 +277,7 @@ public class EgovOrgManageLdapController {
 	 * @throws Exception
 	 */
 	@IncludedInfo(name="LDAP 조직도 트리",order = 3100 ,gid = 100)
+    @RequireAdmin
     @RequestMapping("/ext/ldapumt/dpt/selectDeptManageTreeView.do")
     public String selectDeptManageTreeView(ModelMap model) throws Exception {
 		model.addAttribute("baseDn", EgovProperties.getProperty("ldap.rootDn"));
@@ -289,6 +291,7 @@ public class EgovOrgManageLdapController {
      * @exception Exception
      */
 	@IncludedInfo(name="LDAP 조직도 그래프",order = 3110 ,gid = 100)
+    @RequireAdmin
     @RequestMapping("/ext/ldapumt/dpt/selectDeptManageOrgChartView.do")
     public String selectDeptManageOrgChartView() throws Exception {
 

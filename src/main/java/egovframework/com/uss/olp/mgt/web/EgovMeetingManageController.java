@@ -111,6 +111,7 @@ public class EgovMeetingManageController {
      * @return "egovframework/com/uss/olp/mgt/EgovMeetingManageLisEmpLyrPopup"
      * @throws Exception
      */
+    @RequireAdmin
     @RequestMapping("/uss/olp/mgt/EgovMeetingManageLisAuthorGroupPopup.do")
 	public String egovMeetingManageLisAuthorGroupPopupPost (
 			@ModelAttribute("searchVO") ComDefaultVO searchVO,
@@ -132,6 +133,7 @@ public class EgovMeetingManageController {
      * @return  "/uss/olp/mgt/EgovMeetingManageLisEmpLyrPopup"
      * @throws Exception
      */
+    @RequireAdmin
     @RequestMapping("/uss/olp/mgt/EgovMeetingManageLisEmpLyrPopup.do")
 	public String egovMeetingManageLisEmpLyrPopupPost (
 			@ModelAttribute("searchVO") ComDefaultVO searchVO,

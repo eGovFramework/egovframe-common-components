@@ -204,10 +204,12 @@ public class EgovQustnrTmplatManageController {
 		QustnrTmplatManageVO qustnrTmplatManageVO,
 		@RequestParam Map<?, ?> commandMap) throws Exception {
 
+		EgovAuthorizationHelper.assertLoginUser();
+
 		Map<?, ?> mapResult = egovQustnrTmplatManageService
 			.selectQustnrTmplatManageTmplatImagepathnm(qustnrTmplatManageVO);
 
-		byte[] img = (byte[])mapResult.get("QUSTNR_TMPLAT_IMAGE_INFOPATHNM");
+		byte[] img = mapResult == null ? null : (byte[])mapResult.get("QUSTNR_TMPLAT_IMAGE_INFOPATHNM");
 
 		// 2026.07.13 KISA 보안취약점 조치 - 저장된 바이트의 실제 이미지 시그니처를 검사하여
 		// 올바른 Content-Type을 설정하고, 이미지가 아닌 경우 octet-stream으로 강제하여

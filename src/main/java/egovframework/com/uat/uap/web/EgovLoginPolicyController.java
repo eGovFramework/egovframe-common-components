@@ -69,6 +69,7 @@ public class EgovLoginPolicyController {
 	 * @return String - 리턴 Url
 	 */
 	@IncludedInfo(name="로그인정책관리", order = 30 ,gid = 10)
+	@RequireAdmin
 	@RequestMapping("/uat/uap/selectLoginPolicyList.do")
 	public String selectLoginPolicyList(@ModelAttribute("loginPolicyVO") LoginPolicyVO loginPolicyVO,
 			                             ModelMap model) throws Exception {

@@ -20,6 +20,9 @@ public class ComOwnerScopeVO extends ComDefaultVO {
 	/** 관리자 여부(Y/N) */
 	private String adminAt = "N";
 
+	/** 로그인 사용자 부서 ID. 부서 범위를 쓰는 목록에서만 채운다(없으면 null). */
+	private String orgnztId;
+
 	/**
 	 * 요청 검색 조건을 복사하고 조회 범위를 붙인다.
 	 *
@@ -44,6 +47,19 @@ public class ComOwnerScopeVO extends ComDefaultVO {
 		scopeVO.uniqId = uniqId == null ? "" : uniqId;
 		scopeVO.adminAt = admin ? "Y" : "N";
 		return scopeVO;
+	}
+
+	/**
+	 * KISA 보안취약점 조치(KVE-2026-3620) - 부서 범위까지 붙인다. 부서가 없으면 null 로 두어 부서 조건에 걸리지 않게 한다.
+	 */
+	public static ComOwnerScopeVO of(ComDefaultVO searchVO, String uniqId, String orgnztId, boolean admin) {
+		ComOwnerScopeVO scopeVO = of(searchVO, uniqId, admin);
+		scopeVO.orgnztId = orgnztId == null || orgnztId.trim().isEmpty() ? null : orgnztId;
+		return scopeVO;
+	}
+
+	public String getOrgnztId() {
+		return orgnztId;
 	}
 
 	public String getUniqId() {

@@ -301,6 +301,7 @@ public class EgovCntcMessageController {
 	 * @throws Exception
 	 */
 	@IncludedInfo(name = "연계메시지관리", listUrl = "/ssi/syi/ims/getCntcMessageList.do", order = 1230, gid = 70)
+	@RequireAdmin
 	@RequestMapping(value = "/ssi/syi/ims/getCntcMessageList.do")
 	public String selectCntcMessageList(@ModelAttribute("searchVO") CntcMessageVO searchVO, ModelMap model)
 			throws Exception {

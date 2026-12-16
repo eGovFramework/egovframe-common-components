@@ -78,9 +78,10 @@ public class EgovAllSchdulManageController {
 		searchVO.setLastIndex(paginationInfo.getLastRecordIndex());
 		searchVO.setRecordCountPerPage(paginationInfo.getRecordCountPerPage());
 
-		// 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) - 다른 사람의 개인일정은 목록·건수에서 제외한다(개인일정 상세·목록과 같은 기준).
+		// 다른 사람의 개인일정은 목록·건수에서 제외한다(개인일정 상세·목록과 같은 기준).
 		LoginVO loginVO = EgovAuthorizationHelper.assertLoginUser();
-		ComOwnerScopeVO scopeVO = ComOwnerScopeVO.of(searchVO, loginVO.getUniqId(), EgovAuthorizationHelper.isAdmin());
+		// 부서일정도 본인 부서 것만 조회한다(부서일정 목록과 같은 기준). 관리자는 전체.
+		ComOwnerScopeVO scopeVO = ComOwnerScopeVO.of(searchVO, loginVO.getUniqId(), loginVO.getOrgnztId(), EgovAuthorizationHelper.isAdmin());
 
         List<EgovMap> resultList = egovAllSchdulManageService.selectAllSchdulManageeList(scopeVO);
         model.addAttribute("resultList", resultList);

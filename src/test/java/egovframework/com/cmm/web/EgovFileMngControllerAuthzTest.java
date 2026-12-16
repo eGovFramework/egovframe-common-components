@@ -108,7 +108,12 @@ class EgovFileMngControllerAuthzTest {
 		ReflectionTestUtils.setField(controller, "fileService", fileService);
 		controller.setEgovEnvCryptoService(crypto);
 
-		mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
+		// 목록 조회는 이 세션의 화면이 목록 토큰을 만들 때 발급된 허가를 확인한다 - 화면이 토큰을 만든 상태로 둔다.
+		MockHttpServletRequest pageRequest = new MockHttpServletRequest();
+		pageRequest.setSession(session);
+		egovframework.com.cmm.util.EgovAttachmentGrants.allowList(pageRequest, PLAIN_FILE_ID);
+
+		mockMvc = MockMvcBuilders.standaloneSetup(controller).defaultRequest(get("/").session(session)).build();
 	}
 
 	private static LoginVO user(String uniqId) {

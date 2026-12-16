@@ -179,6 +179,11 @@ public class EgovEntrprsManageController {
 			return "index";
 		}
 
+		// 아이디 중복은 화면 스크립트가 아니라 서버에서 다시 확인한다(세 유형 전체).
+		if (!bindingResult.hasErrors() && entrprsManageService.isUserIdInUse(entrprsManageInsertVO.getEntrprsmberId())) {
+			bindingResult.rejectValue("entrprsmberId", "fail.user.idDuplicate", "이미 사용 중인 아이디입니다.");
+		}
+
 		if (bindingResult.hasErrors()) {
 			addEntrprsCodeListToModel(model);
 			return "egovframework/com/uss/umt/EgovEntrprsInsert";
@@ -186,7 +191,13 @@ public class EgovEntrprsManageController {
 			if ("".equals(entrprsManageInsertVO.getGroupId())) {
 				entrprsManageInsertVO.setGroupId(null);
 			}
-			entrprsManageService.insertEntrprsmber(entrprsManageInsertVO);
+			// 같은 아이디의 동시 등록이 중복 확인을 함께 통과하지 못하게 한다.
+			java.util.concurrent.locks.Lock userIdLock = egovframework.com.uss.umt.service.EgovUserIdLock.acquire(entrprsManageInsertVO.getEntrprsmberId());
+			try {
+				entrprsManageService.insertEntrprsmber(entrprsManageInsertVO);
+			} finally {
+				userIdLock.unlock();
+			}
 			model.addAttribute("resultMsg", "success.common.insert");
 		}
 		return "forward:/uss/umt/EgovEntrprsManage.do";
@@ -426,13 +437,24 @@ public class EgovEntrprsManageController {
 			BindingResult bindingResult, Model model)
 			throws Exception {
 
+		// 아이디 중복은 화면 스크립트가 아니라 서버에서 다시 확인한다(세 유형 전체).
+		if (!bindingResult.hasErrors() && entrprsManageService.isUserIdInUse(entrprsManageInsertVO.getEntrprsmberId())) {
+			bindingResult.rejectValue("entrprsmberId", "fail.user.idDuplicate", "이미 사용 중인 아이디입니다.");
+		}
+
 		if (bindingResult.hasErrors()) {
 			addEntrprsSbscrbCodeListToModel(model);
 			return "egovframework/com/uss/umt/EgovEntrprsSbscrb";
 		}
 
 		entrprsManageInsertVO.setEntrprsMberSttus("A");
-		entrprsManageService.insertEntrprsmber(entrprsManageInsertVO);
+		// 같은 아이디의 동시 등록이 중복 확인을 함께 통과하지 못하게 한다.
+		java.util.concurrent.locks.Lock userIdLock = egovframework.com.uss.umt.service.EgovUserIdLock.acquire(entrprsManageInsertVO.getEntrprsmberId());
+		try {
+			entrprsManageService.insertEntrprsmber(entrprsManageInsertVO);
+		} finally {
+			userIdLock.unlock();
+		}
 		return "forward:/uat/uia/egovLoginUsr.do";
 	}
 
