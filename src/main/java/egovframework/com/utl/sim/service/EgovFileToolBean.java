@@ -95,7 +95,7 @@ public class EgovFileToolBean {
 
 		// 파일 오픈
 		String parFile1 = parFile.replace('\\', FILE_SEPARATOR).replace('/', FILE_SEPARATOR);
-		File file = new File(EgovWebUtil.filePathBlackList(basePath + parFile1));
+		File file = new File(EgovWebUtil.filePathBlackList(basePath + File.separator + parFile1));
 		BufferedReader br = null;
 		try {
 			// 파일이며, 존재하면 파싱 시작
