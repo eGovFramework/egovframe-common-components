@@ -135,6 +135,7 @@ public class EgovCmtManageController {
      * @throws Exception
      */
     @IncludedInfo(name = "출퇴근관리", order = 950, gid = 50)
+    @RequireAdmin
     @RequestMapping(value = "/uss/cmt/EgovCmtManageList.do")
     public String selectUserCmtList(@ModelAttribute("cmtSearchVO") CmtDefaultVO cmtSearchVO, ModelMap model) throws Exception {
 

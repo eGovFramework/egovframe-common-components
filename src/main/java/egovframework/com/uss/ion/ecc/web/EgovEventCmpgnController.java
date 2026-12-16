@@ -312,6 +312,7 @@ public class EgovEventCmpgnController {
 	 * @throws Exception
 	 */
 	@IncludedInfo(name = "외부인사정보", order = 711, gid = 50)
+	@RequireAdmin
 	@RequestMapping(value = "/uss/ion/ecc/selectTnextrlHrList.do")
 	public String selectTnextrlHrList(@ModelAttribute("tnextrlHrVO") TnextrlHrVO tnextrlHrVO, ModelMap model)
 			throws Exception {

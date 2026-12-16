@@ -70,7 +70,7 @@ public class EgovFileScrty {
 		// 암호화 여부
 		boolean result = false;
 
-		File srcFile = new File(EgovWebUtil.filePathBlackList(STORE_FILE_PATH + FilenameUtils.getName(source)));
+		File srcFile = new File(EgovWebUtil.filePathBlackList(STORE_FILE_PATH + File.separator + FilenameUtils.getName(source)));
 
 		BufferedInputStream input = null;
 		BufferedOutputStream output = null;
@@ -81,7 +81,7 @@ public class EgovFileScrty {
 		    if (srcFile.exists() && srcFile.isFile()) {
 
 				input = new BufferedInputStream(new FileInputStream(srcFile));
-				output = new BufferedOutputStream(new FileOutputStream(EgovWebUtil.filePathBlackList(STORE_FILE_PATH + FilenameUtils.getName(target))));
+				output = new BufferedOutputStream(new FileOutputStream(EgovWebUtil.filePathBlackList(STORE_FILE_PATH + File.separator + FilenameUtils.getName(target))));
 
 				int length = 0;
 				while ((length = input.read(buffer)) >= 0) {
@@ -113,7 +113,7 @@ public class EgovFileScrty {
 		// 복호화 여부
 		boolean result = false;
 
-		File srcFile = new File(EgovWebUtil.filePathBlackList(STORE_FILE_PATH + FilenameUtils.getName(source)));
+		File srcFile = new File(EgovWebUtil.filePathBlackList(STORE_FILE_PATH + File.separator + FilenameUtils.getName(source)));
 
 		BufferedReader input = null;
 		BufferedOutputStream output = null;
@@ -125,7 +125,7 @@ public class EgovFileScrty {
 		    if (srcFile.exists() && srcFile.isFile()) {
 
 			input = new BufferedReader(new InputStreamReader(new FileInputStream(srcFile), StandardCharsets.UTF_8));
-			output = new BufferedOutputStream(new FileOutputStream(EgovWebUtil.filePathBlackList(STORE_FILE_PATH + FilenameUtils.getName(target))));
+			output = new BufferedOutputStream(new FileOutputStream(EgovWebUtil.filePathBlackList(STORE_FILE_PATH + File.separator + FilenameUtils.getName(target))));
 
 			while ((line = input.readLine()) != null) {
 			    byte[] data = line.getBytes(StandardCharsets.UTF_8);

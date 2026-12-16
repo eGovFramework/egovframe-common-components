@@ -791,6 +791,12 @@ public class EgovArticleController {
 
 		BoardMasterVO mstrVO = egovBBSMasterService.selectBBSMasterInf(masterVo);
 
+		// 방명록 목록은 방명록 게시판에만 쓴다(등록과 같은 검사).
+		// 일반 게시판 ID 를 넣어 비밀글 본문을 읽는 것을 막는다.
+		if (mstrVO == null || !"BBST03".equals(mstrVO.getBbsTyCode())) {
+			throw new EgovAccessDeniedException("방명록 게시판이 아닙니다.");
+		}
+
 		vo.setPageIndex(boardVO.getPageIndex());
 		vo.setPageUnit(propertyService.getInt("pageUnit"));
 		vo.setPageSize(propertyService.getInt("pageSize"));
@@ -1170,12 +1176,15 @@ public class EgovArticleController {
 		for (BoardVO item : blogSubJectList) {
 			if (!EgovAuthorizationHelper.isArticleReadable(item.getSecretAt(), item.getFrstRegisterId())) {
 				item.setNttCn("");
+				// 읽을 수 없는 글의 첨부 ID 는 JSON 으로 내려주지 않는다.
+				item.setAtchFileId("");
 			} else {
 				item.setNttCn(EgovHtmlSanitizer.sanitize(item.getNttCn()));
 			}
 		}
 		if (!EgovAuthorizationHelper.isArticleReadable(vo.getSecretAt(), vo.getFrstRegisterId())) {
 			vo.setNttCn("");
+			vo.setAtchFileId("");
 		} else if (vo.getNttCn() != null) {
 			vo.setNttCn(EgovHtmlSanitizer.sanitize(vo.getNttCn()));
 		}

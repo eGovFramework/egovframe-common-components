@@ -204,6 +204,12 @@ public class EgovArticleServiceImpl extends EgovAbstractServiceImpl implements E
 
 	@Override
 	public Map<String, Object> selectGuestArticleList(BoardVO vo) {
+		// 조회자는 요청 값이 아닌 로그인 정보로 정한다.
+		// 매퍼가 방명록(BBST03) 게시판의 글만, 비밀글은 작성자 본인 것만 돌려준다. 이 메서드를 쓰는 모든 화면(목록·수정·검증 실패)에 적용된다.
+		Object guestReader = EgovUserDetailsHelper.getAuthenticatedUser();
+		String guestReaderUniqId = guestReader instanceof LoginVO ? ((LoginVO) guestReader).getUniqId() : null;
+		vo.setReaderUniqId(guestReaderUniqId == null ? "" : guestReaderUniqId);
+
 		List<BoardVO> list = egovArticleDao.selectGuestArticleList(vo);
 
 		int cnt = egovArticleDao.selectGuestArticleListCnt(vo);

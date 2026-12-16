@@ -90,6 +90,7 @@ public class EgovEventManageController {
 	 * @return String - 리턴 Url
 	 */
 	@IncludedInfo(name = "행사신청관리", order = 940, gid = 50)
+	@RequireAdmin
 	@RequestMapping(value = "/uss/ion/evt/EgovEventReqstManageList.do")
 	public String selectEventManageList(@ModelAttribute("eventManageVO") EventManageVO eventManageVO, ModelMap model)
 			throws Exception {
@@ -573,6 +574,7 @@ public class EgovEventManageController {
 	 * @return String - 리턴 Url
 	 */
 	// @IncludedInfo(name="행사참가요청자목록", order = 942)
+	@RequireAdmin
 	@RequestMapping(value = "/uss/ion/evt/EgovEventReqstAtdrnList.do")
 	public String selectEventReqstAtdrnList(@ModelAttribute("eventManageVO") EventManageVO eventManageVO,
 			ModelMap model) throws Exception {

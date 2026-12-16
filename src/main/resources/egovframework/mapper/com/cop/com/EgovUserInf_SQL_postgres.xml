@@ -35,6 +35,8 @@
 			FROM 
 				COMVNUSERMASTER
 			WHERE 1=1 
+			<!-- 관리자가 아니면 본인과 같은 부서 사용자만 -->
+			AND (#{adminAt,jdbcType=VARCHAR} = 'Y' OR ESNTL_ID = #{scopeUniqId,jdbcType=VARCHAR} OR ORGNZT_ID = #{scopeOrgnztId,jdbcType=VARCHAR})
  		
 			<if test="searchCnd == 0">AND
 					USER_NM LIKE CONCAT ('%', #{searchWrd},'%') 		
@@ -52,6 +54,8 @@
 			FROM 
 				COMVNUSERMASTER
 			WHERE 1=1 
+			<!-- 관리자가 아니면 본인과 같은 부서 사용자만 -->
+			AND (#{adminAt,jdbcType=VARCHAR} = 'Y' OR ESNTL_ID = #{scopeUniqId,jdbcType=VARCHAR} OR ORGNZT_ID = #{scopeOrgnztId,jdbcType=VARCHAR})
 		
 			<if test="searchCnd == 0">AND
 					USER_NM LIKE CONCAT ('%', #{searchWrd},'%') 		

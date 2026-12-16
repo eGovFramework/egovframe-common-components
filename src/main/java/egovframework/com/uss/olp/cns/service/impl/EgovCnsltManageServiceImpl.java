@@ -75,7 +75,7 @@ public class EgovCnsltManageServiceImpl extends EgovAbstractServiceImpl implemen
 	 */
     @Override
 	public List<EgovMap> selectCnsltList(CnsltManageDefaultVO searchVO) throws Exception {
-        return cnsltManageDAO.selectCnsltList(searchVO);
+        return keepListColumns(cnsltManageDAO.selectCnsltList(searchVO));
     }
 
     /**
@@ -156,7 +156,7 @@ public class EgovCnsltManageServiceImpl extends EgovAbstractServiceImpl implemen
 	 */
     @Override
 	public List<EgovMap> selectCnsltAnswerList(CnsltManageDefaultVO searchVO) throws Exception {
-        return cnsltManageDAO.selectCnsltAnswerList(searchVO);
+        return keepListColumns(cnsltManageDAO.selectCnsltAnswerList(searchVO));
     }
 
     /**
@@ -179,4 +179,23 @@ public class EgovCnsltManageServiceImpl extends EgovAbstractServiceImpl implemen
     	cnsltManageDAO.updateCnsltDtlsAnswer(vo);
     }
 
+
+	/** 목록 화면이 쓰는 값 */
+	private static final java.util.Set<String> LIST_COLUMNS = new java.util.HashSet<>(java.util.Arrays.asList(
+			"cnsltId", "cnsltSj", "inqireCo", "qnaProcessSttusCodeNm", "writngDe", "wrterNm"));
+
+	/**
+	 * 목록 SQL 은 상담내용·작성 비밀번호·연락처·이메일까지 조회한다.
+	 * 목록 화면이 쓰는 값만 남기고 나머지는 응답 모델에 싣지 않는다.
+	 */
+	private static List<EgovMap> keepListColumns(List<EgovMap> rows) {
+		if (rows != null) {
+			for (EgovMap row : rows) {
+				if (row != null) {
+					row.keySet().retainAll(LIST_COLUMNS);
+				}
+			}
+		}
+		return rows;
+	}
 }

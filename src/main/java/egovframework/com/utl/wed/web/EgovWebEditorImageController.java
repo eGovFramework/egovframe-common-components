@@ -66,6 +66,10 @@ public class EgovWebEditorImageController {
 	/** 허용할 확장자를 .확장자 형태로 연달아 기술한다. ex) .gif.jpg.jpeg.png => globals.properties */
 	private final String extWhiteList = EgovProperties.getProperty("Globals.fileUpload.Extensions");
 
+	/** 에디터 이미지 조회(/utl/web/imageSrc.do)가 내려주는 확장자 */
+	private static final java.util.List<String> EDITOR_IMAGE_EXTENSIONS =
+			java.util.Arrays.asList("jpg", "jpeg", "png", "gif", "bmp", "webp");
+
 	/** 첨부 최대 파일 크기 지정 */
 	private final long maxFileSize = 1024L * 1024L * 100L;   //업로드 최대 사이즈 설정 (100M)
 
@@ -216,8 +220,10 @@ public class EgovWebEditorImageController {
 			throw new FileNotFoundException();
 		}
 
-		if ( EgovFileUploadUtil.isAllowedExtension(ext, extWhiteList) ) {
-			EgovFormBasedFileUtil.viewFile(response, uploadDir, subPath, physical, mimeType);
+		// 이 URL 은 게시글 본문에 저장돼 여러 사용자가 보므로 토큰을 세션에 묶을 수 없다.
+		// 대신 이미지 확장자만 내려주고, Content-Type 은 토큰 값이 아니라 파일 확장자로 정한다.
+		if ( EDITOR_IMAGE_EXTENSIONS.contains(ext) && EgovFileUploadUtil.isAllowedExtension(ext, extWhiteList) ) {
+			EgovFormBasedFileUtil.viewFile(response, uploadDir, subPath, physical, EgovFormBasedFileUtil.resolveImageContentType(physical));
 		} else {
 			throw new FileNotFoundException();
 		}

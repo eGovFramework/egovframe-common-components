@@ -222,6 +222,7 @@ public class EgovUserInfManageDAOTest extends EgovTestAbstractDAO {
 		userInfVO.setFirstIndex(0);
 		userInfVO.setSearchCnd("0");
 		userInfVO.setSearchWrd("테스트1");
+		userInfVO.setAdminAt("Y"); // 조회 범위가 있어야 조회된다(관리자 조회)
 
 		// when
 		final List<UserInfVO> resultList = egovUserInfManageDAO.selectUserList(userInfVO);
@@ -262,6 +263,7 @@ public class EgovUserInfManageDAOTest extends EgovTestAbstractDAO {
 		userInfVO.setFirstIndex(0);
 		userInfVO.setSearchCnd("0");
 		userInfVO.setSearchWrd("테스트1");
+		userInfVO.setAdminAt("Y"); // 조회 범위가 있어야 조회된다(관리자 조회)
 
 		// when
 		final int result = egovUserInfManageDAO.selectUserListCnt(userInfVO);
@@ -288,6 +290,7 @@ public class EgovUserInfManageDAOTest extends EgovTestAbstractDAO {
 		userInfVO.setFirstIndex(0);
 		userInfVO.setSearchCnd("0");
 		userInfVO.setSearchWrd("테스트1");
+		userInfVO.setAdminAt("Y"); // 조회 범위가 있어야 조회된다(관리자 조회)
 
 		// when
 		final List<UserInfVO> resultList = egovUserInfManageDAO.selectCmmntyUserList(userInfVO);
@@ -322,6 +325,7 @@ public class EgovUserInfManageDAOTest extends EgovTestAbstractDAO {
 		userInfVO.setFirstIndex(0);
 		userInfVO.setSearchCnd("0");
 		userInfVO.setSearchWrd("테스트1");
+		userInfVO.setAdminAt("Y"); // 조회 범위가 있어야 조회된다(관리자 조회)
 
 		// when
 		final int result = egovUserInfManageDAO.selectCmmntyUserListCnt(userInfVO);
@@ -348,6 +352,7 @@ public class EgovUserInfManageDAOTest extends EgovTestAbstractDAO {
 		userInfVO.setFirstIndex(0);
 		userInfVO.setSearchCnd("0");
 		userInfVO.setSearchWrd("테스트1");
+		userInfVO.setAdminAt("Y"); // 조회 범위가 있어야 조회된다(관리자 조회)
 
 		// when
 		final List<UserInfVO> resultList = egovUserInfManageDAO.selectCmmntyMngrList(userInfVO);
@@ -382,6 +387,7 @@ public class EgovUserInfManageDAOTest extends EgovTestAbstractDAO {
 		userInfVO.setFirstIndex(0);
 		userInfVO.setSearchCnd("0");
 		userInfVO.setSearchWrd("테스트1");
+		userInfVO.setAdminAt("Y"); // 조회 범위가 있어야 조회된다(관리자 조회)
 
 		// when
 		final int result = egovUserInfManageDAO.selectCmmntyMngrListCnt(userInfVO);

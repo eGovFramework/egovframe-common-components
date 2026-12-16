@@ -32,7 +32,9 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.multipart.MultipartHttpServletRequest;
 import org.springframework.web.util.WebUtils;
 
+import com.artofsolving.jodconverter.DefaultDocumentFormatRegistry;
 import com.artofsolving.jodconverter.DocumentConverter;
+import com.artofsolving.jodconverter.DocumentFormat;
 import com.artofsolving.jodconverter.openoffice.connection.SocketOpenOfficeConnection;
 import com.artofsolving.jodconverter.openoffice.converter.OpenOfficeDocumentConverter;
 
@@ -72,6 +74,8 @@ public class EgovPdfCnvr {
 			// 2022.01 Possible null pointer dereference due to return value of called method 조치
 			if(mptRequest!= null) {
 				Iterator<String> file_iter = mptRequest.getFileNames();
+				DefaultDocumentFormatRegistry registry = new DefaultDocumentFormatRegistry();
+				DocumentFormat pdfFormat = registry.getFormatByFileExtension("pdf");
 
 				while (file_iter.hasNext()) {
 
@@ -82,13 +86,20 @@ public class EgovPdfCnvr {
 						continue;
 					}
 
+					// 저장 파일명에는 확장자가 없으므로 원본 파일명의 확장자로 입력 형식을 정해 넘긴다. 모르는 형식은 저장하지 않는다
+					DocumentFormat inputFormat = registry.getFormatByFileExtension(FilenameUtils.getExtension(EgovStringUtil.isNullToString(mFile.getOriginalFilename())));
+					if (inputFormat == null || !inputFormat.isExportableTo(pdfFormat)) {
+						status = false;
+						continue;
+					}
+
 					String newName = "";
 
 					//newName 은 Naming Convention에 의해서 생성
 					newName = EgovStringUtil.getTimeStamp();
 					writeFile(mFile, newName);
 
-					File inputFile = new File(EgovWebUtil.filePathBlackList(STORE_FILE_PATH + FilenameUtils.getName(newName)));
+					File inputFile = new File(EgovWebUtil.filePathBlackList(STORE_FILE_PATH + File.separator + FilenameUtils.getName(newName)));
 
 					if (inputFile.exists()) {
 
@@ -102,7 +113,7 @@ public class EgovPdfCnvr {
 						File outputFile = new File(valueFile + "/" + targetPdf + ".pdf");
 						// convert
 						DocumentConverter converter = new OpenOfficeDocumentConverter(connection);
-						converter.convert(inputFile, outputFile);
+						converter.convert(inputFile, inputFormat, outputFile, pdfFormat);
 						// close the connection
 						connection.disconnect();
 

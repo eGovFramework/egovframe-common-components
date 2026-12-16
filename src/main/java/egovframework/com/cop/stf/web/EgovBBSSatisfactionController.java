@@ -15,6 +15,7 @@ import egovframework.com.cmm.EgovMessageSource;
 import egovframework.com.cmm.LoginVO;
 import egovframework.com.cop.bbs.service.EgovArticleService;
 import egovframework.com.cop.bbs.service.BoardVO;
+import egovframework.com.cmm.exception.EgovAccessDeniedException;
 import egovframework.com.cmm.util.EgovAuthorizationHelper;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.cop.bbs.service.EgovBBSSatisfactionService;
@@ -98,9 +99,11 @@ public class EgovBBSSatisfactionController {
 	parent.setBbsId(satisfactionVO.getBbsId());
 	parent.setNttId(satisfactionVO.getNttId());
 	parent = egovArticleService.selectArticleDetailNoCount(parent);
-	if (parent != null) {
-		EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
+	// 부모 글이 없으면(삭제된 글 포함) 거부한다.
+	if (parent == null) {
+		throw new EgovAccessDeniedException("권한이 없습니다.");
 	}
+	EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
 
 	model.addAttribute("sessionUniqId", user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
 
@@ -175,9 +178,11 @@ public class EgovBBSSatisfactionController {
 	parent.setBbsId(satisfactionVO.getBbsId());
 	parent.setNttId(satisfactionVO.getNttId());
 	parent = egovArticleService.selectArticleDetailNoCount(parent);
-	if (parent != null) {
-		EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
+	// 부모 글이 없으면(삭제된 글 포함) 거부한다.
+	if (parent == null) {
+		throw new EgovAccessDeniedException("권한이 없습니다.");
 	}
+	EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
 
 	model.addAttribute("anonymous", "true");
 
@@ -238,9 +243,11 @@ public class EgovBBSSatisfactionController {
 		    parent.setBbsId(satisfaction.getBbsId());
 		    parent.setNttId(satisfaction.getNttId());
 		    parent = egovArticleService.selectArticleDetailNoCount(parent);
-		    if (parent != null) {
-		    	EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
+		    // 부모 글이 없으면(삭제된 글 포함) 거부한다.
+		    if (parent == null) {
+		    	throw new EgovAccessDeniedException("권한이 없습니다.");
 		    }
+		    EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
 		    satisfaction.setFrstRegisterId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
 		    satisfaction.setWrterId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
 
@@ -283,9 +290,11 @@ public class EgovBBSSatisfactionController {
 		parent.setBbsId(satisfaction.getBbsId());
 		parent.setNttId(satisfaction.getNttId());
 		parent = egovArticleService.selectArticleDetailNoCount(parent);
-		if (parent != null) {
-			EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
+		// 부모 글이 없으면(삭제된 글 포함) 거부한다.
+		if (parent == null) {
+			throw new EgovAccessDeniedException("권한이 없습니다.");
 		}
+		EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
 		satisfaction.setFrstRegisterId("ANONYMOUS");
 		satisfaction.setWrterId("");
 		satisfaction.setStsfdgPassword(EgovFileScrty.encryptPassword(satisfaction.getStsfdgPassword(), satisfaction.getStsfdgNo()));
@@ -407,6 +416,17 @@ public class EgovBBSSatisfactionController {
 	satisfactionVO.setSubLastIndex(paginationInfo.getLastRecordIndex());
 	satisfactionVO.setSubRecordCountPerPage(paginationInfo.getRecordCountPerPage());
 
+	// 목록 조회와 같이 부모 글을 먼저 확인한다.
+	// stsfdgNo 를 실어 보내 이 경로로 넘어오면 비밀글의 만족도 목록을 볼 수 있었다.
+	BoardVO singleParent = new BoardVO();
+	singleParent.setBbsId(satisfactionVO.getBbsId());
+	singleParent.setNttId(satisfactionVO.getNttId());
+	singleParent = egovArticleService.selectArticleDetailNoCount(singleParent);
+	if (singleParent == null) {
+		throw new EgovAccessDeniedException("권한이 없습니다.");
+	}
+	EgovAuthorizationHelper.assertArticleReadable(singleParent.getSecretAt(), singleParent.getFrstRegisterId());
+
 	Map<String, Object> map = bbsSatisfactionService.selectSatisfactionList(satisfactionVO);
 	int totCnt = Integer.parseInt((String)map.get("resultCnt"));
 
@@ -477,6 +497,17 @@ public class EgovBBSSatisfactionController {
 	satisfactionVO.setSubFirstIndex(paginationInfo.getFirstRecordIndex());
 	satisfactionVO.setSubLastIndex(paginationInfo.getLastRecordIndex());
 	satisfactionVO.setSubRecordCountPerPage(paginationInfo.getRecordCountPerPage());
+
+	// 목록 조회와 같이 부모 글을 먼저 확인한다.
+	// stsfdgNo 를 실어 보내 이 경로로 넘어오면 비밀글의 만족도 목록을 볼 수 있었다.
+	BoardVO singleParent = new BoardVO();
+	singleParent.setBbsId(satisfactionVO.getBbsId());
+	singleParent.setNttId(satisfactionVO.getNttId());
+	singleParent = egovArticleService.selectArticleDetailNoCount(singleParent);
+	if (singleParent == null) {
+		throw new EgovAccessDeniedException("권한이 없습니다.");
+	}
+	EgovAuthorizationHelper.assertArticleReadable(singleParent.getSecretAt(), singleParent.getFrstRegisterId());
 
 	Map<String, Object> map = bbsSatisfactionService.selectSatisfactionList(satisfactionVO);
 	int totCnt = Integer.parseInt((String)map.get("resultCnt"));
