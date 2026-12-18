@@ -12,15 +12,16 @@ import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 
+import egovframework.com.cmm.exception.EgovAccessDeniedException;
+import egovframework.com.cmm.EgovMessageSource;
 import egovframework.com.cmm.LoginVO;
 import egovframework.com.cmm.annotation.IncludedInfo;
 import egovframework.com.cmm.util.EgovAuthorizationHelper;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.cop.cmy.service.Community;
-import egovframework.com.cop.cmy.service.CommunityUserVO;
 import egovframework.com.cop.cmy.service.CommunityVO;
-import egovframework.com.cop.cmy.service.EgovCommuManageService;
 import egovframework.com.cop.cmy.service.EgovCommuMasterService;
 import egovframework.com.utl.fcc.service.EgovStringUtil;
 import jakarta.annotation.Resource;
@@ -55,11 +56,12 @@ public class EgovCommuMasterController {
     @Resource(name = "EgovCommuMasterService")
     private EgovCommuMasterService egovCommuMasterService;
 
-    @Resource(name = "EgovCommuManageService")
-    private EgovCommuManageService egovCommuManageService;
-
     @Resource(name = "propertiesService")
     protected EgovPropertyService propertyService;
+
+    /** EgovMessageSource */
+    @Resource(name = "egovMessageSource")
+    EgovMessageSource egovMessageSource;
 
     //Logger log = Logger.getLogger(this.getClass());
 
@@ -73,6 +75,11 @@ public class EgovCommuMasterController {
     @IncludedInfo(name="커뮤니티관리", order = 270 ,gid = 40)
     @RequestMapping("/cop/cmy/selectCommuMasterList.do")
     public String selectCommuMasterList(@ModelAttribute("searchVO") CommunityVO cmmntyVO, ModelMap model) {
+	// 블로그 목록과 같이 로그인한 사용자만 조회할 수 있다.
+	if (!Boolean.TRUE.equals(EgovUserDetailsHelper.isAuthenticated())) {
+		return "redirect:/uat/uia/egovLoginUsr.do";
+	}
+
 	cmmntyVO.setPageUnit(propertyService.getInt("pageUnit"));
 	cmmntyVO.setPageSize(propertyService.getInt("pageSize"));
 
@@ -100,6 +107,7 @@ public class EgovCommuMasterController {
 
     /**
      * 커뮤니티 등록을 위한 등록페이지로 이동한다.
+     * 블로그와 같이 로그인한 사용자(일반회원·기업회원 포함)가 개설할 수 있다.
      *
      * @param cmmntyVO
      * @param model
@@ -107,6 +115,10 @@ public class EgovCommuMasterController {
      */
     @GetMapping("/cop/cmy/insertCommuMasterView.do")
     public String insertCommuMasterView(@ModelAttribute("searchVO") CommunityVO cmmntyVO, ModelMap model) {
+    	if (!Boolean.TRUE.equals(EgovUserDetailsHelper.isAuthenticated())) {
+    		return "redirect:/uat/uia/egovLoginUsr.do";
+    	}
+
     	model.addAttribute("commuMasterVO", new CommunityVO());
 
 	return "egovframework/com/cop/cmy/EgovCommuMasterRegist";
@@ -114,6 +126,7 @@ public class EgovCommuMasterController {
 
     /**
      * 커뮤니티 정보를 등록한다.
+     * 블로그와 같이 로그인한 사용자가 계정당 1개만 개설할 수 있다. 관리자는 개수 제한을 받지 않는다.
      *
      * @param cmmntyVO
      * @param cmmnty
@@ -132,26 +145,26 @@ public class EgovCommuMasterController {
             return "redirect:/uat/uia/egovLoginUsr.do";
         }
 
+		String uniqId = user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId());
+
+		restoreTyped(community);
+
+		// 입력값 검증보다 먼저 개설 가능 여부를 확인한다.
+		if (!EgovAuthorizationHelper.isAdmin() && egovCommuMasterService.existsCommuMasterByRegister(uniqId)) {
+			model.addAttribute("commuMasterVO", new CommunityVO());
+			model.addAttribute("message", egovMessageSource.getMessage("comCopCmy.validate.commuUserCheck"));
+			return "egovframework/com/cop/cmy/EgovCommuMasterRegist";
+		}
+
 		if (bindingResult.hasErrors()) {
 		    return "egovframework/com/cop/cmy/EgovCommuMasterRegist";
 		}
 
 		community.setRegistSeCode("REGC02");
-		community.setFrstRegisterId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
+		community.setFrstRegisterId(uniqId);
 
-		// 2022.11.11 시큐어코딩 처리
-		String cmmntyId = egovCommuMasterService.insertCommuMaster(community);
-
-	    //커뮤니티 개설자의 정보를 등록한다.
-	    CommunityUserVO cmmntyUserVO = new CommunityUserVO();
-	    cmmntyUserVO.setCmmntyId(cmmntyId);
-	    cmmntyUserVO.setEmplyrId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
-	    cmmntyUserVO.setMngrAt("Y");
-	    cmmntyUserVO.setMberSttus("P");
-	    cmmntyUserVO.setUseAt("Y");
-	    cmmntyUserVO.setFrstRegisterId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
-
-	    egovCommuManageService.insertCommuUserRqst(cmmntyUserVO);
+		// 커뮤니티와 개설자(운영자) 정보를 한 트랜잭션으로 등록한다.
+		egovCommuMasterService.insertCommuMasterAndManager(community);
 
 		return "forward:/cop/cmy/selectCommuMasterList.do";
     }
@@ -165,6 +178,10 @@ public class EgovCommuMasterController {
      */
     @PostMapping("/cop/cmy/selectCommuMasterDetail.do")
     public String selectCommuMasterDetail(@ModelAttribute("searchVO") CommunityVO cmmntyVO, ModelMap model, HttpServletRequest request) {
+		if (!Boolean.TRUE.equals(EgovUserDetailsHelper.isAuthenticated())) {
+			return "redirect:/uat/uia/egovLoginUsr.do";
+		}
+
 		CommunityVO result = egovCommuMasterService.selectCommuMaster(cmmntyVO);
 
 		//-----------------------
@@ -174,6 +191,8 @@ public class EgovCommuMasterController {
 		////---------------------
 
 		model.addAttribute("result", result);
+		model.addAttribute("closedByAdmin", isClosedByAdmin(result));
+		model.addAttribute("canEdit", canEdit(result));
 
 		return "egovframework/com/cop/cmy/EgovCommuMasterDetail";
     }
@@ -195,10 +214,17 @@ public class EgovCommuMasterController {
 
 		CommunityVO result = egovCommuMasterService.selectCommuMaster(cmmntyVO);
 
-		// 소유권(개설자) 검증 - 삭제와 같이 개설자 본인만 수정폼을 조회할 수 있다.
-		EgovAuthorizationHelper.assertOwner(result == null ? null : result.getFrstRegisterId());
+		// 개설자는 커뮤니티명·소개·사용여부를, 관리자는 남의 커뮤니티의 사용여부만 바꿀 수 있다.
+		EgovAuthorizationHelper.requireTarget(result);
+		if (!EgovAuthorizationHelper.isAdmin()) {
+			EgovAuthorizationHelper.assertOwner(result.getFrstRegisterId());
+			assertNotClosedByAdmin(result);
+		}
 
+		// 예전에 필터가 바꾼 채로 저장된 값도 입력란에는 입력한 글자로 보여 준다
+		restoreTyped(result);
 		model.addAttribute("commuMasterVO", result);
+		model.addAttribute("useAtOnly", !EgovAuthorizationHelper.isOwner(result.getFrstRegisterId()));
 
 		return "egovframework/com/cop/cmy/EgovCommuMasterUpdt";
     }
@@ -224,10 +250,25 @@ public class EgovCommuMasterController {
 
 		// 소유권(개설자) 검증 - 삭제와 같이 개설자 본인만 커뮤니티 설정을 수정할 수 있다.
 		CommunityVO existingCommu = egovCommuMasterService.selectCommuMaster(cmmntyVO);
-		EgovAuthorizationHelper.assertOwner(existingCommu == null ? null : existingCommu.getFrstRegisterId());
+		EgovAuthorizationHelper.requireTarget(existingCommu);
+		String uniqId = user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId());
+		if (!EgovAuthorizationHelper.isOwner(existingCommu.getFrstRegisterId())) {
+			// 개설자가 아닌 관리자는 수정화면에서 사용여부만 바꾼다. 관리자가 아니면 서비스가 거부한다.
+			// 커뮤니티명·소개는 요청에 실려 와도 쓰지 않는다
+			egovCommuMasterService.updateCommuUseAt(existingCommu.getCmmntyId(), community.getUseAt(), uniqId, EgovAuthorizationHelper.isAdmin());
+			return "forward:/cop/cmy/selectCommuMasterList.do";
+		}
+		assertNotClosedByAdmin(existingCommu);
+
+		restoreTyped(community);
+
+		if (!"Y".equals(community.getUseAt()) && !"N".equals(community.getUseAt())) {
+			bindingResult.rejectValue("useAt", "errors.required", new Object[] { "useAt" }, "useAt");
+		}
 
 		if (bindingResult.hasErrors()) {
 		    model.addAttribute("result", existingCommu);
+		    model.addAttribute("useAtOnly", false);
 
 		    return "egovframework/com/cop/cmy/EgovCommuMasterUpdt";
 		}
@@ -237,6 +278,33 @@ public class EgovCommuMasterController {
 		egovCommuMasterService.updateCommuMaster(community);
 
 		return "forward:/cop/cmy/selectCommuMasterList.do";
+    }
+
+    /** 중지 상태이고 마지막으로 바꾼 사람이 개설자가 아니면 관리자가 중지한 커뮤니티이다 */
+    private static boolean isClosedByAdmin(CommunityVO community) {
+		String lastUpdusrId = EgovStringUtil.isNullToString(community.getLastUpdusrId());
+		return "N".equals(community.getUseAt()) && !lastUpdusrId.isEmpty() && !lastUpdusrId.equals(community.getFrstRegisterId());
+    }
+
+    /**
+     * 커뮤니티명·소개는 입력한 글자 그대로 저장한다(HTMLTagFilter 가 바꾼 글자를 되돌린다).
+     * 이 값을 출력하는 화면은 모두 c:out 으로 이스케이프한다.
+     */
+    private static void restoreTyped(Community community) {
+		community.setCmmntyNm(egovframework.com.cmm.filter.HTMLTagFilterRequestWrapper.restore(community.getCmmntyNm()));
+		community.setCmmntyIntrcn(egovframework.com.cmm.filter.HTMLTagFilterRequestWrapper.restore(community.getCmmntyIntrcn()));
+    }
+
+    /** 관리자이거나, 개설자이면서 관리자가 중지하지 않은 커뮤니티일 때 수정화면을 쓸 수 있다 */
+    private static boolean canEdit(CommunityVO community) {
+		return EgovAuthorizationHelper.isAdmin()
+				|| (EgovAuthorizationHelper.isOwner(community.getFrstRegisterId()) && !isClosedByAdmin(community));
+    }
+
+    private static void assertNotClosedByAdmin(CommunityVO community) {
+		if (isClosedByAdmin(community)) {
+			throw new EgovAccessDeniedException("관리자가 사용중지한 커뮤니티입니다.");
+		}
     }
 
     /**

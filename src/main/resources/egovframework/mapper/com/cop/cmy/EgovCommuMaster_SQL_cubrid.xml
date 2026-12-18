@@ -17,6 +17,7 @@
 		<result property="frstRegisterId" column="FRST_REGISTER_ID"/>
 		<result property="frstRegisterNm" column="FRST_REGISTER_NM"/>
 		<result property="frstRegisterPnttm" column="FRST_REGIST_PNTTM"/>
+		<result property="lastUpdusrId" column="LAST_UPDUSR_ID"/>
 	</resultMap>
 
 	<resultMap id="CmmntyDetail" type="egovframework.com.cop.cmy.service.CommunityVO">
@@ -29,6 +30,7 @@
 		<result property="frstRegisterId" column="FRST_REGISTER_ID"/>
 		<result property="frstRegisterNm" column="FRST_REGISTER_NM"/>
 		<result property="frstRegisterPnttm" column="FRST_REGIST_PNTTM"/>
+		<result property="lastUpdusrId" column="LAST_UPDUSR_ID"/>
 	</resultMap>
 	
 	<resultMap id="CommuMasterListPortlet" type="egovframework.com.cop.cmy.service.CommunityVO">
@@ -50,6 +52,16 @@
 		
 	</insert>
 
+	<select id="selectCommuMasterCntByRegister" parameterType="java.lang.String" resultType="java.lang.Integer">
+		
+			SELECT 
+				COUNT(CMMNTY_ID)
+			FROM
+				COMTNCMMNTY
+			WHERE FRST_REGISTER_ID = #{frstRegisterId}
+		
+	</select>
+
 	<select id="selectCommuMasterList" parameterType="egovframework.com.cop.cmy.service.CommunityVO" resultMap="CmmntyList">
 		
 		SELECT * FROM ( SELECT rownum rn, TB.* FROM (
@@ -57,7 +69,7 @@
 				a.CMMNTY_ID, a.CMMNTY_NM, a.USE_AT, a.REGIST_SE_CODE, 
 				c.CODE_NM as REGIST_SE_CODE_NM, 
 				a.FRST_REGIST_PNTTM, a.FRST_REGISTER_ID, 
-				b.USER_NM as FRST_REGISTER_NM
+				b.USER_NM as FRST_REGISTER_NM, a.LAST_UPDUSR_ID
 			FROM
 				COMTNCMMNTY a
 			LEFT OUTER JOIN COMVNUSERMASTER b
@@ -98,7 +110,7 @@
 				a.CMMNTY_ID, a.CMMNTY_NM, a.CMMNTY_INTRCN, a.USE_AT, 
 				c.TMPLAT_ID, c.TMPLAT_NM,
 				a.FRST_REGIST_PNTTM, a.FRST_REGISTER_ID, 
-				b.USER_NM as FRST_REGISTER_NM, a.FRST_REGIST_PNTTM
+				b.USER_NM as FRST_REGISTER_NM, a.LAST_UPDUSR_ID, a.FRST_REGIST_PNTTM
 			FROM
 				COMTNCMMNTY a
 			LEFT OUTER JOIN COMVNUSERMASTER b
@@ -122,6 +134,8 @@
 				USE_AT = #{useAt}
 			WHERE
 				CMMNTY_ID = #{cmmntyId}
+			<!-- 관리자가 중지한 커뮤니티는 개설자가 바꿀 수 없다 -->
+			AND (USE_AT &lt;&gt; 'N' OR LAST_UPDUSR_ID IS NULL OR LAST_UPDUSR_ID = FRST_REGISTER_ID)
 		
 	</update>
 	
@@ -134,7 +148,24 @@
 				LAST_UPDT_PNTTM = SYSDATETIME
 			WHERE
 				CMMNTY_ID = #{cmmntyId}
+			<!-- 관리자가 중지한 커뮤니티는 개설자가 바꿀 수 없다 -->
+			AND (USE_AT &lt;&gt; 'N' OR LAST_UPDUSR_ID IS NULL OR LAST_UPDUSR_ID = FRST_REGISTER_ID)
 	</update>	
+
+	<!-- 개설자 본인의 커뮤니티일 때만 바꾼다. frstRegisterId 가 null 이면(관리자) 개설자를 따지지 않는다.
+	     중지 상태이고 마지막으로 바꾼 사람이 개설자가 아니면 관리자가 중지한 것이므로 개설자는 바꿀 수 없다 -->
+	<update id="updateCommuUseAt" parameterType="egovframework.com.cop.cmy.service.Community">
+			UPDATE COMTNCMMNTY
+			SET
+				USE_AT = #{useAt},
+				LAST_UPDUSR_ID = #{lastUpdusrId},
+				LAST_UPDT_PNTTM = SYSDATETIME
+			WHERE CMMNTY_ID = #{cmmntyId}
+			<if test="frstRegisterId != null">AND
+				FRST_REGISTER_ID = #{frstRegisterId}
+			AND (USE_AT &lt;&gt; 'N' OR LAST_UPDUSR_ID IS NULL OR LAST_UPDUSR_ID = FRST_REGISTER_ID)
+			</if>
+	</update>
 
 	<select id="selectCommuMasterListPortlet" parameterType="egovframework.com.cop.cmy.service.CommunityVO" resultMap="CommuMasterListPortlet">
 		

@@ -580,6 +580,7 @@ public class EgovCnsltManageController {
 	 */
 	@IncludedInfo(name = "상담답변관리", order = 581, gid = 50)
 	@RequestMapping("/uss/olp/cnm/CnsltAnswerListInqire.do")
+	@RequireAdmin
 	public String selectCnsltAnswerList(@ModelAttribute("searchVO") CnsltManageDefaultVO searchVO, ModelMap model)
 			throws Exception {
 

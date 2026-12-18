@@ -40,6 +40,12 @@ public interface EgovMemoReprtService {
 	 * @param String
 	 */
 	public String selectWrterClsfNm(String wrterId);
+
+	/**
+	 * 보고대상자로 고를 수 있는 사람(관리자 권한을 가진 업무사용자)이면 이름을, 아니면 null 을 돌려준다.
+	 * @param reportrId 보고대상자 고유 ID
+	 */
+	public String selectReportrNm(String reportrId);
 	
 	/**
 	 * 메모보고 목록을 조회한다.

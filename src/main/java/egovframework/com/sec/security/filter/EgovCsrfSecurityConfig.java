@@ -40,6 +40,22 @@ public class EgovCsrfSecurityConfig {
 		return new CsrfTokenAttributeFilter(egovSecurityConfig);
 	}
 
+	/**
+	 * 시큐리티 필터 체인을 거치지 않은 요청(예: 로그인 실패 때 로그인 필터가 로그인 화면으로 forward)에서 쓸 CSRF 토큰을 만든다.
+	 * 세션에 저장된 원본 토큰을 화면에 그대로 내보내면 검증(XorCsrfTokenRequestAttributeHandler)에서 거부되므로,
+	 * 필터 체인이 하는 것과 같은 방식으로 가린 토큰을 돌려준다. 세션에 토큰이 없으면 null.
+	 */
+	public static CsrfToken maskedSessionToken(HttpServletRequest request, HttpServletResponse response,
+			HttpSessionCsrfTokenRepository repository) {
+		CsrfToken sessionToken = repository.loadToken(request);
+		if (sessionToken == null) {
+			return null;
+		}
+		new org.springframework.security.web.csrf.XorCsrfTokenRequestAttributeHandler().handle(request, response, () -> sessionToken);
+		Object masked = request.getAttribute(CsrfToken.class.getName());
+		return masked instanceof CsrfToken token ? token : null;
+	}
+
 	private static final class CsrfTokenAttributeFilter extends OncePerRequestFilter {
 
 		private final EgovSecurityConfig egovSecurityConfig;
@@ -54,14 +70,14 @@ public class EgovCsrfSecurityConfig {
 				throws ServletException, IOException {
 
 			if (egovSecurityConfig.isCsrf()) {
-				exposeCsrfToken(request, csrfTokenRepository);
+				exposeCsrfToken(request, response, csrfTokenRepository);
 			}
 
 			filterChain.doFilter(request, response);
 		}
 
-		private static void exposeCsrfToken(HttpServletRequest request, HttpSessionCsrfTokenRepository repository) {
-			CsrfToken csrfToken = resolveCsrfToken(request, repository);
+		private static void exposeCsrfToken(HttpServletRequest request, HttpServletResponse response, HttpSessionCsrfTokenRepository repository) {
+			CsrfToken csrfToken = resolveCsrfToken(request, response, repository);
 			if (csrfToken != null) {
 				request.setAttribute("_csrf", csrfToken);
 				request.setAttribute(csrfToken.getParameterName(), csrfToken);
@@ -69,7 +85,7 @@ public class EgovCsrfSecurityConfig {
 			}
 		}
 
-		private static CsrfToken resolveCsrfToken(HttpServletRequest request, HttpSessionCsrfTokenRepository repository) {
+		private static CsrfToken resolveCsrfToken(HttpServletRequest request, HttpServletResponse response, HttpSessionCsrfTokenRepository repository) {
 			Object csrfAttribute = request.getAttribute("_csrf");
 			if (csrfAttribute instanceof CsrfToken token) {
 				return token;
@@ -80,7 +96,7 @@ public class EgovCsrfSecurityConfig {
 				return token;
 			}
 
-			return repository.loadToken(request);
+			return maskedSessionToken(request, response, repository);
 		}
 	}
 

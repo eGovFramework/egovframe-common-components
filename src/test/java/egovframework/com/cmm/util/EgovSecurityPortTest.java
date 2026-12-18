@@ -186,9 +186,11 @@ class EgovSecurityPortTest {
                 assertEquals("42", ((Satisfaction)a[0]).getStsfdgNo());
                 return EgovFileScrty.encryptPassword("correct", "42");
             }
+            if (m.equals("selectSatisfaction")) return new Satisfaction();
             if (m.equals("updateSatisfaction")) saved.set(true);
             return null;
         }));
+        ReflectionTestUtils.setField(controller, "egovArticleService", stub(egovframework.com.cop.bbs.service.EgovArticleService.class, (m,a) -> null));
         messages(controller);
         SatisfactionVO search = new SatisfactionVO(); search.setStsfdgNo("other"); search.setConfirmPassword("wrong");
         Satisfaction value = new Satisfaction(); value.setStsfdgNo("42"); value.setStsfdgPassword("new-password");

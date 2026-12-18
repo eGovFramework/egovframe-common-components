@@ -337,6 +337,7 @@ public class EgovArticleCommentController {
 
 		CommentVO data = egovArticleCommentService.selectArticleCommentDetail(ownerVO);
 		EgovAuthorizationHelper.assertOwner(data == null ? null : data.getWrterId());
+		egovArticleService.assertBoardOpen(data.getBbsId());
     }
 
 

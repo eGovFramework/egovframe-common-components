@@ -61,6 +61,7 @@ public class EgovNotificationController {
      */
     @IncludedInfo(name = "정보알림이", order = 730, gid = 50)
     @RequestMapping("/uss/ion/noi/selectNotificationList.do")
+    @RequireAdmin
     public String selectNotificationList(@ModelAttribute("notificationVO") NotificationVO notificationVO, ModelMap model) throws Exception {
         LoginVO user = (LoginVO) EgovUserDetailsHelper.getAuthenticatedUser();
 

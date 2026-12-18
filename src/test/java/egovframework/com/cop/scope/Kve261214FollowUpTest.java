@@ -212,11 +212,182 @@ class Kve261214FollowUpTest {
 				() -> leaderController().selectLeaderSttusList(new LeaderSttusVO(), new ModelMap()));
 		assertThrows(EgovAccessDeniedException.class,
 				() -> leaderController().selectLeaderSttusListView(new LeaderSttusVO(), new ModelMap()));
-		assertThrows(EgovAccessDeniedException.class, () -> memoController()
-				.selectReportrList(new egovframework.com.cop.smt.mrm.service.ReportrVO(), new ModelMap()));
-		assertThrows(EgovAccessDeniedException.class, () -> wikController()
-				.selectReportrList(new egovframework.com.cop.smt.wmr.service.ReportrVO(), new ModelMap()));
 		assertTrue(calls.isEmpty(), "거부된 요청은 서비스를 호출하면 안 된다: " + calls);
+	}
+
+	/** 메모보고는 회원도 쓰므로 보고대상자 선택은 로그인만 확인하고, 목록에는 사번을 내보내지 않는다 */
+	@Test
+	void membersPickMemoReportrWithMinimalInfo() throws Exception {
+		login(null);
+		assertThrows(RuntimeException.class, () -> memoController()
+				.selectReportrList(new egovframework.com.cop.smt.mrm.service.ReportrVO(), new ModelMap()));
+		assertTrue(calls.isEmpty(), "비로그인 요청은 서비스를 호출하면 안 된다: " + calls);
+
+		login("GNR", "ROLE_USER");
+		memoController().selectReportrList(new egovframework.com.cop.smt.mrm.service.ReportrVO(), new ModelMap());
+		assertTrue(calls.contains("selectReportrList"), "회원도 보고대상자를 고를 수 있다: " + calls);
+
+		java.nio.file.Path main = java.nio.file.Paths.get("src/main");
+		java.io.File[] mappers = main.resolve("resources/egovframework/mapper/com/cop/smt/mrm").toFile().listFiles();
+		org.junit.jupiter.api.Assertions.assertEquals(8, mappers.length);
+		for (java.io.File mapper : mappers) {
+			String sql = new String(java.nio.file.Files.readAllBytes(mapper.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+			assertTrue(!sql.contains("EMPL_NO"), mapper.getName());
+			// 목록·건수 조회와 저장 전 확인 조회 모두 관리자 권한 보유자로 좁힌다
+			org.junit.jupiter.api.Assertions.assertEquals(3,
+					sql.split("s.SCRTY_DTRMN_TRGET_ID = a.ESNTL_ID AND s.AUTHOR_CODE = 'ROLE_ADMIN'", -1).length - 1,
+					mapper.getName());
+		}
+		String jsp = new String(java.nio.file.Files.readAllBytes(
+				main.resolve("webapp/WEB-INF/jsp/egovframework/com/cop/smt/mrm/EgovReportrList.jsp")), java.nio.charset.StandardCharsets.UTF_8);
+		assertTrue(!jsp.contains("result.emplNo"));
+	}
+
+	/** 주간월간보고도 메모보고와 같다: 회원이 보고대상자를 고를 수 있고, 목록·저장 모두 관리자만, 사번은 내보내지 않는다 */
+	@Test
+	void weeklyReportrFollowsMemoRule() throws Exception {
+		login(null);
+		assertThrows(RuntimeException.class, () -> wikController()
+				.selectReportrList(new egovframework.com.cop.smt.wmr.service.ReportrVO(), new ModelMap()));
+		assertTrue(calls.isEmpty(), calls.toString());
+
+		login("GNR", "ROLE_USER");
+		wikController().selectReportrList(new egovframework.com.cop.smt.wmr.service.ReportrVO(), new ModelMap());
+		assertTrue(calls.contains("selectReportrList"), calls.toString());
+
+		calls.clear();
+		egovframework.com.cop.smt.wmr.service.WikMnthngReprtVO vo = new egovframework.com.cop.smt.wmr.service.WikMnthngReprtVO();
+		vo.setReportrId("USRCNFRM_NOT_ADMIN");
+		org.springframework.validation.BindingResult errors = new org.springframework.validation.BeanPropertyBindingResult(vo, "wikMnthngReprtVO");
+		String view = wikController().insertWikMnthngReprt(new org.springframework.mock.web.MockMultipartHttpServletRequest(), vo, errors, new ModelMap());
+		assertTrue(view.endsWith("EgovWikMnthngReprtRegist"), view);
+		assertTrue(errors.hasFieldErrors("reportrNm") && !calls.contains("insertWikMnthngReprt"), calls.toString());
+
+		java.nio.file.Path main = java.nio.file.Paths.get("src/main");
+		java.io.File[] mappers = main.resolve("resources/egovframework/mapper/com/cop/smt/wmr").toFile().listFiles();
+		org.junit.jupiter.api.Assertions.assertEquals(8, mappers.length);
+		for (java.io.File mapper : mappers) {
+			String sql = new String(java.nio.file.Files.readAllBytes(mapper.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+			assertTrue(!sql.contains("EMPL_NO"), mapper.getName());
+			org.junit.jupiter.api.Assertions.assertEquals(3,
+					sql.split("s.SCRTY_DTRMN_TRGET_ID = a.ESNTL_ID AND s.AUTHOR_CODE = 'ROLE_ADMIN'", -1).length - 1,
+					mapper.getName());
+		}
+		String jsp = new String(java.nio.file.Files.readAllBytes(
+				main.resolve("webapp/WEB-INF/jsp/egovframework/com/cop/smt/wmr/EgovReportrList.jsp")), java.nio.charset.StandardCharsets.UTF_8);
+		assertTrue(!jsp.contains("result.emplNo"));
+	}
+
+	/** 개인일정을 삭제하면 원본 일정의 첨부(파일마다 + 첨부 그룹)도 함께 지운다 */
+	@Test
+	void deletingPersonalScheduleDeletesItsAttachments() throws Exception {
+		login("GNR", "ROLE_USER");
+		egovframework.com.cop.smt.sim.web.EgovIndvdlSchdulManageController controller = new egovframework.com.cop.smt.sim.web.EgovIndvdlSchdulManageController();
+		ReflectionTestUtils.setField(controller, "egovIndvdlSchdulManageService",
+				stub(egovframework.com.cop.smt.sim.service.EgovIndvdlSchdulManageService.class));
+		ReflectionTestUtils.setField(controller, "fileMngService", stub(EgovFileMngService.class));
+
+		egovframework.com.cop.smt.sim.service.IndvdlSchdulManageVO stored = new egovframework.com.cop.smt.sim.service.IndvdlSchdulManageVO();
+		stored.setSchdulKindCode("2");
+		stored.setFrstRegisterId(ME);
+		stored.setAtchFileId("FILE_STORED");
+		returns.put("selectIndvdlSchdulManageDetailVO", stored);
+		List<egovframework.com.cmm.service.FileVO> files = new ArrayList<>();
+		files.add(new egovframework.com.cmm.service.FileVO());
+		files.add(new egovframework.com.cmm.service.FileVO());
+		returns.put("selectFileInfs", files);
+
+		egovframework.com.cop.smt.sim.service.IndvdlSchdulManageVO request = new egovframework.com.cop.smt.sim.service.IndvdlSchdulManageVO();
+		request.setAtchFileId("FILE_OF_SOMEONE_ELSE");
+		controller.egovIndvdlSchdulManageDelete(request, new ModelMap());
+		assertTrue(calls.contains("deleteIndvdlSchdulManage") && calls.contains("deleteAllFileInf"), calls.toString());
+		org.junit.jupiter.api.Assertions.assertEquals(2, java.util.Collections.frequency(calls, "deleteFileInf"), calls.toString());
+
+		// 첨부가 없는 일정은 첨부 삭제를 부르지 않는다
+		calls.clear();
+		stored.setAtchFileId("");
+		controller.egovIndvdlSchdulManageDelete(request, new ModelMap());
+		assertTrue(calls.contains("deleteIndvdlSchdulManage") && !calls.contains("selectFileInfs")
+				&& !calls.contains("deleteAllFileInf"), calls.toString());
+	}
+
+	/** 부서일정을 삭제하면 원본 일정의 첨부(파일마다 + 첨부 그룹)도 함께 지운다 */
+	@Test
+	void deletingDeptScheduleDeletesItsAttachments() throws Exception {
+		login("USR", "ROLE_ADMIN");
+		((LoginVO) EgovUserDetailsHelper.getAuthenticatedUser()).setOrgnztId("DEPT_MINE");
+		egovframework.com.cop.smt.sdm.web.EgovDeptSchdulManageController controller = new egovframework.com.cop.smt.sdm.web.EgovDeptSchdulManageController();
+		ReflectionTestUtils.setField(controller, "egovDeptSchdulManageService",
+				stub(egovframework.com.cop.smt.sdm.service.EgovDeptSchdulManageService.class));
+		ReflectionTestUtils.setField(controller, "fileMngService", stub(EgovFileMngService.class));
+
+		egovframework.com.cop.smt.sdm.service.DeptSchdulManageVO stored = new egovframework.com.cop.smt.sdm.service.DeptSchdulManageVO();
+		stored.setSchdulKindCode("1");
+		stored.setSchdulDeptId("DEPT_MINE");
+		stored.setAtchFileId("FILE_STORED");
+		returns.put("selectDeptSchdulManageDetailVO", stored);
+		List<egovframework.com.cmm.service.FileVO> files = new ArrayList<>();
+		files.add(new egovframework.com.cmm.service.FileVO());
+		files.add(new egovframework.com.cmm.service.FileVO());
+		returns.put("selectFileInfs", files);
+
+		egovframework.com.cop.smt.sdm.service.DeptSchdulManageVO request = new egovframework.com.cop.smt.sdm.service.DeptSchdulManageVO();
+		request.setAtchFileId("FILE_OF_SOMEONE_ELSE");
+		controller.egovDeptSchdulManageDelete(request);
+		assertTrue(calls.contains("deleteDeptSchdulManage") && calls.contains("deleteAllFileInf"), calls.toString());
+		org.junit.jupiter.api.Assertions.assertEquals(2, java.util.Collections.frequency(calls, "deleteFileInf"), calls.toString());
+
+		// 다른 부서 일정은 삭제도 첨부 삭제도 하지 않는다
+		calls.clear();
+		stored.setSchdulDeptId("DEPT_OTHER");
+		assertThrows(EgovAccessDeniedException.class, () -> controller.egovDeptSchdulManageDelete(request));
+		assertTrue(!calls.contains("deleteDeptSchdulManage") && !calls.contains("deleteFileInf")
+				&& !calls.contains("deleteAllFileInf"), calls.toString());
+	}
+
+	/** 저장·수정 때도 보고대상자가 관리자인지 확인한다(목록을 거치지 않은 요청값 차단) */
+	@Test
+	void memoReportrMustBeAdminOnSave() throws Exception {
+		login("GNR", "ROLE_USER");
+		egovframework.com.cop.smt.mrm.service.MemoReprtVO vo = new egovframework.com.cop.smt.mrm.service.MemoReprtVO();
+		vo.setReportrId("USRCNFRM_NOT_ADMIN");
+		org.springframework.validation.BindingResult errors = new org.springframework.validation.BeanPropertyBindingResult(vo, "memoReprtVO");
+		// 관리자가 아니면(조회 결과 없음) 저장하지 않고 등록화면으로 돌려보낸다
+		String view = memoController().insertMemoReprt(new org.springframework.mock.web.MockMultipartHttpServletRequest(), vo, errors, new ModelMap());
+		assertTrue(view.endsWith("EgovMemoReprtRegist"), view);
+		assertTrue(errors.hasFieldErrors("reportrNm"));
+		assertTrue(calls.contains("selectReportrNm") && !calls.contains("insertMemoReprt"), calls.toString());
+
+		// 수정: 보고대상자를 관리자가 아닌 사람으로 바꾸면 저장하지 않는다
+		calls.clear();
+		egovframework.com.cop.smt.mrm.service.MemoReprtVO stored = new egovframework.com.cop.smt.mrm.service.MemoReprtVO();
+		stored.setFrstRegisterId(ME);
+		stored.setReportrId("USRCNFRM_OLD");
+		returns.put("selectMemoReprt", stored);
+		errors = new org.springframework.validation.BeanPropertyBindingResult(vo, "memoReprtVO");
+		view = memoController().updateMemoReprt(new org.springframework.mock.web.MockMultipartHttpServletRequest(), new HashMap<String, Object>(), vo, errors, new ModelMap());
+		assertTrue(view.endsWith("EgovMemoReprtUpdt"), view);
+		assertTrue(errors.hasFieldErrors("reportrNm") && !calls.contains("updateMemoReprt"), calls.toString());
+
+		// 수정: 바꾸지 않은 기존 보고대상자는 다시 묻지 않고 저장한다
+		calls.clear();
+		vo.setReportrId("USRCNFRM_OLD");
+		errors = new org.springframework.validation.BeanPropertyBindingResult(vo, "memoReprtVO");
+		memoController().updateMemoReprt(new org.springframework.mock.web.MockMultipartHttpServletRequest(), new HashMap<String, Object>(), vo, errors, new ModelMap());
+		assertTrue(!calls.contains("selectReportrNm") && calls.contains("updateMemoReprt"), calls.toString());
+
+		// 관리자면 저장한다
+		calls.clear();
+		returns.put("selectReportrNm", "관리자");
+		vo.setReportrId("USRCNFRM_ADMIN");
+		errors = new org.springframework.validation.BeanPropertyBindingResult(vo, "memoReprtVO");
+		memoController().insertMemoReprt(new org.springframework.mock.web.MockMultipartHttpServletRequest(), vo, errors, new ModelMap());
+		assertTrue(calls.contains("insertMemoReprt"), calls.toString());
+
+		for (java.io.File mapper : java.nio.file.Paths.get("src/main/resources/egovframework/mapper/com/cop/smt/mrm").toFile().listFiles()) {
+			String sql = new String(java.nio.file.Files.readAllBytes(mapper.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+			assertTrue(sql.contains("id=\"selectReportrNm\""), mapper.getName());
+		}
 	}
 
 	@Test
