@@ -228,7 +228,7 @@ function fn_egov_inqire_bbslist() {
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input type="submit" class="s_submit" value="<spring:message code="button.update" />" title="<spring:message code="button.update" /> <spring:message code="input.button" />" /><!-- 수정 -->
-		<span class="btn_s"><a href="<c:url value='/cop/bbs/selectBBSMasterInfs.do' /><c:if test='${boardMasterVO.cmmntyId != null}'>?cmmntyId=${boardMasterVO.cmmntyId}</c:if>"  title="<spring:message code="button.list" /> <spring:message code="input.button" />"><spring:message code="button.list" /></a></span><!-- 목록 -->
+		<span class="btn_s"><a href="<c:choose><c:when test='${param.listAll == "Y"}'><c:url value='/cop/bbs/selectBBSMasterInfs.do'/></c:when><c:when test='${not empty boardMasterVO.blogId}'><c:url value='/cop/bbs/selectBlogListManager.do'><c:param name='blogId' value='${boardMasterVO.blogId}'/></c:url></c:when><c:when test='${not empty boardMasterVO.cmmntyId}'><c:url value='/cop/bbs/selectBBSMasterInfs.do'><c:param name='cmmntyId' value='${boardMasterVO.cmmntyId}'/></c:url></c:when><c:otherwise><c:url value='/cop/bbs/selectBBSMasterInfs.do'/></c:otherwise></c:choose>"  title="<spring:message code="button.list" /> <spring:message code="input.button" />"><spring:message code="button.list" /></a></span><!-- 목록 -->
 	</div><div style="clear:both;"></div>
 	 
 </div>
@@ -236,7 +236,10 @@ function fn_egov_inqire_bbslist() {
 <!-- validator 값 체크용 -->
 <input name="replyPosblAt" type="hidden" value="<c:out value='${boardMasterVO.replyPosblAt}'/>">
 <input name="cmmntyId" type="hidden" value="<c:out value='${boardMasterVO.cmmntyId}'/>">
+<input name="blogId" type="hidden" value="<c:out value='${boardMasterVO.blogId}'/>">
 <input name="bbsId" type="hidden" value="<c:out value='${boardMasterVO.bbsId}'/>">
+<%-- 게시판관리 메뉴의 전체 목록에서 들어왔으면 [목록]·저장·삭제 뒤에도 전체 목록으로 돌아간다 --%>
+<input name="listAll" type="hidden" value="<c:out value='${param.listAll == "Y" ? "Y" : ""}'/>">
 </form:form>
 
 </body>

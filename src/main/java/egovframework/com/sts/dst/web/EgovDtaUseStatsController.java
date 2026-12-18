@@ -56,6 +56,7 @@ public class EgovDtaUseStatsController {
 	 * @param reprtStatsVO - 자료이용현황 VO
 	 * @return String
 	 */
+	@RequireAdmin
 	@RequestMapping("/sts/dst/selectDtaUseStatsListView.do")
 	public String selectDtaUseStatsListView(@ModelAttribute("comDefaultCodeVO") ComDefaultCodeVO comDefaultCodeVO,
 			                                 @ModelAttribute("pmDtaUseStats") DtaUseStatsVO dtaUseStatsVO,

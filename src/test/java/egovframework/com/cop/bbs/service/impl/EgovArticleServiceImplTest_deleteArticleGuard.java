@@ -53,6 +53,16 @@ public class EgovArticleServiceImplTest_deleteArticleGuard {
 			public void deleteArticle(Board board) {
 				// no-op
 			}
+
+			@Override
+			public int selectClosedBlogBoardCnt(String bbsId) {
+				return 0;
+			}
+
+			@Override
+			public int selectClosedCommuBoardCnt(String bbsId) {
+				return 0;
+			}
 		};
 		ReflectionTestUtils.setField(service, "egovArticleDao", dao);
 		ReflectionTestUtils.setField(service, "fileService", fileService);

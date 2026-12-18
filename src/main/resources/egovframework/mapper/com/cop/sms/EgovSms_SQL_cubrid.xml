@@ -36,6 +36,8 @@
 			FROM
 				COMTNSMS a
 			WHERE 1=1	
+		<!-- 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) -->
+		AND (#{adminAt} = 'Y' OR a.FRST_REGISTER_ID = #{uniqId})
 		
 			<if test="searchCnd == 0">AND
 				
@@ -60,6 +62,8 @@
 			FROM
 				COMTNSMS a
 			WHERE 1=1 
+		<!-- 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) -->
+		AND (#{adminAt} = 'Y' OR a.FRST_REGISTER_ID = #{uniqId})
 		
 			<if test="searchCnd == 0">AND
 				

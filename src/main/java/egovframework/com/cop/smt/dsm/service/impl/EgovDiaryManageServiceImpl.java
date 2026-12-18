@@ -9,7 +9,7 @@ import org.egovframe.rte.fdl.idgnr.EgovIdGnrService;
 import org.egovframe.rte.psl.dataaccess.util.EgovMap;
 import org.springframework.stereotype.Service;
 
-import egovframework.com.cmm.ComDefaultVO;
+import egovframework.com.cmm.ComOwnerScopeVO;
 import egovframework.com.cop.smt.dsm.service.DiaryManageVO;
 import egovframework.com.cop.smt.dsm.service.EgovDiaryManageService;
 import jakarta.annotation.Resource;
@@ -47,7 +47,7 @@ public class EgovDiaryManageServiceImpl extends EgovAbstractServiceImpl implemen
 	 * @return List
 	 */
 	@Override
-	public List<EgovMap> selectDiaryManageList(ComDefaultVO searchVO) {
+	public List<EgovMap> selectDiaryManageList(ComOwnerScopeVO searchVO) {
 		return dao.selectDiaryManageList(searchVO);
 	}
 
@@ -67,7 +67,7 @@ public class EgovDiaryManageServiceImpl extends EgovAbstractServiceImpl implemen
 	 * @return int
 	 */
 	@Override
-	public int selectDiaryManageListCnt(ComDefaultVO searchVO) {
+	public int selectDiaryManageListCnt(ComOwnerScopeVO searchVO) {
 		return dao.selectDiaryManageListCnt(searchVO);
 	}
 

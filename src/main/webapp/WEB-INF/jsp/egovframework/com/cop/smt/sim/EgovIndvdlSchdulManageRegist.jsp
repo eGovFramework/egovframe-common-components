@@ -133,29 +133,6 @@ function fn_egov_save_IndvdlSchdulManage(form){
 }
 
 /* ********************************************************
-* 주관 부서 팝업창열기
-******************************************************** */
-function fn_egov_schdulDept_DeptSchdulManage(){
-
-	var arrParam = new Array(1);
-	arrParam[0] = self;
-	arrParam[1] = "typeDeptSchdule";
-
-	window.showModalDialog("<c:url value='/uss/olp/mgt/EgovMeetingManageLisAuthorGroupPopup.do' />", arrParam ,"dialogWidth=800px;dialogHeight=500px;resizable=yes;center=yes");
-}
-
-/* ********************************************************
-* 아이디  팝업창열기
-******************************************************** */
-function fn_egov_schdulCharger_DeptSchdulManagee(){
-	var arrParam = new Array(1);
-	arrParam[0] = window;
-	arrParam[1] = "typeDeptSchdule";
-
- 	window.showModalDialog("<c:url value='/uss/olp/mgt/EgovMeetingManageLisEmpLyrPopup.do' />", arrParam,"dialogWidth=800px;dialogHeight=500px;resizable=yes;center=yes");
-}
-
-/* ********************************************************
 * RADIO BOX VALUE FUNCTION
 ******************************************************** */
 function fn_egov_RadioBoxValue(sbName)

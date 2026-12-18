@@ -128,6 +128,7 @@ public class EgovSynchrnServerController {
 	 */
 	@IncludedInfo(name = "파일동기화(대상서버)", order = 2150, gid = 90)
 	@RequestMapping(value = "/utl/sys/ssy/selectSynchrnServerList.do")
+	@RequireAdmin
 	public String selectSynchrnServerList(@ModelAttribute("synchrnServer") SynchrnServer synchrnServer, Model model, HttpServletRequest request) throws Exception {
 		// 파일업로드 제한
 		String whiteListFileUploadExtensions = EgovProperties.getProperty("Globals.fileUpload.Extensions");

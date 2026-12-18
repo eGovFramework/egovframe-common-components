@@ -36,6 +36,9 @@
 function fn_egov_init(){
 	// 첫 입력란에 포커스..
 	document.CommuMasterForm.searchCnd.focus();
+	<c:if test="${not empty message}">
+	alert("<c:out value='${message}'/>");
+	</c:if>
 }
 
 /*********************************************************
@@ -119,7 +122,7 @@ function fn_egov_inquire_commudetail(cmmntyId) {
 		<td class="left"><a href="javascript:void(0);" onClick="fn_egov_inquire_commudetail('<c:out value="${resultInfo.cmmntyId}"/>');return false;"><c:out value='${fn:substring(resultInfo.cmmntyNm, 0, 40)}'/></a></td>
 		<td><c:out value='${resultInfo.frstRegisterNm}'/></td>
 		<td><c:out value='${resultInfo.frstRegisterPnttm}'/></td>
-		<td><c:out value='${resultInfo.useAt}'/></td>		
+		<td><c:out value='${resultInfo.useAt}'/></td>
 	</tr>
 	</c:forEach>
 	</tbody>

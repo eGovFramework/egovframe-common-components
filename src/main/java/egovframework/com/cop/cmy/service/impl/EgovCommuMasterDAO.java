@@ -23,12 +23,21 @@ public class EgovCommuMasterDAO extends EgovComAbstractDAO {
 		return insert("CommuMaster.insertCommuMaster", community);
 	}
 
+	public int selectCommuMasterCntByRegister(String frstRegisterId) {
+		return selectOne("CommuMaster.selectCommuMasterCntByRegister", frstRegisterId);
+	}
+
 	public CommunityVO selectCommuMasterDetail(CommunityVO cmmntyVO) {
 		return selectOne("CommuMaster.selectCommuMasterDetail", cmmntyVO);
 	}
 
 	public int updateCommuMaster(Community community) {
 		return update("CommuMaster.updateCommuMaster", community);
+	}
+
+	/** frstRegisterId 가 개설자인 커뮤니티만 바꾸고(null 이면 관리자용으로 개설자를 따지지 않는다), 바꾼 건수를 돌려준다 */
+	public int updateCommuUseAt(Community community) {
+		return update("CommuMaster.updateCommuUseAt", community);
 	}
 
 	public int deleteCommuMaster(Community community) {

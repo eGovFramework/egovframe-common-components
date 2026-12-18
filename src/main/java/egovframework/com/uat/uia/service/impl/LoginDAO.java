@@ -125,4 +125,29 @@ public class LoginDAO extends EgovComAbstractDAO {
     	return (LoginVO)selectOne("LoginUsr.onepassLogin", id);
     }
 
+	/**
+	 * 임시 비밀번호 발급 내역을 조회한다. (2026.12.10 KVE-2026-3639)
+	 * @param map userSe, id
+	 * @return password(암호문), expirePnttm(yyyyMMddHHmmss). 없으면 null
+	 */
+    public Map<?,?> selectTmprPassword(Map<?,?> map) {
+    	return (Map<?,?>)selectOne("LoginUsr.selectTmprPassword", map);
+    }
+
+	/**
+	 * 임시 비밀번호 발급 내역을 등록한다.
+	 * @param map userSe, id, password, issuPnttm, expirePnttm
+	 */
+    public void insertTmprPassword(Map<?,?> map) {
+    	insert("LoginUsr.insertTmprPassword", map);
+    }
+
+	/**
+	 * 임시 비밀번호 발급 내역을 삭제한다.
+	 * @param map userSe, id
+	 */
+    public void deleteTmprPassword(Map<?,?> map) {
+    	delete("LoginUsr.deleteTmprPassword", map);
+    }
+
 }

@@ -55,6 +55,7 @@ public class EgovWebLogController {
      */
     @IncludedInfo(name = "웹로그관리", listUrl = "/sym/log/wlg/SelectWebLogList.do", order = 1070, gid = 60)
     @RequestMapping(value = "/sym/log/wlg/SelectWebLogList.do")
+    @RequireAdmin
     public String selectWebLogInf(@ModelAttribute("searchVO") WebLog webLog, ModelMap model) throws Exception {
 
 		webLog.setPageUnit(propertyService.getInt("pageUnit"));

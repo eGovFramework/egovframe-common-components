@@ -474,4 +474,24 @@
 		   AND emplyr_sttus_code = 'P'
 	</select>
 
+	<!-- 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639) 임시 비밀번호 발급 내역 -->
+	<select id="selectTmprPassword" parameterType="java.util.Map" resultType="egovMap">
+		SELECT PASSWORD     AS PASSWORD
+		     , EXPIRE_PNTTM AS EXPIRE_PNTTM
+		  FROM COMTNTMPRPASSWORD
+		 WHERE USER_SE = #{userSe,jdbcType=VARCHAR}
+		   AND USER_ID = #{id,jdbcType=VARCHAR}
+	</select>
+
+	<insert id="insertTmprPassword" parameterType="java.util.Map">
+		INSERT INTO COMTNTMPRPASSWORD (USER_SE, USER_ID, PASSWORD, ISSU_PNTTM, EXPIRE_PNTTM)
+		VALUES (#{userSe,jdbcType=VARCHAR}, #{id,jdbcType=VARCHAR}, #{password,jdbcType=VARCHAR}, #{issuPnttm,jdbcType=VARCHAR}, #{expirePnttm,jdbcType=VARCHAR})
+	</insert>
+
+	<delete id="deleteTmprPassword" parameterType="java.util.Map">
+		DELETE FROM COMTNTMPRPASSWORD
+		 WHERE USER_SE = #{userSe,jdbcType=VARCHAR}
+		   AND USER_ID = #{id,jdbcType=VARCHAR}
+	</delete>
+
 </mapper>

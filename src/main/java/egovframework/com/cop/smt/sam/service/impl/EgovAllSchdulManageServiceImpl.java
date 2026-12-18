@@ -6,7 +6,7 @@ import org.egovframe.rte.fdl.cmmn.EgovAbstractServiceImpl;
 import org.egovframe.rte.psl.dataaccess.util.EgovMap;
 import org.springframework.stereotype.Service;
 
-import egovframework.com.cmm.ComDefaultVO;
+import egovframework.com.cmm.ComOwnerScopeVO;
 import egovframework.com.cop.smt.sam.service.EgovAllSchdulManageService;
 import jakarta.annotation.Resource;
 /**
@@ -37,7 +37,7 @@ public class EgovAllSchdulManageServiceImpl extends EgovAbstractServiceImpl impl
 	 * @return List
 	 */
 	@Override
-	public List<EgovMap> selectAllSchdulManageeList(ComDefaultVO searchVO) {
+	public List<EgovMap> selectAllSchdulManageeList(ComOwnerScopeVO searchVO) {
 
 		return dao.selectAllSchdulManageeList(searchVO);
 	}
@@ -48,7 +48,7 @@ public class EgovAllSchdulManageServiceImpl extends EgovAbstractServiceImpl impl
 	 * @return int
 	 */
 	@Override
-	public int selectAllSchdulManageListCnt(ComDefaultVO searchVO) {
+	public int selectAllSchdulManageListCnt(ComOwnerScopeVO searchVO) {
 
 		return dao.selectAllSchdulManageListCnt(searchVO);
 	}

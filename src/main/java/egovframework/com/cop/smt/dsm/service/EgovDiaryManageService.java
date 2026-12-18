@@ -4,7 +4,7 @@ import java.util.List;
 
 import org.egovframe.rte.psl.dataaccess.util.EgovMap;
 
-import egovframework.com.cmm.ComDefaultVO;
+import egovframework.com.cmm.ComOwnerScopeVO;
 /**
  * 일지관리를 처리하는 Service Class 구현
  * @author 공통서비스 장동한
@@ -28,7 +28,7 @@ public interface EgovDiaryManageService {
 	 * @param searchVO - 조회할 정보가 담긴 VO
 	 * @return List
 	 */
-	public List<EgovMap> selectDiaryManageList(ComDefaultVO searchVO);
+	public List<EgovMap> selectDiaryManageList(ComOwnerScopeVO searchVO);
 	
     /**
 	 * 일지관리를(을) 상세조회 한다.
@@ -42,7 +42,7 @@ public interface EgovDiaryManageService {
 	 * @param searchVO - 조회할 정보가 담긴 VO
 	 * @return int
 	 */
-	public int selectDiaryManageListCnt(ComDefaultVO searchVO);
+	public int selectDiaryManageListCnt(ComOwnerScopeVO searchVO);
 
     /**
 	 * 일지관리를(을) 등록한다.

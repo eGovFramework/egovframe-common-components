@@ -10,11 +10,14 @@ import org.springframework.validation.BindingResult;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
 
 import egovframework.com.cmm.EgovMessageSource;
 import egovframework.com.cmm.LoginVO;
 import egovframework.com.cop.bbs.service.EgovArticleService;
 import egovframework.com.cop.bbs.service.BoardVO;
+import egovframework.com.cmm.exception.EgovAccessDeniedException;
 import egovframework.com.cmm.util.EgovAuthorizationHelper;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.cop.bbs.service.EgovBBSSatisfactionService;
@@ -45,6 +48,9 @@ import jakarta.validation.Valid;
 @Controller
 public class EgovBBSSatisfactionController {
 
+    /** 필수값 누락으로 글 상세에 돌아갈 때 입력한 값을 남기라는 요청 속성 이름 */
+    private static final String KEEP_INPUT = "stsfdgKeepInput";
+
 	@Resource(name="EgovBBSSatisfactionService")
     protected EgovBBSSatisfactionService bbsSatisfactionService;
 
@@ -69,8 +75,11 @@ public class EgovBBSSatisfactionController {
     @RequestMapping("/cop/stf/selectSatisfactionList.do")
     public String selectSatisfactionList(@ModelAttribute("searchVO") SatisfactionVO satisfactionVO, ModelMap model) {
 
+	// 필수값 누락으로 돌아온 요청이면 입력한 값을 지우지 않는다
+	boolean keepInput = isKeepInput();
+
 	// 수정 처리된 후 만족도조사 등록 화면으로 처리되기 위한 구현
-	if (satisfactionVO.isModified()) {
+	if (satisfactionVO.isModified() && !keepInput) {
 	    satisfactionVO.setStsfdgNo("");
 	    satisfactionVO.setStsfdgCn("");
 	    satisfactionVO.setStsfdg(0);
@@ -98,13 +107,17 @@ public class EgovBBSSatisfactionController {
 	parent.setBbsId(satisfactionVO.getBbsId());
 	parent.setNttId(satisfactionVO.getNttId());
 	parent = egovArticleService.selectArticleDetailNoCount(parent);
-	if (parent != null) {
-		EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
+	// 부모 글이 없으면(삭제된 글 포함) 거부한다.
+	if (parent == null) {
+		throw new EgovAccessDeniedException("권한이 없습니다.");
 	}
+	EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
 
 	model.addAttribute("sessionUniqId", user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
 
-	satisfactionVO.setWrterNm(user == null ? "" : EgovStringUtil.isNullToString(user.getName()));
+	if (!keepInput || EgovStringUtil.isNullToString(satisfactionVO.getWrterNm()).trim().isEmpty()) {
+	    satisfactionVO.setWrterNm(user == null ? "" : EgovStringUtil.isNullToString(user.getName()));
+	}
 
 	satisfactionVO.setSubPageUnit(propertyService.getInt("pageUnit"));
 	satisfactionVO.setSubPageSize(propertyService.getInt("pageSize"));
@@ -128,8 +141,13 @@ public class EgovBBSSatisfactionController {
 	model.addAttribute("summary", map.get("summary"));
 	model.addAttribute("paginationInfo", paginationInfo);
 
-	satisfactionVO.setStsfdgCn("");	// 등록 후 만족도 내용 처리
-	satisfactionVO.setStsfdg(0);	// 등록 후 만족도 처리
+	if (!keepInput) {
+	    satisfactionVO.setStsfdgCn("");	// 등록 후 만족도 내용 처리
+	    satisfactionVO.setStsfdg(0);	// 등록 후 만족도 처리
+	} else {
+	    satisfactionVO.setWrterNm(restoreTyped(satisfactionVO.getWrterNm()));
+	    satisfactionVO.setStsfdgCn(restoreTyped(satisfactionVO.getStsfdgCn()));
+	}
 
 	return "egovframework/com/cop/stf/EgovSatisfactionList";
     }
@@ -175,9 +193,11 @@ public class EgovBBSSatisfactionController {
 	parent.setBbsId(satisfactionVO.getBbsId());
 	parent.setNttId(satisfactionVO.getNttId());
 	parent = egovArticleService.selectArticleDetailNoCount(parent);
-	if (parent != null) {
-		EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
+	// 부모 글이 없으면(삭제된 글 포함) 거부한다.
+	if (parent == null) {
+		throw new EgovAccessDeniedException("권한이 없습니다.");
 	}
+	EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
 
 	model.addAttribute("anonymous", "true");
 
@@ -226,10 +246,13 @@ public class EgovBBSSatisfactionController {
 		LoginVO user = (LoginVO)EgovUserDetailsHelper.getAuthenticatedUser();
 		Boolean isAuthenticated = EgovUserDetailsHelper.isAuthenticated();
 
-		if (bindingResult.hasErrors()) {
-		    model.addAttribute("msg", "작성자 및 만족도는 필수 입력값입니다.");
+		if (bindingResult.hasErrors() || !isStsfdgSelected(satisfaction)) {
+		    // 만족도 목록 화면이 subMsg 를 알림으로 보여 준다
+		    model.addAttribute("subMsg", egovMessageSource.getMessage("comCopCmt.articleSatisfactionVO.validate.required"));
+		    // 돌아간 화면에 입력한 값을 남긴다
+		    model.addAttribute(KEEP_INPUT, Boolean.TRUE);
 
-		    return "forward:/cop/bbs/selectBoardArticle.do";
+		    return "forward:/cop/bbs/selectArticleDetail.do";
 		}
 
 		if (isAuthenticated) {
@@ -238,9 +261,11 @@ public class EgovBBSSatisfactionController {
 		    parent.setBbsId(satisfaction.getBbsId());
 		    parent.setNttId(satisfaction.getNttId());
 		    parent = egovArticleService.selectArticleDetailNoCount(parent);
-		    if (parent != null) {
-		    	EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
+		    // 부모 글이 없으면(삭제된 글 포함) 거부한다.
+		    if (parent == null) {
+		    	throw new EgovAccessDeniedException("권한이 없습니다.");
 		    }
+		    EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
 		    satisfaction.setFrstRegisterId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
 		    satisfaction.setWrterId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
 
@@ -283,9 +308,11 @@ public class EgovBBSSatisfactionController {
 		parent.setBbsId(satisfaction.getBbsId());
 		parent.setNttId(satisfaction.getNttId());
 		parent = egovArticleService.selectArticleDetailNoCount(parent);
-		if (parent != null) {
-			EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
+		// 부모 글이 없으면(삭제된 글 포함) 거부한다.
+		if (parent == null) {
+			throw new EgovAccessDeniedException("권한이 없습니다.");
 		}
+		EgovAuthorizationHelper.assertArticleReadable(parent.getSecretAt(), parent.getFrstRegisterId());
 		satisfaction.setFrstRegisterId("ANONYMOUS");
 		satisfaction.setWrterId("");
 		satisfaction.setStsfdgPassword(EgovFileScrty.encryptPassword(satisfaction.getStsfdgPassword(), satisfaction.getStsfdgNo()));
@@ -323,6 +350,7 @@ public class EgovBBSSatisfactionController {
 		return "forward:/cop/bbs/selectArticleDetail.do";
 	    }
 
+	    egovArticleService.assertBoardOpen(stored.getBbsId());
 	    bbsSatisfactionService.deleteSatisfaction(satisfactionVO);
 	}
 
@@ -361,6 +389,7 @@ public class EgovBBSSatisfactionController {
 	}
 	////-----------------------------
 
+	egovArticleService.assertBoardOpen(bbsSatisfactionService.selectSatisfaction(satisfactionVO).getBbsId());
 	bbsSatisfactionService.deleteSatisfaction(satisfactionVO);
 
 	satisfactionVO.setStsfdgNo("");
@@ -393,7 +422,11 @@ public class EgovBBSSatisfactionController {
 
 	LoginVO user = (LoginVO)EgovUserDetailsHelper.getAuthenticatedUser();
 
-	satisfactionVO.setWrterNm(user == null ? "" : EgovStringUtil.isNullToString(user.getName()));
+	// 필수값 누락으로 돌아온 요청이면 저장된 값 대신 입력한 값을 보여 준다
+	boolean keepInput = isKeepInput();
+	if (!keepInput || EgovStringUtil.isNullToString(satisfactionVO.getWrterNm()).trim().isEmpty()) {
+	    satisfactionVO.setWrterNm(user == null ? "" : EgovStringUtil.isNullToString(user.getName()));
+	}
 
 	satisfactionVO.setSubPageUnit(propertyService.getInt("pageUnit"));
 	satisfactionVO.setSubPageSize(propertyService.getInt("pageSize"));
@@ -406,6 +439,17 @@ public class EgovBBSSatisfactionController {
 	satisfactionVO.setSubFirstIndex(paginationInfo.getFirstRecordIndex());
 	satisfactionVO.setSubLastIndex(paginationInfo.getLastRecordIndex());
 	satisfactionVO.setSubRecordCountPerPage(paginationInfo.getRecordCountPerPage());
+
+	// 목록 조회와 같이 부모 글을 먼저 확인한다.
+	// stsfdgNo 를 실어 보내 이 경로로 넘어오면 비밀글의 만족도 목록을 볼 수 있었다.
+	BoardVO singleParent = new BoardVO();
+	singleParent.setBbsId(satisfactionVO.getBbsId());
+	singleParent.setNttId(satisfactionVO.getNttId());
+	singleParent = egovArticleService.selectArticleDetailNoCount(singleParent);
+	if (singleParent == null) {
+		throw new EgovAccessDeniedException("권한이 없습니다.");
+	}
+	EgovAuthorizationHelper.assertArticleReadable(singleParent.getSecretAt(), singleParent.getFrstRegisterId());
 
 	Map<String, Object> map = bbsSatisfactionService.selectSatisfactionList(satisfactionVO);
 	int totCnt = Integer.parseInt((String)map.get("resultCnt"));
@@ -430,10 +474,15 @@ public class EgovBBSSatisfactionController {
 	satisfactionVO.setNttId(data.getNttId());
 	satisfactionVO.setBbsId(data.getBbsId());
 	satisfactionVO.setWrterId(data.getWrterId());
-	satisfactionVO.setWrterNm(data.getWrterNm());
 	satisfactionVO.setStsfdgPassword(null);
-	satisfactionVO.setStsfdgCn(data.getStsfdgCn());
-	satisfactionVO.setStsfdg(data.getStsfdg());
+	if (!keepInput) {
+	    satisfactionVO.setWrterNm(data.getWrterNm());
+	    satisfactionVO.setStsfdgCn(data.getStsfdgCn());
+	    satisfactionVO.setStsfdg(data.getStsfdg());
+	} else {
+	    satisfactionVO.setWrterNm(restoreTyped(satisfactionVO.getWrterNm()));
+	    satisfactionVO.setStsfdgCn(restoreTyped(satisfactionVO.getStsfdgCn()));
+	}
 	satisfactionVO.setUseAt(data.getUseAt());
 	satisfactionVO.setFrstRegisterPnttm(data.getFrstRegisterPnttm());
 	satisfactionVO.setFrstRegisterNm(data.getFrstRegisterNm());
@@ -477,6 +526,17 @@ public class EgovBBSSatisfactionController {
 	satisfactionVO.setSubFirstIndex(paginationInfo.getFirstRecordIndex());
 	satisfactionVO.setSubLastIndex(paginationInfo.getLastRecordIndex());
 	satisfactionVO.setSubRecordCountPerPage(paginationInfo.getRecordCountPerPage());
+
+	// 목록 조회와 같이 부모 글을 먼저 확인한다.
+	// stsfdgNo 를 실어 보내 이 경로로 넘어오면 비밀글의 만족도 목록을 볼 수 있었다.
+	BoardVO singleParent = new BoardVO();
+	singleParent.setBbsId(satisfactionVO.getBbsId());
+	singleParent.setNttId(satisfactionVO.getNttId());
+	singleParent = egovArticleService.selectArticleDetailNoCount(singleParent);
+	if (singleParent == null) {
+		throw new EgovAccessDeniedException("권한이 없습니다.");
+	}
+	EgovAuthorizationHelper.assertArticleReadable(singleParent.getSecretAt(), singleParent.getFrstRegisterId());
 
 	Map<String, Object> map = bbsSatisfactionService.selectSatisfactionList(satisfactionVO);
 	int totCnt = Integer.parseInt((String)map.get("resultCnt"));
@@ -541,8 +601,11 @@ public class EgovBBSSatisfactionController {
 		LoginVO user = (LoginVO)EgovUserDetailsHelper.getAuthenticatedUser();
 		Boolean isAuthenticated = EgovUserDetailsHelper.isAuthenticated();
 
-		if (bindingResult.hasErrors()) {
-		    model.addAttribute("msg", "작성자 및 만족도는 필수 입력값입니다.");
+		if (bindingResult.hasErrors() || !isStsfdgSelected(satisfaction)) {
+		    // 만족도 목록 화면이 subMsg 를 알림으로 보여 준다
+		    model.addAttribute("subMsg", egovMessageSource.getMessage("comCopCmt.articleSatisfactionVO.validate.required"));
+		    // 돌아간 화면에 입력한 값을 남긴다
+		    model.addAttribute(KEEP_INPUT, Boolean.TRUE);
 
 		    return "forward:/cop/bbs/selectArticleDetail.do";
 		}
@@ -561,6 +624,7 @@ public class EgovBBSSatisfactionController {
 
 		    satisfaction.setStsfdgPassword("");	// dummy
 
+		    egovArticleService.assertBoardOpen(stored.getBbsId());
 		    bbsSatisfactionService.updateSatisfaction(satisfaction);
 
 		    satisfactionVO.setStsfdgCn("");
@@ -608,6 +672,7 @@ public class EgovBBSSatisfactionController {
 		satisfaction.setLastUpdusrId("ANONYMOUS");
 		satisfaction.setStsfdgPassword(EgovFileScrty.encryptPassword(satisfaction.getStsfdgPassword(), satisfaction.getStsfdgNo()));
 
+		egovArticleService.assertBoardOpen(bbsSatisfactionService.selectSatisfaction(satisfactionVO).getBbsId());
 		bbsSatisfactionService.updateSatisfaction(satisfaction);
 
 		satisfactionVO.setStsfdgNo("");
@@ -618,4 +683,19 @@ public class EgovBBSSatisfactionController {
 		return "forward:/cop/bbs/anonymous/selectBoardArticle.do";
     }
 
+    /** 등록·수정이 글 상세로 forward 하면서 남긴 표시. 요청 파라미터가 아니라 요청 속성이므로 사용자가 보낼 수 없다 */
+    private static boolean isKeepInput() {
+	RequestAttributes request = RequestContextHolder.getRequestAttributes();
+	return request != null && Boolean.TRUE.equals(request.getAttribute(KEEP_INPUT, RequestAttributes.SCOPE_REQUEST));
+    }
+
+    /** HTMLTagFilter 가 바꾼 글자를 입력한 대로 되돌린다. 입력란에 다시 보여 줄 때만 쓴다(화면은 c:out 으로 출력한다) */
+    private static String restoreTyped(String value) {
+	return egovframework.com.cmm.filter.HTMLTagFilterRequestWrapper.restore(EgovStringUtil.isNullToString(value));
+    }
+
+    /** 만족도는 1~5 중에서 골라야 한다. 고르지 않으면 0 이 들어온다 */
+    private static boolean isStsfdgSelected(Satisfaction satisfaction) {
+	return satisfaction.getStsfdg() >= 1 && satisfaction.getStsfdg() <= 5;
+    }
 }

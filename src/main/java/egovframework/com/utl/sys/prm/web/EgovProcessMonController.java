@@ -71,6 +71,7 @@ public class EgovProcessMonController {
 	 */
 	@IncludedInfo(name = "프로세스모니터링", order = 2110, gid = 90)
 	@RequestMapping("/utl/sys/prm/EgovComUtlProcessMonList.do")
+	@RequireAdmin
 	public String selectProcessMonList(@ModelAttribute("searchVO") ProcessMonVO processMonVO, ModelMap model)
 			throws Exception {
 

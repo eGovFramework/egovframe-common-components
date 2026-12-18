@@ -5,7 +5,7 @@ import java.util.List;
 import org.egovframe.rte.psl.dataaccess.util.EgovMap;
 import org.springframework.stereotype.Repository;
 
-import egovframework.com.cmm.ComDefaultVO;
+import egovframework.com.cmm.ComOwnerScopeVO;
 import egovframework.com.cmm.service.impl.EgovComAbstractDAO;
 import egovframework.com.cop.smt.dsm.service.DiaryManageVO;
 /**
@@ -32,7 +32,7 @@ public class DiaryManageDao extends EgovComAbstractDAO {
 	 * @param searchVO - 조회할 정보가 담긴 VO
 	 * @return List
 	 */
-	public List<EgovMap> selectDiaryManageList(ComDefaultVO searchVO) {
+	public List<EgovMap> selectDiaryManageList(ComOwnerScopeVO searchVO) {
 		return selectList("DiaryManage.selectDiaryManage", searchVO);
 	}
 	
@@ -50,7 +50,7 @@ public class DiaryManageDao extends EgovComAbstractDAO {
 	 * @param searchVO - 조회할 정보가 담긴 VO
 	 * @return int
 	 */
-	public int selectDiaryManageListCnt(ComDefaultVO searchVO) {
+	public int selectDiaryManageListCnt(ComOwnerScopeVO searchVO) {
 		return (Integer)selectOne("DiaryManage.selectDiaryManageCnt", searchVO);
 	}
 	

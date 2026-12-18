@@ -45,6 +45,9 @@ public class Sms implements Serializable {
     /** 유일 아이디 */
     private String uniqId = "";
 
+    /** 관리자 여부(Y/N) - 목록 조회 범위. 요청값이 아니라 컨트롤러가 로그인 정보로 채운다. */
+    private String adminAt = "N";
+
     /** 최초등록자 아이디 */
     private String frstRegisterId = "";
 
@@ -245,5 +248,20 @@ public class Sms implements Serializable {
      */
     public String toString() {
 	return ToStringBuilder.reflectionToString(this);
+    }
+    /**
+     * adminAt attribute를 리턴한다.
+     * @return the adminAt
+     */
+    public String getAdminAt() {
+        return adminAt;
+    }
+
+    /**
+     * adminAt attribute 값을 설정한다.
+     * @param adminAt the adminAt to set
+     */
+    public void setAdminAt(String adminAt) {
+        this.adminAt = adminAt;
     }
 }

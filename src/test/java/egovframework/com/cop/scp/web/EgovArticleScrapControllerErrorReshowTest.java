@@ -159,6 +159,15 @@ class EgovArticleScrapControllerErrorReshowTest {
 		}
 
 		@Override
+		public void updateGuestPassword(egovframework.com.cop.bbs.service.Board board) {
+			throw new UnsupportedOperationException();
+		}
+
+		@Override
+		public void assertBoardOpen(String bbsId) {
+		}
+
+		@Override
 		public int selectLoginUser(BoardVO boardVO) {
 			throw new UnsupportedOperationException();
 		}

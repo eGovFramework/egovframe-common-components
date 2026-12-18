@@ -6,7 +6,7 @@
 	<groupId>egovframework</groupId>
 	<artifactId>egovframe-template-common-components</artifactId>
 	<packaging>war</packaging>
-	<version>5.0.7</version>
+	<version>5.0.8</version>
 	<name>egovframe-template-common-components</name>
 	<url>http://www.egovframe.go.kr</url>
 
@@ -635,6 +635,12 @@
 					<configuration>
 						<failOnMissingWebXml>false</failOnMissingWebXml>
 					</configuration>
+				</plugin>
+				<!-- 암호화 키 초기화 도구 실행용(init-crypto-key.sh / init-crypto-key.bat) -->
+				<plugin>
+					<groupId>org.codehaus.mojo</groupId>
+					<artifactId>exec-maven-plugin</artifactId>
+					<version>3.5.0</version>
 				</plugin>
 				<!-- PMD manven plugin -->
 				<plugin>

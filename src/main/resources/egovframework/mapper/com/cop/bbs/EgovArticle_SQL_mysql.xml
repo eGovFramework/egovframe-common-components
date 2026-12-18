@@ -229,12 +229,14 @@
 			WHERE
 				a.BBS_ID = #{bbsId}
 			AND a.USE_AT = 'Y'
+			<!-- 비밀글은 작성자 본인에게만 -->
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 		
 			<if test="searchCnd == 0">AND
 					a.NTT_SJ LIKE CONCAT ('%', #{searchWrd},'%') 		
 			</if>
 			<if test="searchCnd == 1">AND
-					a.NTT_CN LIKE CONCAT ('%', #{searchWrd},'%') 		
+					a.NTT_CN LIKE CONCAT ('%', #{searchWrd},'%')
 			</if>	
 			<if test="searchCnd == 2">AND
 					b.USER_NM LIKE CONCAT ('%', #{searchWrd},'%') 		
@@ -257,12 +259,14 @@
 			WHERE
 				a.BBS_ID = #{bbsId}
 			AND a.USE_AT = 'Y'
+			<!-- 비밀글은 작성자 본인에게만 -->
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 		
 			<if test="searchCnd == 0">AND
 					a.NTT_SJ LIKE CONCAT ('%', #{searchWrd},'%') 		
 			</if>
 			<if test="searchCnd == 1">AND
-					a.NTT_CN LIKE CONCAT ('%', #{searchWrd},'%') 		
+					a.NTT_CN LIKE CONCAT ('%', #{searchWrd},'%')
 			</if>	
 			<if test="searchCnd == 2">AND
 					b.USER_NM LIKE CONCAT ('%', #{searchWrd},'%') 		
@@ -345,6 +349,17 @@
  		
  	</update>
 
+ 	<update id="updateGuestPassword" parameterType="egovframework.com.cop.bbs.service.BoardVO">
+ 		
+			UPDATE COMTNBBS SET 
+				PASSWORD = #{password},
+				LAST_UPDUSR_ID = #{lastUpdusrId},
+				LAST_UPDT_PNTTM = SYSDATE()
+			WHERE BBS_ID = #{bbsId}
+			AND NTT_ID = #{nttId}
+ 		
+ 	</update>
+
  	<update id="deleteArticle" parameterType="egovframework.com.cop.bbs.service.BoardVO">
  		
 			UPDATE COMTNBBS SET 
@@ -401,6 +416,8 @@
 				a.BBS_ID = #{bbsId}
 			AND a.NOTICE_AT = 'Y'
 			AND a.USE_AT = 'Y'
+			<!-- 비밀글은 작성자 본인에게만 -->
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 					
 			ORDER BY a.SORT_ORDR DESC, NTT_NO ASC
 			LIMIT 5 
@@ -421,6 +438,9 @@
 				a.FRST_REGISTER_ID = b.ESNTL_ID
 			AND
 				a.USE_AT = 'Y'
+			<!-- 방명록 게시판의 글만, 비밀글은 작성자 본인에게만 -->
+			AND EXISTS (SELECT 1 FROM COMTNBBSMASTER m WHERE m.BBS_ID = a.BBS_ID AND m.BBS_TY_CODE = 'BBST03')
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 			ORDER BY a.SORT_ORDR DESC, a.NTT_NO ASC
 			LIMIT #{recordCountPerPage} OFFSET #{firstIndex}
 						
@@ -436,6 +456,9 @@
 				BBS_ID = #{bbsId}	
 			AND
 				USE_AT = 'Y'
+			<!-- 방명록 게시판의 글만, 비밀글은 작성자 본인에게만 -->
+			AND EXISTS (SELECT 1 FROM COMTNBBSMASTER m WHERE m.BBS_ID = COMTNBBS.BBS_ID AND m.BBS_TY_CODE = 'BBST03')
+			AND (SECRET_AT IS NULL OR SECRET_AT &lt;&gt; 'Y' OR FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 					
 	</select>
 	
@@ -512,6 +535,8 @@
 				a.BBS_ID = #{bbsId}	
 			AND 
 				a.USE_AT = 'Y'
+			<!-- 비밀글은 작성자 본인에게만 -->
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 			ORDER BY a.SORT_ORDR DESC
 			LIMIT 1
 						
@@ -555,6 +580,8 @@
 				WHERE
 					a.BBS_ID = #{bbsId}
 				AND a.USE_AT = 'Y'
+			<!-- 비밀글은 작성자 본인에게만 -->
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 				ORDER BY a.SORT_ORDR DESC, NTT_NO ASC
 				<if test="searchCnd == 5">
 					LIMIT 5 		
@@ -595,8 +622,42 @@
 				WHERE
 					a.BBS_ID = #{bbsId}
 				AND a.USE_AT = 'Y'
+			<!-- 비밀글은 작성자 본인에게만 -->
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 				ORDER BY a.SORT_ORDR DESC, NTT_NO ASC
 						
 	</select>
 	
+	<!-- 사용이 중지된 커뮤니티의 게시판인지 확인 -->
+	<select id="selectClosedCommuBoardCnt" parameterType="java.lang.String" resultType="java.lang.Integer">
+			SELECT
+				COUNT(*)
+			FROM
+				COMTNBBSMASTER a
+			INNER JOIN COMTNCMMNTY b
+			ON a.CMMNTY_ID = b.CMMNTY_ID
+			WHERE a.BBS_ID = #{bbsId}
+			AND b.USE_AT = 'N'
+	</select>
+
+	<select id="selectClosedBlogBoardCnt" parameterType="java.lang.String" resultType="java.lang.Integer">
+			SELECT
+				COUNT(*)
+			FROM
+				COMTNBBSMASTER a
+			INNER JOIN COMTNBLOG b
+			ON a.BLOG_ID = b.BLOG_ID
+			WHERE a.BBS_ID = #{bbsId}
+			AND b.USE_AT = 'N'
+	</select>
+
+	<select id="selectClosedBlogCnt" parameterType="java.lang.String" resultType="java.lang.Integer">
+			SELECT
+				COUNT(*)
+			FROM
+				COMTNBLOG
+			WHERE BLOG_ID = #{blogId,jdbcType=VARCHAR}
+			AND USE_AT = 'N'
+	</select>
+
 </mapper>

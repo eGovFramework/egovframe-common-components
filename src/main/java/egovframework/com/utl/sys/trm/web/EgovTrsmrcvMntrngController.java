@@ -227,6 +227,7 @@ public class EgovTrsmrcvMntrngController {
 	 */
 	@IncludedInfo(name="송수신모니터링",order = 2080 ,gid = 90)
 	@RequestMapping("/utl/sys/trm/getTrsmrcvMntrngList.do")
+	@RequireAdmin
 	public String selectTrsmrcvMntrngList(@ModelAttribute("searchVO") TrsmrcvMntrng searchVO, ModelMap model)
 	  throws Exception{
 		// 2026.07.13 KISA 보안취약점 조치와 동일 기준 - 형제 selectTrsmrcvMntrng와 같은 로그인 검증

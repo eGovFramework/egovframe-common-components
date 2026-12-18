@@ -1,5 +1,8 @@
 package egovframework.com.cop.adb.web;
 
+import java.util.HashSet;
+import java.util.Set;
+import java.util.HashMap;
 import egovframework.com.cmm.util.EgovAuthorizationHelper;
 
 import java.util.Map;
@@ -209,12 +212,16 @@ public class EgovAddressBookController {
     public String addUser(@ModelAttribute("searchVO") AddressBookVO adbkVO, @ModelAttribute("adbkUserVO") AddressBookUserVO adbkUserVO,
             @RequestParam("checkCnd")String checkCnd, ModelMap model) {
 
+        Map<String, Object> memberScope = memberScope(adbkVO);
+
         String[] tempId = EgovStringUtil.isNullToString(adbkUserVO.getUserId()).split(",");
 
         for (String element : tempId) {
             if(!element.equals("")){
-                AddressBookUser adbkUser = adbkService.selectAdbkUser(element);
-                adbkVO.getAdbkMan().add(adbkUser);
+                AddressBookUser adbkUser = findSelectableMember(element, memberScope);
+                if (adbkUser != null) {
+                    adbkVO.getAdbkMan().add(adbkUser);
+                }
             }
         }
         
@@ -248,6 +255,8 @@ public class EgovAddressBookController {
             return "redirect:/uat/uia/egovLoginUsr.do";
         }
 
+        Map<String, Object> memberScope = memberScope(adbkVO);
+
         String[] tempId = EgovStringUtil.isNullToString(adbkUserVO.getUserId()).split(",");
 
         String id = "";
@@ -259,8 +268,10 @@ public class EgovAddressBookController {
             }
 
             if(!element.equals("")){
-                AddressBookUser adbkUser = adbkService.selectAdbkUser(element);
-                adbkVO.getAdbkMan().add(adbkUser);
+                AddressBookUser adbkUser = findSelectableMember(element, memberScope);
+                if (adbkUser != null) {
+                    adbkVO.getAdbkMan().add(adbkUser);
+                }
             }
 
             id += element + ",";
@@ -340,6 +351,9 @@ public class EgovAddressBookController {
      */
     @RequestMapping("/cop/adb/selectManList.do")
     public String selectUserList(@ModelAttribute("searchVO") AddressBookUserVO adbkUserVO, @RequestParam Map<String, Object> commandMap, ModelMap model) {
+
+        // 2026.12.10 구성원 후보는 로그인 사용자의 범위 안에서만 조회한다. 요청 값은 쓰지 않는다.
+        applyListScope(adbkUserVO);
 
         if(adbkUserVO.getSearchCnd() == null || adbkUserVO.getSearchCnd().equals("")){
             adbkUserVO.setSearchCnd("0");
@@ -469,12 +483,15 @@ public class EgovAddressBookController {
         }
 
         // 구성원 정보 로드
+        Map<String, Object> memberScope = memberScope(adbkVO);
         String[] tempId = EgovStringUtil.isNullToString(adbkUserVO.getUserId()).split(",");
 
         for (String element : tempId) {
             if(!element.equals("")){
-                AddressBookUser adbkUser = adbkService.selectAdbkUser(element);
-                adbkVO.getAdbkMan().add(adbkUser);
+                AddressBookUser adbkUser = findSelectableMember(element, memberScope);
+                if (adbkUser != null) {
+                    adbkVO.getAdbkMan().add(adbkUser);
+                }
             }
         }
 
@@ -519,12 +536,15 @@ public class EgovAddressBookController {
         EgovAuthorizationHelper.assertOwnerById(savedAdbk == null ? null : savedAdbk.getWrterId());
 
         // 구성원 정보 로드
+        Map<String, Object> memberScope = memberScope(adbkVO);
         String[] tempId = EgovStringUtil.isNullToString(adbkUserVO.getUserId()).split(",");
 
         for (String element : tempId) {
             if(!element.equals("")){
-                AddressBookUser adbkUser = adbkService.selectAdbkUser(element);
-                adbkVO.getAdbkMan().add(adbkUser);
+                AddressBookUser adbkUser = findSelectableMember(element, memberScope);
+                if (adbkUser != null) {
+                    adbkVO.getAdbkMan().add(adbkUser);
+                }
             }
         }
 
@@ -538,6 +558,60 @@ public class EgovAddressBookController {
         adbkService.updateAdressBook(adbkVO);
 
         return "forward:/cop/adb/selectAdbkList.do";
+    }
+
+    /**
+     * 2026.12.10 구성원 찾기 목록의 조회 범위를 로그인 정보로 정한다.
+     * 사용자는 본인과 같은 부서 직원(관리자는 전체), 명함은 공개 명함과 본인이 등록한 명함만 조회한다.
+     */
+    private void applyListScope(AddressBookUserVO adbkUserVO) {
+        LoginVO loginVO = EgovAuthorizationHelper.assertLoginUser();
+        String orgnztId = loginVO.getOrgnztId();
+        adbkUserVO.setAdminAt(EgovAuthorizationHelper.isAdmin() ? "Y" : "N");
+        adbkUserVO.setUniqId(loginVO.getUniqId());
+        adbkUserVO.setOrgnztId(orgnztId == null || orgnztId.trim().isEmpty() ? null : orgnztId);
+    }
+
+    /**
+     * 2026.12.10 ID 로 구성원을 불러올 때 쓰는 조회 범위. 목록(applyListScope)과 같은 기준이다.
+     * 본인 주소록에 이미 저장된 구성원은 범위와 관계없이 다시 불러올 수 있도록 savedIds 에 담는다.
+     */
+    private Map<String, Object> memberScope(AddressBookVO adbkVO) {
+        LoginVO loginVO = EgovAuthorizationHelper.assertLoginUser();
+        String orgnztId = loginVO.getOrgnztId();
+
+        Map<String, Object> scope = new HashMap<>();
+        scope.put("adminAt", EgovAuthorizationHelper.isAdmin() ? "Y" : "N");
+        scope.put("cardAllAt", "N");
+        scope.put("uniqId", loginVO.getUniqId());
+        scope.put("orgnztId", orgnztId == null || orgnztId.trim().isEmpty() ? null : orgnztId);
+
+        Set<String> savedIds = new HashSet<>();
+        if (adbkVO != null && !EgovStringUtil.isNullToString(adbkVO.getAdbkId()).isEmpty()) {
+            AddressBookVO saved = adbkService.selectAdressBook(adbkVO);
+            if (saved != null && EgovAuthorizationHelper.isOwnerById(saved.getWrterId())) {
+                for (AddressBookUser member : saved.getAdbkMan()) {
+                    savedIds.add(EgovStringUtil.isNullToString(member.getEmplyrId()).trim());
+                    savedIds.add(EgovStringUtil.isNullToString(member.getNcrdId()).trim());
+                }
+                savedIds.remove("");
+            }
+        }
+        scope.put(SAVED_IDS, savedIds);
+        return scope;
+    }
+
+    private static final String SAVED_IDS = "savedIds";
+
+    /** 조회 범위 안의 구성원만 돌려준다. 범위 밖이거나 없는 ID 는 null. */
+    private AddressBookUser findSelectableMember(String id, Map<String, Object> memberScope) {
+        Map<String, Object> scope = new HashMap<>(memberScope);
+        Object savedIds = scope.remove(SAVED_IDS);
+        if (savedIds instanceof Set && ((Set<?>) savedIds).contains(id)) {
+            scope.put("adminAt", "Y");
+            scope.put("cardAllAt", "Y");
+        }
+        return adbkService.selectAdbkUser(id, scope);
     }
 
 }

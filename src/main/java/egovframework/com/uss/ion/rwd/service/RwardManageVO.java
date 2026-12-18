@@ -85,4 +85,26 @@ public class RwardManageVO extends RwardManage implements Serializable {
 	*/
 	private String searchFromDateView;
 
+	/** 조회 범위: 관리자 여부(Y/N). 컨트롤러가 로그인 정보로 정한다. */
+	private String adminAt = "N";
+
+	/** 조회 범위: 로그인 사용자 고유 ID. 컨트롤러가 로그인 정보로 정한다. */
+	private String scopeUniqId = "";
+
+	public String getAdminAt() {
+		return adminAt;
+	}
+
+	public void setAdminAt(String adminAt) {
+		this.adminAt = adminAt;
+	}
+
+	public String getScopeUniqId() {
+		return scopeUniqId;
+	}
+
+	public void setScopeUniqId(String scopeUniqId) {
+		this.scopeUniqId = scopeUniqId;
+	}
+
 }

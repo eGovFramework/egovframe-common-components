@@ -162,7 +162,8 @@
 			A.REPTIT_SE_CODE 
 		FROM COMTNSCHDULINFO A
 		WHERE 1=1 
-		AND A.SCHDUL_KND_CODE = '1' 
+		AND A.SCHDUL_KND_CODE = '1'
+		AND (#{adminAt,jdbcType=VARCHAR} = 'Y' OR A.SCHDUL_DEPT_ID = #{orgnztId,jdbcType=VARCHAR} OR A.SCHDUL_CHARGER_ID = #{uniqId,jdbcType=VARCHAR} OR A.FRST_REGISTER_ID = #{uniqId,jdbcType=VARCHAR}) 
 	 
 	 <if test='searchMode != null and searchMode != ""'>
 	 <if test='searchMode == "MONTH"'>

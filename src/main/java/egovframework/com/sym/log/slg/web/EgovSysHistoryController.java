@@ -262,6 +262,7 @@ public class EgovSysHistoryController {
 	 */
 	@IncludedInfo(name = "시스템이력관리", listUrl = "/sym/log/slg/SelectSysHistoryList.do", order = 1060, gid = 60)
 	@RequestMapping(value = "/sym/log/slg/SelectSysHistoryList.do")
+	@RequireAdmin
 	public String selectSysHistoryList(@ModelAttribute("searchVO") SysHistoryVO historyVO, ModelMap model)
 			throws Exception {
 

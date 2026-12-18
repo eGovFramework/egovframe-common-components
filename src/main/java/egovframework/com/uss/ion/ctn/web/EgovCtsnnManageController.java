@@ -86,6 +86,11 @@ public class EgovCtsnnManageController {
 	 public String selectCtsnnManageList(@ModelAttribute("ctsnnManageVO") CtsnnManageVO ctsnnManageVO,
 			                                 ModelMap model) throws Exception {
 
+		// 2026.12.10 본인이 신청한 경조만 조회한다(관리자는 전체). 요청 값은 쓰지 않고 로그인 정보로 덮어쓴다.
+		LoginVO scopeUser = EgovAuthorizationHelper.assertLoginUser();
+		ctsnnManageVO.setAdminAt(EgovAuthorizationHelper.isAdmin() ? "Y" : "N");
+		ctsnnManageVO.setScopeUniqId(scopeUser.getUniqId());
+
 		/** paging */
 		PaginationInfo paginationInfo = new PaginationInfo();
 		paginationInfo.setCurrentPageNo(ctsnnManageVO.getPageIndex());

@@ -249,7 +249,7 @@ function fn_egov_regist_bbsTyCode_validation(){
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input type="submit" class="s_submit" value="<spring:message code="button.create" />" title="<spring:message code="button.create" /> <spring:message code="input.button" />" /><!-- 등록 -->
-		<span class="btn_s"><a href="<c:url value='/cop/bbs/selectBBSMasterInfs.do' />"  title="<spring:message code="button.list" />  <spring:message code="input.button" />"><spring:message code="button.list" /></a></span><!-- 목록 -->
+		<span class="btn_s"><a href="<c:choose><c:when test='${not empty searchVO.blogId}'><c:url value='/cop/bbs/selectBlogListManager.do'><c:param name='blogId' value='${searchVO.blogId}'/></c:url></c:when><c:when test='${not empty searchVO.cmmntyId}'><c:url value='/cop/bbs/selectBBSMasterInfs.do'><c:param name='cmmntyId' value='${searchVO.cmmntyId}'/></c:url></c:when><c:otherwise><c:url value='/cop/bbs/selectBBSMasterInfs.do'/></c:otherwise></c:choose>"  title="<spring:message code="button.list" />  <spring:message code="input.button" />"><spring:message code="button.list" /></a></span><!-- 목록 -->
 	</div><div style="clear:both;"></div>
 	
 </div>

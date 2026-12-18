@@ -78,6 +78,7 @@ public class EgovCntcSttusController {
 	 * @throws Exception
 	 */
 	@IncludedInfo(name = "연계현황관리", listUrl = "/ssi/syi/ist/getCntcSttusList.do", order = 1220, gid = 70)
+	@RequireAdmin
 	@RequestMapping(value = "/ssi/syi/ist/getCntcSttusList.do")
 	public String selectCntcSttusLogList(@ModelAttribute("searchVO") CntcSttusVO searchVO, ModelMap model)
 			throws Exception {

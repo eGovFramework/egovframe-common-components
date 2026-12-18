@@ -7,7 +7,6 @@
 		<result property="orgnztNm" column="ORGNZT_NM"/>
 		<result property="uniqId" column="ESNTL_ID"/>
 		<result property="emplyrNm" column="USER_NM"/>
-		<result property="emplNo" column="EMPL_NO"/>
 		<result property="ofcpsNm" column="OFCPS_NM"/>
 	</resultMap>
 	
@@ -48,12 +47,15 @@
 		
 			SELECT
 				b.ORGNZT_NM, a.ESNTL_ID, a.USER_NM, 
-				a.EMPL_NO, a.OFCPS_NM
+				a.OFCPS_NM
 			FROM
 				COMTNEMPLYRINFO a
 			LEFT OUTER JOIN COMTNORGNZTINFO b
 				ON a.ORGNZT_ID = b.ORGNZT_ID
 			WHERE 1=1
+			<!-- 보고대상자는 관리자 권한(ROLE_ADMIN)을 가진 업무사용자만 -->
+			AND EXISTS (SELECT 1 FROM COMTNEMPLYRSCRTYESTBS s
+				WHERE s.SCRTY_DTRMN_TRGET_ID = a.ESNTL_ID AND s.AUTHOR_CODE = 'ROLE_ADMIN')
 		
 			<if test="searchCnd != null and searchCnd != ''">
 				<if test="searchCnd == 0">AND
@@ -78,6 +80,9 @@
 			LEFT OUTER JOIN COMTNORGNZTINFO b
 				ON a.ORGNZT_ID = b.ORGNZT_ID
 			WHERE 1=1
+			<!-- 보고대상자는 관리자 권한(ROLE_ADMIN)을 가진 업무사용자만 -->
+			AND EXISTS (SELECT 1 FROM COMTNEMPLYRSCRTYESTBS s
+				WHERE s.SCRTY_DTRMN_TRGET_ID = a.ESNTL_ID AND s.AUTHOR_CODE = 'ROLE_ADMIN')
 		
 			<if test="searchCnd != null and searchCnd != ''">
 				<if test="searchCnd == 0">AND
@@ -89,6 +94,15 @@
 			</if>
 	</select>
 	
+	<!-- 보고대상자 확인: 관리자 권한(ROLE_ADMIN)을 가진 업무사용자면 이름을, 아니면 결과 없음 -->
+	<select id="selectReportrNm" parameterType="java.lang.String" resultType="java.lang.String">
+		SELECT a.USER_NM
+		FROM COMTNEMPLYRINFO a
+		WHERE a.ESNTL_ID = #{reportrId}
+			AND EXISTS (SELECT 1 FROM COMTNEMPLYRSCRTYESTBS s
+				WHERE s.SCRTY_DTRMN_TRGET_ID = a.ESNTL_ID AND s.AUTHOR_CODE = 'ROLE_ADMIN')
+	</select>
+
 	<!-- 사용자::조회 -->
 	<select id="selectWrterClsfNm" parameterType="java.lang.String" resultType="java.lang.String">
 	 

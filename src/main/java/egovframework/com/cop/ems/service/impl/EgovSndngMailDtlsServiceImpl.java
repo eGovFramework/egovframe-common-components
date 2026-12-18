@@ -1,11 +1,12 @@
 package egovframework.com.cop.ems.service.impl;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.egovframe.rte.fdl.cmmn.EgovAbstractServiceImpl;
 import org.springframework.stereotype.Service;
 
-import egovframework.com.cmm.ComDefaultVO;
+import egovframework.com.cop.ems.service.SndngMailSearchVO;
 import egovframework.com.cop.ems.service.EgovSndngMailDetailService;
 import egovframework.com.cop.ems.service.EgovSndngMailDtlsService;
 import egovframework.com.cop.ems.service.SndngMailVO;
@@ -39,21 +40,29 @@ public class EgovSndngMailDtlsServiceImpl extends EgovAbstractServiceImpl implem
 
 	/**
 	 * 발송메일 목록을 조회한다.
-	 * @param vo ComDefaultVO
+	 * @param vo SndngMailSearchVO
 	 * @return List
 	 */
 	@Override
-	public List<SndngMailVO> selectSndngMailList(ComDefaultVO vo) {
+	public List<SndngMailVO> selectSndngMailList(SndngMailSearchVO vo) {
+		// 2026.12.10 KISA 보안취약점 조치 - 조회 범위(보낸 사람 본인 또는 관리자)가 없으면 조회하지 않는다.
+		if (vo == null || !vo.hasScope()) {
+			return new ArrayList<>();
+		}
 		return sndngMailDtlsDAO.selectSndngMailList(vo);
 	}
 
 	/**
 	 * 발송메일 총건수를 조회한다.
-	 * @param vo ComDefaultVO
+	 * @param vo SndngMailSearchVO
 	 * @return int
 	 */
 	@Override
-	public int selectSndngMailListTotCnt(ComDefaultVO vo) {
+	public int selectSndngMailListTotCnt(SndngMailSearchVO vo) {
+		// 2026.12.10 KISA 보안취약점 조치 - 조회 범위(보낸 사람 본인 또는 관리자)가 없으면 조회하지 않는다.
+		if (vo == null || !vo.hasScope()) {
+			return 0;
+		}
 		return sndngMailDtlsDAO.selectSndngMailListTotCnt(vo);
 	}
 

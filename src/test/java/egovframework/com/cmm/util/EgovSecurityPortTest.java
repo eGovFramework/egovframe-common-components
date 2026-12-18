@@ -186,9 +186,11 @@ class EgovSecurityPortTest {
                 assertEquals("42", ((Satisfaction)a[0]).getStsfdgNo());
                 return EgovFileScrty.encryptPassword("correct", "42");
             }
+            if (m.equals("selectSatisfaction")) return new Satisfaction();
             if (m.equals("updateSatisfaction")) saved.set(true);
             return null;
         }));
+        ReflectionTestUtils.setField(controller, "egovArticleService", stub(egovframework.com.cop.bbs.service.EgovArticleService.class, (m,a) -> null));
         messages(controller);
         SatisfactionVO search = new SatisfactionVO(); search.setStsfdgNo("other"); search.setConfirmPassword("wrong");
         Satisfaction value = new Satisfaction(); value.setStsfdgNo("42"); value.setStsfdgPassword("new-password");
@@ -371,6 +373,9 @@ class EgovSecurityPortTest {
             if (m.equals("selectArticleCommentDetail")) return stored;
             return null;
         }));
+        // 수정 화면은 소유자 검사 뒤 부모 글의 비밀글 여부도 확인한다. 부모 글이 없으면 거부하므로 공개 글을 돌려준다.
+        ReflectionTestUtils.setField(controller, "egovArticleService", stub(EgovArticleService.class,
+                (m,a) -> m.equals("selectArticleDetailNoCount") ? new egovframework.com.cop.bbs.service.BoardVO() : null));
         ReflectionTestUtils.setField(controller, "propertyService", stub(org.egovframe.rte.fdl.property.EgovPropertyService.class, (m,a) -> 10));
         CommentVO request = new CommentVO();
         assertThrows(IllegalStateException.class, () -> controller.updateArticleCommentView(request, new ModelMap()));

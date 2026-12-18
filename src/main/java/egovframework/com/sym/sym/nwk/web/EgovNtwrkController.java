@@ -93,6 +93,7 @@ public class EgovNtwrkController {
 	 */
 	@IncludedInfo(name = "네트워크관리", order = 1160, gid = 60)
 	@RequestMapping(value = "/sym/sym/nwk/selectNtwrkList.do")
+	@RequireAdmin
 	public String selectNtwrkList(@ModelAttribute("ntwrkVO") NtwrkVO ntwrkVO, ModelMap model) throws Exception {
 
 		/** paging */

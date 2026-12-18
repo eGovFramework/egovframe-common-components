@@ -22,6 +22,7 @@ import org.springframework.web.multipart.MultipartHttpServletRequest;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 import egovframework.com.cmm.ComDefaultVO;
+import egovframework.com.cmm.ComOwnerScopeVO;
 import egovframework.com.cmm.EgovMessageSource;
 import egovframework.com.cmm.LoginVO;
 import egovframework.com.cmm.annotation.IncludedInfo;
@@ -123,7 +124,11 @@ public class EgovDiaryManageController {
 			searchVO.setSearchKeyword((String) commandMap.get("schdulId"));
 		}
 
-		List<EgovMap> resultList = egovDiaryManageService.selectDiaryManageList(searchVO);
+		// 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) - 목록·건수도 상세와 같이 작성자 본인 또는 관리자로 제한한다.
+		LoginVO listLoginVO = EgovAuthorizationHelper.assertLoginUser();
+		ComOwnerScopeVO scopeVO = ComOwnerScopeVO.of(searchVO, listLoginVO.getUniqId(), EgovAuthorizationHelper.isAdmin());
+
+		List<EgovMap> resultList = egovDiaryManageService.selectDiaryManageList(scopeVO);
 		model.addAttribute("resultList", resultList);
 
 		model.addAttribute("searchKeyword",
@@ -131,7 +136,7 @@ public class EgovDiaryManageController {
 		model.addAttribute("searchCondition",
 				commandMap.get("searchCondition") == null ? "" : (String) commandMap.get("searchCondition"));
 
-		int totCnt = egovDiaryManageService.selectDiaryManageListCnt(searchVO);
+		int totCnt = egovDiaryManageService.selectDiaryManageListCnt(scopeVO);
 		paginationInfo.setTotalRecordCount(totCnt);
 		model.addAttribute("paginationInfo", paginationInfo);
 

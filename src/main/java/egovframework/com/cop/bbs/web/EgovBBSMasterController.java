@@ -34,6 +34,8 @@ import egovframework.com.cop.bbs.service.BoardMasterVO;
 import egovframework.com.cop.bbs.service.BoardVO;
 import egovframework.com.cop.bbs.service.EgovArticleService;
 import egovframework.com.cop.bbs.service.EgovBBSMasterService;
+import egovframework.com.cop.cmy.service.CommunityUserVO;
+import egovframework.com.cop.cmy.service.EgovCommuManageService;
 import egovframework.com.utl.fcc.service.EgovStringUtil;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
@@ -70,6 +72,9 @@ public class EgovBBSMasterController {
     @Resource(name = "EgovArticleService")
     private EgovArticleService egovArticleService;
 
+    @Resource(name = "EgovCommuManageService")
+    private EgovCommuManageService egovCommuManageService;
+
     @Resource(name = "EgovCmmUseService")
     private EgovCmmUseService cmmUseService;
 
@@ -104,6 +109,49 @@ public class EgovBBSMasterController {
     }
 
     /**
+     * 게시판을 만들 수 있는 사용자인지 확인한다(KVE-2026-3929).
+     * - 블로그 카테고리(blogAt=Y) : 그 블로그의 개설자
+     * - 커뮤니티 게시판(cmmntyId) : 그 커뮤니티의 운영자 또는 관리자
+     * - 그 외 게시판 : 관리자
+     * 확인한 대상이 아닌 쪽의 ID 는 비워, 남의 블로그·커뮤니티에 게시판을 붙이지 못하게 한다.
+     */
+    private LoginVO assertBoardCreatable(String blogAt, BoardMaster boardMaster) {
+		LoginVO user = EgovAuthorizationHelper.assertLoginUser();
+
+		if ("Y".equals(blogAt)) {
+			BoardVO blogOwner = new BoardVO();
+			blogOwner.setBlogId(boardMaster.getBlogId());
+			blogOwner.setFrstRegisterId(EgovStringUtil.isNullToString(user.getUniqId()));
+			if (egovArticleService.selectLoginUser(blogOwner) == 0) {
+				throw new EgovAccessDeniedException("블로그 개설자만 카테고리를 만들 수 있습니다.");
+			}
+			boardMaster.setBlogAt("Y");
+			boardMaster.setCmmntyId("");
+			return user;
+		}
+
+		boardMaster.setBlogAt("N");
+		if (EgovAuthorizationHelper.isAdmin()) {
+			return user;
+		}
+		if (!isCommunityManager(boardMaster.getCmmntyId(), user)) {
+			EgovAuthorizationHelper.assertAdmin();
+		}
+		boardMaster.setBlogId("");
+		return user;
+    }
+
+    private boolean isCommunityManager(String cmmntyId, LoginVO user) {
+		if (cmmntyId == null || cmmntyId.isEmpty()) {
+			return false;
+		}
+		CommunityUserVO userVO = new CommunityUserVO();
+		userVO.setCmmntyId(cmmntyId);
+		userVO.setEmplyrId(user.getUniqId());
+		return egovCommuManageService.selectIsCommuAdmin(userVO);
+    }
+
+    /**
      * 신규 게시판 마스터 등록을 위한 등록페이지로 이동한다.
      *
      * @param boardMasterVO
@@ -112,6 +160,8 @@ public class EgovBBSMasterController {
      */
     @GetMapping("/cop/bbs/insertBBSMasterView.do")
     public String insertBBSMasterView(@ModelAttribute("searchVO") BoardMasterVO boardMasterVO, ModelMap model) {
+		assertBoardCreatable(boardMasterVO.getBlogAt(), boardMasterVO);
+
 		BoardMasterVO boardMaster = new BoardMasterVO();
 		//공통코드(게시판유형)
 		ComDefaultCodeVO vo = new ComDefaultCodeVO();
@@ -138,8 +188,8 @@ public class EgovBBSMasterController {
     public String insertBBSMaster(@ModelAttribute("searchVO") BoardMasterVO boardMasterVO, @Valid @ModelAttribute("boardMasterVO") BoardMaster boardMaster,
 	    BindingResult bindingResult, ModelMap model) {
 
-		LoginVO user = (LoginVO)EgovUserDetailsHelper.getAuthenticatedUser();
-		Boolean isAuthenticated = EgovUserDetailsHelper.isAuthenticated();
+		// 입력값 검증보다 먼저 개설 권한을 확인한다.
+		LoginVO user = assertBoardCreatable(boardMasterVO == null ? null : boardMasterVO.getBlogAt(), boardMaster);
 
 		if (bindingResult.hasErrors()) {
 		    ComDefaultCodeVO vo = new ComDefaultCodeVO();
@@ -153,22 +203,9 @@ public class EgovBBSMasterController {
 		    return "egovframework/com/cop/bbs/EgovBBSMasterRegist";
 		}
 
-		if (isAuthenticated) {
-		    boardMaster.setFrstRegisterId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
-		    if((boardMasterVO == null ? "" : EgovStringUtil.isNullToString(boardMasterVO.getBlogAt())).equals("Y")){
-		    	// 블로그 카테고리는 그 블로그 개설자만 만든다
-		    	BoardVO blogOwner = new BoardVO();
-		    	blogOwner.setBlogId(boardMaster.getBlogId());
-		    	blogOwner.setFrstRegisterId(boardMaster.getFrstRegisterId());
-		    	if (egovArticleService.selectLoginUser(blogOwner) == 0) {
-		    		throw new EgovAccessDeniedException("블로그 개설자만 카테고리를 만들 수 있습니다.");
-		    	}
-		    	boardMaster.setBlogAt("Y");
-		    }else{
-		    	boardMaster.setBlogAt("N");
-		    }
-		    egovBBSMasterService.insertBBSMasterInf(boardMaster);
-		}
+		boardMaster.setFrstRegisterId(EgovStringUtil.isNullToString(user.getUniqId()));
+		egovBBSMasterService.insertBBSMasterInf(boardMaster);
+
 		if(boardMaster.getBlogAt().equals("Y")){
 			return "forward:/cop/bbs/selectArticleBlogList.do";
 		}else{
@@ -187,6 +224,12 @@ public class EgovBBSMasterController {
     @IncludedInfo(name="게시판관리",order = 180 ,gid = 40)
     @RequestMapping("/cop/bbs/selectBBSMasterInfs.do")
     public String selectBBSMasterInfs(@ModelAttribute("searchVO") BoardMasterVO boardMasterVO, ModelMap model) {
+		// 전체 목록에서 들어간 상세·수정 화면이 돌아올 때는 그 게시판의 커뮤니티·블로그로 좁히지 않는다
+		if (cameFromWholeList()) {
+			boardMasterVO.setCmmntyId("");
+			boardMasterVO.setBlogId("");
+		}
+
 		boardMasterVO.setPageUnit(propertyService.getInt("pageUnit"));
 		boardMasterVO.setPageSize(propertyService.getInt("pageSize"));
 
@@ -318,6 +361,8 @@ public class EgovBBSMasterController {
             return "redirect:/uat/uia/egovLoginUsr.do";
         }
 
+		restoreTyped(blog);
+
 		blogVO.setFrstRegisterId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
 		BlogVO vo = egovBBSMasterService.checkBlogUser2(blogVO);
 
@@ -336,6 +381,121 @@ public class EgovBBSMasterController {
     egovBBSMasterService.insertBlogMasterAndBoardBlogUserRqst(blog, user);
 
 		return "forward:/cop/bbs/selectBlogList.do";
+    }
+
+    /**
+     * 블로그 상세정보를 조회한다. 블로그 목록과 같이 로그인한 사용자가 볼 수 있다.
+     *
+     * @param blogId
+     * @param model
+     * @return
+     */
+    @PostMapping("/cop/bbs/selectBlogMasterDetail.do")
+    public String selectBlogMasterDetail(@RequestParam("blogId") String blogId, ModelMap model) {
+		if (!Boolean.TRUE.equals(EgovUserDetailsHelper.isAuthenticated())) {
+			return "redirect:/uat/uia/egovLoginUsr.do";
+		}
+
+		BlogVO result = egovBBSMasterService.selectBlogMaster(blogId);
+
+		model.addAttribute("result", result);
+		model.addAttribute("closedByAdmin", isBlogClosedByAdmin(result));
+		model.addAttribute("canEdit", canEditBlog(result));
+
+		return "egovframework/com/cop/bbs/EgovBlogDetail";
+    }
+
+    /**
+     * 블로그 수정화면으로 이동한다. 개설자는 블로그명·소개·사용여부를, 관리자는 남의 블로그의 사용여부만 바꿀 수 있다.
+     *
+     * @param blogId
+     * @param model
+     * @return
+     */
+    @PostMapping("/cop/bbs/updateBlogMasterView.do")
+    public String updateBlogMasterView(@RequestParam("blogId") String blogId, ModelMap model) {
+		if (!Boolean.TRUE.equals(EgovUserDetailsHelper.isAuthenticated())) {
+			return "redirect:/uat/uia/egovLoginUsr.do";
+		}
+
+		BlogVO result = egovBBSMasterService.selectBlogMaster(blogId);
+		if (!canEditBlog(result)) {
+			throw new EgovAccessDeniedException("블로그 개설자가 아니거나 관리자가 사용중지한 블로그입니다.");
+		}
+
+		// 예전에 필터가 바꾼 채로 저장된 값도 입력란에는 입력한 글자로 보여 준다
+		restoreTyped(result);
+		model.addAttribute("blogMasterVO", result);
+		model.addAttribute("useAtOnly", !EgovAuthorizationHelper.isOwner(result.getFrstRegisterId()));
+
+		return "egovframework/com/cop/bbs/EgovBlogUpdt";
+    }
+
+    /**
+     * 블로그 정보를 수정한다. 개설자가 아닌 관리자가 보내면 사용여부만 바꾼다.
+     *
+     * @param blog
+     * @param bindingResult
+     * @param model
+     * @return
+     */
+    @PostMapping("/cop/bbs/updateBlogMaster.do")
+    public String updateBlogMaster(@Valid @ModelAttribute("blogMasterVO") Blog blog, BindingResult bindingResult, ModelMap model) {
+		if (!Boolean.TRUE.equals(EgovUserDetailsHelper.isAuthenticated())) {
+			return "redirect:/uat/uia/egovLoginUsr.do";
+		}
+		LoginVO user = EgovAuthorizationHelper.assertLoginUser();
+
+		BlogVO existing = egovBBSMasterService.selectBlogMaster(blog.getBlogId());
+
+		if (!EgovAuthorizationHelper.isOwner(existing.getFrstRegisterId())) {
+			// 관리자가 아니면 서비스가 거부한다. 블로그명·소개는 요청에 실려 와도 쓰지 않는다
+			egovBBSMasterService.updateBlogUseAt(existing.getBlogId(), blog.getUseAt(), user.getUniqId(), EgovAuthorizationHelper.isAdmin());
+			return "forward:/cop/bbs/selectBlogList.do";
+		}
+
+		if (isBlogClosedByAdmin(existing)) {
+			throw new EgovAccessDeniedException("관리자가 사용중지한 블로그입니다.");
+		}
+
+		restoreTyped(blog);
+
+		if (!"Y".equals(blog.getUseAt()) && !"N".equals(blog.getUseAt())) {
+			bindingResult.rejectValue("useAt", "errors.required", new Object[] { "useAt" }, "useAt");
+		}
+
+		if (bindingResult.hasErrors()) {
+			model.addAttribute("useAtOnly", false);
+			return "egovframework/com/cop/bbs/EgovBlogUpdt";
+		}
+
+		// 개설자는 요청값이 아니라 로그인한 사용자로 정한다
+		blog.setFrstRegisterId(user.getUniqId());
+		blog.setLastUpdusrId(user.getUniqId());
+		egovBBSMasterService.updateBlogMaster(blog);
+
+		return "forward:/cop/bbs/selectBlogList.do";
+    }
+
+    /**
+     * 블로그명·소개는 입력한 글자 그대로 저장한다(HTMLTagFilter 가 바꾼 글자를 되돌린다).
+     * 이 값을 출력하는 화면은 모두 c:out 으로 이스케이프한다.
+     */
+    private static void restoreTyped(Blog blog) {
+		blog.setBlogNm(egovframework.com.cmm.filter.HTMLTagFilterRequestWrapper.restore(blog.getBlogNm()));
+		blog.setBlogIntrcn(egovframework.com.cmm.filter.HTMLTagFilterRequestWrapper.restore(blog.getBlogIntrcn()));
+    }
+
+    /** 중지 상태이고 마지막으로 바꾼 사람이 개설자가 아니면 관리자가 중지한 블로그이다 */
+    private static boolean isBlogClosedByAdmin(BlogVO blog) {
+		String lastUpdusrId = EgovStringUtil.isNullToString(blog.getLastUpdusrId());
+		return "N".equals(blog.getUseAt()) && !lastUpdusrId.isEmpty() && !lastUpdusrId.equals(blog.getFrstRegisterId());
+    }
+
+    /** 관리자이거나, 개설자이면서 관리자가 중지하지 않은 블로그일 때 수정화면을 쓸 수 있다 */
+    private static boolean canEditBlog(BlogVO blog) {
+		return EgovAuthorizationHelper.isAdmin()
+				|| (EgovAuthorizationHelper.isOwner(blog.getFrstRegisterId()) && !isBlogClosedByAdmin(blog));
     }
 
     /**
@@ -435,6 +595,15 @@ public class EgovBBSMasterController {
 		    egovBBSMasterService.updateBBSMasterInf(boardMaster);
 		}
 
+		if (cameFromWholeList()) {
+			return WHOLE_LIST;
+		}
+
+		// 블로그 게시판은 전체 게시판 목록이 아니라 해당 블로그의 게시판 목록으로 돌아간다.
+		if (!EgovStringUtil.isNullToString(existingBoard.getBlogId()).isEmpty()) {
+			return "forward:/cop/bbs/selectBlogListManager.do";
+		}
+
 		return "forward:/cop/bbs/selectBBSMasterInfs.do";
     }
 
@@ -462,7 +631,22 @@ public class EgovBBSMasterController {
 	    egovBBSMasterService.deleteBBSMasterInf(boardMaster);
 	}
 	// status.setComplete();
+	if (cameFromWholeList()) {
+		return WHOLE_LIST;
+	}
 	return "forward:/cop/bbs/selectBBSMasterInfs.do";
+    }
+
+    /** forward 는 폼의 cmmntyId·blogId 를 그대로 들고 가므로, 목록 조회에서 listAll=Y 이면 그 값을 비운다 */
+    private static final String WHOLE_LIST = "forward:/cop/bbs/selectBBSMasterInfs.do";
+
+    /** 게시판관리 메뉴의 전체 목록에서 들어온 요청인지(목록 화면이 listAll=Y 를 넘긴다) */
+    private static boolean cameFromWholeList() {
+		org.springframework.web.context.request.RequestAttributes attributes = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+		if (!(attributes instanceof org.springframework.web.context.request.ServletRequestAttributes)) {
+			return false;
+		}
+		return "Y".equals(((org.springframework.web.context.request.ServletRequestAttributes) attributes).getRequest().getParameter("listAll"));
     }
 
     /**

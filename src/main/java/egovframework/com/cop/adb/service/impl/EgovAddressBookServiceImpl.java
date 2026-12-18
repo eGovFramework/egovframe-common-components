@@ -256,4 +256,22 @@ public class EgovAddressBookServiceImpl extends EgovAbstractServiceImpl implemen
 
         return adbkUser;
     }
+
+    /**
+     * 조회 범위를 적용해 주소록 구성원 후보를 조회한다. 범위 밖이거나 없으면 null.
+     */
+    @Override
+	public AddressBookUser selectAdbkUser(String id, Map<String, Object> scope) {
+        if (id == null || scope == null) {
+            return null;
+        }
+        Map<String, Object> param = new java.util.HashMap<>(scope);
+        param.put("id", id);
+
+        if(id.length() > 4 && id.substring(0,4).equals("NCRD") ){
+            return adbkDAO.selectCardUser(param);
+        }
+        return adbkDAO.selectManUser(param);
+    }
+
 }

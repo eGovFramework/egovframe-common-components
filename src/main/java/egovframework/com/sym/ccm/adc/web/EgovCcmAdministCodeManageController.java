@@ -155,6 +155,7 @@ public class EgovCcmAdministCodeManageController {
 	 */
 	@IncludedInfo(name = "행정코드관리", order = 1010, gid = 60)
 	@RequestMapping(value = "/sym/ccm/adc/EgovCcmAdministCodeList.do")
+	@RequireAdmin
 	public String selectAdministCodeList(@ModelAttribute("loginVO") LoginVO loginVO,
 			@ModelAttribute("searchVO") AdministCodeVO searchVO, ModelMap model) throws Exception {
 		/** EgovPropertyService.sample */

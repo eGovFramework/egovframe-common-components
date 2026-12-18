@@ -43,6 +43,7 @@ class EgovArticleDAOTest_selectGuestArticleListCnt extends EgovTestV1 {
 
 		// insertBBSMasterInf
 		BoardMaster boardMaster = new BoardMaster();
+		boardMaster.setBbsTyCode("BBST03"); // 방명록 목록은 방명록 게시판의 글만 돌려준다
 		try {
 			boardMaster.setBbsId(egovBBSMstrIdGnrService.getNextStringId());
 		} catch (FdlException e) {

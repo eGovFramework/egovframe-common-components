@@ -78,4 +78,12 @@ public interface EgovAddressBookService {
      */
     public AddressBookUser selectAdbkUser(String id);
 
+    /**
+     * 조회 범위를 적용해 주소록 구성원 후보를 조회한다. 범위 밖이거나 없으면 null.
+     *
+     * @param id    사용자 ID 또는 명함 ID
+     * @param scope 조회 범위(adminAt, cardAllAt, uniqId, orgnztId)
+     */
+    public AddressBookUser selectAdbkUser(String id, java.util.Map<String, Object> scope);
+
 }

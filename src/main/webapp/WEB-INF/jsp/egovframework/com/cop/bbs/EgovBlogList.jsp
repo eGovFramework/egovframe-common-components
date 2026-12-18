@@ -60,10 +60,12 @@ function fn_insert_Blog() {
   	document.BlogMasterForm.submit();
 }
 
-function fn_egov_selectArticleBlogList(blogId, bbsId) {
+/*********************************************************
+ * 상세화면
+ ******************************************************** */
+function fn_egov_inquire_blogdetail(blogId) {
 	document.BlogMasterForm.blogId.value = blogId;
-	document.BlogMasterForm.bbsId.value = bbsId;
-	document.BlogMasterForm.action = "<c:url value='/cop/bbs/selectArticleBlogList.do'/>";
+	document.BlogMasterForm.action = "<c:url value='/cop/bbs/selectBlogMasterDetail.do'/>";
 	document.BlogMasterForm.submit();
 }
 
@@ -126,10 +128,10 @@ function fn_userChk(userId) {
 	<c:forEach items="${resultList}" var="resultInfo" varStatus="status">
 	<tr>
 		<td><c:out value="${(searchVO.pageIndex-1) * searchVO.pageSize + status.count}"/></td>
-		<td class="left"><a href="javascript:void(0);" onClick="fn_egov_selectArticleBlogList('<c:out value="${resultInfo.blogId}"/>','<c:out value="${resultInfo.bbsId}"/>'); return false;"><c:out value='${fn:substring(resultInfo.blogNm, 0, 40)}'/></a></td>
+		<td class="left"><a href="javascript:void(0);" onClick="fn_egov_inquire_blogdetail('<c:out value="${resultInfo.blogId}"/>'); return false;"><c:out value='${fn:substring(resultInfo.blogNm, 0, 40)}'/></a></td>
 		<td><c:out value='${resultInfo.frstRegisterNm}'/></td>
 		<td><c:out value='${resultInfo.frstRegisterPnttm}'/></td>
-		<td><c:out value='${resultInfo.useAt}'/></td>		
+		<td><c:out value='${resultInfo.useAt}'/></td>
 	</tr>
 	</c:forEach>
 	</tbody>
@@ -152,7 +154,6 @@ function fn_userChk(userId) {
 </div>
 
 <input name="blogId" type="hidden" value="">
-<input name="bbsId" type="hidden" value="">
 <input name="pageIndex" type="hidden" value="<c:out value='${searchVO.pageIndex}'/>">
 </form:form>
 

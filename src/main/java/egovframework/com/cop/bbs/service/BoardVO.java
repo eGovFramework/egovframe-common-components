@@ -122,6 +122,9 @@ public class BoardVO extends Board implements Serializable {
     /** 비밀글 여부 */
     private String secretAt;
 
+    /** 목록을 조회하는 로그인 사용자 고유 ID - 비밀글 본문 검색 제한용. 요청값이 아니라 서비스가 로그인 정보로 채운다. */
+    private String readerUniqId = "";
+
     /**
      * sortOrdr attribute를 리턴한다.
      *
@@ -204,5 +207,13 @@ public class BoardVO extends Board implements Serializable {
     public String toString() {
 	return ToStringBuilder.reflectionToString(this);
     }
+
+	public String getReaderUniqId() {
+		return readerUniqId;
+	}
+
+	public void setReaderUniqId(String readerUniqId) {
+		this.readerUniqId = readerUniqId;
+	}
 
 }

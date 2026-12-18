@@ -1415,6 +1415,7 @@ public class EgovCalRestdeManageController {
 	 */
 	@IncludedInfo(name = "공휴일관리(달력)", listUrl = "/sym/cal/EgovRestdeList.do", order = 1300, gid = 90)
 	@RequestMapping(value = "/sym/cal/EgovRestdeList.do")
+	@RequireAdmin
 	public String selectRestdeList(@ModelAttribute("loginVO") LoginVO loginVO,
 			@ModelAttribute("searchVO") RestdeVO searchVO, ModelMap model) throws Exception {
 		/** EgovPropertyService.sample */

@@ -109,6 +109,9 @@ function fn_egov_loadBdList(bbsId,blogNm,cnt){
         		$("#subtitle").html(innerHtml);
         		$("#paging").html(innerPaging);
         		$("#target").click(); //댓글표시
+        		if(data['blogSubJectList'].length == 0){
+        			alert("<spring:message code="comCopBlog.articleBlogList.validate.noResult" />");//게시글이 없습니다!\n게시글을 등록해 주세요.
+        		}
         		if(data['blogCnOne'].nttCn != null){
         			$(".cnt").html(data['blogCnOne'].nttCn);	
         		}
@@ -127,7 +130,8 @@ function fn_blog_cn(blogId){
 		return;
 	}
 
-	fn_egov_postNavigate("<c:url value='/cop/bbs/insertArticleView.do' />", {bbsId: bbsId, blogAt: 'Y', blogId: blogId}, document.blogfrm);
+	// bbsId 는 blogfrm 에 이미 있으므로 파라미터로 또 넘기지 않는다(값이 두 개가 되어 게시판을 찾지 못한다).
+	fn_egov_postNavigate("<c:url value='/cop/bbs/insertArticleView.do' />", {blogAt: 'Y', blogId: blogId}, document.blogfrm);
 }
 
 function fn_clickComm(bbsId, nttId, ntcrId, replyPosblAt, blogId, cnt){
@@ -244,8 +248,8 @@ $(document).ready(function() {
 	<!-- header -->
 	<div class="blog_header">
 		<div class="visual_default">
-			<h1>${boardMasterVO.blogNm}</h1>
-			<p>${boardMasterVO.blogIntrcn}</p>
+			<h1><c:out value="${boardMasterVO.blogNm}"/></h1>
+			<p><c:out value="${boardMasterVO.blogIntrcn}"/></p>
 		</div>
 		<div class="h_menu">
 			<ul class="gnb">

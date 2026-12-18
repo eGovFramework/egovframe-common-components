@@ -212,6 +212,7 @@ public class EgovSystemCntcController {
 	 * @throws Exception
 	 */
 	@IncludedInfo(name = "시스템연계관리", listUrl = "/ssi/syi/sim/getSystemCntcList.do", order = 1210, gid = 70)
+	@RequireAdmin
 	@RequestMapping(value = "/ssi/syi/sim/getSystemCntcList.do")
 	public String selectSystemCntcList(@ModelAttribute("searchVO") SystemCntcVO searchVO, ModelMap model,
 			RedirectAttributes redirectAttributes) throws Exception {

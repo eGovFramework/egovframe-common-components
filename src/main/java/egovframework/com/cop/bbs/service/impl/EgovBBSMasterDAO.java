@@ -69,6 +69,20 @@ public class EgovBBSMasterDAO extends EgovComAbstractDAO {
 		return (BlogVO) selectOne("BBSMaster.selectBlogDetail", blogVO);
 	}
 
+	public BlogVO selectBlogMaster(BlogVO blogVO) {
+		return (BlogVO) selectOne("BBSMaster.selectBlogMaster", blogVO);
+	}
+
+	/** 개설자 본인의 블로그이고 관리자가 중지하지 않았을 때만 바꾸고, 바꾼 건수를 돌려준다 */
+	public int updateBlogMaster(Blog blog) {
+		return update("BBSMaster.updateBlogMaster", blog);
+	}
+
+	/** frstRegisterId 가 개설자인 블로그만 바꾸고(null 이면 관리자용으로 개설자를 따지지 않는다), 바꾼 건수를 돌려준다 */
+	public int updateBlogUseAt(Blog blog) {
+		return update("BBSMaster.updateBlogUseAt", blog);
+	}
+
 	public List<BlogVO> selectBlogListPortlet(BlogVO blogVO) {
 		return selectList("BBSMaster.selectBlogListPortlet", blogVO);
 	}

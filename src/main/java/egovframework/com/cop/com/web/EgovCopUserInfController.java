@@ -1,5 +1,6 @@
 package egovframework.com.cop.com.web;
 
+import java.util.List;
 import java.util.Map;
 
 import org.egovframe.rte.fdl.property.EgovPropertyService;
@@ -10,6 +11,8 @@ import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 
+import egovframework.com.cmm.LoginVO;
+import egovframework.com.cmm.util.EgovAuthorizationHelper;
 import egovframework.com.cop.com.service.EgovUserInfManageService;
 import egovframework.com.cop.com.service.UserInfVO;
 import jakarta.annotation.Resource;
@@ -50,6 +53,15 @@ public class EgovCopUserInfController {
 	 */
 	@RequestMapping("/cop/com/selectUserList.do")
 	public String selectUserList(@ModelAttribute("searchVO") UserInfVO userVO, @RequestParam Map<String, Object> commandMap, ModelMap model) {
+		// 로그인 확인, 조회 범위는 요청 값이 아닌 로그인 정보로 정한다.
+		// 관리자(ROLE_ADMIN)는 전체, 그 외는 본인과 같은 부서 사용자만 조회하고 주소·우편번호·이메일은 내려주지 않는다.
+		LoginVO loginVO = EgovAuthorizationHelper.assertLoginUser();
+		boolean admin = EgovAuthorizationHelper.isAdmin();
+		String orgnztId = loginVO.getOrgnztId();
+		userVO.setAdminAt(admin ? "Y" : "N");
+		userVO.setScopeUniqId(loginVO.getUniqId());
+		userVO.setScopeOrgnztId(orgnztId == null || orgnztId.trim().isEmpty() ? null : orgnztId);
+
 		String popFlag = (String) commandMap.get("PopFlag");
 		String returnUrl = "egovframework/com/cop/com/EgovUserList";
 
@@ -72,6 +84,16 @@ public class EgovCopUserInfController {
 
 		Map<String, Object> map = userInfService.selectUserList(userVO);
 		int totCnt = Integer.parseInt((String) map.get("resultCnt"));
+
+		if (!admin && map.get("resultList") instanceof List) {
+			for (Object row : (List<?>) map.get("resultList")) {
+				if (row instanceof UserInfVO) {
+					((UserInfVO) row).setUserZip("");
+					((UserInfVO) row).setUserAdres("");
+					((UserInfVO) row).setUserEmail("");
+				}
+			}
+		}
 
 		paginationInfo.setTotalRecordCount(totCnt);
 

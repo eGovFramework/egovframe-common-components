@@ -17,6 +17,7 @@ import org.springframework.validation.BindingResult;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.multipart.MultipartHttpServletRequest;
 import org.springframework.web.servlet.ModelAndView;
@@ -31,6 +32,7 @@ import egovframework.com.cmm.service.EgovFileMngService;
 import egovframework.com.cmm.service.EgovFileMngUtil;
 import egovframework.com.cmm.util.EgovAttachmentGrants;
 import egovframework.com.cmm.util.EgovAuthorizationHelper;
+import egovframework.com.cmm.util.EgovRateLimiter;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.cop.bbs.service.BlogVO;
 import egovframework.com.cop.bbs.service.Board;
@@ -44,6 +46,7 @@ import egovframework.com.cop.cmt.service.CommentVO;
 import egovframework.com.cop.cmt.service.EgovArticleCommentService;
 import egovframework.com.cop.tpl.service.EgovTemplateManageService;
 import egovframework.com.cop.tpl.service.TemplateInfVO;
+import egovframework.com.uat.uia.service.EgovLoginService;
 import egovframework.com.utl.fcc.service.EgovStringUtil;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
@@ -106,6 +109,9 @@ public class EgovArticleController {
 
 	@Resource(name = "EgovBBSSatisfactionService")
 	private EgovBBSSatisfactionService bbsSatisfactionService;
+
+	@Resource(name = "loginService")
+	private EgovLoginService loginService;
 
 	@Resource(name = "EgovTemplateManageService")
 	private EgovTemplateManageService egovTemplateManageService;
@@ -302,6 +308,7 @@ public class EgovArticleController {
 			vo.setBbsId(boardVO.getBbsId());
 			vo.setUniqId((user == null || user.getUniqId() == null) ? "" : user.getUniqId());
 
+			egovArticleService.assertBoardOpen(boardVO.getBbsId());
 			bdMstr = egovBBSMasterService.selectBBSMasterInf(vo);
 		}
 
@@ -645,6 +652,7 @@ public class EgovArticleController {
 
 		// step2 작성자 본인인지 확인(EgovAuthorizationHelper.assertOwner)
 		EgovAuthorizationHelper.assertOwner(vo == null ? null : vo.getFrstRegisterId());
+		assertNotPasswordGuestArticle(vo);
 		LOGGER.debug("@ XSS 권한체크 END ------------------------------------------------");
 		// --------------------------------------------------------
 		// @ XSS 대응 권한체크 체크 END
@@ -721,6 +729,7 @@ public class EgovArticleController {
 
 		// step2 작성자 본인인지 확인(EgovAuthorizationHelper.assertOwner)
 		EgovAuthorizationHelper.assertOwner(vo == null ? null : vo.getFrstRegisterId());
+		assertNotPasswordGuestArticle(vo);
 		LOGGER.debug("@ XSS 권한체크 END ------------------------------------------------");
 		// --------------------------------------------------------
 		// @ XSS 대응 권한체크 체크 END
@@ -790,6 +799,12 @@ public class EgovArticleController {
 		masterVo.setUniqId((user == null || user.getUniqId() == null) ? "" : user.getUniqId());
 
 		BoardMasterVO mstrVO = egovBBSMasterService.selectBBSMasterInf(masterVo);
+
+		// 방명록 목록은 방명록 게시판에만 쓴다(등록과 같은 검사).
+		// 일반 게시판 ID 를 넣어 비밀글 본문을 읽는 것을 막는다.
+		if (mstrVO == null || !"BBST03".equals(mstrVO.getBbsTyCode())) {
+			throw new EgovAccessDeniedException("방명록 게시판이 아닙니다.");
+		}
 
 		vo.setPageIndex(boardVO.getPageIndex());
 		vo.setPageUnit(propertyService.getInt("pageUnit"));
@@ -894,6 +909,8 @@ public class EgovArticleController {
 		// 2022.11.11 시큐어코딩 처리
 		board.setFrstRegisterId((user == null || user.getUniqId() == null) ? "" : user.getUniqId());
 
+		board.setPassword(EgovGuestPassword.encode(board.getPassword()));
+
 		egovArticleService.insertArticleAndFiles(board, null);
 
 		boardVO.setNttCn("");
@@ -902,6 +919,15 @@ public class EgovArticleController {
 		boardVO.setNttId((long) 0);
 
 		return "forward:/cop/bbs/selectGuestArticleList.do";
+	}
+
+	/**
+	 * 비밀번호를 넣어 쓴 방명록 글은 비밀번호를 확인하는 방명록 화면에서만 수정·삭제한다(일반 게시글 주소로 우회 차단).
+	 */
+	private static void assertNotPasswordGuestArticle(BoardVO stored) {
+		if (EgovGuestPassword.isEncoded(stored.getPassword())) {
+			throw new EgovAccessDeniedException("방명록 화면에서 비밀번호를 확인해야 합니다.");
+		}
 	}
 
 	/**
@@ -914,7 +940,7 @@ public class EgovArticleController {
 	 */
 	@PostMapping("/cop/bbs/deleteGuestArticle.do")
 	public String deleteGuestList(HttpServletRequest request, @ModelAttribute("searchVO") BoardVO boardVO,
-			@Valid @ModelAttribute("articleVO") Board board, ModelMap model) {
+			@ModelAttribute("articleVO") Board board, ModelMap model) { // 삭제 요청에는 제목·내용이 없으므로 @Valid 를 쓰지 않는다
 		Boolean isAuthenticated = EgovUserDetailsHelper.isAuthenticated();
 
 		if (isAuthenticated) {
@@ -922,8 +948,7 @@ public class EgovArticleController {
 			EgovAuthorizationHelper.assertOwner(vo == null ? null : vo.getFrstRegisterId());
 
 			// 익명 게시글은 작성비밀번호가 유일한 인가 수단이므로 서버측에서 반드시 검증한다.
-			if (vo.getPassword() == null || board.getPassword() == null
-					|| !vo.getPassword().equals(board.getPassword())) {
+			if (!EgovGuestPassword.matches(board.getPassword(), vo.getPassword())) {
 				model.addAttribute("msg", egovMessageSource.getMessage("cop.password.not.same.msg"));
 				return "forward:/cop/bbs/selectGuestArticleList.do";
 			}
@@ -984,10 +1009,71 @@ public class EgovArticleController {
 
 		model.addAttribute("resultList", map.get("resultList"));
 		model.addAttribute("resultCnt", map.get("resultCnt"));
+		// 비밀번호 확인·재설정 뒤 되돌아온 경우에는 고치던 내용을 그대로 보여 준다
+		if (request.getAttribute("msg") != null && request.getParameter("nttCn") != null) {
+			vo.setNttCn(boardVO.getNttCn());
+		}
 		model.addAttribute("articleVO", vo);
 		model.addAttribute("paginationInfo", paginationInfo);
 
 		return "egovframework/com/cop/bbs/EgovGuestArticleList";
+	}
+
+	/**
+	 * 방명록 글의 비밀번호를 잊은 작성자가 로그인 비밀번호로 본인 확인을 한 뒤 새로 정한다.
+	 *
+	 * @param boardVO
+	 * @param accountPassword 로그인 비밀번호
+	 * @param newPassword 새 방명록 비밀번호
+	 * @param model
+	 * @return
+	 */
+	@PostMapping("/cop/bbs/resetGuestArticlePassword.do")
+	public String resetGuestArticlePassword(@ModelAttribute("searchVO") BoardVO boardVO,
+			@RequestParam(value = "accountPassword", defaultValue = "") String accountPassword,
+			@RequestParam(value = "newPassword", defaultValue = "") String newPassword, ModelMap model) throws Exception {
+
+		LoginVO user = (LoginVO) EgovUserDetailsHelper.getAuthenticatedUser();
+		if (!EgovUserDetailsHelper.isAuthenticated() || user == null) {
+			return "redirect:/uat/uia/egovLoginUsr.do";
+		}
+
+		BoardVO stored = egovArticleService.selectArticleDetailNoCount(boardVO);
+		EgovAuthorizationHelper.assertOwner(stored == null ? null : stored.getFrstRegisterId());
+		if (EgovStringUtil.isEmpty(stored.getPassword())) {
+			throw new EgovAccessDeniedException("비밀번호를 넣어 쓴 글이 아닙니다.");
+		}
+
+		String result;
+		// 화면은 20자까지 받는다. HTMLTagFilter 가 < 같은 글자를 &lt; 로 늘리므로 여기서는 넉넉하게 막는다
+		if (accountPassword.isEmpty() || newPassword.isEmpty() || newPassword.length() > 200) {
+			result = "comCopBbs.articleVO.guest.password.reset.required";
+		} else if (!EgovRateLimiter.allow("guestPasswordReset:" + user.getUniqId(), 5, 10 * 60 * 1000L)) {
+			// 로그인된 화면을 이용해 로그인 비밀번호를 알아내지 못하도록 횟수를 제한한다
+			result = "comCopBbs.articleVO.guest.password.reset.tooMany";
+		} else if (!isAccountPassword(user, accountPassword)) {
+			result = "comCopBbs.articleVO.guest.password.reset.accountMismatch";
+		} else {
+			Board board = new Board();
+			board.setBbsId(stored.getBbsId());
+			board.setNttId(stored.getNttId());
+			board.setPassword(EgovGuestPassword.encode(newPassword));
+			board.setLastUpdusrId(user.getUniqId());
+			egovArticleService.updateGuestPassword(board);
+			result = "comCopBbs.articleVO.guest.password.reset.done";
+		}
+		model.addAttribute("msg", egovMessageSource.getMessage(result));
+		return "forward:/cop/bbs/updateGuestArticleView.do";
+	}
+
+	/** 로그인한 사용자의 로그인 비밀번호가 맞는지 확인한다. */
+	private boolean isAccountPassword(LoginVO user, String password) throws Exception {
+		LoginVO probe = new LoginVO();
+		probe.setId(user.getId());
+		probe.setUserSe(user.getUserSe());
+		probe.setPassword(password.trim()); // 로그인 필터와 같은 처리
+		LoginVO matched = loginService.actionLogin(probe);
+		return matched != null && user.getUniqId() != null && user.getUniqId().equals(matched.getUniqId());
 	}
 
 	/**
@@ -1057,10 +1143,9 @@ public class EgovArticleController {
 
 		// 익명 게시글은 작성비밀번호가 유일한 인가 수단이므로 서버측에서 반드시 검증한다.
 		BoardVO storedVo = egovArticleService.selectArticleDetailNoCount(boardVO);
-		if (storedVo.getPassword() == null || board.getPassword() == null
-				|| !storedVo.getPassword().equals(board.getPassword())) {
+		if (!EgovGuestPassword.matches(board.getPassword(), storedVo.getPassword())) {
 			model.addAttribute("msg", egovMessageSource.getMessage("cop.password.not.same.msg"));
-			return "forward:/cop/bbs/selectGuestArticleList.do";
+			return "forward:/cop/bbs/updateGuestArticleView.do";
 		}
 
 		// 저장 SQL 은 board 의 첨부 ID 를 기록하므로 원본 값으로 맞춘다(남의 첨부 ID 저장 → 삭제 허가 우회 차단)
@@ -1161,21 +1246,28 @@ public class EgovArticleController {
 
 		List<BoardVO> blogSubJectList = egovArticleService.selectArticleDetailDefault(boardVO);
 		vo = egovArticleService.selectArticleCnOne(boardVO);
+		if (vo == null) {
+			// 글이 없거나 조회자가 볼 수 있는 글이 없는 카테고리
+			vo = new BoardVO();
+		}
 
 		int totCnt = egovArticleService.selectArticleDetailDefaultCnt(boardVO);
 		paginationInfo.setTotalRecordCount(totCnt);
 
-		// 비밀글 본문은 작성자에게만 내려준다(제목 목록은 그대로 둔다).
+		// 비밀글 본문은 작성자에게만 내려준다(남의 비밀글은 매퍼가 목록에서도 제외한다).
 		// 화면이 본문을 HTML 로 그리므로 게시글 상세(egovc:sanitizeHtml)와 같이 허용 태그만 남긴다
 		for (BoardVO item : blogSubJectList) {
 			if (!EgovAuthorizationHelper.isArticleReadable(item.getSecretAt(), item.getFrstRegisterId())) {
 				item.setNttCn("");
+				// 읽을 수 없는 글의 첨부 ID 는 JSON 으로 내려주지 않는다.
+				item.setAtchFileId("");
 			} else {
 				item.setNttCn(EgovHtmlSanitizer.sanitize(item.getNttCn()));
 			}
 		}
 		if (!EgovAuthorizationHelper.isArticleReadable(vo.getSecretAt(), vo.getFrstRegisterId())) {
 			vo.setNttCn("");
+			vo.setAtchFileId("");
 		} else if (vo.getNttCn() != null) {
 			vo.setNttCn(EgovHtmlSanitizer.sanitize(vo.getNttCn()));
 		}

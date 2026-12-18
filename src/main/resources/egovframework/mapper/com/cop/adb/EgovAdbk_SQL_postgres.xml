@@ -164,7 +164,7 @@
 			FROM
 				COMTNEMPLYRINFO
 			WHERE
-				USER_NM LIKE CONCAT ('%', #{searchWrd},'%')
+				(#{adminAt,jdbcType=VARCHAR} = 'Y' OR ESNTL_ID = #{uniqId,jdbcType=VARCHAR} OR ORGNZT_ID = #{orgnztId,jdbcType=VARCHAR}) AND USER_NM LIKE CONCAT ('%', #{searchWrd},'%')
 			UNION
 			SELECT
 				ENTRPRS_MBER_ID AS EMPLYR_ID,
@@ -176,7 +176,7 @@
 			FROM
 				COMTNENTRPRSMBER
 			WHERE
-				CMPNY_NM LIKE CONCAT ('%', #{searchWrd},'%')
+				(#{adminAt,jdbcType=VARCHAR} = 'Y' OR ESNTL_ID = #{uniqId,jdbcType=VARCHAR}) AND CMPNY_NM LIKE CONCAT ('%', #{searchWrd},'%')
 			UNION
 			SELECT
 				MBER_ID AS EMPLYR_ID,
@@ -189,7 +189,7 @@
 			FROM
 				COMTNGNRLMBER
 			WHERE
-				 MBER_NM LIKE CONCAT ('%', #{searchWrd},'%')
+				 (#{adminAt,jdbcType=VARCHAR} = 'Y' OR ESNTL_ID = #{uniqId,jdbcType=VARCHAR}) AND MBER_NM LIKE CONCAT ('%', #{searchWrd},'%')
  		
 
 		
@@ -205,6 +205,7 @@
 			FROM
 				COMTNNCRD
 			WHERE 1=1
+				AND (OTHBC_AT = 'Y' OR FRST_REGISTER_ID = #{uniqId,jdbcType=VARCHAR})
 				AND NM LIKE CONCAT ('%', #{searchWrd},'%')
  		
 
@@ -238,15 +239,15 @@
 			SELECT (
 				SELECT 	COUNT(USER_NM)
 				FROM COMTNEMPLYRINFO
-				WHERE USER_NM LIKE CONCAT ('%', #{searchWrd},'%') )
+				WHERE (#{adminAt,jdbcType=VARCHAR} = 'Y' OR ESNTL_ID = #{uniqId,jdbcType=VARCHAR} OR ORGNZT_ID = #{orgnztId,jdbcType=VARCHAR}) AND USER_NM LIKE CONCAT ('%', #{searchWrd},'%') )
 			    + (
 				SELECT 	COUNT(CMPNY_NM)
 				FROM COMTNENTRPRSMBER
-				WHERE CMPNY_NM LIKE CONCAT ('%', #{searchWrd},'%') )
+				WHERE (#{adminAt,jdbcType=VARCHAR} = 'Y' OR ESNTL_ID = #{uniqId,jdbcType=VARCHAR}) AND CMPNY_NM LIKE CONCAT ('%', #{searchWrd},'%') )
 				+ (
 				SELECT 	COUNT(MBER_NM)
 				FROM COMTNGNRLMBER
-				WHERE MBER_NM LIKE CONCAT ('%', #{searchWrd},'%') ) as cnt
+				WHERE (#{adminAt,jdbcType=VARCHAR} = 'Y' OR ESNTL_ID = #{uniqId,jdbcType=VARCHAR}) AND MBER_NM LIKE CONCAT ('%', #{searchWrd},'%') ) as cnt
 		
 
 	</select>
@@ -258,6 +259,7 @@
 			FROM
 				COMTNNCRD
 			WHERE 1=1
+				AND (OTHBC_AT = 'Y' OR FRST_REGISTER_ID = #{uniqId,jdbcType=VARCHAR})
 				AND NM LIKE CONCAT ('%', #{searchWrd},'%')
 		
 
@@ -287,7 +289,7 @@
 
 	</select>
 
-	<select id="selectManUser" parameterType="java.lang.String" resultMap="User">
+	<select id="selectManUser" parameterType="java.util.Map" resultMap="User">
 		
 			SELECT
 				EMPLYR_ID, USER_NM, EMAIL_ADRES,
@@ -297,6 +299,7 @@
 				COMTNEMPLYRINFO
 			WHERE
 				EMPLYR_ID = #{id}
+				AND (#{adminAt,jdbcType=VARCHAR} = 'Y' OR ESNTL_ID = #{uniqId,jdbcType=VARCHAR} OR ORGNZT_ID = #{orgnztId,jdbcType=VARCHAR})
 			UNION
 			SELECT
 				ENTRPRS_MBER_ID AS EMPLYR_ID,
@@ -309,6 +312,7 @@
 				COMTNENTRPRSMBER
 			WHERE
 				ENTRPRS_MBER_ID = #{id}
+				AND (#{adminAt,jdbcType=VARCHAR} = 'Y' OR ESNTL_ID = #{uniqId,jdbcType=VARCHAR})
 			UNION
 			SELECT
 				MBER_ID AS EMPLYR_ID,
@@ -322,10 +326,11 @@
 				COMTNGNRLMBER
 			WHERE
 				 MBER_ID = #{id}
+				AND (#{adminAt,jdbcType=VARCHAR} = 'Y' OR ESNTL_ID = #{uniqId,jdbcType=VARCHAR})
 		
 	</select>
 
-	<select id="selectCardUser" parameterType="java.lang.String" resultMap="Card">
+	<select id="selectCardUser" parameterType="java.util.Map" resultMap="Card">
 		
 			SELECT
 				NCRD_ID, NM, EMAIL_ADRES, TELNO, MBTLNUM
@@ -333,6 +338,7 @@
 				COMTNNCRD
 			WHERE
 				NCRD_ID = #{id}
+				AND (#{cardAllAt,jdbcType=VARCHAR} = 'Y' OR OTHBC_AT = 'Y' OR FRST_REGISTER_ID = #{uniqId,jdbcType=VARCHAR})
 		
 	</select>
 

@@ -87,4 +87,37 @@ public class AddressBookUserVO extends AddressBookUser {
     /** 최종 수정자명 */
     private String lastUpdusrNm = "";
 
+    /** 조회 범위: 관리자 여부(Y/N). 컨트롤러가 로그인 정보로 정한다. */
+    private String adminAt = "N";
+
+    /** 조회 범위: 로그인 사용자 고유 ID. 컨트롤러가 로그인 정보로 정한다. */
+    private String uniqId = "";
+
+    /** 조회 범위: 로그인 사용자 부서 ID. 컨트롤러가 로그인 정보로 정한다. */
+    private String orgnztId;
+
+    public String getAdminAt() {
+        return adminAt;
+    }
+
+    public void setAdminAt(String adminAt) {
+        this.adminAt = adminAt;
+    }
+
+    public String getUniqId() {
+        return uniqId;
+    }
+
+    public void setUniqId(String uniqId) {
+        this.uniqId = uniqId;
+    }
+
+    public String getOrgnztId() {
+        return orgnztId;
+    }
+
+    public void setOrgnztId(String orgnztId) {
+        this.orgnztId = orgnztId;
+    }
+
 }

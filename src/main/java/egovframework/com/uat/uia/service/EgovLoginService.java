@@ -97,6 +97,24 @@ public interface EgovLoginService {
     int selectPassedDayChangePWD(LoginVO vo);
 
 	/**
+	 * 로그인 사용자가 비밀번호 찾기로 발급된 임시 비밀번호를 아직 쓰고 있는지 확인한다. (2026.12.10 KVE-2026-3639)
+	 * @param user 로그인 사용자(id, userSe)
+	 * @return 쓰고 있으면 true
+	 * @exception Exception
+	 */
+    boolean isTemporaryPasswordInUse(LoginVO user) throws Exception;
+
+	/**
+	 * 임시 비밀번호를 새 비밀번호로 바꾼다. (2026.12.10 KVE-2026-3639)
+	 * @param user 로그인 사용자(id, userSe)
+	 * @param tmprPassword 메일로 받은 임시 비밀번호
+	 * @param newPassword 새 비밀번호
+	 * @return 성공하면 null, 실패하면 메시지 코드
+	 * @exception Exception
+	 */
+    String changeTemporaryPassword(LoginVO user, String tmprPassword, String newPassword) throws Exception;
+
+	/**
 	 * 디지털원패스 인증 회원 조회한다.
 	 * @param id
 	 * @return LoginVO

@@ -110,6 +110,11 @@ public class EgovRwardManageController extends EgovComAbstractController {
 	public String selectRwardManageList(@ModelAttribute("rwardManageVO") RwardManageVO rwardManageVO, ModelMap model)
 			throws Exception {
 
+		// 2026.12.10 본인이 받은 포상만 조회한다(관리자는 전체). 요청 값은 쓰지 않고 로그인 정보로 덮어쓴다.
+		LoginVO scopeUser = EgovAuthorizationHelper.assertLoginUser();
+		rwardManageVO.setAdminAt(EgovAuthorizationHelper.isAdmin() ? "Y" : "N");
+		rwardManageVO.setScopeUniqId(scopeUser.getUniqId());
+
 		/** paging */
 		PaginationInfo paginationInfo = new PaginationInfo();
 		paginationInfo.setCurrentPageNo(rwardManageVO.getPageIndex());

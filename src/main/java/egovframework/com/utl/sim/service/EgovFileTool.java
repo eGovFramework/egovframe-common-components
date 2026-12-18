@@ -143,7 +143,7 @@ public class EgovFileTool {
 			basePath = FILE_STORE_PATH;
 		}
 
-		File file = new File(EgovWebUtil.filePathBlackList(basePath + dirPath));
+		File file = new File(EgovWebUtil.filePathBlackList(basePath + File.separator + dirPath));
 		if (!file.exists()) {
 			if (file.mkdirs()) {
 				LOGGER.debug("[file.mkdirs] file : Path Creation Success");
@@ -213,7 +213,7 @@ public class EgovFileTool {
 			return "";
 		}
 
-		File file = new File(EgovWebUtil.filePathBlackList(basePath + dirPath));
+		File file = new File(EgovWebUtil.filePathBlackList(basePath + File.separator + dirPath));
 		String result = "";
 		// 없으면 생성
 		if (file.exists()) {
@@ -269,7 +269,7 @@ public class EgovFileTool {
 			return "";
 		}
 
-		File file = new File(EgovWebUtil.filePathBlackList(basePath + filePath));
+		File file = new File(EgovWebUtil.filePathBlackList(basePath + File.separator + filePath));
 		String result = "";
 		try {
 			if (file.exists()) {
@@ -362,7 +362,7 @@ public class EgovFileTool {
 
 		// 파일 오픈
 		String parFile1 = parFile.replace('\\', FILE_SEPARATOR).replace('/', FILE_SEPARATOR);
-		File file = new File(EgovWebUtil.filePathBlackList(basePath + parFile1));
+		File file = new File(EgovWebUtil.filePathBlackList(basePath + File.separator + parFile1));
 		BufferedReader br = null;
 		try {
 			// 파일이며, 존재하면 파싱 시작

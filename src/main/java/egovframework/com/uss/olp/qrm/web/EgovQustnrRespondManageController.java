@@ -1,5 +1,6 @@
 package egovframework.com.uss.olp.qrm.web;
 
+import egovframework.com.cmm.ComOwnerScopeVO;
 import egovframework.com.cmm.annotation.RequireAdmin;
 
 import java.util.List;
@@ -112,7 +113,11 @@ public class EgovQustnrRespondManageController {
 		searchVO.setLastIndex(paginationInfo.getLastRecordIndex());
 		searchVO.setRecordCountPerPage(paginationInfo.getRecordCountPerPage());
 
-		List<EgovMap> sampleList = egovQustnrRespondManageService.selectQustnrRespondManageList(searchVO);
+		// 2026.12.10 본인이 등록한 응답자 정보만 조회한다(관리자는 전체). 조회 범위는 로그인 정보로 정한다.
+		ComOwnerScopeVO scopeVO = ComOwnerScopeVO.of(searchVO, EgovAuthorizationHelper.assertLoginUser().getUniqId(),
+				EgovAuthorizationHelper.isAdmin());
+
+		List<EgovMap> sampleList = egovQustnrRespondManageService.selectQustnrRespondManageList(scopeVO);
 		model.addAttribute("resultList", sampleList);
 
 		model.addAttribute("searchKeyword",
@@ -120,7 +125,7 @@ public class EgovQustnrRespondManageController {
 		model.addAttribute("searchCondition",
 				commandMap.get("searchCondition") == null ? "" : (String) commandMap.get("searchCondition"));
 
-		int totCnt = egovQustnrRespondManageService.selectQustnrRespondManageListCnt(searchVO);
+		int totCnt = egovQustnrRespondManageService.selectQustnrRespondManageListCnt(scopeVO);
 		paginationInfo.setTotalRecordCount(totCnt);
 		model.addAttribute("paginationInfo", paginationInfo);
 

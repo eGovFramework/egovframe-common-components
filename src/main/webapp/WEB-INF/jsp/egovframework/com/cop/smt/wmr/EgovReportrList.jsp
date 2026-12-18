@@ -105,10 +105,9 @@
 		<caption></caption>
 		<colgroup>
 			<col style="width:10%" />
-			<col style="width:25%" />
-			<col style="width:15%" />
-			<col style="width:15%" />
+			<col style="width:30%" />
 			<col style="width:20%" />
+			<col style="width:25%" />
 			<col style="width:15%" />
 		</colgroup>
 		<thead>
@@ -116,7 +115,6 @@
 			   <th scope="col"><spring:message code="table.num"/></th><!-- 번호 -->
 			   <th scope="col"><spring:message code="copSmtWmr.reportrList.orgnztNm"/></th><!-- 부서 -->
 			   <th scope="col"><spring:message code="copSmtWmr.reportrList.ofcpsNm"/></th><!-- 직위 -->
-			   <th scope="col"><spring:message code="copSmtWmr.reportrList.emplNo"/></th><!-- 사번 -->
 			   <th scope="col"><spring:message code="copSmtWmr.reportrList.emplyrNm"/></th><!-- 사원명 -->
 			   <th scope="col"><spring:message code="input.cSelect"/></th><!-- 선택 -->
 			</tr>
@@ -127,16 +125,15 @@
 			    <td><c:out value="${(searchVO.pageIndex-1) * searchVO.pageSize + status.count}"/></td>		    
 			    <td><c:out value="${result.orgnztNm}"/></td>
 			    <td><c:out value="${result.ofcpsNm}"/></td>
-			    <td><c:out value="${result.emplNo}"/></td>
 			    <td><c:out value="${result.emplyrNm}"/></td>
 			    <td>
-					<input class="btn01" type="submit" value="선택" onclick="fn_egov_inqire_reportr('<c:out value="${result.uniqId}"/>', '<c:out value="${result.emplNo}"/>', '<c:out value="${result.emplyrNm}"/>', '<c:out value="${result.orgnztNm}"/>'); return false;"><!-- 선택 -->
+					<input class="btn01" type="submit" value="선택" onclick="fn_egov_inqire_reportr('<c:out value="${result.uniqId}"/>', '', '<c:out value="${result.emplyrNm}"/>', '<c:out value="${result.orgnztNm}"/>'); return false;"><!-- 선택 -->
 				</td>
 			  </tr>
 			 </c:forEach>	  
 			 <c:if test="${fn:length(resultList) == 0}">
 			  <tr>
-			    <td colspan="6"><spring:message code="common.nodata.msg" /></td>  
+			    <td colspan="5"><spring:message code="common.nodata.msg" /></td>  
 			  </tr>		 
 			 </c:if>
 		</tbody>
