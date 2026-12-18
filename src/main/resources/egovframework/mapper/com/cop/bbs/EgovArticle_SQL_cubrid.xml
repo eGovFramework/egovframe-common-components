@@ -236,14 +236,14 @@
 			WHERE
 				a.BBS_ID = #{bbsId}
 			AND a.USE_AT = 'Y'
+			<!-- 비밀글은 작성자 본인에게만 -->
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 			
 			<if test="searchCnd == 0">AND
 					a.NTT_SJ LIKE '%' || #{searchWrd} || '%' 		
 			</if>
 			<if test="searchCnd == 1">AND
 					a.NTT_CN LIKE '%' || #{searchWrd} || '%'
-					<!-- 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) - 남의 비밀글은 본문 검색에서 제외 -->
-					AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 			</if>	
 			<if test="searchCnd == 2">AND
 					b.USER_NM LIKE '%' || #{searchWrd} || '%' 		
@@ -266,14 +266,14 @@
 			WHERE
 				a.BBS_ID = #{bbsId}
 			AND a.USE_AT = 'Y'
+			<!-- 비밀글은 작성자 본인에게만 -->
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 		
 			<if test="searchCnd == 0">AND
 					a.NTT_SJ LIKE '%' || #{searchWrd} || '%' 		
 			</if>
 			<if test="searchCnd == 1">AND
 					a.NTT_CN LIKE '%' || #{searchWrd} || '%'
-					<!-- 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) - 남의 비밀글은 본문 검색에서 제외 -->
-					AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 			</if>	
 			<if test="searchCnd == 2">AND
 					b.USER_NM LIKE '%' || #{searchWrd} || '%' 		
@@ -321,6 +321,17 @@
 				SJ_BOLD_AT = #{sjBoldAt},
 				NOTICE_AT = #{noticeAt},
 				SECRET_AT = #{secretAt}
+			WHERE BBS_ID = #{bbsId}
+			AND NTT_ID = #{nttId}
+ 		
+ 	</update>
+
+ 	<update id="updateGuestPassword" parameterType="egovframework.com.cop.bbs.service.BoardVO">
+ 		
+			UPDATE COMTNBBS SET 
+				PASSWORD = #{password},
+				LAST_UPDUSR_ID = #{lastUpdusrId},
+				LAST_UPDT_PNTTM = SYSDATETIME
 			WHERE BBS_ID = #{bbsId}
 			AND NTT_ID = #{nttId}
  		
@@ -380,6 +391,8 @@
 			WHERE
 				a.BBS_ID = #{bbsId}
 			AND a.USE_AT = 'Y'
+			<!-- 비밀글은 작성자 본인에게만 -->
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 			AND a.NOTICE_AT = 'Y'
 		
 					
@@ -442,6 +455,8 @@
 				a.BBS_ID = #{bbsId}	
 			AND 
 				a.USE_AT = 'Y'
+			<!-- 비밀글은 작성자 본인에게만 -->
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 			ORDER BY a.SORT_ORDR DESC
 			) TB ) WHERE rn BETWEEN 1 AND 1
 						
@@ -501,6 +516,8 @@
 				WHERE
 					a.BBS_ID = #{bbsId}
 				AND a.USE_AT = 'Y'
+			<!-- 비밀글은 작성자 본인에게만 -->
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 				ORDER BY a.SORT_ORDR DESC, NTT_NO ASC
 				<if test="searchCnd == 5">
 					) TB ) WHERE rn BETWEEN 1 AND 5 		
@@ -611,8 +628,42 @@
 				WHERE
 					a.BBS_ID = #{bbsId}
 				AND a.USE_AT = 'Y'
+			<!-- 비밀글은 작성자 본인에게만 -->
+			AND (a.SECRET_AT IS NULL OR a.SECRET_AT &lt;&gt; 'Y' OR a.FRST_REGISTER_ID = #{readerUniqId,jdbcType=VARCHAR})
 				ORDER BY a.SORT_ORDR DESC, NTT_NO ASC
 						
+	</select>
+
+	<!-- 사용이 중지된 커뮤니티의 게시판인지 확인 -->
+	<select id="selectClosedCommuBoardCnt" parameterType="java.lang.String" resultType="java.lang.Integer">
+			SELECT
+				COUNT(*)
+			FROM
+				COMTNBBSMASTER a
+			INNER JOIN COMTNCMMNTY b
+			ON a.CMMNTY_ID = b.CMMNTY_ID
+			WHERE a.BBS_ID = #{bbsId}
+			AND b.USE_AT = 'N'
+	</select>
+
+	<select id="selectClosedBlogBoardCnt" parameterType="java.lang.String" resultType="java.lang.Integer">
+			SELECT
+				COUNT(*)
+			FROM
+				COMTNBBSMASTER a
+			INNER JOIN COMTNBLOG b
+			ON a.BLOG_ID = b.BLOG_ID
+			WHERE a.BBS_ID = #{bbsId}
+			AND b.USE_AT = 'N'
+	</select>
+
+	<select id="selectClosedBlogCnt" parameterType="java.lang.String" resultType="java.lang.Integer">
+			SELECT
+				COUNT(*)
+			FROM
+				COMTNBLOG
+			WHERE BLOG_ID = #{blogId,jdbcType=VARCHAR}
+			AND USE_AT = 'N'
 	</select>
 
 </mapper>

@@ -105,6 +105,7 @@ public class EgovRequestOfferController {
 	 */
 	@IncludedInfo(name = "지식정보제공", listUrl = "/dam/spe/req/listRequestOffer.do", order = 1291, gid = 80)
 	@RequestMapping(value = "/dam/spe/req/listRequestOffer.do")
+	@RequireAdmin
 	public String EgovRequestOfferList(@ModelAttribute("searchVO") RequestOfferVO searchVO,
 			@RequestParam Map<?, ?> commandMap, RequestOfferVO requestOfferVO,
 			ModelMap model, RedirectAttributes redirectAttributes) throws Exception {

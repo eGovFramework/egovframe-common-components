@@ -109,8 +109,9 @@ public class EgovMemoReprtController {
 	 */
 	@RequestMapping("/cop/smt/mrm/selectReportrList.do")
 	public String selectReportrList(@ModelAttribute("searchVO") ReportrVO reportrVO, ModelMap model) {
-		// KISA 보안취약점 조치(유사 기능 추가 조치) - 직원 정보는 업무사용자와 관리자만 조회한다.
-		EgovAuthorizationHelper.assertEmployeeOrAdmin();
+		// 메모보고는 로그인한 회원이면 쓸 수 있으므로 보고대상자 선택도 로그인만 확인한다.
+		// 대신 목록에는 고르는 데 필요한 부서·직위·이름만 내보낸다(사번은 조회하지 않는다).
+		EgovAuthorizationHelper.assertLoginUser();
 		// LoginVO user = (LoginVO)EgovUserDetailsHelper.getAuthenticatedUser();
 
 		// reportrVO.setUniqId(user.getUniqId());
@@ -229,7 +230,9 @@ public class EgovMemoReprtController {
 	 * @param model
 	 */
 	@PostMapping("/cop/smt/mrm/addMemoReprt.do")
-	public String addMemoReprt(@Valid @ModelAttribute("memoReprtVO") MemoReprtVO memoReprtVO, BindingResult bindingResult,
+	// 등록화면을 여는 요청이라 입력값이 없다. 여기서 검증(@Valid)하면 화면이 오류 문구와 함께 열리고,
+	// 오류가 난 보고일자는 아래에서 넣은 오늘 날짜 대신 빈 값으로 그려져 저장할 수 없게 된다. 검증은 저장(insertMemoReprt)에서 한다.
+	public String addMemoReprt(@ModelAttribute("memoReprtVO") MemoReprtVO memoReprtVO, BindingResult bindingResult,
 			ModelMap model) {
 		String sLocationUrl = "egovframework/com/cop/smt/mrm/EgovMemoReprtRegist";
 
@@ -323,6 +326,10 @@ public class EgovMemoReprtController {
 		memoReprtVO.setAtchFileId(Objects.toString(stored.getAtchFileId(), ""));
 		// 작성자도 원본 값을 쓴다(요청값으로 타인 명의 변경 차단)
 		memoReprtVO.setWrterId(stored.getWrterId());
+		// 보고대상자를 바꿀 때는 선택 목록과 같은 기준(관리자)인지 확인한다. 바꾸지 않은 기존 값은 그대로 둔다.
+		if (!Objects.toString(memoReprtVO.getReportrId(), "").equals(Objects.toString(stored.getReportrId(), ""))) {
+			rejectUnlessAdminReportr(memoReprtVO, bindingResult);
+		}
 
 		if (bindingResult.hasErrors()) {
 			MemoReprt memoReprt = memoReprtService.selectMemoReprt(memoReprtVO);
@@ -417,6 +424,8 @@ public class EgovMemoReprtController {
 
 		String sLocationUrl = "egovframework/com/cop/smt/mrm/EgovMemoReprtRegist";
 
+		rejectUnlessAdminReportr(memoReprtVO, bindingResult);
+
 		if (bindingResult.hasErrors()) {
 
 			// 파일업로드 제한
@@ -499,4 +508,19 @@ public class EgovMemoReprtController {
 		return "forward:/cop/smt/mrm/selectMemoReprtList.do";
 	}
 
+	/**
+	 * 보고대상자는 선택 목록에 나오는 사람(관리자 권한을 가진 업무사용자)만 저장한다.
+	 * 목록만 좁히면 요청값을 바꿔 다른 사람을 넣을 수 있으므로 저장할 때 다시 확인하고, 아니면 입력 오류로 돌려보낸다.
+	 */
+	private void rejectUnlessAdminReportr(MemoReprtVO memoReprtVO, BindingResult bindingResult) {
+		String reportrId = memoReprtVO.getReportrId();
+		if (reportrId == null || reportrId.isEmpty()) {
+			return; // 빈 값은 필수 입력 검증이 걸러 낸다
+		}
+		String reportrNm = memoReprtService.selectReportrNm(reportrId);
+		if (reportrNm == null || reportrNm.isEmpty()) {
+			bindingResult.rejectValue("reportrNm", "comCopSmtMrm.memoReprtRegist.reportrNotAdmin",
+					"보고대상자는 목록에서 선택한 관리자만 지정할 수 있습니다.");
+		}
+	}
 }

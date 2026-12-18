@@ -69,6 +69,7 @@ public class EgovCcmCmmnClCodeManageController {
 	 */
 	@IncludedInfo(name = "공통분류코드", listUrl = "/sym/ccm/ccc/SelectCcmCmmnClCodeList.do", order = 960, gid = 60)
 	@RequestMapping(value = "/sym/ccm/ccc/SelectCcmCmmnClCodeList.do")
+	@RequireAdmin
 	public String selectCmmnClCodeList(@ModelAttribute("searchVO") CmmnClCodeVO searchVO, ModelMap model)
 			throws Exception {
 

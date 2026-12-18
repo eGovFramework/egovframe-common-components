@@ -61,6 +61,7 @@ public class EgovUserLogController {
 	 */
 	@IncludedInfo(name = "사용로그관리", listUrl = "/sym/log/ulg/SelectUserLogList.do", order = 1040, gid = 60)
 	@RequestMapping(value = "/sym/log/ulg/SelectUserLogList.do")
+	@RequireAdmin
 	public String selectUserLogInf(@ModelAttribute("searchVO") UserLog userLog, ModelMap model) throws Exception {
 
 

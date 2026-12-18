@@ -54,4 +54,13 @@ public interface EgovArticleService {
 	List<BoardVO> selectArticleDetailCn(BoardVO boardVO);
 	
 	int selectLoginUser(BoardVO boardVO);
+
+	/**
+	 * 사용이 중지된 커뮤니티의 게시판이면 EgovClosedCommunityException, 블로그의 게시판이면 EgovClosedBlogException 을 던진다.
+	 * 이 서비스의 글 조회·등록·수정·삭제는 스스로 확인하므로, 이 서비스를 거치지 않는 화면과 처리에서만 호출한다.
+	 */
+	void assertBoardOpen(String bbsId);
+
+	/** 방명록 글의 비밀번호만 바꾼다. 작성자 확인과 암호화는 호출하는 쪽에서 마친다. */
+	void updateGuestPassword(Board board);
 }

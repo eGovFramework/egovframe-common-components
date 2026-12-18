@@ -112,8 +112,9 @@ public class EgovWikMnthngReprtController {
 	 */
 	@RequestMapping("/cop/smt/wmr/selectReportrList.do")
 	public String selectReportrList(@ModelAttribute("searchVO") ReportrVO reportrVO, ModelMap model) {
-		// KISA 보안취약점 조치(유사 기능 추가 조치) - 직원 정보는 업무사용자와 관리자만 조회한다.
-		EgovAuthorizationHelper.assertEmployeeOrAdmin();
+		// 주간월간보고는 로그인한 회원이면 쓸 수 있으므로 보고대상자 선택도 로그인만 확인한다(메모보고와 같은 방식).
+		// 대신 목록은 관리자만, 부서·직위·이름만 내보낸다(사번은 조회하지 않는다).
+		EgovAuthorizationHelper.assertLoginUser();
 		// LoginVO user = (LoginVO)EgovUserDetailsHelper.getAuthenticatedUser();
 
 		// reportrVO.setUniqId(user.getUniqId());
@@ -319,6 +320,10 @@ public class EgovWikMnthngReprtController {
 		wikMnthngReprtVO.setAtchFileId(Objects.toString(stored.getAtchFileId(), ""));
 		// 작성자도 원본 값을 쓴다(요청값으로 타인 명의 변경 차단)
 		wikMnthngReprtVO.setWrterId(stored.getWrterId());
+		// 보고대상자를 바꿀 때는 선택 목록과 같은 기준(관리자)인지 확인한다. 바꾸지 않은 기존 값은 그대로 둔다.
+		if (!Objects.toString(wikMnthngReprtVO.getReportrId(), "").equals(Objects.toString(stored.getReportrId(), ""))) {
+			rejectUnlessAdminReportr(wikMnthngReprtVO, bindingResult);
+		}
 
 		if (bindingResult.hasErrors()) {
 			// 파일업로드 제한
@@ -390,6 +395,8 @@ public class EgovWikMnthngReprtController {
 		LoginVO loginVO = (LoginVO) EgovUserDetailsHelper.getAuthenticatedUser();
 
 		String sLocationUrl = "egovframework/com/cop/smt/wmr/EgovWikMnthngReprtRegist";
+
+		rejectUnlessAdminReportr(wikMnthngReprtVO, bindingResult);
 
 		if(bindingResult.hasErrors()){
 
@@ -490,4 +497,19 @@ public class EgovWikMnthngReprtController {
 		return "forward:/cop/smt/wmr/selectWikMnthngReprtList.do";
 	}
 
+	/**
+	 * 보고대상자는 선택 목록에 나오는 사람(관리자 권한을 가진 업무사용자)만 저장한다.
+	 * 목록만 좁히면 요청값을 바꿔 다른 사람을 넣을 수 있으므로 저장할 때 다시 확인하고, 아니면 입력 오류로 돌려보낸다.
+	 */
+	private void rejectUnlessAdminReportr(WikMnthngReprtVO wikMnthngReprtVO, BindingResult bindingResult) {
+		String reportrId = wikMnthngReprtVO.getReportrId();
+		if (reportrId == null || reportrId.isEmpty()) {
+			return; // 빈 값은 필수 입력 검증이 걸러 낸다
+		}
+		String reportrNm = wikMnthngReprtService.selectReportrNm(reportrId);
+		if (reportrNm == null || reportrNm.isEmpty()) {
+			bindingResult.rejectValue("reportrNm", "copSmtWmr.wikMnthngReprtRegist.reportrNotAdmin",
+					"보고대상자는 목록에서 선택한 관리자만 지정할 수 있습니다.");
+		}
+	}
 }

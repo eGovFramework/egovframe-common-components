@@ -58,6 +58,7 @@ public class EgovServerResrceMntrngController {
 	 */
 	@IncludedInfo(name = "서버자원모니터링-대상목록", order = 2170, gid = 90)
 	@RequestMapping(value = "/utl/sys/srm/selectMntrngServerList.do")
+	@RequireAdmin
 	public String selectMntrngServerList(
 			@ModelAttribute("serverResrceMntrngVO") ServerResrceMntrngVO serverResrceMntrngVO, ModelMap model)
 			throws Exception {

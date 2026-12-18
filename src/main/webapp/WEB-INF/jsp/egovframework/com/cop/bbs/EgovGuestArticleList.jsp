@@ -23,6 +23,7 @@
 <%@ taglib prefix="form" uri="http://www.springframework.org/tags/form" %>
 <%pageContext.setAttribute("crlf", "\r\n"); %>
 <c:set var="pageTitle"><spring:message code="comCopBbs.articleVO.guest.title"/></c:set>
+<c:set var="guestPasswordDelete"><spring:message code="comCopBbs.articleVO.guest.password.delete"/></c:set>
 <!DOCTYPE html>
 <html>
 <head>
@@ -37,6 +38,7 @@
 	if(confirm("<spring:message code="common.delete.msg" />")){	
 		// Delete하기 위한 키값을 셋팅
 		document.articleForm.nttId.value = nttId;	
+		document.articleForm.password.value = document.getElementById("guestPassword" + nttId).value;
 		document.articleForm.action = "<c:url value='/cop/bbs/deleteGuestArticle.do'/>";
 		document.articleForm.submit();	
 	}	
@@ -65,6 +67,18 @@
 			form.action = "<c:url value='/cop/bbs/updateGuestArticle.do'/>";
 			form.submit();
 		}
+	}
+/* ********************************************************
+ * 비밀번호 재설정
+ ******************************************************** */
+	function fn_egov_reset_guest_password(form) {
+		if (form.accountPassword.value === '' || form.newPassword.value === '') {
+			alert('<spring:message code="comCopBbs.articleVO.guest.password.reset.required" />');
+			return false;
+		}
+		// 고치던 내용을 함께 보내 재설정 뒤에도 남긴다
+		form.nttCn.value = document.forms[1].nttCn.value;
+		return true;
 	}
 /* ********************************************************
  * 수정전 처리
@@ -111,6 +125,9 @@ function fn_egov_select_guestList(pageNo) {
 			</p>
 			<div class="bottom">
 				<c:if test="${result.frstRegisterId == sessionUniqId}">
+				<%-- name 이 없어 전송되지 않는다. 삭제할 때 해당 글의 값만 hidden 으로 옮긴다 --%>
+				<input type="password" id="guestPassword<c:out value="${result.nttId}"/>" size="24" maxlength="20" autocomplete="new-password" title="${guestPasswordDelete}" placeholder="${guestPasswordDelete}"
+					onkeydown="if(event.key === 'Enter'){event.preventDefault(); fn_egov_delete_guest(<c:out value="${result.nttId}"/>);}">
 				<span class="btn_s"><a href="javascript:fn_egov_selectGuestForupdt(<c:out value="${result.nttId}"/>)"  title="<spring:message code="button.update" /> <spring:message code="input.button" />"><spring:message code="button.update" /> </a></span>&nbsp;
 				<span class="btn_s"><a href="javascript:fn_egov_delete_guest(<c:out value="${result.nttId}"/>)"  title="<spring:message code="button.delete" /> <spring:message code="input.button" />"><spring:message code="button.delete" /></a></span>
 				</c:if>
@@ -136,11 +153,12 @@ function fn_egov_select_guestList(pageNo) {
 
 <input name="pageIndex" type="hidden" value="<c:out value='${articleVO.pageIndex}'/>">
 <input name="nttId" type="hidden" value="">
+<input name="password" type="hidden" value="">
 <input name="bbsId" type="hidden" value="<c:out value='${boardMasterVO.bbsId}'/>">
 </form:form>
 
 <!-- 방명록 입력폼 -->
-<form:form modelAttribute="articleVO" action="${pageContext.request.contextPath}/cop/bbs/insertGuestArticle.do" method="post" onSubmit="fn_egov_insert_guest(document.forms[1]); return false; " style="float:left; clear:both;">
+<form:form modelAttribute="articleVO" action="${pageContext.request.contextPath}/cop/bbs/insertGuestArticle.do" method="post" onSubmit="${articleVO.nttId == '0' ? 'fn_egov_insert_guest' : 'fn_egov_updt_guest'}(document.forms[1]); return false; " style="float:left; clear:both;">
 	<div class="wTableFrm" >
 	<table class="board_list top_line">
 		<caption>${pageTitle } <spring:message code="title.create" /></caption>
@@ -148,6 +166,19 @@ function fn_egov_select_guestList(pageNo) {
 			<col style="width: 16%;"><col style="width: ;">
 		</colgroup>
 		<tbody>
+			<!-- 비밀번호: 새 글은 선택 입력, 수정은 비밀번호가 있는 글만 확인 -->
+			<c:if test="${articleVO.nttId == '0' or not empty articleVO.password}">
+			<tr>
+				<th><label for="guestPassword"><spring:message code="comCopBbs.articleVO.guest.password"/><c:if test="${articleVO.nttId != '0'}"> <span class="pilsu">*</span></c:if></label></th>
+				<td class="left">
+					<input type="password" id="guestPassword" name="password" size="20" maxlength="20" autocomplete="new-password">
+					<c:choose>
+						<c:when test="${articleVO.nttId == '0'}"><spring:message code="comCopBbs.articleVO.guest.password.regist"/></c:when>
+						<c:otherwise><spring:message code="comCopBbs.articleVO.guest.password.confirm"/></c:otherwise>
+					</c:choose>
+				</td>
+			</tr>
+			</c:if>
 			<!-- 방명록 내용  -->
 			<c:set var="title"><spring:message code="comCopBbs.articleVO.regist.nttCn"/> </c:set>
 			<tr>
@@ -176,5 +207,41 @@ function fn_egov_select_guestList(pageNo) {
 </form:form>
 
 
+<%-- 비밀번호를 넣어 쓴 글을 수정할 때만: 로그인 비밀번호로 본인 확인 후 비밀번호 재설정 --%>
+<c:if test="${articleVO.nttId != '0' and not empty articleVO.password}">
+<form:form modelAttribute="articleVO" id="guestPasswordResetForm" name="guestPasswordResetForm" action="${pageContext.request.contextPath}/cop/bbs/resetGuestArticlePassword.do" method="post" onsubmit="return fn_egov_reset_guest_password(this);" style="float:left; clear:both;">
+	<div class="wTableFrm">
+	<table class="board_list top_line">
+		<caption><spring:message code="comCopBbs.articleVO.guest.password.reset"/></caption>
+		<colgroup>
+			<col style="width: 16%;"><col style="width: ;">
+		</colgroup>
+		<tbody>
+			<tr>
+				<th><spring:message code="comCopBbs.articleVO.guest.password.reset"/></th>
+				<td class="left">
+					<p><spring:message code="comCopBbs.articleVO.guest.password.reset.guide"/></p>
+					<label for="accountPassword"><spring:message code="comCopBbs.articleVO.guest.password.reset.account"/></label>
+					<input type="password" id="accountPassword" name="accountPassword" size="16" autocomplete="current-password">
+					<label for="newPassword"><spring:message code="comCopBbs.articleVO.guest.password.reset.new"/></label>
+					<input type="password" id="newPassword" name="newPassword" size="16" maxlength="20" autocomplete="new-password">
+					<input type="submit" class="btn_s" value="<spring:message code="comCopBbs.articleVO.guest.password.reset"/>">
+				</td>
+			</tr>
+		</tbody>
+	</table>
+	</div>
+<input name="nttId" type="hidden" value="<c:out value='${articleVO.nttId}'/>">
+<input name="bbsId" type="hidden" value="<c:out value='${boardMasterVO.bbsId}'/>">
+<input name="nttCn" type="hidden" value="">
+</form:form>
+</c:if>
+
+<%-- 수정·삭제가 거부된 이유(비밀번호 불일치)나 비밀번호 재설정 결과를 알려 준다 --%>
+<c:if test="${not empty msg}">
+<script type="text/javascript">
+	alert("<c:out value='${msg}'/>");
+</script>
+</c:if>
 </body>
 </html>

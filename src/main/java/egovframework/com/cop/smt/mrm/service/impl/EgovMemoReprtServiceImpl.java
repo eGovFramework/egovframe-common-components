@@ -75,6 +75,11 @@ public class EgovMemoReprtServiceImpl extends EgovAbstractServiceImpl implements
 		return memoReprtDAO.selectWrterClsfNm(wrterId);
 	}
 
+	@Override
+	public String selectReportrNm(String reportrId) {
+		return memoReprtDAO.selectReportrNm(reportrId);
+	}
+
 	/**
 	 * 메모보고 목록을 조회한다.
 	 * @param MemoReprtVO - 메모보고 VO

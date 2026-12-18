@@ -46,6 +46,7 @@ public class EgovLoginSesionController {
 	 */
 	@IncludedInfo(name="로그인세션정보체크", order = 2160 ,gid = 90)
 	@RequestMapping(value = "/utl/sys/rsc/loginSessionView.do")
+	@RequireAdmin
 	public String checkLoginSessionView() throws Exception {
 		return "egovframework/com/utl/sys/rsc/EgovLoginSesionCheck";
 	}

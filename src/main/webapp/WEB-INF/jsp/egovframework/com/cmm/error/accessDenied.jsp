@@ -2,6 +2,22 @@
 <%@ taglib prefix="c" uri="http://java.sun.com/jsp/jstl/core" %>
 <%@ taglib uri="http://java.sun.com/jsp/jstl/functions" prefix="fn" %>
 <%@ taglib prefix="spring" uri="http://www.springframework.org/tags" %>
+<%-- 사용이 중지된 커뮤니티·블로그의 게시판·글이면 권한 오류 대신 사용중지 안내를 보여 준다 --%>
+<c:set var="closedCommunity" value='<%= request.getAttribute("exception") instanceof egovframework.com.cmm.exception.EgovClosedCommunityException %>' />
+<c:set var="closedBlog" value='<%= request.getAttribute("exception") instanceof egovframework.com.cmm.exception.EgovClosedBlogException %>' />
+<%-- 게시판관리 상세화면의 게시판주소로 들어왔다가 거부되면 [이전 페이지]가 그 상세화면으로 돌아가게 한다.
+     상세화면은 POST 로 열려서 history.back() 으로는 돌아갈 수 없다. Referer 는 어디서 왔는지 판단하는 데만 쓰고 출력하지 않는다. --%>
+<%
+	String backBbsId = request.getParameter("bbsId");
+	String backReferer = request.getHeader("Referer");
+	boolean backToBbsDetail = false;
+	if (backBbsId != null && backBbsId.matches("[A-Za-z0-9_]{1,30}") && backReferer != null) {
+		int query = backReferer.indexOf('?');
+		String refererPath = query < 0 ? backReferer : backReferer.substring(0, query);
+		backToBbsDetail = refererPath.endsWith(request.getContextPath() + "/cop/bbs/selectBBSMasterDetail.do");
+	}
+	request.setAttribute("backToBbsDetail", backToBbsDetail);
+%>
 <c:set var="pageTitle"><spring:message code="comCmmErr.accessDenied.code"/></c:set><!-- 사용자접근권한 에러 -->
 <!DOCTYPE html>
 <html>
@@ -12,6 +28,11 @@
 
 <script language="javascript">
 function fncGoAfterErrorPage(){
+    var backForm = document.getElementById("backToBbsDetailForm");
+    if (backForm) {
+        backForm.submit();
+        return;
+    }
     history.back(-2);
 }
 </script>
@@ -43,19 +64,27 @@ function fncGoAfterErrorPage(){
 	<p style="font-size: 18px; color: #000; margin-bottom: 10px; "><img src="<c:url value='/images/egovframework/com/cmm/er_logo.jpg' />" width="379" height="57" /></p>
 	<div style="border: ppx solid #666; padding: 20px;">
 		
-		<p style="color:red; margin-bottom: 8px; ">${pageTitle}<br /></p>
+		<c:if test="${not closedCommunity and not closedBlog}"><p style="color:red; margin-bottom: 8px; ">${pageTitle}<br /></p></c:if>
 
 		<div class="boxType1" style="width: 700px;">
 			<div class="box">
 				<div class="error">
-					<p class="title"><spring:message code="comCmmErr.accessDenied.title" /></p><!-- 현재 페이지에 대한 접근권한이 없습니다! -->
-					<p class="cont mb20">${pageTitle}<br /></p>
+					<p class="title"><c:choose><c:when test="${closedCommunity}"><spring:message code="comCopCmy.commuMain.closed" /></c:when><c:when test="${closedBlog}"><spring:message code="comCopBbs.blogMain.closed" /></c:when><c:otherwise><spring:message code="comCmmErr.accessDenied.title" /></c:otherwise></c:choose></p><!-- 현재 페이지에 대한 접근권한이 없습니다! -->
+					<c:if test="${not closedCommunity and not closedBlog}"><p class="cont mb20">${pageTitle}<br /></p></c:if>
 					<span class="btn_style1 blue"><a href="javascript:fncGoAfterErrorPage();"><spring:message code="comCmmErr.button" /><!-- 이전 페이지 --></a></span>
 				</div>
 			</div>
 		</div>
 	</div>
 </div>
+
+<c:if test="${backToBbsDetail}">
+<form id="backToBbsDetailForm" action="<c:url value='/cop/bbs/selectBBSMasterDetail.do' />" method="post">
+	<c:if test="${not empty _csrf}"><input type="hidden" name="${_csrf.parameterName}" value="${_csrf.token}"/></c:if>
+	<input type="hidden" name="bbsId" value="<c:out value='${param.bbsId}'/>" />
+	<c:if test='${param.listAll == "Y"}'><input type="hidden" name="listAll" value="Y" /></c:if>
+</form>
+</c:if>
 
 </body>
 </html>

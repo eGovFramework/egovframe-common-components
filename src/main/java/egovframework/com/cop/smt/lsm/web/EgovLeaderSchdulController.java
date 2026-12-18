@@ -129,6 +129,9 @@ public class EgovLeaderSchdulController {
 	@IncludedInfo(name="간부일정관리", order = 390 ,gid = 40)
 	@RequestMapping(value = "/cop/smt/lsm/usr/selectLeaderSchdulList.do")
 	public String selectLeaderSchdulList(@ModelAttribute("leaderSchdulVO") LeaderSchdulVO leaderSchdulVO, ModelMap model) {
+		// 간부 일정·상태는 업무사용자와 관리자만 조회·등록한다.
+		EgovAuthorizationHelper.assertEmployeeOrAdmin();
+
 
 		model.addAttribute("leaderSchdulVO", leaderSchdulVO);
 
@@ -144,6 +147,9 @@ public class EgovLeaderSchdulController {
 	 */
 	@RequestMapping(value = "/cop/smt/lsm/usr/selectLeaderSchdulMonthList.do")
 	public String selectLeaderSchdulMonthList(@ModelAttribute("searchVO") LeaderSchdulVO leaderSchdulVO, ModelMap model) {
+		// 간부 일정·상태는 업무사용자와 관리자만 조회·등록한다.
+		EgovAuthorizationHelper.assertEmployeeOrAdmin();
+
 		//일정구분 검색 유지
 		//if(leaderSchdulVO.getSearchKeywordEx() != null){
 		//	leaderSchdulVO.setSearchKeywordEx(new String(leaderSchdulVO.getSearchKeywordEx().getBytes("8859_1"), "UTF-8"));
@@ -200,6 +206,9 @@ public class EgovLeaderSchdulController {
 	 */
 	@RequestMapping(value = "/cop/smt/lsm/usr/selectLeaderSchdulWeekList.do")
 	public String selectLeaderSchdulWeekList(@ModelAttribute("searchVO") LeaderSchdulVO leaderSchdulVO, ModelMap model) {
+		// 간부 일정·상태는 업무사용자와 관리자만 조회·등록한다.
+		EgovAuthorizationHelper.assertEmployeeOrAdmin();
+
 		//일정구분 검색 유지
 		//if(leaderSchdulVO.getSearchKeywordEx() != null){
 		//	leaderSchdulVO.setSearchKeywordEx(new String(leaderSchdulVO.getSearchKeywordEx().getBytes("8859_1"), "UTF-8"));
@@ -349,6 +358,9 @@ public class EgovLeaderSchdulController {
 	 */
 	@RequestMapping(value = "/cop/smt/lsm/usr/selectLeaderSchdulDailyList.do")
 	public String selectLeaderSchdulDailyList(@ModelAttribute("searchVO") LeaderSchdulVO leaderSchdulVO, ModelMap model) {
+		// 간부 일정·상태는 업무사용자와 관리자만 조회·등록한다.
+		EgovAuthorizationHelper.assertEmployeeOrAdmin();
+
 		//검색 유지
 		//if(leaderSchdulVO.getSearchKeywordEx() != null){
 		//	leaderSchdulVO.setSearchKeywordEx(new String(leaderSchdulVO.getSearchKeywordEx().getBytes("8859_1"), "UTF-8"));
@@ -414,6 +426,9 @@ public class EgovLeaderSchdulController {
 	 */
 	@PostMapping("/cop/smt/lsm/usr/selectLeaderSchdul.do")
 	public String selectLeaderSchdul(@ModelAttribute("leaderSchdulVO") LeaderSchdulVO leaderSchdulVO,  ModelMap model) {
+		// 간부 일정·상태는 업무사용자와 관리자만 조회·등록한다.
+		EgovAuthorizationHelper.assertEmployeeOrAdmin();
+
 		/*
 		 * 공통코드
 		 * 간부일정구분
@@ -524,6 +539,9 @@ public class EgovLeaderSchdulController {
 	public String addLeaderSchdul(
 			@ModelAttribute("leaderSchdulVO") LeaderSchdulVO leaderSchdulVO,
 			ModelMap model) {
+		// 간부 일정·상태는 업무사용자와 관리자만 조회·등록한다.
+		EgovAuthorizationHelper.assertEmployeeOrAdmin();
+
 		String sLocationUrl = "egovframework/com/cop/smt/lsm/EgovLeaderSchdulRegist";
 
     	// 0. Spring Security 사용자권한 처리
@@ -585,6 +603,9 @@ public class EgovLeaderSchdulController {
 	@PostMapping("/cop/smt/lsm/mng/insertLeaderSchdul.do")
 	public String insertLeaderSchdul(@Valid @ModelAttribute("leaderSchdulVO") LeaderSchdulVO leaderSchdulVO,
 		    BindingResult bindingResult, ModelMap model) {
+		// 간부 일정·상태는 업무사용자와 관리자만 조회·등록한다.
+		EgovAuthorizationHelper.assertEmployeeOrAdmin();
+
 		// 0. Spring Security 사용자권한 처리
     	Boolean isAuthenticated = EgovUserDetailsHelper.isAuthenticated();
     	if(!isAuthenticated) {
@@ -808,6 +829,9 @@ public class EgovLeaderSchdulController {
 	public String addLeaderSttus(
 			@Valid @ModelAttribute("leaderSttusVO") LeaderSttusVO leaderSttusVO, BindingResult bindingResult,
 			ModelMap model) {
+		// 간부 일정·상태는 업무사용자와 관리자만 조회·등록한다.
+		EgovAuthorizationHelper.assertEmployeeOrAdmin();
+
 		String sLocationUrl = "egovframework/com/cop/smt/lsm/EgovLeaderSttusRegist";
 
     	// 0. Spring Security 사용자권한 처리
@@ -911,6 +935,9 @@ public class EgovLeaderSchdulController {
 	 */
 	@PostMapping("/cop/smt/lsm/mng/insertLeaderSttus.do")
 	public String insertLeaderSttus(@Valid @ModelAttribute("leaderSttusVO") LeaderSttusVO leaderSttusVO, BindingResult bindingResult, ModelMap model) {
+		// 간부 일정·상태는 업무사용자와 관리자만 조회·등록한다.
+		EgovAuthorizationHelper.assertEmployeeOrAdmin();
+
 		// 0. Spring Security 사용자권한 처리
     	Boolean isAuthenticated = EgovUserDetailsHelper.isAuthenticated();
     	if(!isAuthenticated) {

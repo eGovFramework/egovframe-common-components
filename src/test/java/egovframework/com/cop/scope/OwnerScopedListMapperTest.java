@@ -210,8 +210,8 @@ public class OwnerScopedListMapperTest extends EgovTestAbstractDAO {
 		// 작성자 본인은 자기 비밀글도 검색된다
 		assertEquals(2, egovArticleDAO.selectArticleListCnt(articleSearch(bbsId, "1", SECRET, OWNER)));
 
-		// 검색하지 않은 목록·제목 검색은 종전대로다(비밀글도 제목은 목록에 나온다)
-		assertEquals(2, egovArticleDAO.selectArticleListCnt(articleSearch(bbsId, "", "", OTHER)));
-		assertEquals(1, egovArticleDAO.selectArticleListCnt(articleSearch(bbsId, "0", "secret title", OTHER)));
+		// 검색하지 않은 목록·제목 검색에도 남의 비밀글은 나오지 않는다(KVE-2026-3891)
+		assertEquals(1, egovArticleDAO.selectArticleListCnt(articleSearch(bbsId, "", "", OTHER)));
+		assertEquals(0, egovArticleDAO.selectArticleListCnt(articleSearch(bbsId, "0", "secret title", OTHER)));
 	}
 }

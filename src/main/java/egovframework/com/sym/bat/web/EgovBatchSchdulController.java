@@ -271,6 +271,7 @@ public class EgovBatchSchdulController {
 	 */
 	@IncludedInfo(name = "스케줄처리", listUrl = "/sym/bat/getBatchSchdulList.do", order = 1140, gid = 60)
 	@RequestMapping("/sym/bat/getBatchSchdulList.do")
+	@RequireAdmin
 	public String selectBatchSchdulList(@ModelAttribute("searchVO") BatchSchdul searchVO, ModelMap model) throws Exception {
 		searchVO.setPageUnit(propertyService.getInt("pageUnit"));
 		searchVO.setPageSize(propertyService.getInt("pageSize"));

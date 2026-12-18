@@ -334,6 +334,7 @@ public class EgovCcmZipManageController {
 	 */
 	@IncludedInfo(name = "우편번호관리", listUrl = "/sym/ccm/zip/EgovCcmZipList.do", order = 1000, gid = 50)
 	@RequestMapping(value = "/sym/ccm/zip/EgovCcmZipList.do")
+	@RequireAdmin
 	public String selectZipList(@ModelAttribute("loginVO") LoginVO loginVO, @ModelAttribute("searchVO") ZipVO searchVO,
 			ModelMap model) throws Exception {
 		/** EgovPropertyService.sample */

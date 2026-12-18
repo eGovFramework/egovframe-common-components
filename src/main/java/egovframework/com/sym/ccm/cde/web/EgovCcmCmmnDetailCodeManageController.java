@@ -83,6 +83,7 @@ public class EgovCcmCmmnDetailCodeManageController {
 	 */
 	@IncludedInfo(name = "공통상세코드", listUrl = "/sym/ccm/cde/SelectCcmCmmnDetailCodeList.do", order = 970, gid = 60)
 	@RequestMapping(value = "/sym/ccm/cde/SelectCcmCmmnDetailCodeList.do")
+	@RequireAdmin
 	public String selectCmmnDetailCodeList(@ModelAttribute("loginVO") LoginVO loginVO,
 			@ModelAttribute("searchVO") CmmnDetailCodeVO searchVO, ModelMap model) throws Exception {
 

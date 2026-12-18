@@ -273,7 +273,10 @@ if(maxFileNum==null || maxFileNum==""){
 	maxFileNum = 3;
 }
 var multi_selector = new MultiSelector( document.getElementById( 'egovComFileList' ), maxFileNum );
-multi_selector.addElement( document.getElementById( 'egovComFileUploader' ) );
+// 첨부 불가 게시판은 파일 입력란이 없다
+if (document.getElementById( 'egovComFileUploader' )) {
+	multi_selector.addElement( document.getElementById( 'egovComFileUploader' ) );
+}
 </script> 
 <!-- 첨부파일 업로드 가능화일 설정 End.-->
 

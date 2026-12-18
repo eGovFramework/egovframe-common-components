@@ -104,6 +104,10 @@ public class EgovCommuManageController {
             return "redirect:/uat/uia/egovLoginUsr.do";
         }
 
+        if (isClosedCommu(cmmntyVO)) {
+            return closedCommuView(model);
+        }
+
         cmmntyVO.setEmplyrId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
 
         // 2022.11.11 시큐어코딩 처리
@@ -129,6 +133,18 @@ public class EgovCommuManageController {
 		return "egovframework/com/cop/cmy/EgovCommuMain";
     }
 
+    /** 사용중지(USE_AT = 'N')된 커뮤니티인지 확인한다. */
+    private boolean isClosedCommu(CommunityVO cmmntyVO) {
+		CommunityVO community = (CommunityVO) egovCommuManageService.selectCommuInf(cmmntyVO).get("cmmntyVO");
+		return community != null && "N".equals(community.getUseAt());
+    }
+
+    /** 사용중지된 커뮤니티의 메인 대신 커뮤니티 목록을 안내 메시지와 함께 보여 준다. 개설자는 목록에서 다시 사용으로 바꿀 수 있다. */
+    private String closedCommuView(ModelMap model) {
+		model.addAttribute("message", egovMessageSource.getMessage("comCopCmy.commuMain.closed"));
+		return "forward:/cop/cmy/selectCommuMasterList.do";
+    }
+
     /**
      * 커뮤니티 메인페이지의 기본 내용(게시판 4개 표시) 조회한다.
      *
@@ -145,6 +161,10 @@ public class EgovCommuManageController {
 		// KISA 보안취약점 조치 (2018-12-10, 신용호)
         if(!isAuthenticated) {
             return "redirect:/uat/uia/egovLoginUsr.do";
+        }
+
+        if (isClosedCommu(cmmntyVO)) {
+            return closedCommuView(model);
         }
 
 		cmmntyVO.setEmplyrId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
@@ -386,6 +406,13 @@ public class EgovCommuManageController {
 		userVO.setEmplyrId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
 		Boolean isCommuAdmin = egovCommuManageService.selectIsCommuAdmin(userVO);
 
+		//커뮤니티 개설자는 다른 운영자가 탈퇴시킬 수 없음.
+		if(isCommuFounder(cmmntyUserVO)) {
+			// 탈퇴신청(deleteCommuUserBySelf)이 거부될 때와 같은 메시지를 보여준다.
+			model.addAttribute("returnMsg", egovMessageSource.getMessage("comCopCmy.commuMain.deleteMember.info.admin")); //관리자는 탈퇴할수 없습니다.
+			return "forward:/cop/cmy/selectCommuUserList.do";
+		}
+
 		// 2022.11.11 시큐어코딩 처리
 		if(isCommuAdmin) {
 			egovCommuManageService.deleteCommuUser(cmmntyUserVO);
@@ -449,12 +476,10 @@ public class EgovCommuManageController {
 		userVO.setEmplyrId(user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId()));
 		Boolean isCommuAdmin = egovCommuManageService.selectIsCommuAdmin(userVO);
 
-		//커뮤니티 개설자는 관리자해제를 할 수 없음.
-		CommunityVO cmmntyVO = new CommunityVO();
-		cmmntyVO.setCmmntyId(cmmntyUserVO.getCmmntyId());
-		cmmntyVO = egovCommuMasterService.selectCommuMaster(cmmntyVO);
-		//커뮤니티 최초등록자를 확인한다. 일치할 경우 관리자 해제 불가.
-		if(cmmntyVO.getFrstRegisterId().equals(cmmntyUserVO.getEmplyrId())) {
+		//커뮤니티 개설자는 관리자해제를 할 수 없음. 운영자가 자기 자신을 해제할 수도 없음.
+		if(isCommuFounder(cmmntyUserVO) || isSameUser(userVO.getEmplyrId(), cmmntyUserVO.getEmplyrId())) {
+			// 탈퇴신청(deleteCommuUserBySelf)이 거부될 때와 같은 메시지를 보여준다.
+			model.addAttribute("returnMsg", egovMessageSource.getMessage("comCopCmy.commuMain.deleteMember.info.admin")); //관리자는 탈퇴할수 없습니다.
 			return "forward:/cop/cmy/selectCommuUserList.do";
 		}
 
@@ -466,6 +491,23 @@ public class EgovCommuManageController {
 
 		return "forward:/cop/cmy/selectCommuUserList.do";
     }
+
+	/**
+	 * 대상 사용자가 그 커뮤니티의 개설자(최초등록자)인지 확인한다.
+	 */
+	private boolean isCommuFounder(CommunityUserVO cmmntyUserVO) {
+		CommunityVO cmmntyVO = new CommunityVO();
+		cmmntyVO.setCmmntyId(cmmntyUserVO.getCmmntyId());
+		return isSameUser(egovCommuMasterService.selectCommuMaster(cmmntyVO).getFrstRegisterId(), cmmntyUserVO.getEmplyrId());
+	}
+
+	/**
+	 * 같은 사용자 ID 인지 확인한다.
+	 * DB 의 사용자 ID 비교는 대소문자와 끝 공백을 구분하지 않을 수 있어 같은 기준으로 비교한다.
+	 */
+	private boolean isSameUser(String userId, String targetId) {
+		return EgovStringUtil.isNullToString(userId).trim().equalsIgnoreCase(EgovStringUtil.isNullToString(targetId).trim());
+	}
 
 	private void checkCommuAdmin(String cmmntyId, LoginVO user) {
 		String uniqId = user == null ? "" : EgovStringUtil.isNullToString(user.getUniqId());

@@ -135,6 +135,18 @@ public class HTMLTagFilterRequestWrapper extends HttpServletRequestWrapper {
 		return richTextParameterNames.contains(parameter);
 	}
 
+	/**
+	 * 이 필터가 바꾼 글자(&lt; &gt; " ' ( ))를 입력한 대로 되돌린다.
+	 * 되돌린 값은 HTML 이 아니라 글자이므로, 화면에는 반드시 c:out 등으로 이스케이프해서 출력해야 한다.
+	 */
+	public static String restore(String value) {
+		if (value == null) {
+			return null;
+		}
+		return value.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
+				.replace("&#40;", "(").replace("&#41;", ")");
+	}
+
 	private String getSafeParamData(String value) {
 		StringBuilder strBuff = new StringBuilder();
 

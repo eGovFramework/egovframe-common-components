@@ -116,6 +116,7 @@ public class EgovBatchResultController {
 	 */
 	@IncludedInfo(name = "배치결과관리", listUrl = "/sym/bat/getBatchResultList.do", order = 1130, gid = 60)
 	@RequestMapping("/sym/bat/getBatchResultList.do")
+	@RequireAdmin
 	public String selectBatchResultList(@ModelAttribute("searchVO") BatchResult searchVO, ModelMap model) throws Exception {
 		searchVO.setPageUnit(propertyService.getInt("pageUnit"));
 		searchVO.setPageSize(propertyService.getInt("pageSize"));

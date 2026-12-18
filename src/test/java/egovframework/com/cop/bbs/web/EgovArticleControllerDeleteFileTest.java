@@ -1,6 +1,8 @@
 package egovframework.com.cop.bbs.web;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.lang.reflect.Field;
 import java.util.List;
@@ -33,6 +35,8 @@ class EgovArticleControllerDeleteFileTest {
 	private static final class StubService implements EgovArticleService {
 		private final BoardVO stored;
 		private Board deletedArg;
+		private Board updatedArg;
+		private Board resetArg;
 
 		StubService(String atchFileId) {
 			this.stored = new BoardVO();
@@ -74,7 +78,7 @@ class EgovArticleControllerDeleteFileTest {
 
 		@Override
 		public void updateArticle(Board board) {
-			throw new UnsupportedOperationException();
+			updatedArg = board;
 		}
 
 		@Override
@@ -121,6 +125,15 @@ class EgovArticleControllerDeleteFileTest {
 		@Override
 		public List<BoardVO> selectArticleDetailCn(BoardVO boardVO) {
 			throw new UnsupportedOperationException();
+		}
+
+		@Override
+		public void updateGuestPassword(egovframework.com.cop.bbs.service.Board board) {
+			resetArg = board;
+		}
+
+		@Override
+		public void assertBoardOpen(String bbsId) {
 		}
 
 		@Override
@@ -199,5 +212,157 @@ class EgovArticleControllerDeleteFileTest {
 
 		assertEquals("", service.deletedArg.getAtchFileId(),
 				"첨부가 없는 게시물은 빈 값이 그대로 넘어가 서비스의 정리 분기를 건너뛰어야 한다.");
+	}
+
+	/** 저장된 비밀번호가 stored 인 방명록 글을 작성자가 password 로 수정·삭제한다. */
+	private static StubService editAndDeleteGuest(String stored, String password) throws Exception {
+		StubService service = new StubService("");
+		service.stored.setPassword(stored);
+		EgovArticleController controller = controllerWith(service);
+		Field f = EgovArticleController.class.getDeclaredField("egovMessageSource");
+		f.setAccessible(true);
+		f.set(controller, new egovframework.com.cmm.EgovMessageSource() {
+			@Override
+			public String getMessage(String code) {
+				return code;
+			}
+		});
+		bindLoginUser(OWNER_UNIQ_ID);
+
+		Board board = new Board();
+		board.setNttId(1L);
+		board.setBbsId("BBSMSTR_000000000001");
+		board.setPassword(password);
+		controller.updateGuestArticle(null, searchVO(), board,
+				new org.springframework.validation.BeanPropertyBindingResult(board, "board"), new ModelMap());
+		controller.deleteGuestList(null, searchVO(), board, new ModelMap());
+		return service;
+	}
+
+	@Test
+	void guestArticleWithoutPasswordIsEditableWhenTheDatabaseStoresEmptyAsNull() throws Exception {
+		for (String stored : new String[] { null, "" }) {
+			StubService service = editAndDeleteGuest(stored, "");
+			assertNotNull(service.updatedArg, "비밀번호 없이 쓴 방명록 글은 작성자가 수정할 수 있어야 한다.");
+			assertNotNull(service.deletedArg, "비밀번호 없이 쓴 방명록 글은 작성자가 삭제할 수 있어야 한다.");
+		}
+	}
+
+	@Test
+	void guestArticleWithPasswordStillNeedsTheSamePassword() throws Exception {
+		for (String wrong : new String[] { null, "", "other" }) {
+			StubService service = editAndDeleteGuest("secret", wrong);
+			assertNull(service.updatedArg);
+			assertNull(service.deletedArg);
+		}
+		assertNotNull(editAndDeleteGuest("secret", "secret").deletedArg);
+	}
+
+	@Test
+	void guestPasswordIsStoredHashedAndVerified() throws Exception {
+		String stored = EgovGuestPassword.encode("secret");
+		assertEquals(false, stored.contains("secret"), "비밀번호를 평문으로 저장하면 안 된다.");
+		assertEquals(true, stored.length() <= 200);
+		assertEquals(false, stored.equals(EgovGuestPassword.encode("secret")), "같은 비밀번호라도 저장값은 달라야 한다.");
+		assertEquals("", EgovGuestPassword.encode(""));
+		for (String wrong : new String[] { null, "", "other", stored }) {
+			StubService service = editAndDeleteGuest(stored, wrong);
+			assertNull(service.updatedArg);
+			assertNull(service.deletedArg);
+		}
+		StubService service = editAndDeleteGuest(stored, "secret");
+		assertNotNull(service.updatedArg);
+		assertNotNull(service.deletedArg);
+	}
+
+	@Test
+	void passwordGuestArticleCannotBeChangedThroughTheOrdinaryArticleUrls() throws Exception {
+		StubService service = new StubService("");
+		service.stored.setPassword(EgovGuestPassword.encode("secret"));
+		EgovArticleController controller = controllerWith(service);
+		bindLoginUser(OWNER_UNIQ_ID);
+		Board board = new Board();
+
+		org.junit.jupiter.api.Assertions.assertThrows(egovframework.com.cmm.exception.EgovAccessDeniedException.class,
+				() -> controller.deleteBoardArticle(null, searchVO(), board, new BoardMaster(), new ModelMap(),
+						new org.springframework.web.servlet.mvc.support.RedirectAttributesModelMap()));
+		org.junit.jupiter.api.Assertions.assertThrows(egovframework.com.cmm.exception.EgovAccessDeniedException.class,
+				() -> controller.updateBoardArticle(null, searchVO(), new BoardMaster(), board,
+						new org.springframework.validation.BeanPropertyBindingResult(board, "board"), new ModelMap(),
+						new org.springframework.web.servlet.mvc.support.RedirectAttributesModelMap()));
+		assertNull(service.deletedArg);
+	}
+
+	/** 로그인 비밀번호가 "login" 인 작성자가 방명록 글의 비밀번호를 재설정한다. */
+	private static String resetGuestPassword(StubService service, String uniqId, String account, String newPassword)
+			throws Exception {
+		EgovArticleController controller = controllerWith(service);
+		for (Object[] field : new Object[][] { { "egovMessageSource", new egovframework.com.cmm.EgovMessageSource() {
+			@Override
+			public String getMessage(String code) {
+				return code;
+			}
+		} }, { "loginService", java.lang.reflect.Proxy.newProxyInstance(EgovArticleController.class.getClassLoader(),
+				new Class<?>[] { egovframework.com.uat.uia.service.EgovLoginService.class }, (proxy, method, args) -> {
+					assertEquals("actionLogin", method.getName());
+					LoginVO vo = (LoginVO) args[0];
+					LoginVO result = new LoginVO();
+					if ("login".equals(vo.getPassword())) {
+						result.setUniqId(vo.getId());
+					}
+					return result;
+				}) } }) {
+			Field f = EgovArticleController.class.getDeclaredField((String) field[0]);
+			f.setAccessible(true);
+			f.set(controller, field[1]);
+		}
+		bindLoginUser(uniqId);
+		ModelMap model = new ModelMap();
+		controller.resetGuestArticlePassword(searchVO(), account, newPassword, model);
+		return ((String) model.get("msg")).replace("comCopBbs.articleVO.guest.password.reset.", "");
+	}
+
+	private static StubService passwordGuest(String owner) {
+		StubService service = new StubService("");
+		service.stored.setFrstRegisterId(owner);
+		service.stored.setPassword(EgovGuestPassword.encode("forgotten"));
+		return service;
+	}
+
+	@Test
+	void ownerResetsGuestPasswordWithTheLoginPassword() throws Exception {
+		String owner = "USRCNFRM_RESETTEST001";
+		StubService service = passwordGuest(owner);
+		assertEquals("required", resetGuestPassword(service, owner, "", "new"));
+		assertEquals("required", resetGuestPassword(service, owner, "login", ""));
+		assertEquals("required", resetGuestPassword(service, owner, "login", new String(new char[201])));
+		assertEquals("accountMismatch", resetGuestPassword(service, owner, "wrong", "new"));
+		assertNull(service.resetArg);
+		assertEquals("done", resetGuestPassword(service, owner, "login", "new"));
+		assertEquals(true, EgovGuestPassword.isEncoded(service.resetArg.getPassword()));
+		assertEquals(true, EgovGuestPassword.matches("new", service.resetArg.getPassword()));
+		assertEquals(false, EgovGuestPassword.matches("forgotten", service.resetArg.getPassword()));
+	}
+
+	@Test
+	void guestPasswordResetIsLimitedToTheOwnerAndToFiveAttempts() throws Exception {
+		String owner = "USRCNFRM_RESETTEST002";
+		org.junit.jupiter.api.Assertions.assertThrows(egovframework.com.cmm.exception.EgovAccessDeniedException.class,
+				() -> resetGuestPassword(passwordGuest(OWNER_UNIQ_ID), owner, "login", "new"));
+		StubService service = passwordGuest(owner);
+		for (int i = 0; i < 5; i++) {
+			assertEquals("accountMismatch", resetGuestPassword(service, owner, "wrong", "new"));
+		}
+		assertEquals("tooMany", resetGuestPassword(service, owner, "login", "new"));
+		assertNull(service.resetArg);
+	}
+
+	@Test
+	void guestArticleWithoutPasswordHasNothingToReset() throws Exception {
+		String owner = "USRCNFRM_RESETTEST003";
+		StubService service = passwordGuest(owner);
+		service.stored.setPassword(null);
+		org.junit.jupiter.api.Assertions.assertThrows(egovframework.com.cmm.exception.EgovAccessDeniedException.class,
+				() -> resetGuestPassword(service, owner, "login", "new"));
 	}
 }

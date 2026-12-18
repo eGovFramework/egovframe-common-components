@@ -54,10 +54,19 @@ function fn_egov_regist_commu(form){
 		}
 	} 
 }
+
+/* ********************************************************
+* 서버 처리 후 메세지 화면에 보여주기
+******************************************************** */
+function fncShowMessg(){
+	if("<c:out value='${message}'/>" != ''){
+	alert("<c:out value='${message}'/>");
+	}
+}
 </script>
 
 </head>
-<body onLoad="fn_egov_init();">
+<body onLoad="fn_egov_init(); fncShowMessg();">
 
 <!-- javascript warning tag  -->
 <noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript>

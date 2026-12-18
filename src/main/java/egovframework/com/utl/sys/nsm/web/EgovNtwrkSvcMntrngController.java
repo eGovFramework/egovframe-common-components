@@ -68,6 +68,7 @@ public class EgovNtwrkSvcMntrngController {
 	 */
 	@IncludedInfo(name="네트워크서비스모니터링", order = 2120 ,gid = 90)
     @RequestMapping("/utl/sys/nsm/selectNtwrkSvcMntrngList.do")
+	@RequireAdmin
 	public String selectNtwrkSvcMntrngList(@ModelAttribute("searchVO") NtwrkSvcMntrngVO ntwrkSvcMntrngVO, ModelMap model) throws Exception{
 		ntwrkSvcMntrngVO.setPageUnit(propertyService.getInt("pageUnit"));
 		ntwrkSvcMntrngVO.setPageSize(propertyService.getInt("pageSize"));

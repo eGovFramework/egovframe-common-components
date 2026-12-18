@@ -554,6 +554,8 @@ public class EgovDeptSchdulManageController {
 		EgovAuthorizationHelper.assertSameDept(stored == null ? null : stored.getSchdulDeptId());
 
 		egovDeptSchdulManageService.deleteDeptSchdulManage(deptSchdulManageVO);
+		// 일정에 붙은 첨부도 함께 지운다. 첨부 ID 는 요청값이 아니라 부서를 확인한 원본의 것을 쓴다.
+		deleteAttachments(stored.getAtchFileId());
 		return "redirect:/cop/smt/sdm/EgovDeptSchdulManageList.do";
 	}
 
@@ -956,6 +958,24 @@ public class EgovDeptSchdulManageController {
 	 * 부서일정(종류 1)만 돌려준다. 같은 테이블의 개인일정(종류 2)이나 없는 일정이면 거부한다
 	 * (부서일정 경로로 같은 부서원의 개인일정을 수정·삭제하는 것 차단).
 	 */
+	/**
+	 * 첨부 그룹의 파일을 모두 지운다: 파일마다 실제 파일과 상세 기록을 지우고, 첨부 그룹은 사용 안 함으로 바꾼다.
+	 */
+	private void deleteAttachments(String atchFileId) {
+		if (atchFileId == null || atchFileId.isEmpty()) {
+			return;
+		}
+		FileVO group = new FileVO();
+		group.setAtchFileId(atchFileId);
+		List<FileVO> files = fileMngService.selectFileInfs(group);
+		if (files != null) {
+			for (FileVO file : files) {
+				fileMngService.deleteFileInf(file);
+			}
+		}
+		fileMngService.deleteAllFileInf(group);
+	}
+
 	private DeptSchdulManageVO requireDeptSchdul(DeptSchdulManageVO deptSchdulManageVO) {
 		DeptSchdulManageVO stored = egovDeptSchdulManageService.selectDeptSchdulManageDetailVO(deptSchdulManageVO);
 		return EgovAuthorizationHelper.requireTarget(stored != null && "1".equals(stored.getSchdulKindCode()) ? stored : null);

@@ -121,6 +121,7 @@ public class EgovMenuManageController {
 	 */
 	@IncludedInfo(name = "메뉴관리리스트", order = 1091, gid = 60)
 	@RequestMapping(value = "/sym/mnu/mpm/EgovMenuManageSelect.do")
+	@RequireAdmin
 	public String selectMenuManageList(@ModelAttribute("searchVO") ComDefaultVO searchVO, ModelMap model)
 			throws Exception {
 		// 0. Spring Security 사용자권한 처리
@@ -331,6 +332,7 @@ public class EgovMenuManageController {
 	 */
 	@IncludedInfo(name = "메뉴리스트관리", order = 1090, gid = 60)
 	@RequestMapping(value = "/sym/mnu/mpm/EgovMenuListSelect.do")
+	@RequireAdmin
 	public String selectMenuList(@ModelAttribute("searchVO") ComDefaultVO searchVO, ModelMap model) throws Exception {
 //		String resultMsg = "";
 		// 0. Spring Security 사용자권한 처리

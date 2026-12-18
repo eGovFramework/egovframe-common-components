@@ -75,6 +75,11 @@ public class EgovWikMnthngReprtServiceImpl extends EgovAbstractServiceImpl imple
 		return wikMnthngReprtDAO.selectWrterClsfNm(wrterId);
 	}
 
+	@Override
+	public String selectReportrNm(String reportrId) {
+		return wikMnthngReprtDAO.selectReportrNm(reportrId);
+	}
+
 	/**
 	 * 주간월간보고 목록을 조회한다.
 	 * @param WikMnthngReprtVO - 주간월간보고 VO
