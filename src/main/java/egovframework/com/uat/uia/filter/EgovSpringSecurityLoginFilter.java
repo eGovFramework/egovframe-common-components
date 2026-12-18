@@ -9,6 +9,8 @@ import java.util.Vector;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -33,6 +35,7 @@ public class EgovSpringSecurityLoginFilter extends OncePerRequestFilter {
 
 	private static final String LOGIN_PATH = "/uat/uia/egovLoginUsr.do";
 	private static final String ACTION_LOGIN_PATH = "/uat/uia/actionLogin.do";
+	private static final RequestMatcher ACTION_LOGIN_MATCHER = PathPatternRequestMatcher.withDefaults().matcher(ACTION_LOGIN_PATH);
 
 	@Resource(name = "loginService")
 	private EgovLoginService loginService;
@@ -205,27 +208,20 @@ public class EgovSpringSecurityLoginFilter extends OncePerRequestFilter {
 		}
 	}
 
+	/**
+	 * 로그인 처리 요청인지 확인한다.
+	 * KISA 보안취약점 조치(KVE-2026-3789) - 원본 주소 문자열(getRequestURI)로 비교하면 /uat/uia/%61ctionLogin.do 처럼
+	 * 인코딩한 주소가 이 필터(로그인 잠금·가입 승인 검사)를 건너뛰고 Spring Security 로그인 처리에 도달한다.
+	 * Spring Security 와 같은 방식(디코딩된 경로)으로 비교하고, 컨테이너가 디코딩한 경로도 함께 확인한다.
+	 */
 	private static boolean isActionLoginUri(HttpServletRequest request) {
 		return "POST".equalsIgnoreCase(request.getMethod())
-				&& ACTION_LOGIN_PATH.equals(normalizeRequestUri(request));
+				&& (ACTION_LOGIN_MATCHER.matches(request) || ACTION_LOGIN_PATH.equals(getDecodedPath(request)));
 	}
 
-	private static String normalizeRequestUri(HttpServletRequest request) {
-		String uri = stripContextPath(request);
-		int semicolonIndex = uri.indexOf(';');
-		if (semicolonIndex > -1) {
-			uri = uri.substring(0, semicolonIndex);
-		}
-		return uri;
-	}
-
-	private static String stripContextPath(HttpServletRequest request) {
-		String contextPath = request.getContextPath();
-		String uri = request.getRequestURI();
-		if (StringUtils.hasText(contextPath) && uri.startsWith(contextPath)) {
-			return uri.substring(contextPath.length());
-		}
-		return uri;
+	private static String getDecodedPath(HttpServletRequest request) {
+		String servletPath = request.getServletPath() == null ? "" : request.getServletPath();
+		return request.getPathInfo() == null ? servletPath : servletPath + request.getPathInfo();
 	}
 
 	private static final class LoginFormSpringSecurityParameterWrapper extends HttpServletRequestWrapper {

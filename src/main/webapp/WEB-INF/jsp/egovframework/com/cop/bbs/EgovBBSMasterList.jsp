@@ -144,6 +144,8 @@ function fn_egov_inquire_bbsdetail(bbsId) {
 </div>
 <input name="cmmntyId" type="hidden" value="<c:out value='${searchVO.cmmntyId}'/>">
 <input name="bbsId" type="hidden" value="">
+<%-- 커뮤니티로 좁히지 않은 전체 목록이면, 상세·수정 화면이 이 목록으로 돌아오도록 표시해 둔다 --%>
+<c:if test="${empty searchVO.cmmntyId}"><input name="listAll" type="hidden" value="Y"></c:if>
 <input name="pageIndex" type="hidden" value="<c:out value='${searchVO.pageIndex}'/>">
 </form:form>
 

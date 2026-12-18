@@ -65,6 +65,13 @@ public class MemoReprtDAO extends EgovComAbstractDAO {
 	public String selectWrterClsfNm(String wrterId) {
 		return (String)selectOne("MemoReprtDAO.selectWrterClsfNm", wrterId);
 	}
+
+	/**
+	 * 보고대상자로 고를 수 있는 사람(관리자 권한을 가진 업무사용자)의 이름을 불러온다. 아니면 null.
+	 */
+	public String selectReportrNm(String reportrId) {
+		return (String)selectOne("MemoReprtDAO.selectReportrNm", reportrId);
+	}
 	
 	/**
 	 * 주어진 조건에 따른 메모보고 목록을 불러온다.

@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 
 import egovframework.com.cmm.EgovComponentChecker;
 import egovframework.com.cmm.LoginVO;
+import egovframework.com.cmm.exception.EgovAccessDeniedException;
 import egovframework.com.cop.bbs.service.Blog;
 import egovframework.com.cop.bbs.service.BlogUser;
 import egovframework.com.cop.bbs.service.BlogUserVO;
@@ -227,6 +228,51 @@ public class EgovBBSMasterServiceImpl extends EgovAbstractServiceImpl implements
 			throw new BaseRuntimeException(processException("info.nodata.msg"));
 		}
         return resultVO;
+	}
+
+	@Override
+	public BlogVO selectBlogMaster(String blogId) {
+		BlogVO blogVO = new BlogVO();
+		blogVO.setBlogId(blogId);
+		BlogVO resultVO = EgovStringUtil.isNullToString(blogId).isEmpty() ? null : egovBBSMasterDao.selectBlogMaster(blogVO);
+		if (resultVO == null) {
+			throw new EgovAccessDeniedException("블로그를 찾을 수 없습니다.");
+		}
+		return resultVO;
+	}
+
+	@Override
+	public void updateBlogMaster(Blog blog) {
+		if (!"Y".equals(blog.getUseAt()) && !"N".equals(blog.getUseAt())) {
+			throw new BaseRuntimeException("사용여부는 Y 또는 N 이어야 합니다.");
+		}
+		if (EgovStringUtil.isNullToString(blog.getBlogId()).isEmpty() || EgovStringUtil.isNullToString(blog.getFrstRegisterId()).isEmpty()) {
+			throw new EgovAccessDeniedException("블로그 개설자만 수정할 수 있습니다.");
+		}
+		// 개설자가 아니거나 관리자가 사용중지한 블로그이면 0건이다
+		if (egovBBSMasterDao.updateBlogMaster(blog) == 0) {
+			throw new EgovAccessDeniedException("블로그 개설자가 아니거나 관리자가 사용중지한 블로그입니다.");
+		}
+	}
+
+	@Override
+	public void updateBlogUseAt(String blogId, String useAt, String uniqId, boolean admin) {
+		if (!"Y".equals(useAt) && !"N".equals(useAt)) {
+			throw new BaseRuntimeException("사용여부는 Y 또는 N 이어야 합니다.");
+		}
+		if (EgovStringUtil.isNullToString(blogId).isEmpty() || EgovStringUtil.isNullToString(uniqId).isEmpty()) {
+			throw new EgovAccessDeniedException("블로그 개설자와 관리자만 사용여부를 바꿀 수 있습니다.");
+		}
+		Blog blog = new Blog();
+		blog.setBlogId(blogId);
+		blog.setUseAt(useAt);
+		// 관리자는 개설자를 따지지 않는다(매퍼가 null 이면 개설자 조건을 뺀다)
+		blog.setFrstRegisterId(admin ? null : uniqId);
+		blog.setLastUpdusrId(uniqId);
+		// 개설자가 아니거나 관리자가 사용중지한 블로그이면 0건이다
+		if (egovBBSMasterDao.updateBlogUseAt(blog) == 0) {
+			throw new EgovAccessDeniedException("블로그 개설자와 관리자만 사용여부를 바꿀 수 있습니다.");
+		}
 	}
 
 	@Override

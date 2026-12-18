@@ -35,13 +35,15 @@
  ******************************************************** */
 function fn_egov_init(){
 	// 첫 입력란에 포커스..
-	document.getElementById("commuMasterVO").cmmntyNm.focus();
+	var form = document.getElementById("commuMasterVO");
+	(form.cmmntyNm || form.useAt).focus();
 }
 /* ********************************************************
  * 저장처리화면
  ******************************************************** */
 function fn_egov_updt_commu(form, cmmntyId){
-	if (!validateCommuMasterVO(form)) {		 			
+	<%-- 관리자는 사용여부만 바꾸므로 커뮤니티명·소개 입력 검사를 하지 않는다 --%>
+	if (${useAtOnly ? 'false' : 'true'} && !validateCommuMasterVO(form)) {		 			
 		return false;		
 	} else {
 		if(confirm("<spring:message code="common.update.msg" />")){	
@@ -82,8 +84,13 @@ function fn_egov_inqire_commulist() {
 		<tr>
 			<th><label for="cmmntyNm">${title} <span class="pilsu">*</span></label></th>
 			<td class="left">
+			    <c:choose>
+			    <c:when test="${useAtOnly}"><c:out value="${commuMasterVO.cmmntyNm}"/></c:when>
+			    <c:otherwise>
 			    <form:input path="cmmntyNm" title="${title} ${inputTxt }" size="70" maxlength="70" />
-   				<div><form:errors path="cmmntyNm" cssClass="error" /></div>     
+   				<div><form:errors path="cmmntyNm" cssClass="error" /></div>
+			    </c:otherwise>
+			    </c:choose>
 			</td>
 		</tr>
 		<!-- 커뮤니티 소개내용 -->
@@ -91,8 +98,13 @@ function fn_egov_inqire_commulist() {
 		<tr>
 			<th><label for="cmmntyIntrcn">${title} <span class="pilsu">*</span></label></th>
 			<td class="nopd">
+				<c:choose>
+				<c:when test="${useAtOnly}"><span style="white-space:pre-line"><c:out value="${commuMasterVO.cmmntyIntrcn}"/></span></c:when>
+				<c:otherwise>
 				<form:textarea path="cmmntyIntrcn" title="${title} ${inputTxt}" cols="300" rows="20"/>   
-				<div><form:errors path="cmmntyIntrcn" cssClass="error" /></div>  
+				<div><form:errors path="cmmntyIntrcn" cssClass="error" /></div>
+				</c:otherwise>
+				</c:choose>
 			</td>
 		</tr>
 		
@@ -105,7 +117,8 @@ function fn_egov_inqire_commulist() {
 					<form:option value="Y" label="${updtYes}" />
 	  		   		<form:option value='N'><spring:message code='comCopCmy.commuMasterVO.updt.no'/></form:option>
 				</form:select>
-				<div><form:errors path="useAt" cssClass="error" /></div>       
+				<div><form:errors path="useAt" cssClass="error" /></div>
+				<c:if test="${useAtOnly}"><div><spring:message code="comCopCmy.commuMasterVO.updt.useAtOnly" /></div></c:if>
 			</td>
 		</tr>
 		
@@ -120,7 +133,7 @@ function fn_egov_inqire_commulist() {
 	
 </div>
 
-<input name="cmmntyId" type="hidden" value="${commuMasterVO.cmmntyId}">
+<input name="cmmntyId" type="hidden" value="<c:out value="${commuMasterVO.cmmntyId}"/>">
 </form:form>
 
 </body>

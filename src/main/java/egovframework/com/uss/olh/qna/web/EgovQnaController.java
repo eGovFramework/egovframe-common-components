@@ -341,6 +341,7 @@ public class EgovQnaController {
 	 */
 	@IncludedInfo(name = "Q&A답변관리", order = 551, gid = 50)
 	@RequestMapping(value = "/uss/olh/qna/selectQnaAnswerList.do")
+	@RequireAdmin
 	public String selectQnaAnswerList(@ModelAttribute("searchVO") QnaVO searchVO, ModelMap model) throws Exception {
 
 		/** EgovPropertyService.SiteList */

@@ -77,6 +77,21 @@ class EgovAdminEndpointAuthorizationTest extends EgovAbstractTestJUnit {
 			"/sec/rmt/EgovRoleList.do", "/sec/gmt/EgovGroupList.do", "/sec/ram/EgovAuthorRoleList.do",
 			"/sec/ram/EgovAuthorList.do", "/sym/ccm/cca/SelectCcmCmmnCodeList.do");
 
+	/** 관리자 전용 영역(/sym, /sec, /utl/sys) 밖에 있는 관리자 전용 URL(KVE-2026-3890, 3929 및 유사) */
+	private static final Map<String, HttpMethod> ADMIN_URLS_ELSEWHERE = new TreeMap<>();
+	static {
+		for (String url : Arrays.asList("/uat/uap/selectLoginPolicyList.do", "/cop/tpl/selectTemplateInfs.do",
+				"/uss/olp/mgt/EgovMeetingManageList.do",
+				"/uss/ion/noi/selectNotificationList.do", "/dam/spe/req/listRequestOffer.do",
+				"/uss/olh/qna/selectQnaAnswerList.do", "/uss/olp/cnm/CnsltAnswerListInqire.do")) {
+			ADMIN_URLS_ELSEWHERE.put(url, HttpMethod.GET);
+		}
+		for (String url : Arrays.asList("/cop/tpl/selectTemplateInf.do", "/cop/tpl/insertTemplateInf.do",
+				"/cop/tpl/addTemplateInf.do", "/cop/tpl/updateTemplateInf.do", "/cop/bbs/deleteTemplateInf.do")) {
+			ADMIN_URLS_ELSEWHERE.put(url, HttpMethod.POST);
+		}
+	}
+
 	@Autowired
 	private WebApplicationContext webApplicationContext;
 
@@ -234,5 +249,40 @@ class EgovAdminEndpointAuthorizationTest extends EgovAbstractTestJUnit {
 			}
 			assertNotEquals(403, status(url, HttpMethod.GET), url);
 		}
+	}
+
+	@Test
+	void 관리자_영역_밖의_관리자_전용_URL_은_일반_사용자에게_403_이다() throws Exception {
+		List<String> wrong = new ArrayList<>();
+		for (Map.Entry<String, HttpMethod> entry : ADMIN_URLS_ELSEWHERE.entrySet()) {
+			loginAs("ROLE_USER");
+			int user = status(entry.getKey(), entry.getValue());
+			if (user != 403) {
+				wrong.add("ROLE_USER " + entry.getKey() + " -> " + user);
+			}
+			if (entry.getValue() == HttpMethod.GET) {
+				loginAs("ROLE_USER", "ROLE_ADMIN");
+				int admin = status(entry.getKey(), entry.getValue());
+				if (admin != 200) {
+					wrong.add("ROLE_ADMIN " + entry.getKey() + " -> " + admin);
+				}
+			}
+		}
+		assertEquals(Collections.emptyList(), wrong);
+	}
+
+	@Test
+	void 일반_사용자는_게시판_등록화면과_게시판_생성이_거부된다() throws Exception {
+		loginAs("ROLE_USER");
+		assertEquals(403, status("/cop/bbs/insertBBSMasterView.do", HttpMethod.GET));
+		assertEquals(403, status("/cop/bbs/insertBBSMaster.do", HttpMethod.POST));
+	}
+
+	@Test
+	void 일반_사용자는_블로그와_같이_커뮤니티를_개설할_수_있다() throws Exception {
+		loginAs("ROLE_USER");
+		assertEquals(200, status("/cop/cmy/insertCommuMasterView.do", HttpMethod.GET));
+		// 필수값이 없으므로 등록되지 않고 등록화면으로 돌아온다
+		assertEquals(200, status("/cop/cmy/insertCommuMaster.do", HttpMethod.POST));
 	}
 }

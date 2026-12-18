@@ -13,6 +13,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
 import egovframework.com.cmm.LoginVO;
+import egovframework.com.cmm.exception.EgovClosedBlogException;
+import egovframework.com.cmm.exception.EgovClosedCommunityException;
 import egovframework.com.cmm.service.EgovFileMngService;
 import egovframework.com.cmm.service.EgovFileMngUtil;
 import egovframework.com.cmm.service.FileVO;
@@ -58,10 +60,8 @@ public class EgovArticleServiceImpl extends EgovAbstractServiceImpl implements E
 
 	@Override
 	public Map<String, Object> selectArticleList(BoardVO boardVO) {
-		// 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639 유사) - 본문 검색이 남의 비밀글에 걸리지 않도록 조회자를 로그인 정보로 정한다.
-		Object principal = EgovUserDetailsHelper.getAuthenticatedUser();
-		String readerUniqId = principal instanceof LoginVO ? ((LoginVO) principal).getUniqId() : null;
-		boardVO.setReaderUniqId(readerUniqId == null ? "" : readerUniqId);
+		assertBoardOpen(boardVO.getBbsId());
+		setReaderFromLogin(boardVO);
 
 		List<BoardVO> list = egovArticleDao.selectArticleList(boardVO);
 
@@ -84,11 +84,13 @@ public class EgovArticleServiceImpl extends EgovAbstractServiceImpl implements E
 
 	@Override
 	public BoardVO selectArticleDetailNoCount(BoardVO boardVO) {
+		assertBoardOpen(boardVO.getBbsId());
 		return egovArticleDao.selectArticleDetail(boardVO);
 	}
 
 	@Override
 	public void increaseInqireCo(BoardVO boardVO) {
+		assertBoardOpen(boardVO.getBbsId());
 		int iniqireCo = egovArticleDao.selectMaxInqireCo(boardVO);
 
 		boardVO.setInqireCo(iniqireCo);
@@ -97,26 +99,34 @@ public class EgovArticleServiceImpl extends EgovAbstractServiceImpl implements E
 
 	@Override
 	public BoardVO selectArticleCnOne(BoardVO boardVO) {
+		assertBoardOpen(boardVO.getBbsId());
+		setReaderFromLogin(boardVO);
 		return egovArticleDao.selectArticleCnOne(boardVO);
 	}
 
 	@Override
 	public List<BoardVO> selectArticleDetailDefault(BoardVO boardVO) {
+		assertBoardOpen(boardVO.getBbsId());
+		setReaderFromLogin(boardVO);
 		return egovArticleDao.selectArticleDetailDefault(boardVO);
 	}
 
 	@Override
 	public int selectArticleDetailDefaultCnt(BoardVO boardVO) {
+		assertBoardOpen(boardVO.getBbsId());
+		setReaderFromLogin(boardVO);
 		return egovArticleDao.selectArticleDetailDefaultCnt(boardVO);
 	}
 
 	@Override
 	public List<BoardVO> selectArticleDetailCn(BoardVO boardVO) {
+		assertBoardOpen(boardVO.getBbsId());
 		return egovArticleDao.selectArticleDetailCn(boardVO);
 	}
 
 	@Override
 	public void insertArticleAndFiles(Board board, List<MultipartFile> files) {
+		assertBoardOpen(board.getBbsId());
 		List<FileVO> result = null;
 		String atchFileId = "";
 
@@ -154,12 +164,20 @@ public class EgovArticleServiceImpl extends EgovAbstractServiceImpl implements E
 	}
 
 	@Override
+	public void updateGuestPassword(Board board) {
+		assertBoardOpen(board.getBbsId());
+		egovArticleDao.updateGuestPassword(board);
+	}
+
+	@Override
 	public void updateArticle(Board board) {
+		assertBoardOpen(board.getBbsId());
 		egovArticleDao.updateArticle(board);
 	}
 
 	@Override
 	public void updateArticleAndFiles(Board board, List<MultipartFile> files, String atchFileId) {
+		assertBoardOpen(board.getBbsId());
 		if (files != null && !files.isEmpty()) {
 			if (atchFileId == null || "".equals(atchFileId)) {
 				List<FileVO> result = fileUtil.parseFileInf(files, "BBS_", 0, "", "");
@@ -178,6 +196,7 @@ public class EgovArticleServiceImpl extends EgovAbstractServiceImpl implements E
 
 	@Override
 	public void deleteArticle(Board board) {
+		assertBoardOpen(board.getBbsId());
 		FileVO fvo = new FileVO();
 
 		fvo.setAtchFileId(board.getAtchFileId());
@@ -194,21 +213,26 @@ public class EgovArticleServiceImpl extends EgovAbstractServiceImpl implements E
 
 	@Override
 	public List<BoardVO> selectNoticeArticleList(BoardVO boardVO) {
+		assertBoardOpen(boardVO.getBbsId());
+		setReaderFromLogin(boardVO);
 		return egovArticleDao.selectNoticeArticleList(boardVO);
 	}
 
 	@Override
 	public List<BoardVO> selectBlogNmList(BoardVO boardVO) {
+		// 블로그 메인이 부르는 조회이므로 여기서 막으면 사용중지한 블로그의 메인이 열리지 않는다
+		if (egovArticleDao.selectClosedBlogCnt(boardVO.getBlogId()) > 0) {
+			throw new EgovClosedBlogException("사용이 중지된 블로그입니다.");
+		}
 		return egovArticleDao.selectBlogNmList(boardVO);
 	}
 
 	@Override
 	public Map<String, Object> selectGuestArticleList(BoardVO vo) {
+		assertBoardOpen(vo.getBbsId());
 		// 조회자는 요청 값이 아닌 로그인 정보로 정한다.
 		// 매퍼가 방명록(BBST03) 게시판의 글만, 비밀글은 작성자 본인 것만 돌려준다. 이 메서드를 쓰는 모든 화면(목록·수정·검증 실패)에 적용된다.
-		Object guestReader = EgovUserDetailsHelper.getAuthenticatedUser();
-		String guestReaderUniqId = guestReader instanceof LoginVO ? ((LoginVO) guestReader).getUniqId() : null;
-		vo.setReaderUniqId(guestReaderUniqId == null ? "" : guestReaderUniqId);
+		setReaderFromLogin(vo);
 
 		List<BoardVO> list = egovArticleDao.selectGuestArticleList(vo);
 
@@ -240,4 +264,22 @@ public class EgovArticleServiceImpl extends EgovAbstractServiceImpl implements E
 		return map;
 	}
 
+	@Override
+	public void assertBoardOpen(String bbsId) {
+		if (egovArticleDao.selectClosedCommuBoardCnt(bbsId) > 0) {
+			throw new EgovClosedCommunityException("사용이 중지된 커뮤니티입니다.");
+		}
+		if (egovArticleDao.selectClosedBlogBoardCnt(bbsId) > 0) {
+			throw new EgovClosedBlogException("사용이 중지된 블로그입니다.");
+		}
+	}
+
+	/**
+	 * 조회자를 요청 값이 아닌 로그인 정보로 정한다. 매퍼가 이 값으로 남의 비밀글을 목록·검색·건수에서 제외한다(KVE-2026-3891).
+	 */
+	private static void setReaderFromLogin(BoardVO boardVO) {
+		Object principal = EgovUserDetailsHelper.getAuthenticatedUser();
+		String readerUniqId = principal instanceof LoginVO ? ((LoginVO) principal).getUniqId() : null;
+		boardVO.setReaderUniqId(readerUniqId == null ? "" : readerUniqId);
+	}
 }

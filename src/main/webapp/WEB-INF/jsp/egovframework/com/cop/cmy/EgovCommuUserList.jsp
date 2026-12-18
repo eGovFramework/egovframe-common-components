@@ -45,7 +45,7 @@ function fn_egov_init(){
  ******************************************************** */
 function fn_egov_select_linkPage(pageNo){
 	document.CommuUserForm.pageIndex.value = pageNo;
-	document.CommuUserForm.action = "<c:url value='/cop/cmy/selectCommuMasterList.do'/>";
+	document.CommuUserForm.action = "<c:url value='/cop/cmy/selectCommuUserList.do'/>";
    	document.CommuUserForm.submit();
 }
 /*********************************************************
@@ -57,11 +57,21 @@ function fn_egov_search_user(){
 }
 
 function fn_egov_commuUserAction(url, cmmntyId, emplyrId) {
-	fn_egov_postNavigate(url, {cmmntyId: cmmntyId, emplyrId: emplyrId}, document.CommuUserForm);
+	// cmmntyId 는 폼에 이미 있으므로 그 값을 쓴다(파라미터로 또 넘기면 값이 두 개가 되어 커뮤니티를 찾지 못한다).
+	document.CommuUserForm.cmmntyId.value = cmmntyId;
+	fn_egov_postNavigate(url, {emplyrId: emplyrId}, document.CommuUserForm);
+}
+
+/*********************************************************
+ * 서버 처리 후 메시지 표시
+ ******************************************************** */
+function fn_alert_returnMsg() {
+	var returnMsg = "<c:out value='${returnMsg}'/>";
+	if (returnMsg != "") alert(returnMsg);
 }
 </script>
 </head>
-<body onload="fn_egov_init()">
+<body onload="fn_egov_init(); fn_alert_returnMsg();">
 <!-- javascript warning tag  -->
 <noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript>
 
@@ -160,7 +170,7 @@ function fn_egov_commuUserAction(url, cmmntyId, emplyrId) {
 	 
 </div>
 
-<input name="cmmntyId" type="hidden" value="">
+<input name="cmmntyId" type="hidden" value="<c:out value='${searchVO.cmmntyId}'/>">
 <input name="pageIndex" type="hidden" value="<c:out value='${searchVO.pageIndex}'/>">
 </form:form>
 

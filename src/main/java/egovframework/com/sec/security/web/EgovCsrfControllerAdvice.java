@@ -23,14 +23,14 @@ public class EgovCsrfControllerAdvice {
 	private EgovSecurityConfig egovSecurityConfig;
 
 	@ModelAttribute("_csrf")
-	public CsrfToken csrfToken(HttpServletRequest request) {
+	public CsrfToken csrfToken(HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) {
 		if (egovSecurityConfig == null || !egovSecurityConfig.isCsrf()) {
 			return null;
 		}
-		return resolveCsrfToken(request);
+		return resolveCsrfToken(request, response);
 	}
 
-	private CsrfToken resolveCsrfToken(HttpServletRequest request) {
+	private CsrfToken resolveCsrfToken(HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) {
 		Object csrfAttribute = request.getAttribute("_csrf");
 		if (csrfAttribute instanceof CsrfToken token) {
 			return token;
@@ -41,7 +41,8 @@ public class EgovCsrfControllerAdvice {
 			return token;
 		}
 
-		return csrfTokenRepository.loadToken(request);
+		// 필터 체인을 거치지 않은 요청(로그인 실패 forward 등): 원본 토큰이 아니라 가린 토큰을 내보내야 다음 요청이 통과한다
+		return egovframework.com.sec.security.filter.EgovCsrfSecurityConfig.maskedSessionToken(request, response, csrfTokenRepository);
 	}
 
 }

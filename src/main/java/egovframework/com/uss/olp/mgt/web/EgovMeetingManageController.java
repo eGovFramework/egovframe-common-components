@@ -158,6 +158,7 @@ public class EgovMeetingManageController {
 	 */
     @IncludedInfo(name="회의관리", order = 650 ,gid = 50)
 	@RequestMapping(value = "/uss/olp/mgt/EgovMeetingManageList.do")
+	@RequireAdmin
 	public String egovMeetingManageList(
 			@ModelAttribute("searchVO") ComDefaultVO searchVO,
 			@RequestParam Map<?, ?> commandMap,
