@@ -1,0 +1,52 @@
+# 개발 환경 운영 가이드
+
+## 시작하기
+
+사이드바에서 프로젝트를 선택한다. 새 이름은 영문 소문자로 시작하고 숫자와 하이픈을 포함해 50자 이내로 입력한다. 개인·SI·공공기관은 각각 ~/Developer/personal, si, public 하위에 생성된다. 기존 폴더를 선택하면 파일을 읽기만 한다. 프로젝트 생성은 항상 업무 영역 아래 새 폴더를 만든다. Git 원격 등록과 첫 커밋은 별도다.
+
+| 메뉴 | 동작 | 확인할 점 |
+|---|---|---|
+| eGovFrame · Spring | pom.xml과 Gradle 선언, Servlet API, Wrapper 표시 및 Spring Initializr 열기 | 정적 단서이므로 상속·플러그인 해석과 실행 검증은 별도 |
+| 데이터베이스 | PostgreSQL 17, MariaDB 11.4, Redis 설치 및 일시 실행 | Homebrew 사용자 서비스만 제어한다. 기본 포트 관측은 DB 접속 검증과 다르다 |
+| 컨테이너 | OrbStack 설치·실행, 로컬 Docker 컨테이너 시작·중지 | 일반 사용자 소켓의 앞 60건을 표시한다. Compose는 실행하지 않는다 |
+| 프로젝트 | Java·Maven, Node·pnpm, Python 시작 파일과 mise.toml 생성 | 프레임워크 의존성을 추가하기 전 팀 JDK 기준을 확인한다 |
+| 터미널과 테마 | Ghostty에서 Herdr·OMP 열기, 청자와 쪽빛 전환 | 기존 Maru 구성에 적용한다. 설치 및 운영에서 백업을 복원한다 |
+| SSH 및 연결 도구 | SSH config 점검, 네트워크 이력 및 앱 열기 | 개인 프로필에서만 명시적으로 GitHub 인증을 점검한다 |
+
+## CLI
+
+```sh
+maru studio java status --folder "$PWD"
+maru studio database
+maru studio containers
+maru studio terminal
+maru studio access
+maru studio projects plan si-java --name sample-api
+# 위 계획과 대상 경로 검토 후 출력된 token을 사용한다.
+maru studio projects apply si-java "$token" --name sample-api
+maru av health
+```
+
+각 화면의 rows[].buttons[].id가 현재 가능한 작업이다. 동일한 옵션으로 plan ID와 apply ID TOKEN 순서로 요청한다. 승인 전후 상태가 다르면 다시 조회한다. 임의 프로젝트의 Wrapper, Git 훅, Docker Compose를 검사 과정에서 실행하지 않는다.
+
+## 운영과 복원
+
+- 앱 제거 후에도 프로젝트, 데이터, Homebrew 패키지와 기록이 남는다. 기존 Homebrew 설치와 교체된 영수증은 외부 관리로 표시한다. Cask 시스템 앱은 각 공급사의 제거 절차를 따른다.
+- 서비스 실행 전 바인딩 주소와 접근 권한을 확인한다. 설치로 데이터 디렉터리가 만들어질 수 있다. 중지는 접속에 영향을 준다. 삭제 전 데이터 백업은 별도로 한다.
+- 프로필의 관리 항목 저장은 패키지 이름을 보관한다. 프로필별 누락 항목을 선택한 뒤 변경 목록을 검토한다. 기존 설치를 제거하거나 로그인 상태를 바꾸지 않는다.
+- 로컬 백업은 ~/Library/Application Support/MARU WorkBench에 있다. 테마 설정 백업에는 개인 설정이 포함될 수 있다. 공유 저장소에 커밋하지 않는다.
+- 기본 테마 파일은 dotfiles의 dot_config/ghostty, dot_config/starship.toml, dot_config/herdr와 .chezmoitemplates/herdr-config.toml에서 관리한다. 네트워크 프로필은 설치 프로필과 독립적이다.
+- 검사 추이는 최근 30개 기록이다. 서명 수정 후 72시간 이상 또는 최근 정기 검사 시도 후 8일 이상 경과 시 점검을 안내한다. 검사 대상 없음, 갱신 실패, 미완료를 구분한다.
+
+## 검증
+
+저장소 루트에서 다음 순서로 실행한다. package.sh는 연결된 dotfiles 규격이 필요하다.
+
+```sh
+/usr/bin/python3 -B -m unittest
+bash test-repos.sh
+./package.sh
+bash test-release.sh
+```
+
+마지막 명령은 ZIP을 풀고 임시 홈에 설치한 뒤 중복 설치 차단, 내장 정책, Git 프로젝트 생성과 덮어쓰기 방지를 확인한다. 서버 시작과 종료는 모의 테스트로 확인한다. 실서버 연결이나 기관 인증을 보장하지 않는다.

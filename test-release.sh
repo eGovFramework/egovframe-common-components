@@ -1,0 +1,38 @@
+#!/bin/bash
+# Verify the packaged application in a disposable home, without GitHub or package installs.
+set -euo pipefail
+cd "$(dirname "$0")"
+ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
+base="MARU-WorkBench-$ver-arm64"
+(cd build && shasum -a 256 -c "$base.zip.sha256")
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+ditto -x -k "build/$base.zip" "$tmp"
+cd "$tmp/$base"
+mkdir "$tmp/home"
+export HOME=$(cd "$tmp/home" && pwd -P)
+export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+./install.command --offline
+if ./install.command --offline >/dev/null; then exit 1; fi
+app="$HOME/Applications/MARU WorkBench.app"
+codesign --verify --strict "$app"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$ver"
+cli="$HOME/.local/bin/maru"
+for page in java database containers projects terminal access; do
+    "$cli" studio "$page" | /usr/bin/python3 -I -c 'import sys,json;assert json.load(sys.stdin)["rows"]'
+done
+for lang in java node python; do
+    key="si-$lang"
+    name="sample-$lang"
+    token=$("$cli" studio projects plan "$key" --name "$name" | /usr/bin/python3 -I -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+    if "$cli" studio projects apply "$key" stale --name "$name" 2>/dev/null; then exit 1; fi
+    "$cli" studio projects apply "$key" "$token" --name "$name"
+    dest="$HOME/Developer/si/$name"
+    test "$(git -C "$dest" symbolic-ref --short HEAD)" = main
+    test -s "$dest/mise.toml"
+    if "$cli" studio projects apply "$key" "$token" --name "$name" 2>/dev/null; then exit 1; fi
+done
+test -s "$HOME/Developer/si/sample-java/pom.xml"
+test -s "$HOME/Developer/si/sample-python/pyproject.toml"
+test -s "$HOME/Developer/si/sample-node/package.json"
+echo 'Offline installation, policy fallback, project creation and overwrite protection PASS'

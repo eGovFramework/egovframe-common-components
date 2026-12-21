@@ -10,6 +10,6 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "build" "$stage/$name"
 ditto "MARU WorkBench.app" "$stage/$name/MARU WorkBench.app"
-cp install.command docs/install.md "$stage/$name/"
+cp install.command docs/install.md docs/studio.md "$stage/$name/"
 ditto -c -k --keepParent "$stage/$name" "build/$name.zip"
 (cd build && shasum -a 256 "$name.zip" > "$name.zip.sha256")

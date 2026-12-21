@@ -132,3 +132,27 @@ class Studio(unittest.TestCase):
             path.write_text(path.read_text().replace('"git"','"mise"'))
             with self.assertRaises(ValueError):
                 s.ops.recovery(current,path)
+
+    def test_replaced_install(self):
+        path = self.root/"redis"
+        path.mkdir()
+        receipt = path/"INSTALL_RECEIPT.json"
+        receipt.write_text("first")
+        with patch.object(s,"ROOT",self.root),patch.object(s,"keg",return_value=str(path)),patch.object(s,"brew") as brew:
+            (self.root/"redis.json").write_text(s.identity("redis"))
+            self.assertTrue(s.owns("redis"))
+            receipt.write_text("reinstalled")
+            with self.assertRaises(ValueError):
+                s.package("redis",True)
+            brew.assert_not_called()
+
+    def test_service_plan_expires(self):
+        with patch.object(s,"ROOT",self.root),patch.object(s,"policy",return_value={"database":["redis"]}),patch.object(s,"keg",return_value="/owned"),patch.object(s,"owns",return_value=True),patch.object(s,"service_states",return_value={"redis":"none"}),patch.object(s,"listen",return_value="리스너 미감지"),patch.object(s,"process_id",return_value=""):
+            p = s.Page("database")
+            s.database(p)
+            token = p.execute("run-redis")["token"]
+            with patch.object(s,"listen",return_value="로컬 사용 중"):
+                q = s.Page("database")
+                s.database(q)
+                with self.assertRaises(ValueError):
+                    q.execute("run-redis",token)

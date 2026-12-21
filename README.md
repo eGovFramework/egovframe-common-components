@@ -6,13 +6,15 @@
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v1.1`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v2.0.0-beta.1`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
 </div>
 
 ## 한눈에 보기
+
+[개발 환경 운영 가이드](docs/studio.md) · [단계별 진행 기록](PROGRESS.md)
 
 새 Mac을 준비할 때는 개발 도구가 어디에 설치됐는지 확인하고, 연결 문제가 생기면 이전 보고서와 DNS·네트워크 지문을 비교하세요. 설정을 바꾸기 전에는 **통합 관리 → 저장소**에서 작업 중인 브랜치와 아직 커밋하지 않은 파일부터 확인할 수 있습니다.
 
@@ -25,6 +27,9 @@
 | 네트워크 | VPN·DNS·LuLu 관측 상태, TCP 소켓 수 변화, GitHub 인증 진단 |
 | 설치 및 운영 | 프로필별 변경 계획, 선택 설치와 제거, Git 업데이트, 설정 백업과 복원 |
 | 개발 도구 | 설치 주체, 개별 설치·업데이트·제거, 실행 경로, 저장소별 준비 상태 |
+| 개발 환경 | 프로젝트 생성, eGovFrame·Spring 선언과 런타임 확인, 데이터베이스·컨테이너 제어 |
+| 터미널과 테마 | Ghostty에서 프로젝트 열기, 청자·쪽빛 전환과 백업 |
+| SSH 및 연결 도구 | SSH 설정 점검, VPN·DNS·방화벽 앱 연결 |
 | 에이전트 작업 | Ghostty에서 Herdr·OMP 실행, 새 워크트리 만들기, 작업 검색 및 상태 필터 |
 | GitHub 및 Git | gh 로그인·로그아웃, 저장소별 작성자 이메일과 원격 상태 |
 | 저장소 | 로컬 폴더 연결, GitHub 복제, 브랜치와 변경 항목, Finder 열기 |
@@ -49,7 +54,7 @@ flowchart TD
 | 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
 | 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
 
-v1.1은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+v2.0.0-beta.1은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
 
 ## 설치 및 운영
 
@@ -265,7 +270,7 @@ MARU 자체는 기본 경로인 `~/Developer/personal/maru-workbench`에서 관�
 
 **개발 도구** 또는 `"$MARU" readiness`로 두 저장소의 시범 점검 목록을 읽습니다. 시스템 목록은 docs/maru-v1.tsv, 작업 환경 목록은 integrations/maru/v1.tsv입니다. Brewfile 항목 수는 정적 선언 기준이며 설치 여부를 나타내지 않습니다. 이 조회는 저장소 셸 코드를 실행하지 않습니다.
 
-## 개발 런타임 · 1.1
+## 개발 런타임
 
 **개발 도구**에서 mise를 준비하고 **개발 런타임**에서 기본 도구를 적용합니다.
 Java 21, Node.js 26(npm 포함), Python 3.14, Maven 3.9, pnpm 10의 패치 버전은

@@ -12,6 +12,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import network
 import ops
 import runtime
 import workbench as w
@@ -77,23 +78,37 @@ def keg(name):
     return ""
 
 
+def identity(name):
+    location = keg(name)
+    receipt = Path(location)/"INSTALL_RECEIPT.json" if location else None
+    if not receipt or not receipt.is_file() or receipt.is_symlink():
+        return ""
+    return ops.digest([location,w.fingerprint(receipt)])
+
+
+def owns(name):
+    marker = identity(name)
+    return bool(marker and runtime.read(ROOT/(name+".json"))==marker)
+
+
 def package(name, remove=False):
     record = ROOT/(name+".json")
     if remove:
-        require(keg(name) and runtime.read(record)==keg(name),"외부 설치 보호")
+        require(owns(name),"외부 설치 보호")
         brew("uninstall","--formula",name)
+        require(not keg(name),"패키지 제거를 확인하세요.")
         record.unlink()
         return name+" 제거 완료"
     require(not (w.CELLAR/name).exists() and not (OPT/name).exists(),"기존 설치 보호")
     brew("install","--formula",name)
-    require(keg(name),"설치 경로를 확인하세요.")
-    runtime.write(record,keg(name))
+    require(identity(name),"설치 경로를 확인하세요.")
+    runtime.write(record,identity(name))
     return name+" 설치 완료"
 
 
 def formula(page,name,extra="",allow_remove=True):
     installed = keg(name)
-    owned = bool(installed and runtime.read(ROOT/(name+".json"))==installed)
+    owned = owns(name)
     external = bool(installed) or (w.CELLAR/name).exists() or (OPT/name).exists()
     status = ("MARU 관리" if owned else "외부 관리") if external else "미설치"
     detail = " · ".join(filter(None,[status,Path(installed).name,extra]))
@@ -103,7 +118,7 @@ def formula(page,name,extra="",allow_remove=True):
                     lambda:package(name))
     if owned and allow_remove:
         page.action("remove-"+name,"제거",f"{installed} 패키지를 제거합니다. 데이터는 유지합니다.",
-                    lambda:package(name,True),installed)
+                    lambda:package(name,True),identity(name))
 
 
 def java(page):
@@ -138,7 +153,13 @@ def java(page):
     page.action("spring","열기","브라우저에서 start.spring.io를 엽니다. 프로젝트 정보는 보내지 않습니다.",
                 lambda:w.run("/usr/bin/open","https://start.spring.io/"))
     for name in policy().get("java",[]):
-        formula(page,name)
+        if name.startswith("tomcat") and keg(name):
+            state = service_states().get(name,"미등록")
+            port = listen(8080)
+            formula(page,name,"TCP 8080 "+port+" · 서비스 "+state,
+                    state=="none" and not process_id(name) and port=="리스너 미감지")
+        else:
+            formula(page,name)
 
 
 PAGES = {"java":java}
@@ -187,16 +208,20 @@ def service(name,ident):
     raise ValueError("실행 요청 후 PID 확인 실패 · brew services list를 확인하세요.")
 
 
+def service_states():
+    return {row["name"]:row["status"] for row in json.loads(brew("services","list","--json"))}
+
+
 def database(page):
     services = {}
     if w.BREW.is_file() and any(keg(n) for n in PORTS):
-        services = {row["name"]:row["status"] for row in json.loads(brew("services","list","--json"))}
+        services = service_states()
     for name in policy().get("database",[]):
         port = PORTS[name]
         state = services.get(name,"미등록")
         busy = listen(port)
         path = keg(name)
-        owned = path and runtime.read(ROOT/(name+".json"))==path
+        owned = owns(name)
         pid = process_id(name) if path else ""
         idle = state=="none" and not pid and busy=="리스너 미감지"
         formula(page,name,f"TCP {port} {busy} · 서비스 {state}",idle)
@@ -437,8 +462,6 @@ def terminal(page):
 
 PAGES["terminal"] = terminal
 
-
-import network
 
 APP_NAMES.update({"tailscale-app":"Tailscale","protonvpn":"ProtonVPN","adguard":"AdGuard","lulu":"LuLu"})
 PACKAGES["access"] = {name:APP_NAMES[name] for name in ("tailscale-app","protonvpn","adguard","lulu")}

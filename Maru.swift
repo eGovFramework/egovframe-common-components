@@ -99,7 +99,7 @@ struct Board:View {
             HStack(spacing:18){
                 Image(nsImage:Self.artwork).resizable().frame(width:78,height:78).accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:5){
-                    Text("MARU WorkBench").font(.title.bold())
+                    HStack { Text("MARU WorkBench").font(.title.bold()); Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                     Text("macOS \(display(value("macOS")))   ·   Apple Silicon").foregroundStyle(.secondary)
                     Text(date).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                 }
@@ -109,6 +109,7 @@ struct Board:View {
             link(1,"보호 설정 4개  ·  "+m.summary,.teal)
             link(2,"기본 IPv4 인터페이스  ·  "+display(value("default.inet")),.blue)
             link(3,"명령어 \(tools.count)개 중 \(tools.filter{$0[1].hasPrefix("/")}.count)개 확인",.indigo)
+            link(15,"개인·SI·공공기관 프로젝트 만들기",.teal)
             link(7,"Herdr · OMP 실행과 작업 조회",.mint)
             link(10,"프로필 설치 · 업데이트 · 설정 복원",.purple)
             link(9,"Outlook · Proton · Google 복구 점검",.cyan)
@@ -157,8 +158,8 @@ struct Board:View {
  var body:some View {
     NavigationSplitView{
         List(selection:$m.tab){
-            Section("작업 공간"){ForEach([0,1,8,2,3,11,7],id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
-            Section("개발 및 운영"){ForEach(12..<pages.count,id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
+            Section("이 Mac"){ForEach([0,1,8,2,17],id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
+            Section("개발 환경"){ForEach([15,3,11,12,13,14,16,7],id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
             Section("통합 관리"){Label(pages[10],systemImage:icons[10]).tag(10);Label(pages[9],systemImage:icons[9]).tag(9);Label(pages[5],systemImage:icons[5]).tag(5);Label(pages[6],systemImage:icons[6]).tag(6)}
             Section("기록"){Label(pages[4],systemImage:icons[4]).tag(4)}
         }.listStyle(.sidebar).navigationSplitViewColumnWidth(min:170,ideal:190,max:260)
