@@ -2,6 +2,16 @@
 set -eu
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:"$HOME/.local/bin":"$HOME/.bun/bin":"$HOME/.local/share/mise/shims"
 base="$(cd "$(dirname "$0")" && pwd)"
+if [[ -f "$base/../Info.plist" && "$base" == */Contents/Resources ]]; then
+    bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$base/../Info.plist")
+    if [[ "$bundle" == local.maru.workbench.preview ]]; then
+        case "${1:-}/${2:-}" in
+            ops/deploy|ops/rollback|av/enable|av/disable|av/weekly)
+                echo '정식 앱의 업데이트·복원·검사 예약은 정식 앱에서 관리하세요.' >&2
+                exit 2 ;;
+        esac
+    fi
+fi
 case "${1:-status}" in
  control) shift; exec /usr/bin/python3 -I "$base/ax_control.py" "$@" ;;
  baseline) shift; exec /usr/bin/python3 -I "$base/baseline.py" "$@" ;;

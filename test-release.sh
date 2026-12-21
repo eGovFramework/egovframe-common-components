@@ -68,3 +68,10 @@ test -x "$HOME/.local/bin/maru-preview"
 if ./install-preview.command >/dev/null; then exit 1; fi
 codesign --verify --deep --strict "$app"
 echo 'Side-by-side preview PASS'
+if ./install-preview.command --upgrade >/dev/null; then exit 1; fi
+for command in "ops deploy" "ops rollback" "av enable" "av disable" "av weekly"; do
+    read -r section verb <<< "$command"
+    reason=$("$HOME/.local/bin/maru-preview" "$section" "$verb" 2>&1 || true)
+    [[ "$reason" == *"정식 앱에서 관리하세요"* ]] || exit 1
+done
+echo "Preview safeguards PASS"
