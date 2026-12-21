@@ -14,14 +14,14 @@ func repositoryQuery(_ args:[String]) -> String {
     return result.isEmpty ? "저장소 조회 실패" : result
 }
 @MainActor final class Repos:ObservableObject {
-    let roles = ["chezmoi-dotfiles","agents-workbench"]
+    let roles = ["chezmoi-dotfiles","agent-workbench"]
     @Published var state = ["",""]
     @Published var message = ["",""]
     @Published var working = [false,false]
     func run(_ i:Int,_ action:String="show",_ path:String="") {
         guard !working[i] else{return}
         working[i]=true
-        let role=roles[i]
+        let role=i==1 ? "agents-workbench" : roles[i]
         Task {
             let (result,info)=await Task.detached {
                 let result=repositoryQuery([action,role,path])
@@ -78,6 +78,53 @@ struct RepoPanel:View {
                 Button("새로고침"){r.run(i)}
             }.disabled(r.working[i])
             if !r.message[i].isEmpty {Text(r.message[i]).foregroundStyle(.orange)}
+        }
+    }
+}
+
+@MainActor final class GitHubModel:ObservableObject {
+    @Published var output=""
+    @Published var notice=""
+    @Published var busy=false
+    @Published var confirm=false
+    func load(_ publish:Bool=false,protect:String=""){
+        guard !busy else{return}
+        busy=true
+        Task{
+            let result=await Task.detached {
+                let note = !protect.isEmpty ? (try? query("protect:"+protect)) ?? "설정 실패" : publish ? (try? query("publish-private")) ?? "초기 게시 실패 · 원격 상태를 확인하세요." : ""
+                return (note,(try? query("github")) ?? "GitHub 상태 조회 실패")
+            }.value
+            notice=result.0;output=result.1;busy=false
+        }
+    }
+}
+struct GitHubPanel:View {
+    @ObservedObject var model:GitHubModel
+    var body:some View {
+        Section("GitHub 계정"){
+            if model.busy {ProgressView().controlSize(.small)}
+            Text(model.output.components(separatedBy:"\n").first ?? "")
+            Text("GitHub 로그인과 커밋 작성자는 별개입니다. 브랜치 차이는 마지막으로 가져온 Git 기록 기준입니다.").foregroundStyle(.secondary)
+            if !model.notice.isEmpty {Text(model.notice)}
+        }
+        ForEach(Array(model.output.components(separatedBy:"\n@").dropFirst()),id:\.self){group in
+            let lines=group.components(separatedBy:"\n")
+            Section(lines[0]=="agents-workbench" ? "agent-workbench" : lines[0]){
+                ForEach(Array(lines.dropFirst()),id:\.self){line in
+                    let fields=line.components(separatedBy:"\t")
+                    LabeledContent(fields[0]){Text(fields.last ?? "").textSelection(.enabled)}
+                }
+                Button("저장소별 기본값 적용"){model.load(protect:lines[0])}.disabled(model.busy)
+                Text("로컬에 없는 값만 설정합니다. pull.ff=only · push.default=simple · user.useConfigOnly=true").font(.caption).foregroundStyle(.secondary)
+                if lines[0]=="maru-workbench" && group.contains("미설정 또는 불일치") {
+                    Button("GitHub 비공개 저장소로 최초 게시…"){model.confirm=true}.disabled(model.busy)
+                    .confirmationDialog("leejongyoung/maru-workbench를 비공개로 생성하고 로컬 main을 게시할까요?",isPresented:$model.confirm,titleVisibility:.visible){
+                        Button("비공개로 생성 및 게시"){model.load(true)}
+                        Button("취소",role:.cancel){}
+                    }
+                }
+            }
         }
     }
 }

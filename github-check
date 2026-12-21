@@ -1,0 +1,86 @@
+#!/bin/bash
+set -eu
+export GH_PROMPT_DISABLED=1 GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0
+owner=leejongyoung
+project=maru-workbench
+repo="$owner/$project"
+base="$(cd "$(dirname "$0")" && pwd)"
+if [[ "${1:-}" == protect ]];then
+ case "${2:-}" in
+ maru-workbench) dest="$HOME/Developer/personal/$project";;
+ chezmoi-dotfiles|agents-workbench) dest=$("$base/repositories" show "$2" | awk 'NR==2{print}');;
+ *) exit 1;;
+ esac
+ [[ -d "$dest/.git" || -f "$dest/.git" ]] || exit 1
+ cd "$dest"
+ for key in pull.ff push.default user.useConfigOnly;do
+ if git config --local --get "$key" >/dev/null;then continue;fi
+ case "$key" in
+ pull.ff) val=only;;
+ push.default) val=simple;;
+ user.useConfigOnly) val=true;;
+ esac
+ git config --local "$key" "$val"
+ done
+ echo '비어 있던 로컬 설정만 적용했습니다.'
+ exit
+fi
+login=$(gh api --hostname github.com user --jq .login 2>/dev/null || :)
+if [[ "${1:-check}" == publish-private ]]; then
+ cd "$HOME/Developer/personal/$project"
+ [[ "$login" == "$owner" ]] || { echo 'GitHub 활성 계정 확인 필요';exit 1; }
+ [[ "$(git rev-parse --show-toplevel)" == "$PWD" && "$(git branch --show-current)" == main && -z "$(git status --porcelain)" ]] || { echo 'main 브랜치와 미커밋 변경을 확인하세요.';exit 1; }
+ [[ "$(git config --local user.email)" == "$owner@users.noreply.github.com" ]] || exit 1
+ if git remote get-url origin >/dev/null 2>&1; then echo '기존 origin이 있어 초기 게시를 중단했습니다.';exit 1;fi
+ gh repo create "$repo" --private --description 'Mac 시스템 점검과 Git 작업 환경을 관리하는 SwiftUI 앱 및 CLI' >/dev/null 2>&1 || { echo '저장소 생성 실패 · 기존 저장소와 접근 권한을 확인하세요.';exit 1; }
+ visibility=$(gh repo view "$repo" --json visibility --jq .visibility)
+ [[ "$visibility" == PRIVATE ]] || { echo '비공개 확인 실패 · 전송 중단';exit 1; }
+ git remote add origin "https://github.com/$repo.git"
+ git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -u origin main >/dev/null 2>&1 || { echo '비공개 생성 완료 · push 실패';exit 1; }
+ remote=$(gh api "repos/$repo/commits/main" --jq .sha)
+ [[ "$remote" == "$(git rev-parse HEAD)" ]] || exit 1
+ echo '비공개 저장소 생성 및 main 커밋 확인 완료'
+ exit
+fi
+printf 'GitHub CLI\t%s\n' "${login:-인증 또는 연결 확인 필요}"
+for role in maru-workbench chezmoi-dotfiles agents-workbench; do
+ if [[ "$role" == "$project" ]];then dir="$HOME/Developer/personal/$project";else
+ dir=$("$base/repositories" show "$role" | awk 'NR==2{print}' || :)
+ fi
+ [[ -d "$dir/.git" || -f "$dir/.git" ]] || continue
+ (
+ cd "$dir"
+ echo "@$role"
+ name=$(git config user.name || :)
+ email=$(git config user.email || :)
+ scope=$(git config --show-scope --get user.email | cut -f1 || :)
+ printf 'Git 작성자\t%s\n' "${name:-미설정}"
+ printf '커밋 이메일\t%s (%s)\n' "${email:-미설정}" "${scope:-미지정}"
+ for key in pull.ff push.default user.useConfigOnly; do
+ printf '%s\t%s\n' "$key" "$(git config --get "$key" || echo 미지정)"
+ done
+ branch=$(git branch --show-current)
+ printf '브랜치\t%s\n' "${branch:-분리된 HEAD}"
+ up=$(git rev-parse --abbrev-ref '@{upstream}' 2>/dev/null || :)
+ printf '추적 브랜치\t%s\n' "${up:-미설정}"
+ if [[ -n "$up" ]];then
+ read -r ahead behind <<< "$(git rev-list --left-right --count 'HEAD...@{upstream}')"
+ printf '로컬 기준\t앞섬 %s · 뒤처짐 %s\n' "$ahead" "$behind"
+ fi
+ url=$(git remote get-url --push origin 2>/dev/null || :)
+ case "$url" in
+ "https://github.com/$owner/"*|"git@github.com:$owner/"*|"ssh://git@github.com/$owner/"*) slug=${url##*/};slug=${slug%.git};;
+ *) slug='';;
+ esac
+ case "$role:$slug" in
+ "maru-workbench:maru-workbench"|"chezmoi-dotfiles:chezmoi-dotfiles"|"agents-workbench:agents-workbench"|"agents-workbench:agent-workbench")
+ printf 'Push 대상\t%s/%s\n' "$owner" "$slug"
+ if [[ "$login" == "$owner" ]];then
+ vis=$(gh repo view "$owner/$slug" --json visibility --jq .visibility 2>/dev/null || :)
+ printf 'GitHub 공개 범위\t%s\n' "${vis:-조회 불가}"
+ fi;;
+ *) printf 'Push 대상\t미설정 또는 불일치\n';;
+ esac
+ printf '미해결 충돌 파일\t%s\n' "$(git diff --name-only --diff-filter=U -z | tr -cd '\000' | wc -c | tr -d ' ')"
+ )
+done

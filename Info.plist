@@ -6,7 +6,7 @@
 <key>CFBundleName</key><string>MARU WorkBench</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.3</string>
+<key>CFBundleShortVersionString</key><string>0.4</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>CFBundleDevelopmentRegion</key><string>ko</string>
 <key>NSHighResolutionCapable</key><true/>

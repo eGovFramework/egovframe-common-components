@@ -4,7 +4,7 @@ import AppKit
 func query(_ command:String) throws -> String {
     let p = Process(), pipe = Pipe()
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
-    p.arguments = [command]
+    p.arguments = command.hasPrefix("protect:") ? ["github","protect",String(command.dropFirst(8))] : command == "publish-private" ? ["github",command] : [command]
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
     p.standardOutput = pipe
     try p.run()
@@ -48,11 +48,12 @@ func query(_ command:String) throws -> String {
         }
     }
 }
-let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소"]
-let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape"]
+let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git"]
+let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch"]
 struct Board:View {
  @ObservedObject var m:Model
  @StateObject var repos=Repos()
+ @StateObject var gh=GitHubModel()
  var selected:Int {m.tab ?? 0}
  var date:String {m.report.components(separatedBy:"\n").dropFirst(2).first ?? "점검 대기"}
  var tools:[[String]] {m.tools.components(separatedBy:"\n").map{$0.components(separatedBy:"\t")}.filter{$0.count == 2}}
@@ -117,6 +118,7 @@ struct Board:View {
     case 3:
         Section("명령어 위치"){ForEach(tools,id:\.self){r in LabeledContent(r[0]){Text(r[1]).font(.body.monospaced()).textSelection(.enabled)}}}
         Text("앱에서 사용하는 검색 경로 기준입니다. 터미널 환경과 다를 수 있습니다.").foregroundStyle(.secondary)
+    case 6: GitHubPanel(model:gh)
     case 5:
         RepoPanel(r:repos,i:0)
         RepoPanel(r:repos,i:1)
@@ -130,18 +132,18 @@ struct Board:View {
     NavigationSplitView{
         List(selection:$m.tab){
             Section("작업 공간"){ForEach(0..<4){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
-            Section("통합 관리"){Label(pages[5],systemImage:icons[5]).tag(5)}
+            Section("통합 관리"){Label(pages[5],systemImage:icons[5]).tag(5);Label(pages[6],systemImage:icons[6]).tag(6)}
             Section("기록"){Label(pages[4],systemImage:icons[4]).tag(4)}
         }.listStyle(.sidebar).navigationSplitViewColumnWidth(min:170,ideal:190,max:260)
     } detail:{
         Form{
             if !m.error.isEmpty {Label(m.error,systemImage:"exclamationmark.triangle")}
             content
-        }.formStyle(.grouped).navigationTitle(pages[selected]).onChange(of:selected){_,page in if page==5 {repos.reload()}}
+        }.formStyle(.grouped).navigationTitle(pages[selected]).onChange(of:selected){_,page in if page==5 {repos.reload()} else if page==6 {gh.load()}}
         .toolbar{
             ToolbarItemGroup {
                 if m.busy {ProgressView().controlSize(.small)}
-                Button("다시 점검",systemImage:"arrow.clockwise"){if selected==5 {repos.reload()} else {m.refresh()}}.keyboardShortcut("r").disabled(m.busy).help("다시 점검 (⌘R)")
+                Button("다시 점검",systemImage:"arrow.clockwise"){if selected==5 {repos.reload()} else if selected==6 {gh.load()} else {m.refresh()}}.keyboardShortcut("r").disabled(m.busy).help("다시 점검 (⌘R)")
                 Button("Finder에서 보기",systemImage:"folder"){if let f=m.file{NSWorkspace.shared.activateFileViewerSelecting([f])}}.disabled(m.file==nil).help("최근 보고서를 Finder에서 보기")
             }
         }

@@ -6,7 +6,7 @@
 
 **Mac의 상태와 두 Git 저장소의 변경 사항을 한 창에서 확인합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.3`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.4`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -44,7 +44,7 @@ flowchart TD
 | 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
 | 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
 
-v0.3은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+v0.4은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
 
 ## 빠른 시작
 
@@ -112,3 +112,17 @@ MARU="./MARU WorkBench.app/Contents/Resources/maru"
 - [ ] 적용 대상별 변경 미리보기와 실패 시 복구 절차
 - [ ] 승인한 변경만 실행하고 결과와 이력 확인
 - [ ] agent-workbench의 작업 목록과 워크트리 연결
+
+## 커밋 전 확인
+
+**통합 관리 → GitHub 및 Git**에서 GitHub CLI 계정과 각 저장소의 작성자, 이메일 출처, 추적 브랜치, push 대상, 충돌 수를 비교하세요. 같은 화면은 `"$MARU" github`로 조회합니다. GitHub API 호출에는 현재 gh 인증을 사용합니다. SSH 키로 인증되는 계정은 별개일 수 있습니다.
+
+**저장소별 기본값 적용**은 기존 로컬 값을 보존하고 비어 있는 항목만 채웁니다. 전역 설정이나 작성자 정보는 변경하지 않습니다.
+
+| 옵션 | 효과 |
+| --- | --- |
+| `pull.ff=only` | 이력이 갈라진 경우 기본 pull의 자동 병합을 중단 |
+| `push.default=simple` | 기본 push에서 같은 이름의 브랜치로 전송하도록 제한 |
+| `user.useConfigOnly=true` | 명시된 작성자 정보가 없으면 자동 추정을 방지 |
+
+이 설정은 충돌을 완전히 막지 않습니다. 작업 전 원격 변경을 확인하고 프로젝트별로 작성자 이름과 이메일을 지정하세요. 최초 게시 기능은 소유자 계정에서만 사용하며 새 비공개 저장소를 생성하고 공개 범위를 확인한 뒤 main을 전송합니다.
