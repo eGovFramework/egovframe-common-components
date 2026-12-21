@@ -282,6 +282,85 @@ def containers(page):
 PAGES["containers"] = containers
 
 
+GROUPS = {"personal":"개인","si":"SI","public":"공공기관"}
+
+
+def scaffold(name,lang):
+    require(re.fullmatch("[a-z][a-z0-9-]{0,49}",name),"이름은 영문 소문자로 시작하고 소문자·숫자·하이픈을 사용하세요.")
+    defaults = {t["name"]:t["version"] for t in runtime.catalog().values() if t["default"]}
+    files = {"README.md":"# "+name+"\n",".gitignore":".DS_Store\n.env\n.env.*\n*.pem\n*.key\n.mise.local.toml\nmise.local.toml\nnode_modules/\ntarget/\n.gradle/\nbuild/\n.venv/\n__pycache__/\n"}
+    tools = {"java":["java","maven"],"node":["node","pnpm"],"python":["python"]}[lang]
+    files["mise.toml"] = "[tools]\n"+"".join(f'{key} = "{defaults[key]}"\n' for key in tools)
+    if lang=="java":
+        major = re.search(r"\d+",defaults["java"])[0]
+        files["pom.xml"] = f"""<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>local.maru</groupId><artifactId>{name}</artifactId><version>0.1.0</version>
+  <properties><maven.compiler.release>{major}</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+</project>
+"""
+        files["src/main/java/App.java"] = 'public class App { public static void main(String[] args) { System.out.println("MARU"); } }\n'
+    elif lang=="node":
+        files["package.json"] = json.dumps(dict(name=name,private=True,version="0.1.0",
+            packageManager="pnpm@"+defaults["pnpm"],scripts={"start":"node index.js"}),indent=2)+"\n"
+        files["index.js"] = 'console.log("MARU")\n'
+    else:
+        files["pyproject.toml"] = f'[project]\nname = "{name}"\nversion = "0.1.0"\n'
+        files["main.py"] = 'print("MARU")\n'
+    return files
+
+
+def create_project(path,files):
+    require(path.resolve()==path and not path.is_symlink(),"심볼릭 링크 경로 보호")
+    path.mkdir(parents=True,exist_ok=False)
+    try:
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            temp = Path(tmp)
+            for name,content in files.items():
+                runtime.write(temp/name,content)
+            env = {k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
+            w.run("/usr/bin/git","init","--quiet","--template=","-b","main",temp,env=env)
+            temp.rename(path)
+    except Exception:
+        if path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
+        raise
+    return str(path)+" 생성 완료"
+
+
+def projects(page):
+    if page.folder:
+        folder = page.folder
+        head = runtime.read(folder/".git/HEAD").strip().replace("ref: refs/heads/","")[:90]
+        page.row(folder.name,"Git · "+(head or "일반 저장소 HEAD 미확인"))
+        for line in runtime.inspect(folder,runtime.current()):
+            page.row("프로젝트 선언",line)
+    for group in policy()["projects"]:
+        require(group in GROUPS,"작업 영역 확인 필요")
+        base = w.HOME/"Developer"/group
+        require(base.resolve()==base,"작업 영역 심볼릭 링크 보호")
+        count = sum(1 for d in base.iterdir() if not d.is_symlink() and (d/".git").exists()) if base.is_dir() else 0
+        page.row(GROUPS[group],f"{base} · Git 저장소 {count}개")
+        for lang,title in [("java","Java · Maven"),("node","Node · pnpm"),("python","Python")]:
+            def prepare(target=base,language=lang):
+                files = scaffold(page.name,language)
+                path = target/page.name
+
+                return path,files
+            key = group+"-"+lang
+            if not page.name:
+                page.action(key,title,"이름 입력 필요",lambda:None)
+            else:
+                path,files = prepare()
+                if path.exists() or path.is_symlink():
+                    continue
+                page.action(key,title,f"{path}\nGit main · 원격 연결 없음\n"+files["mise.toml"],
+                            lambda p=path,f=files:create_project(p,f),files)
+
+PAGES["projects"] = projects
+
+
 def main(args):
     parser = argparse.ArgumentParser()
     parser.add_argument("page",choices=PAGES)
@@ -293,7 +372,9 @@ def main(args):
     require(len(a.params)=={"status":0,"plan":1,"apply":2}[a.verb],"인수 확인 필요")
     folder = a.folder.expanduser().resolve(strict=True) if a.folder else None
     require(not folder or (folder.is_dir() and folder!=w.HOME and folder.parent!=folder),"프로젝트 폴더 확인 필요")
-    page = Page(a.page,folder,a.name)
+    page = Page(a.page,folder,a.name if a.verb!="status" else "")
+    if a.page=="projects" and a.verb!="status":
+        require(a.name,"새 프로젝트 이름을 입력하세요.")
     if a.verb=="status":
         PAGES[a.page](page)
         return dict(rows=page.rows)

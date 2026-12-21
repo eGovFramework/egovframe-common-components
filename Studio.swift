@@ -9,6 +9,7 @@ struct StudioPage {
         StudioPage(key:"java",title:"eGovFrame · Spring",icon:"cup.and.saucer",hint:"프로젝트의 선언과 Wrapper를 읽습니다. 빌드 스크립트는 실행하지 않습니다.",folder:true),
         StudioPage(key:"database",title:"데이터베이스",icon:"cylinder.split.1x2",hint:"기본 포트와 사용자 서비스를 확인합니다. 설치와 실행은 별도이며 데이터는 삭제하지 않습니다."),
         StudioPage(key:"containers",title:"컨테이너",icon:"shippingbox.fill",hint:"OrbStack과 Docker Desktop의 로컬 소켓만 사용합니다. 원격 컨텍스트와 Compose 파일은 실행하지 않습니다.",folder:true),
+        StudioPage(key:"projects",title:"프로젝트",icon:"folder.badge.plus",hint:"새 프로젝트 이름을 입력하고 업무 영역과 언어를 선택하세요. 선택한 기존 폴더는 조회만 합니다.",folder:true,input:true),
     ]
     static func at(_ index:Int) -> StudioPage? {
         items.indices.contains(index-12) ? items[index-12] : nil

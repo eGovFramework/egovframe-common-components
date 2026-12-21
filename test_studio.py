@@ -61,3 +61,16 @@ class Studio(unittest.TestCase):
             self.assertEqual(docker.call_count,1)
             page.execute(key,page.execute(key)["token"])
             docker.assert_called_with(sock,"stop","a"*64)
+
+    def test_project(self):
+        tools = {n:dict(name=n,version="21.0",default=True) for n in ("java","node","pnpm","maven","python")}
+        with patch.object(s.runtime,"catalog",return_value=tools):
+            for lang in ("java","node","python"):
+                path = self.root.resolve()/lang
+                files = s.scaffold("sample",lang)
+                s.create_project(path,files)
+                self.assertIn("main",(path/".git/HEAD").read_text())
+                with self.assertRaises(FileExistsError):
+                    s.create_project(path,files)
+            with self.assertRaises(ValueError):
+                s.scaffold("../escape","java")
