@@ -5,9 +5,10 @@
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleName</key><string>MARU WorkBench</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>7</string>
-<key>CFBundleShortVersionString</key><string>0.7</string>
+<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>0.8</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>CFBundleDevelopmentRegion</key><string>ko</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSDownloadsFolderUsageDescription</key><string>ClamAV로 다운로드 폴더의 파일을 로컬에서 검사하고 결과를 기록합니다. 파일을 삭제하거나 전송하지 않습니다.</string>
 </dict></plist>

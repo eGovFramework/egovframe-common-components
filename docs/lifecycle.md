@@ -2,9 +2,9 @@
 
 ## 관리 범위
 
-MARU 0.7은 연결된 chezmoi-dotfiles의 Brewfile, Brewfile.desktop, dot_config/mise/config.toml에서 허용된 항목을 확인한다. 선언이 없으면 새 설치와 업데이트를 차단한다. 전체 chezmoi apply, Homebrew 자체 설치와 삭제, 데스크톱 앱 설치는 실행하지 않는다.
+MARU 0.8은 연결된 chezmoi-dotfiles의 Brewfile, Brewfile.desktop, dot_config/mise/config.toml에서 허용된 항목을 확인한다. 선언이 없으면 새 설치와 업데이트를 차단한다. 전체 chezmoi apply, Homebrew 자체 설치와 삭제, 데스크톱 앱 설치는 실행하지 않는다.
 
-- Homebrew는 Herdr CLI, mise, Starship, uv, gh, chezmoi, git을 담당한다. 이미 실행 파일이나 패키지 디렉터리가 있으면 외부 관리로 표시한다.
+- Homebrew는 Herdr CLI, mise, Starship, ClamAV, uv, gh, chezmoi, git을 담당한다. 이미 실행 파일이나 패키지 디렉터리가 있으면 외부 관리로 표시한다.
 - OMP는 mise의 github:can1357/oh-my-pi를 전용 데이터 폴더에 설치하고 ~/.local/bin/omp에 연결한다. 기존 링크를 덮어쓰지 않는다. OMP를 제거한 후에만 MARU가 설치한 mise를 제거할 수 있다.
 - 기록은 ~/Library/Application Support/MARU WorkBench/packages/ 아래에 저장한다. 도구별 JSON에는 버전, 실행 파일 경로, 파일 번호, 수정 시각과 크기가 있다. history.jsonl에는 시각, 동작, 대상, 시작과 완료 버전 또는 실패가 남는다.
 

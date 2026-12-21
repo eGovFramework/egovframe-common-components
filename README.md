@@ -6,7 +6,7 @@
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.7`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.8`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -20,6 +20,7 @@
 | --- | --- |
 | 개요 | 마지막 점검 시각, 보호 설정 요약, 기본 인터페이스, 명령어 수 |
 | 보안 설정 | 수신 방화벽, SIP, Gatekeeper, FileVault, XProtect 설치 기록 |
+| 백신 검사 | ClamAV 서명 갱신, 다운로드 폴더 수동·정기 검사, 최근 보고서 30건 |
 | 네트워크 | IPv4·IPv6 기본 경로, 설정 변경 지문, 관련 시스템 확장 수 |
 | 개발 도구 | 설치 주체, 개별 설치·업데이트·제거, 실행 경로, 저장소별 준비 상태 |
 | 에이전트 작업 | Ghostty에서 Herdr·OMP 실행, 새 워크트리 만들기, 작업 검색 및 상태 필터 |
@@ -27,7 +28,7 @@
 | 저장소 | 로컬 폴더 연결, GitHub 복제, 브랜치와 변경 항목, Finder 열기 |
 | 점검 보고서 | 최근 Markdown 원문과 로컬 파일 위치 |
 
-> **점검 범위**　조회 불가는 비활성 상태와 구분합니다. ClamAV는 명령어 위치만 확인합니다. 바이러스 검사나 자동 치료는 수행하지 않습니다.
+> **점검 범위**　조회 불가는 비활성 상태와 구분합니다. ClamAV는 다운로드 폴더에 한해 검사합니다. 파일 삭제와 격리, 실시간 감시는 수행하지 않습니다.
 
 ## 세 저장소의 역할
 
@@ -46,7 +47,7 @@ flowchart TD
 | 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
 | 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
 
-v0.7은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+v0.8은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
 
 ## 첫 작업 시작하기
 
@@ -65,7 +66,7 @@ gh repo clone leejongyoung/maru-workbench
 cd maru-workbench
 ./build.sh
 bash test-repos.sh
-python3 -B test_workbench.py
+python3 -B -m unittest test_workbench test_antivirus
 open "MARU WorkBench.app"
 ```
 
@@ -106,6 +107,20 @@ MARU="./MARU WorkBench.app/Contents/Resources/maru"
 ```
 
 `status`는 새 보고서를 저장하고 원문을 출력합니다. `report`는 새 파일의 경로를 출력합니다. `repos reset <역할>`은 지정 경로만 해제하며 기본 위치의 저장소는 다시 감지될 수 있습니다.
+
+## 백신 검사
+
+**개발 도구**에서 ClamAV를 설치하고 **백신 검사**에서 서명을 갱신합니다. 첫 검사 때 다운로드 폴더 접근을 허용해야 합니다. 사용자 응용 프로그램 폴더의 설치본에서 예약을 켜면 로그인한 사용자 세션에서 월요일 오전 9시에 서명 갱신과 검사를 시도합니다. 앱을 옮기거나 ClamAV를 제거하기 전에 예약을 해제합니다.
+
+```sh
+maru av status
+maru av update
+maru av scan
+maru av enable
+maru av disable
+```
+
+서명과 로컬 검사 보고서는 `~/Library/Application Support/MARU WorkBench/antivirus/` 아래에 저장합니다. 서버 요청 제한 중에는 표시된 시각까지 기다립니다. 정기 검사에서 갱신이 실패하면 기존 서명을 사용하고 실패를 함께 기록합니다. 검사한 파일이 없거나 읽기 오류, 검사 한도 초과가 발생한 경우 상세 보고서를 확인합니다. 설치본을 다시 서명하면 macOS가 접근 권한을 다시 요청할 수 있습니다.
 
 ## 로컬 데이터와 보안
 

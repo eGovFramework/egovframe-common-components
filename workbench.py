@@ -15,7 +15,7 @@ BREW = Path("/opt/homebrew/bin/brew")
 CELLAR = BREW.parent.parent / "Cellar"
 OMP = "github:can1357/oh-my-pi"
 LINK = HOME / ".local/bin/omp"
-TOOLS = ("herdr", "mise", "omp", "starship", "uv", "gh", "chezmoi", "git")
+TOOLS = ("herdr", "mise", "omp", "starship", "clamav", "uv", "gh", "chezmoi", "git")
 os.umask(0o077)
 
 
@@ -56,7 +56,7 @@ def fingerprint(path):
 
 
 def inspect(root, name):
-    path = shutil.which(name)
+    path = shutil.which("clamscan" if name == "clamav" else name)
     record = receipt(name)
     version = ""
     status = "설치 가능"
@@ -110,6 +110,9 @@ def change(root, action, name):
                 temp.replace(LINK)
             version = folder.name
     else:
+        if action == "remove" and name == "clamav":
+            require(not (HOME / "Library/LaunchAgents/local.maru.workbench.antivirus.plist").exists(),
+                    "백신 검사에서 정기 예약을 먼저 해제하세요.")
         if action == "remove" and name == "mise":
             require(not receipt("omp").exists(), "MARU로 설치한 OMP를 먼저 제거하세요.")
         env = dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP="1", HOMEBREW_NO_AUTOREMOVE="1")
@@ -118,7 +121,7 @@ def change(root, action, name):
         op = {"install": "install", "update": "upgrade", "remove": "uninstall"}[action]
         run(BREW, op, "--formula", name, env=env)
         if action != "remove":
-            binary = BREW.parent / name
+            binary = BREW.parent / ("clamscan" if name == "clamav" else name)
             require(binary.is_file() and (CELLAR / name) in binary.resolve().parents, "설치 경로 확인 필요")
             version = binary.resolve().relative_to(CELLAR / name).parts[0]
     record = receipt(name)
