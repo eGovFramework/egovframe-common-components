@@ -6,7 +6,7 @@
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v3.0.0`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v4.0.0`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -21,6 +21,7 @@
 | 화면 | 확인할 수 있는 것 |
 | --- | --- |
 | 개요 | 마지막 점검 시각, 보호 설정 요약, 기본 인터페이스, 명령어 수 |
+| 환경 기준 점검 | 프로필별 필수 도구·홈 버전 누락과 차이, 공유용 JSON 저장 및 직전 결과 비교 |
 | 보안 설정 | 수신 방화벽, SIP, Gatekeeper, FileVault, XProtect 설치 기록 |
 | 백신 검사 | ClamAV 서명 갱신, 다운로드 폴더 수동·정기 검사, 최근 보고서 30건 |
 | 업무 및 복구 | Outlook · Proton · Google 실행, 직접 점검, 가상 자료 생성 |
@@ -55,7 +56,7 @@ flowchart TD
 | 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
 | 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
 
-v3.0.0은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+v4.0.0은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
 
 ## 설치 및 운영
 

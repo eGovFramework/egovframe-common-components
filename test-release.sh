@@ -38,3 +38,8 @@ test -s "$HOME/Developer/si/sample-node/package.json"
 echo 'Offline installation, policy fallback, project creation and overwrite protection PASS'
 "$cli" studio inventory | /usr/bin/python3 -I -c 'import sys,json;items=json.load(sys.stdin)["projects"];assert len(items)==3 and all(x["branch"]=="main" for x in items)'
 echo 'Inventory PASS'
+for key in personal si public; do
+    token=$("$cli" baseline "$key" | /usr/bin/python3 -I -c 'import sys,json;d=json.load(sys.stdin);assert d["source"]=="bundled";print(d["token"])')
+    "$cli" baseline "$key" export "$token" | /usr/bin/python3 -I -c 'from pathlib import Path;import sys,json;f=Path(json.load(sys.stdin)["saved"]);assert f.is_file() and str(Path.home()) not in f.read_text()'
+done
+echo 'Baseline export PASS'
