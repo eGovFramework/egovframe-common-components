@@ -210,6 +210,9 @@ def collect(key, policy, history, weekly):
             av += " · " + ("서명 갱신 실패" if "실패" in rows[2] else rows[2].split(" · ")[0])
     extra = ["", "## " + ("정기" if weekly else "수동") + " 통합 점검 · " + LABELS[key],
              "", "최근 ClamAV 기록 · " + av, "", "### 네트워크 관측"]
+    rc, summary, _ = run(sys.executable, "-I", BASE / "office.py", "summary", key)
+    if not rc and re.fullmatch(r"[A-Za-z0-9 /·]+", summary.strip()):
+        extra[-1:-1] = ["최근 업무 복구 직접 점검 · " + summary.strip(), ""]
     extra += [f"- {k} · {v}" for k,v in values.items()]
     extra += ["", "### 같은 프로필의 직전 점검과 비교"]
     extra += ["- " + s for s in (diff or (["변경 없음"] if history else ["첫 점검"]))]

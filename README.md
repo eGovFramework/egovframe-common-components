@@ -6,7 +6,7 @@
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.9`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.10`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -21,6 +21,7 @@
 | 개요 | 마지막 점검 시각, 보호 설정 요약, 기본 인터페이스, 명령어 수 |
 | 보안 설정 | 수신 방화벽, SIP, Gatekeeper, FileVault, XProtect 설치 기록 |
 | 백신 검사 | ClamAV 서명 갱신, 다운로드 폴더 수동·정기 검사, 최근 보고서 30건 |
+| 업무 및 복구 | Outlook · Proton · Google 실행, 직접 점검, 가상 자료 생성 |
 | 네트워크 | VPN·DNS·LuLu 관측 상태, TCP 소켓 수 변화, GitHub 인증 진단 |
 | 개발 도구 | 설치 주체, 개별 설치·업데이트·제거, 실행 경로, 저장소별 준비 상태 |
 | 에이전트 작업 | Ghostty에서 Herdr·OMP 실행, 새 워크트리 만들기, 작업 검색 및 상태 필터 |
@@ -47,7 +48,7 @@ flowchart TD
 | 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
 | 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
 
-v0.9은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+v0.10은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
 
 ## 첫 작업 시작하기
 
@@ -66,7 +67,7 @@ gh repo clone leejongyoung/maru-workbench
 cd maru-workbench
 ./build.sh
 bash test-repos.sh
-python3 -B -m unittest test_workbench test_antivirus test_network
+python3 -B -m unittest test_workbench test_antivirus test_network test_office
 open "MARU WorkBench.app"
 ```
 
@@ -108,6 +109,37 @@ MARU="./MARU WorkBench.app/Contents/Resources/maru"
 
 `status`는 새 보고서를 저장하고 원문을 출력합니다. `report`는 새 파일의 경로를 출력합니다. `repos reset <역할>`은 지정 경로만 해제하며 기본 위치의 저장소는 다시 감지될 수 있습니다.
 
+## 업무 및 복구
+
+**통합 관리 → 업무 및 복구**에서 역할을 고릅니다. 각 역할의 서비스와 확인 항목이 표시됩니다. 선택은 MARU 화면에만 적용합니다. 로그인, 자동 전달, 백업, 동기화, 계정 전환을 수행하지 않습니다.
+
+| 역할 | 서비스 | 직접 확인할 사항 |
+| --- | --- | --- |
+| 주 업무 | Microsoft 365 Outlook | 받은 편지함, 연락처, 일정과 시간대 |
+| 대체 업무 | Proton Mail, Calendar, Pass, Drive | 주 계정 없이 접근 가능 여부, 별도 복구 수단, 일정과 시험 파일 |
+| 재해복구 | Gmail, Google Contacts, Calendar, Drive | 독립 로그인, 가상 자료 복원, 원 업무 복귀와 정리 |
+
+네트워크 화면의 프로필을 사용합니다. 개인 환경에서만 웹 또는 설치된 앱을 직접 열 수 있습니다. SI와 공공기관에서는 MARU 내 서비스 실행을 제한합니다. 해당 조직이 허용한 계정과 자료만 사용하세요. 프로필은 시스템 전체에 적용되는 통제가 아닙니다.
+
+### 복구 연습
+
+1. **가상 연락처·일정·문서 만들기**를 누르면 새 로컬 폴더에 VCF, ICS, TXT가 생성됩니다. 실제 계정 내용을 읽지 않습니다.
+2. 승인된 시험 환경에서만 가상 연락처와 일정을 가져옵니다. 이름과 시간대, 문서 식별자를 비교합니다. 연습 파일은 자동으로 업로드되지 않습니다.
+3. 직접 확인한 항목만 **확인 완료**로 기록하고 실패한 항목은 **조치 필요**로 남깁니다. 원래 업무 환경으로 복귀한 뒤 시험 자료를 정리합니다.
+4. 결과와 날짜는 `~/Library/Application Support/MARU WorkBench/office/<프로필>/`에 보관합니다. 주간 통합 보고서에는 서비스별 확인 개수만 포함됩니다. 기본 90일이 지나면 재점검으로 표시됩니다. 실제 업무 데이터 백업 여부는 별도로 검증해야 합니다.
+
+```sh
+maru office status
+maru office summary
+maru office select outlook
+maru office samples
+# 확인한 후에만 실행
+# maru office check google drive pass
+# maru office check google drive fail
+# maru office check google drive reset
+# maru office open people web
+```
+
 ## 네트워크 진단
 
 **네트워크**에서 프로필을 고르고 ⌘R로 점검합니다. 이전 같은 프로필의 결과와 비교합니다. 비교 목록 크기는 연결한 chezmoi-dotfiles의 `docs/maru-network-v1.json`에서 관리합니다. 이 파일을 읽지 못하면 2건만 비교하고 개별 앱 조회와 GitHub 외부 진단을 차단합니다.
@@ -118,7 +150,7 @@ MARU="./MARU WorkBench.app/Contents/Resources/maru"
 | SI 프로젝트 | 10건 | 차단 | 차단 |
 | 공공기관 | 2건 | 차단 | 차단 |
 
-이 범위는 네트워크 진단에만 적용합니다. GitHub 및 Git 화면, 백신 서명 갱신, 다른 앱의 통신과 OS 보안 설정에는 영향을 주지 않습니다. 기관 인증이나 망 분리 기능을 제공하지 않습니다.
+이 표는 네트워크 진단 범위를 설명합니다. 업무 및 복구는 같은 프로필의 별도 정책을 사용합니다. GitHub 및 Git 화면, 백신 서명 갱신, 다른 앱의 통신과 OS 보안 설정에는 영향을 주지 않습니다. 기관 인증이나 망 분리 기능을 제공하지 않습니다.
 
 ```sh
 maru report
