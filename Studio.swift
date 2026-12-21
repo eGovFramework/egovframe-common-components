@@ -7,6 +7,7 @@ struct StudioPage {
     var input = false
     static let items: [StudioPage] = [
         StudioPage(key:"java",title:"eGovFrame · Spring",icon:"cup.and.saucer",hint:"프로젝트의 선언과 Wrapper를 읽습니다. 빌드 스크립트는 실행하지 않습니다.",folder:true),
+        StudioPage(key:"database",title:"데이터베이스",icon:"cylinder.split.1x2",hint:"기본 포트와 사용자 서비스를 확인합니다. 설치와 실행은 별도이며 데이터는 삭제하지 않습니다."),
     ]
     static func at(_ index:Int) -> StudioPage? {
         items.indices.contains(index-12) ? items[index-12] : nil

@@ -94,7 +94,7 @@ def package(name, remove=False):
 def formula(page,name,extra="",allow_remove=True):
     installed = keg(name)
     owned = bool(installed and runtime.read(ROOT/(name+".json"))==installed)
-    external = (w.CELLAR/name).exists() or (OPT/name).exists()
+    external = bool(installed) or (w.CELLAR/name).exists() or (OPT/name).exists()
     status = ("MARU 관리" if owned else "외부 관리") if external else "미설치"
     detail = " · ".join(filter(None,[status,Path(installed).name,extra]))
     page.row(PACKAGES[page.key][name],detail)
@@ -142,6 +142,72 @@ def java(page):
 
 
 PAGES = {"java":java}
+
+
+PACKAGES["database"] = {"postgresql@17":"PostgreSQL 17","mariadb@11.4":"MariaDB 11.4","redis":"Redis"}
+PORTS = {"postgresql@17":5432,"mariadb@11.4":3306,"redis":6379}
+
+
+def listen(port):
+    p = subprocess.run(["/usr/sbin/lsof","-nP",f"-iTCP:{port}","-sTCP:LISTEN","-Fn"],
+                       capture_output=True,text=True,timeout=5)
+    if p.stderr or p.returncode not in (0,1):
+        return "조회 불가"
+    if not p.stdout:
+        return "리스너 미감지"
+    return "로컬 사용 중" if all(line.startswith(("n127.","n[::1]")) for line in p.stdout.splitlines()
+                                if line.startswith("n")) else "외부 바인딩 확인 필요"
+
+
+def process_id(name):
+    label = f"gui/{os.getuid()}/homebrew.mxcl.{name}"
+    result = subprocess.run(["/bin/launchctl","print",label],capture_output=True,text=True,timeout=4)
+    m = re.search(r"^\s*pid = (\d+)",result.stdout,re.M)
+    if m:
+        return m[1]+":"+w.run("/bin/ps","-p",m[1],"-o","lstart=")
+    return ""
+
+
+def service(name,ident):
+    import time
+    receipt = ROOT/("service-"+name)
+    if ident:
+        require(ident==runtime.read(receipt)==process_id(name),"서비스 소유권을 확인하세요.")
+        brew("services","stop",name)
+        receipt.unlink()
+        return "서비스 중지 완료"
+    require(not process_id(name) and listen(PORTS[name])=="리스너 미감지","사용 중인 서비스 보호")
+    brew("services","run",name)
+    for _ in range(12):
+        pid = process_id(name)
+        if pid:
+            runtime.write(receipt,pid)
+            return "일시 실행 요청 완료 · 포트 상태를 확인하세요."
+        time.sleep(0.25)
+    raise ValueError("실행 요청 후 PID 확인 실패 · brew services list를 확인하세요.")
+
+
+def database(page):
+    services = {}
+    if w.BREW.is_file() and any(keg(n) for n in PORTS):
+        services = {row["name"]:row["status"] for row in json.loads(brew("services","list","--json"))}
+    for name in policy().get("database",[]):
+        port = PORTS[name]
+        state = services.get(name,"미등록")
+        busy = listen(port)
+        path = keg(name)
+        owned = path and runtime.read(ROOT/(name+".json"))==path
+        pid = process_id(name) if path else ""
+        idle = state=="none" and not pid and busy=="리스너 미감지"
+        formula(page,name,f"TCP {port} {busy} · 서비스 {state}",idle)
+        if owned and idle:
+            page.action("run-"+name,"일시 실행",f"{name}을 로그인 자동 시작 없이 실행합니다. 서버 설정에 따라 외부 연결을 받을 수 있습니다.",
+                        lambda n=name:service(n,""),path)
+        if pid and runtime.read(ROOT/("service-"+name))==pid:
+            page.action("stop-"+name,"중지",f"MARU에서 실행한 {name}을 중지합니다. 연결이 끊어집니다.",
+                        lambda n=name,p=pid:service(n,p),pid)
+
+PAGES["database"] = database
 
 
 def main(args):

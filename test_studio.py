@@ -32,3 +32,15 @@ class Studio(unittest.TestCase):
         with patch.object(s,"ROOT",self.root),patch.object(s,"keg",return_value="/foreign"):
             with self.assertRaises(ValueError):
                 s.package("gradle",True)
+
+    def test_db_external(self):
+        p = s.Page("database")
+        with patch.object(s,"policy",return_value={"database":["redis"]}),patch.object(s,"keg",return_value="/external"),patch.object(s,"brew",return_value="[]"),patch.object(s,"listen",return_value="로컬 사용 중"),patch.object(s,"process_id",return_value="123"):
+            s.database(p)
+        self.assertFalse(p.actions)
+
+    def test_db_stale(self):
+        with patch.object(s,"ROOT",self.root),patch.object(s,"brew") as brew:
+            with self.assertRaises(ValueError):
+                s.service("redis","stale")
+            brew.assert_not_called()
