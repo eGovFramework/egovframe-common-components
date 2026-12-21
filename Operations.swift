@@ -1,0 +1,211 @@
+import SwiftUI
+
+struct InstallPlan: Decodable {
+    struct Row: Identifiable, Decodable {
+        let id, kind, status: String
+        let install, remove: Bool
+    }
+    struct Repository: Identifiable, Decodable {
+        let id, head, remote, status: String
+        let update, build: Bool
+    }
+    struct Batch: Identifiable, Decodable {
+        let id, summary, pending: String
+        let undo: Bool
+    }
+    let profile, token: String
+    let rows: [Row]
+    let repos: [Repository]
+    let batches: [Batch]
+    let backups, errors: [String]
+}
+struct RestorePreview: Decodable {
+    let token: String
+    let changes: [String]
+}
+
+@MainActor final class Operations: ObservableObject {
+    @Published var plan: InstallPlan?
+    @Published var profile = "personal"
+    @Published var removing = false
+    @Published var selected = Set<String>()
+    @Published var busy = false
+    @Published var notice = ""
+    @Published var error = ""
+    @Published var confirm = false
+    @Published var title = ""
+    @Published var details = ""
+    private var pending = [String]()
+    func ask(_ label: String, _ message: String, _ args: [String]) {
+        title = label
+        details = message
+        pending = args
+        confirm = true
+    }
+    func proceed() { run(pending) }
+    func load(_ key: String? = nil) {
+        guard !busy else { return }
+        if let key { profile = key }
+        run(["plan",profile])
+    }
+    func run(_ args: [String]) {
+        guard !busy else { return }
+        busy = true
+        notice = ""
+        error = ""
+        let key = profile
+        Task {
+            defer { busy = false }
+            do {
+                let output = try await Task.detached { try query("ops",args) }.value
+                if args.first == "preview" {
+                    let preview = try JSONDecoder().decode(RestorePreview.self,from:Data(output.utf8))
+                    if preview.changes.isEmpty { notice = "현재 설정과 같습니다." }
+                    else {
+                        ask("설정 복원", "현재 설정을 먼저 백업합니다. 변경할 파일은 다음과 같습니다.\n" + preview.changes.joined(separator:"\n"),
+                            ["restore",args[1],preview.token])
+                    }
+                    return
+                }
+                if args.first == "plan" || args.first == "fetch" {
+                    plan = try JSONDecoder().decode(InstallPlan.self,from:Data(output.utf8))
+                    if args.first == "fetch" { notice = "원격 확인을 마쳤습니다. 각 저장소의 결과를 확인하세요." }
+                    selected.removeAll()
+                    return
+                }
+                notice = output
+            } catch { self.error = error.localizedDescription }
+            selected.removeAll()
+            do {
+                let json = try await Task.detached { try query("ops",["plan",key]) }.value
+                plan = try JSONDecoder().decode(InstallPlan.self,from:Data(json.utf8))
+            } catch { plan = nil; self.error = error.localizedDescription }
+        }
+    }
+}
+
+struct OperationsPanel: View {
+    @ObservedObject var ops: Operations
+    var body: some View {
+        Section("설치 프로필") {
+            Picker("설치 프로필",selection:Binding(get:{ops.profile},set:{ops.load($0)})) {
+                Text("개인").tag("personal")
+                Text("SI 프로젝트").tag("si")
+                Text("공공기관").tag("public")
+            }.pickerStyle(.segmented).disabled(ops.busy)
+            Text("설치 후보만 바뀝니다. 네트워크와 업무 프로필은 유지됩니다.").foregroundStyle(.secondary)
+            if ops.busy { ProgressView("처리 중…").controlSize(.small) }
+            if !ops.notice.isEmpty { Text(ops.notice).textSelection(.enabled) }
+            if !ops.error.isEmpty {
+                Label(ops.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
+            }
+        }.confirmationDialog(ops.title, isPresented:$ops.confirm,titleVisibility:.visible) {
+            Button(ops.title) { ops.proceed() }
+            Button("취소",role:.cancel) {}
+        } message: { Text(ops.details) }
+        if let plan = ops.plan, plan.profile == ops.profile {
+            Group {
+                ForEach(plan.errors,id:\.self) { Text($0).foregroundStyle(.orange) }
+                packages(plan)
+                repositories(plan)
+                Section("터미널 설정") {
+                    Button("현재 설정 백업",systemImage:"externaldrive.badge.plus") { ops.run(["backup"]) }
+                    Text("Ghostty 설정과 Maru 테마, Herdr, Starship 설정을 이 Mac에 보관합니다. 복원 전에 바뀔 파일을 확인하세요.")
+                        .foregroundStyle(.secondary)
+                    ForEach(plan.backups.prefix(5),id:\.self) { id in
+                        HStack {
+                            Text(id).monospacedDigit()
+                            Spacer()
+                            Button("복원 미리보기") { ops.run(["preview",id]) }
+                        }
+                    }
+                }
+                if !plan.batches.isEmpty {
+                    Section("최근 작업") {
+                        ForEach(plan.batches) { batch in
+                            HStack {
+                                VStack(alignment:.leading) {
+                                    Text(batch.summary)
+                                    Text(batch.id).font(.caption).foregroundStyle(.secondary)
+                                    if !batch.pending.isEmpty { Text("확인 필요 · " + batch.pending).foregroundStyle(.orange) }
+                                }
+                                Spacer()
+                                if batch.undo {
+                                    Button("설치 되돌리기…") {
+                                        ops.ask("설치 되돌리기",batch.summary + "\n이 설치 기록과 일치하는 항목만 역순으로 제거합니다.",["undo",batch.id])
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }.disabled(ops.busy)
+        }
+    }
+    @ViewBuilder func packages(_ plan: InstallPlan) -> some View {
+        let available = plan.rows.filter { ops.removing ? $0.remove : $0.install }
+        let chosen = available.filter { ops.selected.contains($0.id) }.map(\.id)
+        let verb = ops.removing ? "제거" : "설치"
+        Section("변경 계획") {
+            HStack {
+                Picker("작업",selection:$ops.removing) {
+                    Text("설치").tag(false)
+                    Text("제거").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).frame(width:150)
+                    .onChange(of:ops.removing) { _,_ in ops.selected.removeAll() }
+                Spacer()
+                if !ops.removing {
+                    Button("설치 가능 항목 선택") { ops.selected = Set(available.map(\.id)) }.disabled(available.isEmpty)
+                }
+                Button("선택 해제") { ops.selected.removeAll() }.disabled(chosen.isEmpty)
+            }
+            ForEach(plan.rows) { row in
+                HStack {
+                    Toggle(row.id,isOn:Binding(get:{ops.selected.contains(row.id)},set:{ on in
+                        if on { ops.selected.insert(row.id) } else { ops.selected.remove(row.id) }
+                    })).toggleStyle(.checkbox).disabled(ops.removing ? !row.remove : !row.install)
+                    Text(row.kind).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(row.status).foregroundStyle(row.install ? Color.accentColor : .secondary)
+                }
+            }
+            HStack {
+                Text("외부 설치는 유지합니다.").foregroundStyle(.secondary)
+                Spacer()
+                Button("\(chosen.count)개 \(verb)…") {
+                    let items = ops.removing ? Array(chosen.reversed()) : chosen
+                    let caution = ops.removing ? "실행 중인 앱을 닫으세요. 제거한 항목은 다시 설치해야 합니다." : "Homebrew 의존성도 바뀔 수 있습니다. 실패 시 이번에 설치한 항목의 제거를 시도합니다."
+                    ops.ask(verb,items.joined(separator:" → ") + "\n" + caution,
+                            ["apply",plan.profile,plan.token,ops.removing ? "remove":"install"] + chosen)
+                }.buttonStyle(.borderedProminent).disabled(chosen.isEmpty)
+            }
+        }
+    }
+    @ViewBuilder func repositories(_ plan: InstallPlan) -> some View {
+        Section("저장소 및 MARU 업데이트") {
+            Button("GitHub 원격 확인",systemImage:"arrow.triangle.2.circlepath") { ops.run(["fetch",ops.profile]) }
+            Text("원격 확인 전에는 마지막으로 가져온 기록입니다. 변경 파일이 없고 이력이 갈라지지 않은 main만 업데이트합니다.").foregroundStyle(.secondary)
+            ForEach(plan.repos) { repo in
+                HStack {
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(repo.id).font(.headline)
+                        Text(String(repo.head.prefix(7)) + " · " + repo.status).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if repo.update {
+                        Button("업데이트…") {
+                            ops.ask("저장소 업데이트",repo.id + "\n" + repo.head.prefix(7) + " → " + repo.remote.prefix(7),
+                                    ["sync",repo.id,repo.head,repo.remote])
+                        }
+                    }
+                    if repo.build {
+                        Button("MARU 빌드 및 교체…") {
+                            ops.ask("앱 교체", "GitHub main과 일치하는 커밋 " + repo.head.prefix(7) + "의 빌드 스크립트를 실행합니다. 기존 앱을 백업하고 교체합니다.",
+                                    ["deploy",repo.head])
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

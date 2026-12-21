@@ -6,7 +6,7 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
     p.arguments = [command]+extra
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-    let detail = ["office","network","av","tasks","open","start","packages"].contains(command)
+    let detail = ["ops","office","network","av","tasks","open","start","packages"].contains(command)
     if detail { p.standardError = pipe }
     p.standardOutput = pipe
     try p.run()
@@ -52,11 +52,12 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
         }
     }
 }
-let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업","백신 검사","업무 및 복구"]
-let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase"]
+let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업","백신 검사","업무 및 복구","설치 및 운영"]
+let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase","shippingbox"]
 struct Board:View {
  @ObservedObject var m:Model
  @StateObject var repos=Repos()
+ @StateObject var ops=Operations()
  @StateObject var office=OfficeModel()
  @StateObject var av=Antivirus()
  @StateObject var w=Workspace()
@@ -102,6 +103,7 @@ struct Board:View {
             link(2,"기본 IPv4 인터페이스  ·  "+display(value("default.inet")),.blue)
             link(3,"명령어 \(tools.count)개 중 \(tools.filter{$0[1].hasPrefix("/")}.count)개 확인",.indigo)
             link(7,"Herdr · OMP 실행과 작업 조회",.mint)
+            link(10,"프로필 설치 · 업데이트 · 설정 복원",.purple)
             link(9,"Outlook · Proton · Google 복구 점검",.cyan)
             link(4,"최근 점검 결과와 원문 보기",.orange)
         }
@@ -114,6 +116,7 @@ struct Board:View {
         Section("보안 도구"){ForEach(Array(m.rows.dropFirst(4)),id:\.self){security($0)}}
         Text("설치 기록과 명령어 위치만으로 백신의 실행 상태나 최신 여부를 판단할 수 없습니다.").foregroundStyle(.secondary)
     case 2: NetworkPanel(model:m)
+    case 10: OperationsPanel(ops:ops)
     case 9: OfficePanel(office:office)
     case 8: AntivirusPanel(av:av)
     case 7: TaskPanel(w:w)
@@ -145,18 +148,18 @@ struct Board:View {
     NavigationSplitView{
         List(selection:$m.tab){
             Section("작업 공간"){ForEach([0,1,8,2,3,7],id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
-            Section("통합 관리"){Label(pages[9],systemImage:icons[9]).tag(9);Label(pages[5],systemImage:icons[5]).tag(5);Label(pages[6],systemImage:icons[6]).tag(6)}
+            Section("통합 관리"){Label(pages[10],systemImage:icons[10]).tag(10);Label(pages[9],systemImage:icons[9]).tag(9);Label(pages[5],systemImage:icons[5]).tag(5);Label(pages[6],systemImage:icons[6]).tag(6)}
             Section("기록"){Label(pages[4],systemImage:icons[4]).tag(4)}
         }.listStyle(.sidebar).navigationSplitViewColumnWidth(min:170,ideal:190,max:260)
     } detail:{
         Form{
             if !m.error.isEmpty {Label(m.error,systemImage:"exclamationmark.triangle")}
             content
-        }.formStyle(.grouped).navigationTitle(pages[selected]).onChange(of:selected){_,page in if page==9 {office.load()} else if page==8 {av.run()} else if page==3 {w.perform("packages",["list"])} else if page==5 {repos.reload()} else if page==6 {gh.load()}}
+        }.formStyle(.grouped).navigationTitle(pages[selected]).onChange(of:selected){_,page in if page==10 {ops.load()} else if page==9 {office.load()} else if page==8 {av.run()} else if page==3 {w.perform("packages",["list"])} else if page==5 {repos.reload()} else if page==6 {gh.load()}}
         .toolbar{
             ToolbarItemGroup {
                 if m.busy {ProgressView().controlSize(.small)}
-                Button("다시 점검",systemImage:"arrow.clockwise"){if selected==9 {office.load()} else if selected==8 {av.run()} else if selected==7 {w.perform("tasks",["--all"])} else if selected==3 {w.perform("packages",["list"]);m.refresh()} else if selected==5 {repos.reload()} else if selected==6 {gh.load()} else {m.refresh()}}.keyboardShortcut("r").disabled(m.busy).help("다시 점검 (⌘R)")
+                Button("다시 점검",systemImage:"arrow.clockwise"){if selected==10 {ops.load()} else if selected==9 {office.load()} else if selected==8 {av.run()} else if selected==7 {w.perform("tasks",["--all"])} else if selected==3 {w.perform("packages",["list"]);m.refresh()} else if selected==5 {repos.reload()} else if selected==6 {gh.load()} else {m.refresh()}}.keyboardShortcut("r").disabled(m.busy).help("다시 점검 (⌘R)")
                 Button("Finder에서 보기",systemImage:"folder"){if let f=m.file{NSWorkspace.shared.activateFileViewerSelecting([f])}}.disabled(m.file==nil).help("최근 보고서를 Finder에서 보기")
             }
         }

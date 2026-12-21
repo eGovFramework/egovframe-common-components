@@ -6,7 +6,7 @@
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.10`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v1.0`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -23,6 +23,7 @@
 | 백신 검사 | ClamAV 서명 갱신, 다운로드 폴더 수동·정기 검사, 최근 보고서 30건 |
 | 업무 및 복구 | Outlook · Proton · Google 실행, 직접 점검, 가상 자료 생성 |
 | 네트워크 | VPN·DNS·LuLu 관측 상태, TCP 소켓 수 변화, GitHub 인증 진단 |
+| 설치 및 운영 | 프로필별 변경 계획, 선택 설치와 제거, Git 업데이트, 설정 백업과 복원 |
 | 개발 도구 | 설치 주체, 개별 설치·업데이트·제거, 실행 경로, 저장소별 준비 상태 |
 | 에이전트 작업 | Ghostty에서 Herdr·OMP 실행, 새 워크트리 만들기, 작업 검색 및 상태 필터 |
 | GitHub 및 Git | gh 로그인·로그아웃, 저장소별 작성자 이메일과 원격 상태 |
@@ -48,7 +49,31 @@ flowchart TD
 | 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
 | 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
 
-v0.10은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+v1.0은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+
+## 설치 및 운영
+
+[새 Mac 설치 안내](docs/install.md) · [설치 및 제거 범위](docs/lifecycle.md)
+
+`./package.sh`로 연결된 dotfiles 규격을 포함한 Apple Silicon용 ZIP과 SHA-256 확인 파일을 build/에 만듭니다. 압축 파일에 사용자 설정, 토큰, 보고서와 Git 저장소를 포함하지 않습니다.
+
+- 개인, SI 프로젝트, 공공기관 중 하나를 고르고 설치할 항목을 선택합니다. 외부에서 설치한 항목은 건드리지 않습니다.
+- 실패 시 같은 작업에서 설치를 완료한 항목만 역순으로 제거합니다. 실패한 항목의 일부 파일이나 공유 의존성은 남을 수 있습니다. 사용자가 직접 제거한 패키지는 자동 재설치하지 않습니다.
+- GitHub 원격 확인은 세 저장소에서 main을 가져옵니다. 선택한 저장소만 fast-forward 하며 강제 갱신, 자동 push, 전체 chezmoi apply는 하지 않습니다.
+- Ghostty 설정과 Maru 테마, Starship과 Herdr의 설정 파일만 로컬 백업합니다. 복원 직전 현재 상태도 백업합니다. SSH 키와 Git 자격 증명, 작업 데이터, 전체 홈 디렉터리는 대상에 포함하지 않습니다.
+
+```sh
+maru ops plan personal
+maru ops fetch si
+maru ops backup
+# maru ops preview <백업-ID>
+# maru ops restore <백업-ID> <미리보기-token>
+# maru ops apply personal <계획-token> install mise omp
+# maru ops apply personal <계획-token> remove omp
+# maru ops undo <설치-ID>
+# maru ops sync agent-workbench <로컬-해시> <원격-해시>
+# maru ops deploy <동기화된-MARU-해시>
+```
 
 ## 첫 작업 시작하기
 
@@ -67,7 +92,7 @@ gh repo clone leejongyoung/maru-workbench
 cd maru-workbench
 ./build.sh
 bash test-repos.sh
-python3 -B -m unittest test_workbench test_antivirus test_network test_office
+python3 -B -m unittest test_workbench test_antivirus test_network test_office test_ops
 open "MARU WorkBench.app"
 ```
 
@@ -201,7 +226,7 @@ maru av disable
 ## 개발 현황
 
 - [ ] 두 저장소의 기존 경로와 설정 우선순위 정리
-- [ ] 적용 대상별 변경 미리보기와 실패 시 복구 절차
+- [x] 적용 대상별 변경 미리보기와 실패 시 복구 절차
 - [x] 개별 패키지 변경과 로컬 이력 기록
 - [x] agent-workbench의 작업 목록과 워크트리 연결
 

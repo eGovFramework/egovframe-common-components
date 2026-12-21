@@ -3,6 +3,7 @@ set -eu
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:"$HOME/.local/bin":"$HOME/.bun/bin":"$HOME/.local/share/mise/shims"
 base="$(cd "$(dirname "$0")" && pwd)"
 case "${1:-status}" in
+ ops) shift; exec /usr/bin/python3 -I "$base/ops.py" "$@" ;;
  office) shift; exec /usr/bin/python3 -I "$base/office.py" "$@" ;;
  network) shift; exec /usr/bin/python3 -I "$base/network.py" "$@" ;;
  av) shift
@@ -24,5 +25,5 @@ case "${1:-status}" in
   for tool in brew chezmoi git gh ssh herdr omp mise starship clamscan freshclam tailscale; do
    printf '%s\t%s\n' "$tool" "$(command -v "$tool" || echo '경로에서 찾지 못함')"
   done ;;
- *) echo 'maru status | report | tools | repos | github | readiness | packages | tasks | open | start | av | network | office' >&2; exit 2 ;;
+ *) echo 'maru status | report | tools | repos | github | readiness | packages | tasks | open | start | av | network | office | ops' >&2; exit 2 ;;
 esac
