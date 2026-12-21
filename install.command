@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fresh installations only. Does not replace existing apps or shell startup files.
+# Fresh installation or explicit, reversible stable upgrade.
 set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -8,6 +8,61 @@ app="$HOME/Applications/MARU WorkBench.app"
 cli="$HOME/.local/bin/maru"
 [[ "$(uname -m)" == arm64 ]] || { echo 'Apple Silicon이 필요합니다.'; exit 1; }
 xcode-select -p >/dev/null || { echo 'xcode-select --install 후 다시 실행하세요.'; exit 1; }
+if [[ "${1:-}" == --upgrade ]]; then
+    /usr/bin/python3 -I - "$app" "$cli" <<'UPGRADE'
+import datetime, os, pathlib, plistlib, re, subprocess, sys, tempfile
+
+app, cli = map(pathlib.Path,sys.argv[1:])
+source = pathlib.Path.cwd()/app.name
+
+def check(ok,message):
+    if not ok:
+        raise SystemExit(message)
+
+def inspect(bundle):
+    check(bundle.is_dir() and not bundle.is_symlink(),"정식 앱을 확인하세요.")
+    subprocess.run(["/usr/bin/codesign","--verify","--deep","--strict",bundle],check=True)
+    info = plistlib.loads((bundle/"Contents/Info.plist").read_bytes())
+    check(info["CFBundleIdentifier"]=="local.maru.workbench" and
+          info["CFBundleExecutable"]=="MaruWorkbench" and
+          re.fullmatch(r"[0-9]+(?:[.][0-9]+){1,2}",info["CFBundleShortVersionString"]),
+          "정식 빌드만 지원합니다.")
+    return int(info["CFBundleVersion"])
+
+def idle():
+    exe = str(app/"Contents/MacOS/MaruWorkbench")
+    processes = subprocess.check_output(["/bin/ps","-axww","-o","comm="],text=True)
+    check(exe not in processes.splitlines(),"MARU WorkBench를 먼저 종료하세요.")
+
+idle()
+old = inspect(app)
+new = inspect(source)
+check(new>old,"더 높은 빌드만 설치할 수 있습니다.")
+check(cli.is_file() and not cli.is_symlink() and os.access(cli,os.X_OK),"기존 CLI를 확인하세요.")
+root = pathlib.Path.home()/"Library/Application Support/MARU WorkBench/backups"
+root.mkdir(parents=True,exist_ok=True)
+with tempfile.TemporaryDirectory(dir=app.parent) as temp:
+    stage = pathlib.Path(temp)/app.name
+    subprocess.run(["/usr/bin/ditto",source,stage],check=True)
+    check(inspect(stage)==new,"교체본 확인 실패")
+    backup = root/datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    idle()
+    backup.mkdir()
+    previous = backup/"previous.bundle"
+    app.rename(previous)
+    try:
+        stage.rename(app)
+        check(inspect(app)==new,"설치본 확인 실패")
+        subprocess.run([app/"Contents/Resources/maru","studio","root"],check=True,stdout=subprocess.DEVNULL)
+    except BaseException:
+        if app.exists():
+            app.rename(backup/"failed.bundle")
+        previous.rename(app)
+        raise
+    print("정식판 업데이트 완료 · 기존 앱 보관",previous)
+UPGRADE
+    exit 0
+fi
 [[ ! -e "$app" && ! -L "$app" && ! -e "$cli" && ! -L "$cli" ]] || { echo '기존 앱 또는 CLI가 있습니다. 기존 앱의 설치 및 운영을 이용하세요.'; exit 1; }
 codesign --verify --strict "MARU WorkBench.app"
 mkdir -p "$HOME/Applications" "$HOME/.local/bin"

@@ -1,10 +1,10 @@
-# MARU WorkBench 10.0.0-rc.2 설치 안내
+# MARU WorkBench 10.0.0 설치 안내
 
 Apple Silicon Mac과 macOS 14 이상에서 사용하는 개인용 로컬 빌드입니다. Apple 공증과 기관 배포 서명은 별도로 준비해야 합니다. macOS에서 실행을 차단하면 조직의 승인된 배포 절차나 신뢰하는 소스 빌드를 이용하세요.
 
-## 10.0 비공개 출시 후보
+## 10.0 비공개 정식판
 
-정식 앱과 함께 사용할 때는 install-preview.command로 설치하세요. 개발판이 이미 있다면 미리보기를 종료한 뒤 압축을 푼 폴더에서 `./install-preview.command --upgrade`를 실행하세요. 기존 미리보기와 동일한 CLI인지 확인하고 이전 앱을 별도로 보관합니다. 정식 앱의 예약과 복원은 미리보기에서 변경할 수 없습니다. 두 앱은 로컬 작업 데이터와 도구 설정을 공유합니다. Apple 공증 전이며 실제 Mac mini 추론 및 조직 배포 시험은 별도입니다.
+ZIP과 체크섬을 함께 받은 뒤 `shasum -a 256 -c MARU-WorkBench-10.0.0-arm64.zip.sha256`으로 확인하세요. 기존 정식판은 앱 종료 후 압축을 푼 폴더에서 `./install.command --upgrade`로 교체합니다. `maru ops versions`에서 백업을 확인할 수 있습니다. Preview와 정식판은 로컬 데이터를 공유하므로 Preview 정리 시 공용 데이터는 유지하세요.
 
 ## 새 Mac
 

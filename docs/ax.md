@@ -1,10 +1,10 @@
-# MARU WorkBench 10.0 개발 미리보기
+# MARU WorkBench 10.0 사용 안내
 
-비공개 미리보기에서 작업 실행과 로컬 AI는 에이전트, 문서와 파일 반입은 프로젝트, 공급망 검사는 보안, 조직 정책은 관리 메뉴에 있다. ⌘K로 작업을 찾을 수 있다.
+10.0에서 작업 실행과 로컬 AI는 에이전트, 문서와 파일 반입은 프로젝트, 공급망 검사는 보안, 조직 정책은 관리 메뉴에 있다. ⌘K로 작업을 찾을 수 있다.
 
 ## 실행과 승인
 
-프로젝트 모음에서 워크스페이스를 선택하고 더보기 메뉴에서 실행, 공급망, 지식 화면으로 이동할 수 있다. 아래 CLI 예시는 10.0의 maru를 사용한다. 4.0과 함께 설치한 경우 maru-preview를 사용한다.
+프로젝트 모음에서 워크스페이스를 선택하고 더보기 메뉴에서 실행, 공급망, 지식 화면으로 이동할 수 있다. 아래 CLI 예시는 10.0의 maru를 사용한다.
 
 ```sh
 maru studio agents status --folder "$PWD"
@@ -90,11 +90,11 @@ enroll은 1인 또는 기기별 토큰 파일의 위치만 출력한다. 안전�
 
 ## 설치·복원
 
-- 새 Mac은 install.command --offline, 기존 Mac은 install-preview.command로 별도 미리보기를 설치한다. 미리보기는 로컬 개발용으로 다시 서명하며 기존 앱과 CLI는 유지한다. 정기 작업 경로는 기존 앱을 가리킨다. 업데이트 전에 점검 기록과 정책 DB를 백업한다. 설치 이전에 연 앱은 종료한다.
+- 새 Mac은 install.command --offline, 기존 정식판은 종료 후 install.command --upgrade를 사용한다. 정기 작업은 정식 앱 경로를 유지한다.
 - 앱 설정과 작업 파일은 ~/Library/Application Support/MARU WorkBench 아래에 있다. 미리보기와 기존 앱이 이 폴더를 공유하므로 동일한 작업을 동시에 실행하지 않는다.
 - maru ops versions로 기존 정식 앱의 백업 목록을 확인한다. maru ops rollback-plan ID로 복원 대상을 확인하고 CLI에서 maru ops rollback ID TOKEN으로 복원한다. 앱만 되돌리며 정책과 프로젝트는 유지한다. 미리보기는 정식 앱 복원 경로에 포함되지 않는다.
 - 기본 빌드는 ad hoc 서명이다. 배포자가 Developer ID를 갖고 있을 때 MARU_SIGN_IDENTITY를 지정한다. MARU_NOTARY_PROFILE 설정 시 package.sh가 공증 제출과 스테이플 검증까지 수행한다. 조직 내 배포 전 별도 승인이 필요하다.
 
 ## 오프라인 승인 목록
 
-프로젝트 → 공공·SI에서 전용 폴더를 지정하고 목록을 생성한다. 별도 검토된 목록의 SHA-256을 chezmoi-dotfiles의 `docs/maru-delivery-v1.json` 내 `approvedManifests.public` 또는 `approvedManifests.si`에 등록한다. 기본 목록은 비어 있다. 승인 항목이 있으면 정책 대조 버튼이 나타난다. 대조 성공 시 `~/Library/Application Support/MARU WorkBench/transfer`에 영역, 확인 시각, 목록 해시와 파일 수를 기록한다. 파일은 복사하거나 실행하지 않는다. 해시 비교만으로 기관 승인을 대신할 수 없다.
+프로젝트 → 파일 반입에서 전용 폴더를 지정하고 목록을 생성한다. 별도 검토된 목록의 SHA-256을 chezmoi-dotfiles의 `docs/maru-delivery-v1.json` 내 `approvedManifests.public` 또는 `approvedManifests.si`에 등록한다. 기본 목록은 비어 있다. 승인 항목이 있으면 정책 대조 버튼이 나타난다. 대조 성공 시 `~/Library/Application Support/MARU WorkBench/transfer`에 영역, 확인 시각, 목록 해시와 파일 수를 기록한다. 파일은 복사하거나 실행하지 않는다. 해시 비교만으로 기관 승인을 대신할 수 없다.

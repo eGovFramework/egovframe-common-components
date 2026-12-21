@@ -62,6 +62,12 @@ done
 test "$(find "$HOME/Library/Application Support/MARU WorkBench/handover" -name '*.md' | wc -l)" -eq 10
 codesign --verify --deep --strict "$app"
 echo 'Device registration, project templates, reports and handover PASS'
+if [[ "$ver" != *-* ]]; then
+    test ! -e install-preview.command
+    if ./install.command --upgrade >/dev/null 2>&1; then exit 1; fi
+    echo 'Stable package and reinstall guard PASS'
+    exit 0
+fi
 ./install-preview.command
 test -x "$HOME/.local/bin/maru-preview"
 "$HOME/.local/bin/maru-preview" studio fleet >/dev/null

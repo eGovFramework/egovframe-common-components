@@ -6,18 +6,29 @@
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `10.0.0-rc.2`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `10.0.0`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
 </div>
 
-## RC 2 사용법
+## 10.0 설치와 업데이트
 
-첫 점검에서는 도구 목록과 로컬 AI 등록 정보를 각각 읽습니다. 개발 도구 화면을 열 때 저장소 상태를 조회합니다. 연결 진단은 점검 기록이 저장된 후 읽습니다.
+[비공개 정식 릴리스](https://github.com/leejongyoung/maru-workbench/releases/tag/v10.0.0)에서 Apple Silicon용 ZIP과 SHA-256 파일을 같은 폴더에 내려받으세요. 로컬 서명 빌드이며 Apple 공증은 받지 않았습니다. 조직 배포 전 자체 승인과 서명 절차가 필요합니다.
 
-실행 중인 Preview를 조작하지 않고 `/usr/bin/python3 -B measure_preview.py --samples 16`으로 관찰합니다. CPU는 단일 코어 기준 누적 CPU 시간 차이, 메모리는 macOS top의 MEM 최댓값과 ps의 평균 RSS를 구분합니다. CPU 1% 미만과 MEM 150 MiB 이하가 관찰 기준입니다. 이 측정은 실제 유휴 여부나 첫 렌더링 시간을 판정하지 않습니다. 앱 전환이나 초기 점검 중 측정값은 별도 기록합니다.
+```bash
+shasum -a 256 -c MARU-WorkBench-10.0.0-arm64.zip.sha256
+ditto -x -k MARU-WorkBench-10.0.0-arm64.zip .
+cd MARU-WorkBench-10.0.0-arm64
+# 처음 설치하는 경우
+./install.command --offline
+# 기존 정식판이 있다면 앱을 종료하고 위 설치 명령 대신 아래 명령 사용
+# ./install.command --upgrade
+```
 
+기존 앱은 복원 가능한 백업으로 보관합니다. 프로젝트와 사용자 설정은 유지됩니다. [설치 안내](docs/install.md)
+
+## 단축키
 
 | 단축키 | 동작 |
 | --- | --- |
@@ -29,8 +40,6 @@
 프로젝트 모음에서 **개발 시작…**을 선택하면 브랜치, 런타임 선언과 기본 서비스 포트를 확인합니다. **개발 시작**을 승인하면 Ghostty에서 Herdr를 열고 작업 공간을 찾습니다. OMP를 추가하면 별도 창을 엽니다. 확인하지 않은 저장소의 실행을 승인하지 마세요.
 
 관리 → 설치 및 복원에서는 완료한 패키지 수를 표시합니다. 재시도 항목 선택은 현재 프로필에서 다시 설치할 수 있는 항목만 고릅니다. 제거 전 설치 기록을 다시 대조합니다.
-
-이전 베타 ZIP이 있는 개발 환경에서 `bash verify-preview.sh build/MARU-WorkBench-10.0.0-beta.9-arm64.zip`을 실행하면 미리보기 패키지를 빌드하고 격리된 홈에서 설치와 업그레이드를 검증합니다. 실제 UI, 기기, 서명과 공증은 별도 검증 대상입니다.
 
 ## 한눈에 보기
 
@@ -49,15 +58,15 @@
 기본 폴더는 `~/Developer`입니다. 변경 후에도 그 아래의 `personal`, `si`, `public` 영역은 유지합니다. 기존 저장소는 이동하지 않습니다. 폴더 선택은 이 Mac의 `~/.config/maru/projects.json`에 저장됩니다. 연결한 관리 저장소 위치는 별도로 유지됩니다.
 
 ```sh
-maru-preview studio root
+maru studio root
 # 기존 폴더를 지정하거나 기본값을 복원할 때 실행
-# maru-preview studio root set "$HOME/Projects"
-# maru-preview studio root reset
+# maru studio root set "$HOME/Projects"
+# maru studio root reset
 ```
 
 보안 메뉴의 숫자는 확인할 항목 수입니다. 보고서에서 Finder로 원문을 열 수 있습니다. Herdr · OMP의 작업 불러오기(⌘R)는 연결된 저장소의 스크립트를 실행합니다.
 
-[5~10 개발판 사용 가이드](docs/ax.md) · [최초 기기 연동 설계](docs/fleet-5.md) · [안정 버전 4.0](https://github.com/leejongyoung/maru-workbench/releases/tag/v4.0.0)
+[10.0 사용 가이드](docs/ax.md) · [최초 기기 연동 설계](docs/fleet-5.md) · [이전 버전 4.0](https://github.com/leejongyoung/maru-workbench/releases/tag/v4.0.0)
 
 [개발 환경 운영 가이드](docs/studio.md) · [단계별 진행 기록](PROGRESS.md)
 
