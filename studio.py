@@ -210,6 +210,78 @@ def database(page):
 PAGES["database"] = database
 
 
+APP_NAMES = {"orbstack":"OrbStack"}
+PACKAGES["containers"] = {"orbstack":"OrbStack"}
+
+
+def app_control(page,ident):
+    name = APP_NAMES[ident]
+    path = next((root/(name+".app") for root in [Path("/Applications"),w.HOME/"Applications"]
+                 if (root/(name+".app")).is_dir()),None)
+    page.row(name,"설치됨" if path else "미설치")
+    if path:
+        page.action("open-"+ident,"열기",f"{path} 실행을 요청합니다.",lambda:w.run("/usr/bin/open",path),str(path))
+    elif w.BREW.is_file():
+        def install():
+            brew("install","--cask","--appdir=/Applications",ident)
+            return name+" 설치 요청 완료"
+        page.action("install-"+ident,"설치",f"Homebrew에서 {ident} 앱을 설치합니다. 로그인과 시스템 권한은 직접 확인하세요.",install)
+
+
+def docker(sock,*args):
+    allowed = [w.HOME/".orbstack/run/docker.sock", w.HOME/".docker/run/docker.sock"]
+    require(sock in allowed and sock.resolve()==sock and sock.is_socket(),"로컬 Docker 소켓을 확인하세요.")
+    cli = next((p for p in [Path("/Applications/OrbStack.app/Contents/MacOS/xbin/docker"),
+                Path("/Applications/Docker.app/Contents/Resources/bin/docker"),w.BREW.parent/"docker",
+                Path("/usr/local/bin/docker")] if p.is_file()),None)
+    require(cli,"Docker CLI를 찾지 못했습니다.")
+    with tempfile.TemporaryDirectory() as empty:
+        p = subprocess.run([cli,"--config",empty,"--host","unix://"+str(sock),*args],
+                           cwd=empty,env={"PATH":os.environ["PATH"],"HOME":empty},timeout=8,
+                           capture_output=True,text=True,stdin=subprocess.DEVNULL)
+    require(p.returncode==0,"로컬 Docker 엔진 응답을 확인하세요.")
+    return p.stdout
+
+
+def container_rows(page,sock,engine):
+    output = docker(sock,"ps","-a","--no-trunc","--format","{{json .}}")
+    for line in output.splitlines()[:60]:
+        row = json.loads(line)
+        ident = row["ID"]
+        require(re.fullmatch("[0-9a-f]{64}",ident),"컨테이너 ID 확인 필요")
+        page.row(row["Names"],engine+" · "+row["Image"]+" · "+row["State"])
+        op = {"running":"stop","exited":"start","created":"start"}.get(row["State"])
+        if op:
+            button = "중지" if op=="stop" else "시작"
+            page.action(engine+"-"+op+"-"+ident,button,
+                        f"{engine} · {row['Names']} ({ident[:12]}) {button} · 포트와 연결 상태가 변경될 수 있습니다.",
+                        lambda cmd=op,cid=ident:docker(sock,cmd,cid).strip()[:12]+" 처리 완료",
+                        [str(sock),sock.stat().st_ino,row["State"],row["Image"]])
+
+
+def containers(page):
+    for ident in policy().get("containers",[]):
+        app_control(page,ident)
+    if page.folder:
+        matches = [f for f in ("Dockerfile","compose.yml","compose.yaml","docker-compose.yaml","docker-compose.yml")
+                   if (page.folder/f).is_file()]
+        page.row("프로젝트 파일"," · ".join(matches) or "표준 이름의 파일 없음")
+    for engine,rel in [("OrbStack",".orbstack/run/docker.sock"),("Docker",".docker/run/docker.sock")]:
+        sock = w.HOME/rel
+        if not sock.is_socket():
+            page.row(engine+" 엔진","로컬 소켓 미감지")
+            continue
+        try:
+            count = len(page.rows)
+            container_rows(page,sock,engine)
+            if len(page.rows)==count:
+                page.row(engine,"컨테이너 없음")
+        except (OSError,ValueError,subprocess.TimeoutExpired) as e:
+            page.row(engine,str(e))
+
+PAGES["containers"] = containers
+
+
 def main(args):
     parser = argparse.ArgumentParser()
     parser.add_argument("page",choices=PAGES)

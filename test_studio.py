@@ -44,3 +44,20 @@ class Studio(unittest.TestCase):
             with self.assertRaises(ValueError):
                 s.service("redis","stale")
             brew.assert_not_called()
+
+    def test_docker_forbid_other_endpoint(self):
+        with self.assertRaises(ValueError):
+            s.docker(self.root/"docker.sock","ps")
+
+    def test_container(self):
+        page = s.Page("containers")
+        sock = self.root/"fake"
+        sock.touch()
+        row = dict(ID="a"*64,Names="dev",Image="demo",State="running")
+        with patch.object(s,"docker",return_value=s.json.dumps(row)) as docker:
+            s.container_rows(page,sock,"Docker")
+            key = next(iter(page.actions))
+            self.assertIn("-stop-",key)
+            self.assertEqual(docker.call_count,1)
+            page.execute(key,page.execute(key)["token"])
+            docker.assert_called_with(sock,"stop","a"*64)
