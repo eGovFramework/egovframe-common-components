@@ -87,16 +87,32 @@ struct RepoPanel:View {
     @Published var notice=""
     @Published var busy=false
     @Published var confirm=false
-    func load(_ publish:Bool=false,protect:String=""){
+    func load(_ args:[String]=[]){
         guard !busy else{return}
         busy=true
+        notice=""
         Task{
             let result=await Task.detached {
-                let note = !protect.isEmpty ? (try? query("protect:"+protect)) ?? "설정 실패" : publish ? (try? query("publish-private")) ?? "초기 게시 실패 · 원격 상태를 확인하세요." : ""
+                let note = args.isEmpty ? "" : (try? query("github",args)) ?? "작업 실패 · 입력값과 저장소 상태를 확인하세요."
                 return (note,(try? query("github")) ?? "GitHub 상태 조회 실패")
             }.value
             notice=result.0;output=result.1;busy=false
         }
+    }
+}
+@MainActor final class EmailDraft:ObservableObject {
+    @Published var text=""
+}
+struct IdentityEditor:View {
+    @ObservedObject var model:GitHubModel
+    @StateObject var draft=EmailDraft()
+    let role:String
+    var body:some View {
+        HStack {
+            TextField("이 저장소의 커밋 이메일",text:$draft.text).textFieldStyle(.roundedBorder)
+            Button("저장"){model.load(["email",role,draft.text])}.disabled(draft.text.isEmpty)
+            Button("전역값 사용"){model.load(["inherit",role]);draft.text=""}
+        }.disabled(model.busy)
     }
 }
 struct GitHubPanel:View {
@@ -115,12 +131,14 @@ struct GitHubPanel:View {
                     let fields=line.components(separatedBy:"\t")
                     LabeledContent(fields[0]){Text(fields.last ?? "").textSelection(.enabled)}
                 }
-                Button("저장소별 기본값 적용"){model.load(protect:lines[0])}.disabled(model.busy)
+                IdentityEditor(model:model,role:lines[0])
+                Button("저장소별 기본값 적용"){model.load(["protect",lines[0]])}.disabled(model.busy)
                 Text("로컬에 없는 값만 설정합니다. pull.ff=only · push.default=simple · user.useConfigOnly=true").font(.caption).foregroundStyle(.secondary)
-                if lines[0]=="maru-workbench" && group.contains("미설정 또는 불일치") {
-                    Button("GitHub 비공개 저장소로 최초 게시…"){model.confirm=true}.disabled(model.busy)
-                    .confirmationDialog("leejongyoung/maru-workbench를 비공개로 생성하고 로컬 main을 게시할까요?",isPresented:$model.confirm,titleVisibility:.visible){
-                        Button("비공개로 생성 및 게시"){model.load(true)}
+                if lines[0]=="maru-workbench" {
+                    let initial=group.contains("미설정 또는 불일치")
+                    Button(initial ? "GitHub 비공개 저장소로 최초 게시…" : "비공개 main에 푸시…"){model.confirm=true}.disabled(model.busy)
+                    .confirmationDialog("leejongyoung/maru-workbench의 비공개 상태를 확인한 뒤 로컬 main을 게시할까요?",isPresented:$model.confirm,titleVisibility:.visible){
+                        Button(initial ? "비공개로 생성 및 게시" : "main 푸시"){model.load([initial ? "publish-private":"push-private"])}
                         Button("취소",role:.cancel){}
                     }
                 }

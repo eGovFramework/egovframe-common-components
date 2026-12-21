@@ -1,10 +1,10 @@
 import SwiftUI
 import AppKit
 
-func query(_ command:String) throws -> String {
+func query(_ command:String,_ extra:[String]=[]) throws -> String {
     let p = Process(), pipe = Pipe()
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
-    p.arguments = command.hasPrefix("protect:") ? ["github","protect",String(command.dropFirst(8))] : command == "publish-private" ? ["github",command] : [command]
+    p.arguments = [command]+extra
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
     p.standardOutput = pipe
     try p.run()

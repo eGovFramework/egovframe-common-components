@@ -5,14 +5,26 @@ owner=leejongyoung
 project=maru-workbench
 repo="$owner/$project"
 base="$(cd "$(dirname "$0")" && pwd)"
-if [[ "${1:-}" == protect ]];then
+if [[ "${1:-}" == protect || "${1:-}" == email || "${1:-}" == inherit ]];then
  case "${2:-}" in
  maru-workbench) dest="$HOME/Developer/personal/$project";;
- chezmoi-dotfiles|agents-workbench) dest=$("$base/repositories" show "$2" | awk 'NR==2{print}');;
+ chezmoi-dotfiles|agents-workbench) state=$("$base/repositories" show "$2"); [[ "$state" == 연결됨* ]] || exit 1; dest=$(echo "$state" | sed -n 2p);;
  *) exit 1;;
  esac
  [[ -d "$dest/.git" || -f "$dest/.git" ]] || exit 1
  cd "$dest"
+ if [[ "$1" == email ]];then
+   value=${3:-}
+   [[ "$value" =~ ^[a-zA-Z0-9_+.%~-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$ ]] || { echo '이메일 형식을 확인하세요.';exit 1; }
+   git config --local user.email "$value"
+   echo '이 저장소에만 이메일을 적용했습니다.'
+   exit
+ elif [[ "$1" == inherit ]];then
+   git config --global --get user.email >/dev/null || exit 1
+   if git config --local --get user.email >/dev/null;then git config --local --unset user.email;fi
+   echo '저장소별 이메일 지정을 해제했습니다.'
+   exit
+ fi
  for key in pull.ff push.default user.useConfigOnly;do
  if git config --local --get "$key" >/dev/null;then continue;fi
  case "$key" in
@@ -26,20 +38,23 @@ if [[ "${1:-}" == protect ]];then
  exit
 fi
 login=$(gh api --hostname github.com user --jq .login 2>/dev/null || :)
-if [[ "${1:-check}" == publish-private ]]; then
+if [[ "${1:-check}" == publish-private || "${1:-}" == push-private ]]; then
  cd "$HOME/Developer/personal/$project"
  [[ "$login" == "$owner" ]] || { echo 'GitHub 활성 계정 확인 필요';exit 1; }
  [[ "$(git rev-parse --show-toplevel)" == "$PWD" && "$(git branch --show-current)" == main && -z "$(git status --porcelain)" ]] || { echo 'main 브랜치와 미커밋 변경을 확인하세요.';exit 1; }
- [[ "$(git config --local user.email)" == "$owner@users.noreply.github.com" ]] || exit 1
+ git var GIT_AUTHOR_IDENT >/dev/null || exit 1
+ if [[ "$1" == publish-private ]];then
  if git remote get-url origin >/dev/null 2>&1; then echo '기존 origin이 있어 초기 게시를 중단했습니다.';exit 1;fi
  gh repo create "$repo" --private --description 'Mac 시스템 점검과 Git 작업 환경을 관리하는 SwiftUI 앱 및 CLI' >/dev/null 2>&1 || { echo '저장소 생성 실패 · 기존 저장소와 접근 권한을 확인하세요.';exit 1; }
+ fi
  visibility=$(gh repo view "$repo" --json visibility --jq .visibility)
  [[ "$visibility" == PRIVATE ]] || { echo '비공개 확인 실패 · 전송 중단';exit 1; }
- git remote add origin "https://github.com/$repo.git"
+ if [[ "$1" == publish-private ]];then git remote add origin "https://github.com/$repo.git";fi
+ [[ "$(git remote get-url --push --all origin)" == "https://github.com/$repo.git" ]] || exit 1
  git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -u origin main >/dev/null 2>&1 || { echo '비공개 생성 완료 · push 실패';exit 1; }
  remote=$(gh api "repos/$repo/commits/main" --jq .sha)
  [[ "$remote" == "$(git rev-parse HEAD)" ]] || exit 1
- echo '비공개 저장소 생성 및 main 커밋 확인 완료'
+ echo '비공개 main 커밋 일치 확인 완료'
  exit
 fi
 printf 'GitHub CLI\t%s\n' "${login:-인증 또는 연결 확인 필요}"

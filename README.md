@@ -6,7 +6,7 @@
 
 **Mac의 상태와 두 Git 저장소의 변경 사항을 한 창에서 확인합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.4`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.5`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -44,7 +44,7 @@ flowchart TD
 | 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
 | 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
 
-v0.4은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+v0.5은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
 
 ## 빠른 시작
 
@@ -126,3 +126,16 @@ MARU="./MARU WorkBench.app/Contents/Resources/maru"
 | `user.useConfigOnly=true` | 명시된 작성자 정보가 없으면 자동 추정을 방지 |
 
 이 설정은 충돌을 완전히 막지 않습니다. 작업 전 원격 변경을 확인하고 프로젝트별로 작성자 이름과 이메일을 지정하세요. 최초 게시 기능은 소유자 계정에서만 사용하며 새 비공개 저장소를 생성하고 공개 범위를 확인한 뒤 main을 전송합니다.
+
+### 이메일 관리
+
+각 저장소의 이메일과 출처(global/local)를 먼저 확인하세요. **저장**은 해당 저장소에만 적용하고 **전역값 사용**은 로컬 이메일을 해제합니다. 변경은 다음 커밋부터 반영되며 기존 이력을 수정하지 않습니다. 연결된 Git worktree는 로컬 설정을 공유합니다.
+
+```bash
+"$MARU" github email agents-workbench developer@example.org
+"$MARU" github inherit agents-workbench
+```
+
+MARU 자체는 기본 경로인 `~/Developer/personal/maru-workbench`에서 관리합니다. **비공개 main에 푸시**는 이 저장소만 대상으로 하며 gh 계정, 공개 범위, push 주소, 현재 브랜치와 미커밋 변경을 확인합니다. 강제 푸시는 사용하지 않습니다.
+
+[설치와 제거 설계](docs/lifecycle.md)

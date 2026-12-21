@@ -17,3 +17,12 @@ if "$cli" repos show agents-workbench; then exit 1; fi
 "$cli" repos reset chezmoi-dotfiles
 test -f "$repo/한글 파일"
 echo PASS
+"$cli" repos connect chezmoi-dotfiles "$repo"
+git config --global user.email default@example.org
+"$cli" github email chezmoi-dotfiles local+test@example.org
+test "$(git -C "$repo" config user.email)" = local+test@example.org
+if "$cli" github email chezmoi-dotfiles invalid; then exit 1;fi
+test "$(git config --global user.email)" = default@example.org
+"$cli" github inherit chezmoi-dotfiles
+test "$(git -C "$repo" config user.email)" = default@example.org
+echo 'Email PASS'
