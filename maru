@@ -1,0 +1,15 @@
+#!/bin/bash
+set -eu
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:"$HOME/.local/bin":"$HOME/.bun/bin":"$HOME/.local/share/mise/shims"
+base="$(cd "$(dirname "$0")/../Resources" && pwd)"
+case "${1:-status}" in
+ repos) shift; exec "$base/repositories" "$@" ;;
+ status|report)
+  f=$("$base/security-report")
+  if [[ ${1:-status} == report ]]; then echo "$f"; else cat "$f"; fi ;;
+ tools)
+  for tool in chezmoi git ssh herdr omp mise starship clamscan freshclam tailscale; do
+   printf '%s\t%s\n' "$tool" "$(command -v "$tool" || echo '경로에서 찾지 못함')"
+  done ;;
+ *) echo 'maru status | report | tools | repos' >&2; exit 2 ;;
+esac

@@ -1,0 +1,40 @@
+#!/bin/bash
+# Run from the affected checkout. No external probes or configuration changes.
+set -u
+export LC_ALL=C
+umask 077
+mode=${1:-show}
+case "$mode" in
+ show) ;;
+ save)
+  dir="$HOME/Library/Logs/dotfiles-network"
+  mkdir -p "$dir" || exit 1
+  file=$(mktemp "$dir/$(date +%Y%m%d-%H%M%S).XXXXXX") || exit 1
+  echo "$file"
+  exec >"$file" ;;
+ *) echo "usage: network-check [show|save]" >&2; exit 2 ;;
+esac
+date -u '+utc=%Y-%m-%dT%H:%M:%SZ'
+echo "macOS=$(sw_vers -productVersion)"
+for tool in git ssh tailscale herdr omp; do
+ if command -v "$tool" >/dev/null; then echo "$tool=on-path"; else echo "$tool=not-on-path"; fi
+done
+for family in inet inet6; do
+ iface=$(route -n get "-$family" default 2>/dev/null | awk '/interface:/{print $2;exit}')
+ echo "default.$family=${iface:-unavailable}"
+done
+for section in dns nwi; do
+ data=$(scutil --"$section" 2>/dev/null)
+ if [[ -z "$data" || "$data" == No* ]]; then echo "$section=unavailable"; else
+  echo "$section.fingerprint=$(printf '%s' "$data" | shasum -a 256 | cut -c1-16)"
+ fi
+done
+systemextensionsctl list 2>/dev/null | awk 'BEGIN{n=0} /[Ll]u[Ll]u|[Aa]d[Gg]uard|[Tt]ailscale|[Pp]roton/{n++} END{print "matching_extension_rows=" (NR?n:"unavailable")}'
+if git rev-parse --git-dir >/dev/null 2>&1; then
+ for key in user.name user.email user.useConfigOnly core.sshCommand; do
+  if git config --get "$key" >/dev/null; then echo "$key=set"; else echo "$key=unset"; fi
+ done
+ case "$(git remote get-url origin 2>/dev/null)" in
+  https://*) echo origin=https ;; ssh://*|*@*:*) echo origin=ssh ;; '') echo origin=missing ;; *) echo origin=other ;;
+ esac
+else echo git_context=outside-repo; fi

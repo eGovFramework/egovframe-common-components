@@ -1,0 +1,74 @@
+#!/bin/bash
+set -eu
+umask 077
+export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
+action=${1:-list}
+role=${2:-}
+root="$HOME/Library/Application Support/MARU WorkBench"
+fail(){ echo "$1"; exit 1; }
+if [[ "$action" == list ]]; then
+ for item in chezmoi-dotfiles agents-workbench; do
+   echo "$item"; "$0" show "$item" || exit 1
+ done
+ exit
+fi
+case "$role" in
+ chezmoi-dotfiles) names=(chezmoi-dotfiles); dest="$HOME/.local/share/chezmoi";;
+ agents-workbench) names=(agents-workbench agent-workbench); dest="$HOME/Developer/personal/agents-workbench";;
+ *) fail '지원하지 않는 저장소입니다.';;
+esac
+cfg="$root/$role.path"
+valid(){
+ [[ -d "$1" && "$1" = /* && "$1" != *$'\n'* ]] || return 1
+ local top url name
+ top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 1
+ [[ "$1" -ef "$top" ]] || return 1
+ url=$(git -C "$1" remote get-url origin 2>/dev/null) || return 1
+ url=${url%/}; url=${url%.git}
+ for name in "${names[@]}"; do
+ case "$url" in
+ "https://github.com/leejongyoung/$name"|"git@github.com:leejongyoung/$name"|"ssh://git@github.com/leejongyoung/$name") return 0;;
+ esac
+ done
+ return 1
+}
+if [[ "$action" == clone ]]; then
+ [[ ! -e "$cfg" && ! -e "$dest" && ! -L "$dest" ]] || fail '기존 경로를 먼저 확인하세요. 덮어쓰지 않았습니다.'
+ command -v gh >/dev/null || fail 'GitHub CLI가 필요합니다.'
+ repo=''
+ for n in "${names[@]}"; do
+   if gh repo view "leejongyoung/$n" --json name >/dev/null 2>&1; then repo="$n";break;fi
+ done
+ [[ -n "$repo" ]] || fail 'GitHub 연결과 gh 로그인, 저장소 접근 권한을 확인하세요.'
+ [[ "$role" != agents-workbench ]] || dest="$HOME/Developer/personal/$repo"
+ mkdir -p "$(dirname "$dest")"
+ mkdir "$dest" 2>/dev/null || fail '대상 폴더가 이미 있거나 생성할 수 없습니다.'
+ gh repo clone "leejongyoung/$repo" "$dest" >/dev/null 2>&1 || { rmdir "$dest" 2>/dev/null || :; fail '복제에 실패했습니다. 대상 폴더와 인증을 확인하세요.'; }
+ set -- connect "$role" "$dest"; action=connect
+fi
+case "$action" in
+ connect)
+   valid "${3:-}" || fail '저장소 루트와 GitHub origin이 일치하지 않습니다.'
+   mkdir -p "$root"
+   tmp=$(mktemp "$root/.path.XXXXXX")
+   printf '%s\n' "$3" > "$tmp"; mv "$tmp" "$cfg";;
+ show) ;;
+ reset) rm -f "$cfg"; echo '지정 경로 해제 · 저장소 파일은 유지됨'; exit;;
+ *) fail '지원하지 않는 작업입니다.';;
+esac
+path=''
+if [[ -f "$cfg" ]]; then
+ IFS= read -r path < "$cfg"
+ valid "$path" || fail '저장한 경로나 origin이 변경되었습니다. 폴더를 다시 선택하세요.'
+else
+ for candidate in "$dest" "$HOME/$role" "$HOME/Developer/personal/$role" "$HOME/Developer/personal/agent-workbench" "$HOME/agent-workbench"; do
+   if valid "$candidate"; then path="$candidate";break;fi
+ done
+fi
+if [[ -z "$path" ]]; then
+ echo '연결 대기'; echo "$dest"; exit
+fi
+status=$(git -c core.fsmonitor=false -c core.quotePath=false -C "$path" status --short --branch --ignore-submodules=dirty 2>/dev/null) || fail 'Git 상태 조회 실패'
+echo '연결됨'
+echo "$path"
+printf '%s\n' "$status"

@@ -1,0 +1,114 @@
+<div align="center">
+
+<img src="docs/icon.png" width="96" alt="MARU 아이콘">
+
+# MARU WorkBench
+
+**Mac의 상태와 두 Git 저장소의 변경 사항을 한 창에서 확인합니다.**
+
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.3`　 `Private`
+
+[빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
+
+</div>
+
+## 한눈에 보기
+
+새 Mac을 준비할 때는 개발 도구가 어디에 설치됐는지 확인하고, 연결 문제가 생기면 이전 보고서와 DNS·네트워크 지문을 비교하세요. 설정을 바꾸기 전에는 **통합 관리 → 저장소**에서 작업 중인 브랜치와 아직 커밋하지 않은 파일부터 확인할 수 있습니다.
+
+| 화면 | 확인할 수 있는 것 |
+| --- | --- |
+| 개요 | 마지막 점검 시각, 보호 설정 요약, 기본 인터페이스, 명령어 수 |
+| 보안 설정 | 수신 방화벽, SIP, Gatekeeper, FileVault, XProtect 설치 기록 |
+| 네트워크 | IPv4·IPv6 기본 경로, 설정 변경 지문, 관련 시스템 확장 수 |
+| 개발 도구 | Git, SSH, chezmoi, Herdr, OMP, mise 등 실행 파일 위치 |
+| 저장소 | 로컬 폴더 연결, GitHub 복제, 브랜치와 변경 항목, Finder 열기 |
+| 점검 보고서 | 최근 Markdown 원문과 로컬 파일 위치 |
+
+> **점검 범위**　조회 불가는 비활성 상태와 구분합니다. ClamAV는 명령어 위치만 확인합니다. 바이러스 검사나 자동 치료는 수행하지 않습니다.
+
+## 세 저장소의 역할
+
+```mermaid
+flowchart TD
+    UI["MARU WorkBench · SwiftUI"] --> CLI["maru · 로컬 CLI"]
+    CLI --> Mac["macOS 상태 및 로컬 보고서"]
+    CLI --> Git["Git 상태 조회 및 복제"]
+    Git --> D["chezmoi-dotfiles · 시스템 환경"]
+    Git --> A["agent-workbench · 작업 공간"]
+```
+
+| 변경하려는 내용 | 관리 원본 |
+| --- | --- |
+| 앱 화면, CLI, 연결 검증, 보고서 표시 | 이 저장소 |
+| 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
+| 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
+
+v0.3은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+
+## 빠른 시작
+
+Apple Silicon Mac과 Xcode Command Line Tools가 필요합니다. GitHub 복제에는 이 비공개 저장소를 읽을 수 있는 GitHub CLI 계정을 사용하세요.
+
+```bash
+gh auth status
+gh repo clone leejongyoung/maru-workbench
+cd maru-workbench
+./build.sh
+bash test-repos.sh
+open "MARU WorkBench.app"
+```
+
+빌드는 저장소 안에 로컬 임시 서명된 앱을 만듭니다. 기존 설치본을 교체하려면 실행 중인 앱을 종료하고 검증한 빌드를 사용자 응용 프로그램 폴더로 옮기세요. Apple 공증과 조직 배포 서명은 별도 절차입니다.
+
+## 저장소 연결
+
+1. 사이드바에서 **통합 관리 → 저장소**를 엽니다.
+2. 기존 복사본이 있으면 **폴더 선택**으로 Git 최상위 디렉터리를 지정합니다. 새로 받을 때만 **GitHub에서 복제**를 사용합니다.
+3. 연결된 경로와 브랜치를 확인합니다. **⌘R**은 로컬 상태만 갱신합니다. 원격 변경은 자동으로 가져오지 않습니다.
+
+기존 설정과의 호환성을 위해 CLI 역할 이름은 `agents-workbench`입니다. 실제 저장소의 단수 이름 `agent-workbench`도 인식합니다. GitHub HTTPS 및 표준 SSH origin을 확인하며 임의의 원격 저장소 연결은 거부합니다.
+
+> **경로 주의**　기존 자동화는 `~/orca/agent-workbench`를 참조합니다. MARU에서 `~/Developer/personal/agent-workbench`를 사용 중이라면 초기 설정 스크립트를 실행하기 전에 경로를 대조하세요. 복제본이 두 개 생길 수 있습니다.
+
+## CLI
+
+앱 안의 실행 파일을 직접 사용하면 GUI와 같은 로직이 실행됩니다.
+
+```bash
+MARU="./MARU WorkBench.app/Contents/Resources/maru"
+"$MARU" tools
+"$MARU" status
+"$MARU" report
+"$MARU" repos
+"$MARU" repos show chezmoi-dotfiles
+"$MARU" repos connect agents-workbench "$HOME/Developer/personal/agent-workbench"
+```
+
+`status`는 새 보고서를 저장하고 원문을 출력합니다. `report`는 새 파일의 경로를 출력합니다. `repos reset <역할>`은 지정 경로만 해제하며 기본 위치의 저장소는 다시 감지될 수 있습니다.
+
+## 로컬 데이터와 보안
+
+- 연결 경로는 `~/Library/Application Support/MARU WorkBench/`에 저장합니다.
+- 점검 결과는 `~/Library/Logs/dotfiles-security/`에 사용자 전용 파일로 기록합니다. 자동 삭제나 외부 전송은 없습니다.
+- 보고서는 네트워크 구성 등의 단서를 포함합니다. 공유 전 민감한 값을 검토하세요.
+- 저장소는 비공개로 유지합니다. 인증 토큰, SSH 키, 서명 키, 고객 자료, 로컬 보고서는 커밋하지 않습니다.
+
+## 개발과 검증
+
+| 파일 | 역할 |
+| --- | --- |
+| `Maru.swift` · `Repos.swift` | 메인 창, 메뉴 막대, 저장소 화면 |
+| `maru` · `repositories` | CLI 명령 분기, 연결 검증 및 로컬 상태 |
+| `security-report` · `network-check` | macOS 점검과 보고서 생성 |
+| `build.sh` · `Info.plist` | ARM64 앱 번들 생성 및 서명 확인 |
+| `test-repos.sh` | 임시 Git 저장소에서 원격 주소, 한글 경로, 연결 해제 검증 |
+
+변경 후 깨끗한 체크아웃에서 빌드와 테스트를 실행하고 앱에서 연결 대기, 변경 목록, 조회 실패를 확인합니다. 아이콘을 수정할 때만 `mkdir -p AppIcon.iconset && swift icon.swift && python3 pack.py`를 실행하고 `docs/icon.png`도 갱신합니다.
+
+## 다음 개발 순서
+
+- [ ] 두 저장소의 기존 경로와 설정 우선순위 정리
+- [ ] 적용 대상별 변경 미리보기와 실패 시 복구 절차
+- [ ] 승인한 변경만 실행하고 결과와 이력 확인
+- [ ] agent-workbench의 작업 목록과 워크트리 연결

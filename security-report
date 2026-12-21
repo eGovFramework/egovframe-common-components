@@ -1,0 +1,40 @@
+#!/bin/bash
+set -eu
+umask 077
+export LC_ALL=C
+dir="$HOME/Library/Logs/dotfiles-security"
+mkdir -p "$dir"
+file=$(mktemp "$dir/$(date +%Y%m%d-%H%M%S).XXXXXX")
+status() {
+ case "$2" in
+  *"$3"*) result="활성" ;;
+  *"$4"*) result="비활성 · 확인 필요" ;;
+  *) result="확인 불가" ;;
+ esac
+ echo "| $1 | $result |"
+}
+{
+ echo "# Mac 보안 설정 점검"
+ echo
+ date '+%F %T %Z'
+ echo
+ echo "| 항목 | 결과 |"
+ echo "| --- | --- |"
+ status 'macOS 수신 방화벽' "$(/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null || :)" 'Firewall is enabled' 'Firewall is disabled'
+ status SIP "$(/usr/bin/csrutil status 2>/dev/null || :)" 'status: enabled.' 'status: disabled.'
+ status Gatekeeper "$(/usr/sbin/spctl --status 2>/dev/null || :)" 'assessments enabled' 'assessments disabled'
+ status FileVault "$(/usr/bin/fdesetup status 2>/dev/null || :)" 'FileVault is On.' 'FileVault is Off.'
+ if /usr/sbin/pkgutil --pkgs 2>/dev/null | grep -qi xprotect; then echo '| XProtect | 설치 기록 있음 · 최신 여부 미검증 |'; else echo '| XProtect | 확인 불가 |'; fi
+ for tool in clamscan freshclam mdatp; do
+ if command -v "$tool" >/dev/null; then echo "| $tool | 명령 있음 · 실행 상태 미검증 |"; else echo "| $tool | PATH에서 찾지 못함 |"; fi
+ done
+ echo
+ echo '## 네트워크 및 Git 상태'
+ echo '~~~'
+ check="$(dirname "$0")/network-check"
+ if [[ -x "$check" ]]; then "$check" || echo '진단 미완료'; else echo 'network-check 없음'; fi
+ echo '~~~'
+ echo '로컬 설정 스냅샷만 수집했습니다. 악성코드 검사, 취약점 검사, 외부 통신, 복구 훈련은 수행하지 않았습니다.'
+} > "$file"
+mv "$file" "$file.md"
+echo "$file.md"
