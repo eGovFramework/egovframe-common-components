@@ -41,10 +41,10 @@ private struct StudioResult: Decodable {
     var options:[String] {
         (folder.map{["--folder",$0]} ?? []) + (name.isEmpty ? [] : ["--name",name])
     }
-    func select(_ key:String) {
+    func select(_ key:String,_ initial:String? = nil) {
         if key != page {
             page = key
-            folder = nil
+            folder = initial
             name = ""
             rows = []
             message = ""
@@ -103,6 +103,7 @@ private struct StudioResult: Decodable {
 struct StudioPanel: View {
     let page: StudioPage
     let refresh: Int
+    let initialFolder: String?
     @StateObject private var model = StudioModel()
     var body: some View {
         Section(page.title) {
@@ -122,7 +123,7 @@ struct StudioPanel: View {
             if model.busy { ProgressView().controlSize(.small) }
             if !model.message.isEmpty { Text(model.message).textSelection(.enabled) }
         }.disabled(model.busy)
-        .onAppear { model.select(page.key) }
+        .onAppear { model.select(page.key,initialFolder) }
         .onChange(of:page.key) { _,key in model.select(key) }
         .onChange(of:refresh) { _,_ in model.load() }
         .confirmationDialog("작업 확인",isPresented:$model.confirming,titleVisibility:.visible) {

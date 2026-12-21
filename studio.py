@@ -14,6 +14,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import network
 import ops
+import portfolio
 import runtime
 import workbench as w
 from workbench import require
@@ -517,6 +518,8 @@ PAGES["access"] = access
 
 
 def main(args):
+    if args==["inventory"]:
+        return portfolio.inventory(policy()["projects"])
     parser = argparse.ArgumentParser()
     parser.add_argument("page",choices=PAGES)
     parser.add_argument("verb",choices=["status","plan","apply"],nargs="?",default="status")

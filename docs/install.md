@@ -1,4 +1,4 @@
-# MARU WorkBench 2.0.0-beta.1 설치 안내
+# MARU WorkBench 3.0.0 설치 안내
 
 Apple Silicon Mac과 macOS 14 이상에서 사용하는 개인용 로컬 빌드입니다. Apple 공증과 기관 배포 서명은 별도로 준비해야 합니다. macOS에서 실행을 차단하면 조직의 승인된 배포 절차나 신뢰하는 소스 빌드를 이용하세요.
 
