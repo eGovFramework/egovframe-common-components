@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="docs/icon.png" width="96" alt="MARU 아이콘">
+<img src="docs/icon.png" width="144" alt="MARU · 달빛 아래 청자색 능선과 터미널 프롬프트">
 
 # MARU WorkBench
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v1.0`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v1.0.1`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -49,7 +49,7 @@ flowchart TD
 | 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
 | 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
 
-v1.0은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+v1.0.1은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
 
 ## 설치 및 운영
 
@@ -221,7 +221,7 @@ maru av disable
 | `build.sh` · `Info.plist` | ARM64 앱 번들 생성 및 서명 확인 |
 | `test-repos.sh` | 임시 Git 저장소에서 원격 주소, 한글 경로, 연결 해제 검증 |
 
-변경 후 깨끗한 체크아웃에서 빌드와 테스트를 실행하고 앱에서 연결 대기, 변경 목록, 조회 실패를 확인합니다. 아이콘을 수정할 때만 `mkdir -p AppIcon.iconset && swift icon.swift && python3 pack.py`를 실행하고 `docs/icon.png`도 갱신합니다.
+변경 후 깨끗한 체크아웃에서 빌드와 테스트를 실행하고 앱에서 연결 대기, 변경 목록, 조회 실패를 확인합니다. 아이콘을 바꿀 때는 `swift icon.swift && python3 pack.py`로 모든 크기와 README 미리보기를 다시 생성합니다.
 
 ## 개발 현황
 

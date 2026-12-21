@@ -12,4 +12,4 @@ mkdir -p "build" "$stage/$name"
 ditto "MARU WorkBench.app" "$stage/$name/MARU WorkBench.app"
 cp install.command docs/install.md "$stage/$name/"
 ditto -c -k --keepParent "$stage/$name" "build/$name.zip"
-shasum -a 256 "build/$name.zip" > "build/$name.zip.sha256"
+(cd build && shasum -a 256 "$name.zip" > "$name.zip.sha256")
