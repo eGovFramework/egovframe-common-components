@@ -183,3 +183,27 @@ class Control(unittest.TestCase):
                     a.call("status")
             finally:
                 server.shutdown()
+
+
+class AppRecovery(unittest.TestCase):
+    def test_rollback(self):
+        import ops as o
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            ident="20261221-173708"
+            folder=root/"backups"/ident
+            old=folder/"previous.bundle"
+            old.mkdir(parents=True)
+            app=root/"installed.app"
+            app.mkdir()
+            (app/"new").touch()
+            def info(p):
+                version=2 if (p/"new").exists() else 1
+                return dict(version=str(version),build=version)
+            with patch.object(o,"ROOT",root),patch.object(o,"APP",app),patch.object(o,"inspect_app",side_effect=info):
+                with self.assertRaises(ValueError):
+                    o.rollback(ident,"bad")
+                token=o.rollback_plan(ident)["token"]
+                o.rollback(ident,token)
+                self.assertTrue((folder/"restored-from.bundle/new").is_file())
+                self.assertFalse((app/"new").exists())

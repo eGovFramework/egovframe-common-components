@@ -43,3 +43,28 @@ for key in personal si public; do
     "$cli" baseline "$key" export "$token" | /usr/bin/python3 -I -c 'from pathlib import Path;import sys,json;f=Path(json.load(sys.stdin)["saved"]);assert f.is_file() and str(Path.home()) not in f.read_text()'
 done
 echo 'Baseline export PASS'
+test -s ax.md
+echo 'Offline operations'
+"$cli" control enroll fixture auditor > "$tmp/fixture-path"
+test -s "$(cat "$tmp/fixture-path")"
+"$cli" control revoke fixture
+for k in public-egov si-spring; do
+    token=$("$cli" studio delivery plan "$k" --name demo | /usr/bin/python3 -I -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+    echo demo | "$cli" studio delivery apply "$k" "$token" --stdin >/dev/null
+done
+grep -q egovframe-boot "$HOME/Developer/public/demo/pom.xml"
+grep -q spring-boot "$HOME/Developer/si/demo/pom.xml"
+for spec in "security report-7" "knowledge export"; do
+    read -r screen action <<< "$spec"
+    token=$("$cli" studio "$screen" plan "$action" --folder "$HOME/Developer/public/demo" | /usr/bin/python3 -I -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+    "$cli" studio "$screen" apply "$action" "$token" --folder "$HOME/Developer/public/demo" >/dev/null
+done
+test "$(find "$HOME/Library/Application Support/MARU WorkBench/handover" -name '*.md' | wc -l)" -eq 10
+codesign --verify --deep --strict "$app"
+echo 'Device registration, project templates, reports and handover PASS'
+./install-preview.command
+test -x "$HOME/.local/bin/maru-preview"
+"$HOME/.local/bin/maru-preview" studio fleet >/dev/null
+if ./install-preview.command >/dev/null; then exit 1; fi
+codesign --verify --deep --strict "$app"
+echo 'Side-by-side preview PASS'

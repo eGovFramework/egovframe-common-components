@@ -55,6 +55,8 @@ private struct StudioResult: Decodable {
             page = key
             folder = initial
             name = ""
+            draft = ""
+            pending = []
             rows = []
             message = ""
             confirming = false
@@ -124,7 +126,7 @@ struct StudioPanel: View {
             Text(page.hint).foregroundStyle(.secondary)
             if page.folder {
                 HStack {
-                    Button("프로젝트 선택…") { model.pick() }
+                    Button(page.key=="fleet" ? "상태 폴더 선택…" : "프로젝트 선택…") { model.pick() }
                     if let path = model.folder {
                         Text(path).lineLimit(1).truncationMode(.middle).help(path)
                         Button("해제") { model.folder = nil; model.load() }
@@ -151,7 +153,7 @@ struct StudioPanel: View {
                     Text(row.title).font(.headline)
                     Text(row.detail).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                     if !row.buttons.isEmpty {
-                        HStack {
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:140),alignment:.leading)],alignment:.leading) {
                             ForEach(row.buttons) { button in
                                 Button(button.label) { model.plan(button.id) }
                             }

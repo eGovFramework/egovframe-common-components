@@ -6,7 +6,7 @@
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v4.0.0`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `10.0.0-dev.1`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -14,7 +14,7 @@
 
 ## 한눈에 보기
 
-[5.0 설계와 오프라인 검증](docs/fleet-5.md) · 여러 Mac과 Splash 기반 로컬 추론
+[5~10 개발판 사용 가이드](docs/ax.md) · [최초 기기 연동 설계](docs/fleet-5.md) · [안정 버전 4.0](https://github.com/leejongyoung/maru-workbench/releases/tag/v4.0.0)
 
 [개발 환경 운영 가이드](docs/studio.md) · [단계별 진행 기록](PROGRESS.md)
 
@@ -58,7 +58,7 @@ flowchart TD
 | 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
 | 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
 
-v4.0.0은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+MARU는 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
 
 ## 설치 및 운영
 

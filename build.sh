@@ -24,6 +24,10 @@ else
     rm -f "$c/Resources/maru-standards-v1.json"
     rm -f "$c/Resources/maru-delivery-v1.json"
 fi
-swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" Maru.swift Repos.swift Workspace.swift Antivirus.swift Network.swift Office.swift Operations.swift Runtime.swift Studio.swift Portfolio.swift Baseline.swift -o "$c/MacOS/MaruWorkbench"
-codesign --force --sign - "$app"
+swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" Maru.swift Repos.swift Workspace.swift Antivirus.swift Network.swift Office.swift Operations.swift Runtime.swift Studio.swift Portfolio.swift Baseline.swift AXHub.swift -o "$c/MacOS/MaruWorkbench"
+if [[ -n "${MARU_SIGN_IDENTITY:-}" ]]; then
+    codesign --force --options runtime --timestamp --sign "$MARU_SIGN_IDENTITY" "$app"
+else
+    codesign --force --sign - "$app"
+fi
 codesign --verify --strict "$app"

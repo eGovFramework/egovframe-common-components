@@ -279,6 +279,45 @@ def sync(name,head,remote):
     return name+" 업데이트 완료"
 
 
+def inspect_app(path):
+    require(path.is_dir() and path.resolve()==path,"백업 경로 확인 필요")
+    w.run("/usr/bin/codesign","--verify","--deep","--strict",path)
+    info = plistlib.loads((path/"Contents/Info.plist").read_bytes())
+    require(info["CFBundleIdentifier"]=="local.maru.workbench" and info["CFBundleExecutable"]=="MaruWorkbench",
+            "MARU 번들 확인 필요")
+    binary = path/"Contents/MacOS/MaruWorkbench"
+    return dict(version=info["CFBundleShortVersionString"],build=int(info["CFBundleVersion"]),
+                signature=hashlib.sha256(binary.read_bytes()).hexdigest())
+
+
+def rollback_plan(ident):
+    require(re.fullmatch(r"\d{8}-\d{6}(?:-\d{6})?",ident),"백업 이름 확인 필요")
+    folder = ROOT/"backups"/ident
+    current = inspect_app(APP)
+    old = inspect_app(folder/"previous.bundle")
+    require(old["build"]<current["build"],"이전 버전만 복원할 수 있습니다.")
+    require(not (folder/"restored-from.bundle").exists(),"이미 사용한 백업입니다.")
+    return dict(token=digest([ident,current,old]),changes=[current["version"]+" → "+old["version"]])
+
+
+def rollback(ident,token):
+    require(rollback_plan(ident)["token"]==token,"백업 또는 설치본이 변경되었습니다.")
+    folder=ROOT/"backups"/ident
+    previous=folder/"previous.bundle"
+    moved=folder/"restored-from.bundle"
+    require(not moved.is_symlink(),"백업 경로 보호")
+    APP.rename(moved)
+    try:
+        previous.rename(APP)
+        inspect_app(APP)
+    except Exception:
+        if APP.exists():
+            APP.rename(previous)
+        moved.rename(APP)
+        raise
+    return "앱 복원 완료 · 다시 실행하세요."
+
+
 def deploy(head):
     root,row=repository(REPOS[2],True)
     require(row["build"] and row["head"]==head,"원격 main과 일치하는 깨끗한 로컬 소스가 필요합니다.")
@@ -371,6 +410,12 @@ def dashboard(key,fetch=False):
 
 
 def execute(args):
+    if args==["versions"]:
+        return [p.parent.name for p in sorted((ROOT/"backups").glob("*/previous.bundle"),reverse=True)]
+    if len(args)==2 and args[0]=="rollback-plan":
+        return rollback_plan(args[1])
+    if len(args)==3 and args[0]=="rollback":
+        return rollback(*args[1:])
     if len(args)==3 and args[0]=="checkpoint":
         return checkpoint(w.repo(REPOS[0]),args[1],args[2])
     if len(args)==2 and args[0] in ("plan","fetch") and args[1] in PROFILES:

@@ -24,6 +24,7 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil) throws -> S
 
 @MainActor final class Model:ObservableObject {
     @Published var projectPath:String?
+    @Published var english = false
     @Published var studioRefresh = 0
     @Published var diagnostics: NetworkState?
     @Published var tab:Int? = 0
@@ -60,8 +61,8 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil) throws -> S
         }
     }
 }
-let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업","백신 검사","업무 및 복구","설치 및 운영","개발 런타임"] + StudioPage.items.prefix(6).map{$0.title} + ["프로젝트 모음","환경 기준 점검"] + StudioPage.items.dropFirst(6).map{$0.title}
-let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase","shippingbox","chevron.left.forwardslash.chevron.right"] + StudioPage.items.prefix(6).map{$0.icon} + ["square.grid.2x2","checklist"] + StudioPage.items.dropFirst(6).map{$0.icon}
+let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업","백신 검사","업무 및 복구","설치 및 운영","개발 런타임"] + StudioPage.items.prefix(6).map{$0.title} + ["프로젝트 모음","환경 기준 점검"] + StudioPage.items.dropFirst(6).map{$0.title} + ["AX 작업 공간"]
+let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase","shippingbox","chevron.left.forwardslash.chevron.right"] + StudioPage.items.prefix(6).map{$0.icon} + ["square.grid.2x2","checklist"] + StudioPage.items.dropFirst(6).map{$0.icon} + ["rectangle.3.group"]
 struct Board:View {
  private static let artwork: NSImage = {
     if let url = Bundle.main.url(forResource:"MaruMoon",withExtension:"icns"),
@@ -115,6 +116,7 @@ struct Board:View {
             }.padding(.vertical,8)
         }
         Section("이 Mac"){
+            link(26,"로컬 AI · 개발 자동화 · 조직 관리",.teal)
             link(19,"개인·SI·공공기관별 필수 항목과 변경 이력",.teal)
             link(1,"보호 설정 4개  ·  "+m.summary,.teal)
             link(2,"기본 IPv4 인터페이스  ·  "+display(value("default.inet")),.blue)
@@ -146,7 +148,8 @@ struct Board:View {
             else { m.projectPath=path }
             m.tab=index
         }
-    case 12...17,20...:
+    case 26: AXHub(model:m)
+    case 12...17,20...25:
         if let page = StudioPage.at(selected) { StudioPanel(page:page,refresh:m.studioRefresh,initialFolder:m.projectPath) }
     case 11: RuntimePanel(model:runtimes)
     case 10: OperationsPanel(ops:ops)
@@ -180,9 +183,9 @@ struct Board:View {
  var body:some View {
     NavigationSplitView{
         List(selection:$m.tab){
-            Section("이 Mac"){ForEach([0,19,1,8,2,17],id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
+            Section("이 Mac"){ForEach([0,26,19,1,8,2,17],id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
             Section("개발 환경"){ForEach([18,15,3,11,12,13,14,16,7],id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
-            Section("AX 운영"){ForEach(20..<pages.count,id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
+            Section("AX 운영"){ForEach(20..<26,id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
             Section("통합 관리"){Label(pages[10],systemImage:icons[10]).tag(10);Label(pages[9],systemImage:icons[9]).tag(9);Label(pages[5],systemImage:icons[5]).tag(5);Label(pages[6],systemImage:icons[6]).tag(6)}
             Section("기록"){Label(pages[4],systemImage:icons[4]).tag(4)}
         }.listStyle(.sidebar).navigationSplitViewColumnWidth(min:170,ideal:190,max:260)
@@ -190,7 +193,7 @@ struct Board:View {
         Form{
             if !m.error.isEmpty {Label(m.error,systemImage:"exclamationmark.triangle")}
             content
-        }.formStyle(.grouped).navigationTitle(pages[selected]).onChange(of:selected){_,page in if !(12...17).contains(page) { m.projectPath=nil }; if page==19 { standards.load() } else if page==18 { portfolio.refresh() } else if page==11 {runtimes.load()} else if page==10 {ops.load()} else if page==9 {office.load()} else if page==8 {av.run()} else if page==3 {w.perform("packages",["list"])} else if page==5 {repos.reload()} else if page==6 {gh.load()}}
+        }.formStyle(.grouped).navigationTitle(pages[selected]).onChange(of:selected){_,page in if !(12...17).contains(page) && !(20...25).contains(page) { m.projectPath=nil }; if page==19 { standards.load() } else if page==18 { portfolio.refresh() } else if page==11 {runtimes.load()} else if page==10 {ops.load()} else if page==9 {office.load()} else if page==8 {av.run()} else if page==3 {w.perform("packages",["list"])} else if page==5 {repos.reload()} else if page==6 {gh.load()}}
         .toolbar{
             ToolbarItemGroup {
                 if m.busy {ProgressView().controlSize(.small)}

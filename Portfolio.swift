@@ -103,6 +103,11 @@ struct PortfolioPanel: View {
                         Button("Finder"){ NSWorkspace.shared.selectFile(nil,inFileViewerRootedAtPath:item.path) }
                         Button("런타임"){ navigate(11,item.path) }
                         Button("터미널"){ navigate(16,item.path) }
+                        Menu("AX") {
+                            Button("에이전트 실행") { navigate(21,item.path) }
+                            Button("공급망 점검") { navigate(23,item.path) }
+                            Button("지식 및 산출물") { navigate(24,item.path) }
+                        }.fixedSize()
                         if item.stack.contains("Maven") || item.stack.contains("Gradle") { Button("Java 점검"){ navigate(12,item.path) } }
                         if item.stack.contains("Docker") || item.stack.contains("Compose") { Button("컨테이너"){ navigate(14,item.path) } }
                     }.buttonStyle(.bordered)

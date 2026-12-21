@@ -10,6 +10,13 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "build" "$stage/$name"
 ditto "MARU WorkBench.app" "$stage/$name/MARU WorkBench.app"
-cp install.command docs/install.md docs/studio.md "$stage/$name/"
+if [[ -n "${MARU_NOTARY_PROFILE:-}" ]]; then
+    [[ -n "${MARU_SIGN_IDENTITY:-}" ]] || { echo 'Developer ID 서명이 필요합니다.'; exit 1; }
+    ditto -c -k --keepParent "$stage/$name/MARU WorkBench.app" "$stage/notary.zip"
+    xcrun notarytool submit "$stage/notary.zip" --keychain-profile "$MARU_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$stage/$name/MARU WorkBench.app"
+    xcrun stapler validate "$stage/$name/MARU WorkBench.app"
+fi
+cp install.command install-preview.command docs/install.md docs/studio.md docs/ax.md "$stage/$name/"
 ditto -c -k --keepParent "$stage/$name" "build/$name.zip"
 (cd build && shasum -a 256 "$name.zip" > "$name.zip.sha256")
