@@ -27,7 +27,7 @@ fi
 src="MARU WorkBench.app"
 codesign --verify --deep --strict "$src"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$src/Contents/Info.plist")
-[[ "$version" == *-dev.* || "$version" == *-beta.* ]] || { echo '개발판 전용입니다.'; exit 1; }
+[[ "$version" == *-dev.* || "$version" == *-beta.* || "$version" == *-rc.* ]] || { echo '개발판 전용입니다.'; exit 1; }
 mkdir -p "$HOME/Applications" "$HOME/.local/bin"
 tmp=$(mktemp -d "$HOME/Applications/.preview.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT

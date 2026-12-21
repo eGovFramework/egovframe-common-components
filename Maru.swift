@@ -111,21 +111,42 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
         if rows.isEmpty {return "점검 대기"}
         return "비활성 \(rows.filter{$0[1].contains("비활성")}.count)  ·  조회 불가 \(rows.filter{$0[1].contains("불가")}.count)"
     }
-    func refresh(){
+    typealias Read = @Sendable (String,[String]) throws -> String
+    @Published var loadingReadiness = false
+    func loadReadiness(using read:@escaping Read = {try query($0,$1)}) {
+        guard !loadingReadiness else {return}
+        loadingReadiness = true
+        Task {
+            readiness = await Task.detached {
+                (try? read("readiness",[])) ?? ""
+            }.value
+            loadingReadiness = false
+        }
+    }
+    func refresh(using read:@escaping Read = {try query($0,$1)}) {
         guard !busy else{return}
-        busy = true; error = ""
+        busy = true
+        error = ""
         Task {
             defer { busy = false }
+            let inventory = Task.detached { try? read("tools",[]) }
+            let devices = Task.detached { try? read("studio",["fleet","status"]) }
+            let reportTask = Task.detached {
+                let url = URL(fileURLWithPath:try read("report",[]))
+                return (url,try String(contentsOf:url,encoding:.utf8))
+            }
+            tools = await inventory.value ?? ""
+            fleet = Self.fleetLabel(await devices.value ?? "")
             do {
-                let result = try await Task.detached {
-                    let url = URL(fileURLWithPath:try query("report"))
-                    return (url,try String(contentsOf:url,encoding:.utf8),try query("tools"),try query("readiness"),try JSONDecoder().decode(NetworkState.self,from:Data(query("network",["status"]).utf8)))
-                }.value
-                let raw = await Task.detached { (try? query("studio",["fleet","status"])) ?? "" }.value
-                fleet = Self.fleetLabel(raw)
-                file = result.0; report = result.1; tools = result.2; readiness = result.3; diagnostics = result.4
+                let (url,text) = try await reportTask.value
+                file = url
+                report = text
                 if rows.isEmpty {error = "보고서 형식을 확인해 주세요."}
             } catch {self.error = "새 점검 실패 · 이전 결과가 표시될 수 있습니다."}
+            // The report command updates network history. Read it only after collection.
+            diagnostics = await Task.detached {
+                try? JSONDecoder().decode(NetworkState.self,from:Data(read("network",["status"]).utf8))
+            }.value
         }
     }
 }
@@ -202,6 +223,8 @@ struct StatusTile: View {
              .overlay(RoundedRectangle(cornerRadius:12).stroke(.primary.opacity(contrast == .increased ? 0.65 : 0.12)))
              .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityElement(children:.combine)
+         .accessibilityLabel(Text(pages[route])).accessibilityValue(Text(detail))
+         .accessibilityHint("세부 화면 열기")
     }
 }
 
@@ -255,7 +278,7 @@ struct Board:View {
         }
         Section("최근 점검") {
             LazyVGrid(columns:[GridItem(.adaptive(minimum:205,maximum:360))],spacing:10) {
-                StatusTile(route:3,detail:tools.isEmpty ? "조회 대기" : "명령어 \(tools.filter{$0[1].hasPrefix("/")}.count) / \(tools.count)개 확인",ink:.indigo,open:jump)
+                StatusTile(route:3,detail:tools.isEmpty ? (m.busy ? "조회 중" : "조회 불가") : "명령어 \(tools.filter{$0[1].hasPrefix("/")}.count) / \(tools.count)개 확인",ink:.indigo,open:jump)
                 StatusTile(route:1,detail:m.summary,ink:m.attention.isEmpty ? .teal : .orange,open:jump)
                 StatusTile(route:2,detail:"기본 IPv4 · "+display(value("default.inet")),ink:.blue,open:jump)
                 StatusTile(route:20,detail:m.fleet,ink:.teal,open:jump)
@@ -305,6 +328,8 @@ struct Board:View {
     case 7: TaskPanel(w:w)
     case 3:
         ToolPanel(w:w,m:m)
+        if m.loadingReadiness { ProgressView("저장소 확인 중") }
+        else if m.readiness.isEmpty { Text("저장소 상태를 확인할 수 없습니다.") }
         ForEach(m.readiness.components(separatedBy:"@").filter{!$0.isEmpty},id:\.self){group in
             let rows=group.split(separator:"\n").map(String.init)
             Section(rows.first=="agents-workbench" ? "agent-workbench" : "chezmoi-dotfiles"){
@@ -387,7 +412,7 @@ struct Board:View {
                             Label(route == 15 ? "새 프로젝트" : pages[route],systemImage:icons[route])
                             Spacer()
                             Text(MenuGroup.all.first{$0.routes.contains(route)}?.title ?? "").foregroundStyle(.secondary)
-                            if route == target { Image(systemName:"return") }
+                            if route == target { Image(systemName:"return").accessibilityHidden(true) }
                         }.padding(9).contentShape(Rectangle())
                          .background(Color.accentColor.opacity(route == target ? 0.12 : 0),in:RoundedRectangle(cornerRadius:8))
                     }.buttonStyle(.plain).id(route)
@@ -401,6 +426,7 @@ struct Board:View {
  func reload(_ route:Int, manual:Bool = false) {
     switch route {
     case 3:
+        m.loadReadiness()
         w.perform("packages",["list"])
         if manual { m.refresh() }
     case 5: repos.reload()
@@ -444,7 +470,7 @@ struct Board:View {
                 Button("이전",systemImage:"chevron.left"){m.travel(back:true)}.disabled(m.previous.isEmpty).keyboardShortcut("[")
                 Button("다음",systemImage:"chevron.right"){m.travel(back:false)}.disabled(m.upcoming.isEmpty).keyboardShortcut("]")
                 Button("작업 검색",systemImage:"magnifyingglass"){m.showPalette()}.keyboardShortcut("k").help("작업 검색 (⌘K)")
-                if m.busy {ProgressView().controlSize(.small)}
+                if m.busy {ProgressView("이 Mac 점검 중").labelsHidden().controlSize(.small)}
                 if selected != 26 && selected != 7 {
                     Button("새로고침",systemImage:"arrow.clockwise"){reload(selected,manual:true)}
                         .keyboardShortcut("r").disabled(m.busy).help("현재 화면 새로고침 (⌘R)")

@@ -6,7 +6,7 @@ old=${1:?Provide the previous preview zip}
 cd "$(dirname "$0")"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
 new="build/MARU-WorkBench-$version-arm64.zip"
-[[ -f "$old" && "$version" == *-beta.* && ! "$old" -ef "$new" ]] || exit 2
+[[ -f "$old" && ( "$version" == *-beta.* || "$version" == *-rc.* ) && ! "$old" -ef "$new" ]] || exit 2
 /usr/bin/python3 -B -m unittest
 ./package.sh
 app="MARU WorkBench.app"

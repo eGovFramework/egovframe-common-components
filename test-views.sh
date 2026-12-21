@@ -23,6 +23,24 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         precondition(Portfolio.updated(["a","b","c"],"d") == ["d","a","b"])
         precondition(Model.fleetLabel(#"{"rows":[{"title":"Splash · mini"}]}"#) == "Splash · mini 등록")
         precondition(Model.fleetLabel("") == "기기 정보 조회 불가")
+        let partial = Model()
+        partial.refresh { command,_ in
+            switch command {
+            case "tools": return "git\t/usr/bin/git"
+            case "studio": return #"{"rows":[{"title":"Splash · mini"}]}"#
+            case "report","network": throw NSError(domain:"Fixture",code:1)
+            default: preconditionFailure("Unexpected startup command "+command)
+            }
+        }
+        for _ in 0..<100 where partial.busy { try await Task.sleep(nanoseconds:10_000_000) }
+        precondition(!partial.busy && !partial.error.isEmpty && partial.diagnostics == nil)
+        precondition(partial.tools.hasPrefix("git") && partial.fleet == "Splash · mini 등록")
+        partial.loadReadiness { command,_ in
+            precondition(command == "readiness")
+            return "@chezmoi-dotfiles"
+        }
+        for _ in 0..<100 where partial.loadingReadiness { try await Task.sleep(nanoseconds:10_000_000) }
+        precondition(partial.readiness == "@chezmoi-dotfiles")
         let dashboard = Model()
         precondition(dashboard.attention.isEmpty && dashboard.summary == "점검 대기")
         dashboard.report = "| 이름 | 상태 |\n| --- | --- |\n| A | 활성 |\n| B | 비활성 |\n| C | 조회 불가 |"
