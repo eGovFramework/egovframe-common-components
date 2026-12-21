@@ -4,9 +4,9 @@
 
 # MARU WorkBench
 
-**Mac의 상태와 두 Git 저장소의 변경 사항을 한 창에서 확인합니다.**
+**Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.6`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.7`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -21,7 +21,9 @@
 | 개요 | 마지막 점검 시각, 보호 설정 요약, 기본 인터페이스, 명령어 수 |
 | 보안 설정 | 수신 방화벽, SIP, Gatekeeper, FileVault, XProtect 설치 기록 |
 | 네트워크 | IPv4·IPv6 기본 경로, 설정 변경 지문, 관련 시스템 확장 수 |
-| 개발 도구 | Git, SSH, chezmoi, Herdr, OMP, mise 등 실행 파일 위치 |
+| 개발 도구 | 설치 주체, 개별 설치·업데이트·제거, 실행 경로, 저장소별 준비 상태 |
+| 에이전트 작업 | Ghostty에서 Herdr·OMP 실행, 새 워크트리 만들기, 작업 검색 및 상태 필터 |
+| GitHub 및 Git | gh 로그인·로그아웃, 저장소별 작성자 이메일과 원격 상태 |
 | 저장소 | 로컬 폴더 연결, GitHub 복제, 브랜치와 변경 항목, Finder 열기 |
 | 점검 보고서 | 최근 Markdown 원문과 로컬 파일 위치 |
 
@@ -44,7 +46,14 @@ flowchart TD
 | 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
 | 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
 
-v0.6은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+v0.7은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+
+## 첫 작업 시작하기
+
+1. **저장소**에서 두 저장소의 실제 경로와 origin을 확인합니다. 신뢰하는 로컬 복제본만 연결합니다.
+2. **개발 도구**에서 Herdr, mise, OMP, uv 순서로 준비합니다. 이미 있는 설치는 외부 관리로 표시합니다. Homebrew 자체는 사전에 설치해야 합니다.
+3. **에이전트 작업 → 작업 불러오기**를 누르면 연결된 저장소의 `scripts/task list --json --all`을 실행합니다. 워크트리에서는 브랜치와 이름이 일치하는 작업의 상태를 우선합니다. 작업 ID에는 프로젝트 이름이 포함될 수 있습니다.
+4. **Herdr 열기**로 Ghostty에서 작업 공간을 열고 새 이름을 입력합니다. **Herdr에서 시작**은 브랜치와 워크트리를 만듭니다. OMP를 선택한 경우 uv가 필요한 Python을 내려받을 수 있습니다. 모델 제공자 인증은 OMP에서 별도로 진행합니다.
 
 ## 빠른 시작
 
@@ -56,6 +65,7 @@ gh repo clone leejongyoung/maru-workbench
 cd maru-workbench
 ./build.sh
 bash test-repos.sh
+python3 -B test_workbench.py
 open "MARU WorkBench.app"
 ```
 
@@ -78,6 +88,16 @@ open "MARU WorkBench.app"
 ```bash
 MARU="./MARU WorkBench.app/Contents/Resources/maru"
 "$MARU" tools
+"$MARU" packages list
+"$MARU" tasks
+"$MARU" tasks --all
+# 아래 명령은 실행 시 환경을 변경하거나 앱을 엽니다.
+# "$MARU" packages install herdr
+# "$MARU" packages update herdr
+# "$MARU" packages remove herdr
+# "$MARU" open herdr
+# "$MARU" open omp
+# "$MARU" start py-sample --omp
 "$MARU" status
 "$MARU" report
 "$MARU" repos
@@ -106,12 +126,12 @@ MARU="./MARU WorkBench.app/Contents/Resources/maru"
 
 변경 후 깨끗한 체크아웃에서 빌드와 테스트를 실행하고 앱에서 연결 대기, 변경 목록, 조회 실패를 확인합니다. 아이콘을 수정할 때만 `mkdir -p AppIcon.iconset && swift icon.swift && python3 pack.py`를 실행하고 `docs/icon.png`도 갱신합니다.
 
-## 다음 개발 순서
+## 개발 현황
 
 - [ ] 두 저장소의 기존 경로와 설정 우선순위 정리
 - [ ] 적용 대상별 변경 미리보기와 실패 시 복구 절차
-- [ ] 승인한 변경만 실행하고 결과와 이력 확인
-- [ ] agent-workbench의 작업 목록과 워크트리 연결
+- [x] 개별 패키지 변경과 로컬 이력 기록
+- [x] agent-workbench의 작업 목록과 워크트리 연결
 
 ## 커밋 전 확인
 
@@ -146,4 +166,4 @@ MARU 자체는 기본 경로인 `~/Developer/personal/maru-workbench`에서 관�
 
 ### 설치 전 점검
 
-**개발 도구** 또는 `"$MARU" readiness`로 두 저장소의 시범 점검 목록을 읽습니다. 시스템 목록은 docs/maru-v1.tsv, 작업 환경 목록은 tasks/2026-12-21-maru-integration/maru-v1.tsv입니다. Brewfile 항목 수는 정적 선언 기준이며 설치 여부를 나타내지 않습니다. 이 조회는 저장소 셸 코드를 실행하지 않습니다.
+**개발 도구** 또는 `"$MARU" readiness`로 두 저장소의 시범 점검 목록을 읽습니다. 시스템 목록은 docs/maru-v1.tsv, 작업 환경 목록은 integrations/maru/v1.tsv입니다. Brewfile 항목 수는 정적 선언 기준이며 설치 여부를 나타내지 않습니다. 이 조회는 저장소 셸 코드를 실행하지 않습니다.

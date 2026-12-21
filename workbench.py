@@ -1,0 +1,240 @@
+"""MARU's local package receipts and workbench adapter. No shell evaluation."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+BASE = Path(__file__).resolve().parent
+HOME = Path.home()
+STATE = HOME / "Library/Application Support/MARU WorkBench/packages"
+BREW = Path("/opt/homebrew/bin/brew")
+CELLAR = BREW.parent.parent / "Cellar"
+OMP = "github:can1357/oh-my-pi"
+LINK = HOME / ".local/bin/omp"
+TOOLS = ("herdr", "mise", "omp", "starship", "uv", "gh", "chezmoi", "git")
+os.umask(0o077)
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def run(*args, env=None):
+    result = subprocess.run(args, cwd=HOME, env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, errors="replace")
+    require(result.returncode == 0, (result.stderr or result.stdout).strip()[-900:] or "명령 실패")
+    return result.stdout.strip()
+
+
+def repo(name):
+    lines = run(BASE / "repositories", "show", name).splitlines()
+    require(lines and lines[0] == "연결됨", name + " 저장소를 연결하세요.")
+    return Path(lines[1])
+
+
+def declared(root, name):
+    if name == "omp":
+        path, line = root / "dot_config/mise/config.toml", '"' + OMP + '" = "latest"'
+    else:
+        path = root / ("Brewfile.desktop" if name == "herdr" else "Brewfile")
+        line = 'brew "' + name + '"'
+    return path.is_file() and not path.is_symlink() and line in path.read_text().splitlines()
+
+
+def receipt(name):
+    return STATE / (name + ".json")
+
+
+def fingerprint(path):
+    info = path.stat()
+    return [str(path.resolve()), info.st_ino, info.st_mtime_ns, info.st_size]
+
+
+def inspect(root, name):
+    path = shutil.which(name)
+    record = receipt(name)
+    version = ""
+    status = "설치 가능"
+    if record.exists():
+        previous = json.loads(record.read_text())
+        version = previous["version"]
+        if (path and fingerprint(Path(path)) == previous["file"] and
+                (name != "omp" or (Path(path) == LINK and LINK.is_symlink()))):
+            status = "MARU 관리"
+        else:
+            status = "설치 기록 확인 필요"
+    elif path or (CELLAR / name).exists() or (name == "omp" and LINK.is_symlink()):
+        status = "외부 관리"
+    elif name == "omp" and not shutil.which("mise"):
+        status = "mise 필요"
+    elif name != "omp" and not BREW.is_file():
+        status = "Homebrew 필요"
+    if status == "설치 가능" and not declared(root, name):
+        status = "선언 없음"
+    return dict(id=name, status=status, version=version, path=path or "",
+                declared=declared(root, name))
+
+
+def mise(*args):
+    env = dict(os.environ, MISE_DATA_DIR=str(STATE / "mise"), MISE_CONFIG_DIR=str(STATE / "config"),
+               MISE_NO_CONFIG="1", MISE_YES="1")
+    return run("mise", *args, env=env)
+
+
+def change(root, action, name):
+    current = inspect(root, name)
+    require(current["status"] == ("설치 가능" if action == "install" else "MARU 관리"),
+            "현재 상태에서 변경할 수 없습니다. 목록을 새로고침하세요.")
+    require(action == "remove" or current["declared"], "dotfiles 선언을 확인하세요.")
+    if name == "omp":
+        if action == "remove":
+            mise("uninstall", OMP + "@" + current["version"])
+            LINK.unlink()
+        else:
+            mise("install", OMP + "@latest")
+            folder = Path(mise("where", OMP + "@latest")).resolve()
+            require((STATE / "mise/installs").resolve() in folder.parents, "mise 설치 경로 오류")
+            binary = next((p for p in (folder / "bin/omp", folder / "omp") if os.access(p, os.X_OK)), None)
+            require(binary, "OMP 실행 파일을 찾지 못했습니다.")
+            LINK.parent.mkdir(parents=True, exist_ok=True)
+            if action == "install":
+                LINK.symlink_to(binary)
+            else:
+                temp = LINK.with_name(".maru-omp-" + str(os.getpid()))
+                temp.symlink_to(binary)
+                temp.replace(LINK)
+            version = folder.name
+    else:
+        if action == "remove" and name == "mise":
+            require(not receipt("omp").exists(), "MARU로 설치한 OMP를 먼저 제거하세요.")
+        env = dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP="1", HOMEBREW_NO_AUTOREMOVE="1")
+        if action == "remove":
+            require(not run(BREW, "uses", "--installed", name, env=env), "의존하는 패키지가 있습니다.")
+        op = {"install": "install", "update": "upgrade", "remove": "uninstall"}[action]
+        run(BREW, op, "--formula", name, env=env)
+        if action != "remove":
+            binary = BREW.parent / name
+            require(binary.is_file() and (CELLAR / name) in binary.resolve().parents, "설치 경로 확인 필요")
+            version = binary.resolve().relative_to(CELLAR / name).parts[0]
+    record = receipt(name)
+    if action == "remove":
+        record.unlink()
+    else:
+        tmp = record.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(version=version, file=fingerprint(binary))))
+        tmp.replace(record)
+    return current["version"] if action == "remove" else version
+
+
+def packages(args):
+    root = repo("chezmoi-dotfiles")
+    if args == ["list"]:
+        print(json.dumps([inspect(root, n) for n in TOOLS], ensure_ascii=False))
+        return
+    require(len(args) == 2 and args[0] in ("install", "update", "remove") and args[1] in TOOLS,
+            "maru packages list | install/update/remove <도구>")
+    action, name = args
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with (STATE / "history.jsonl").open("a") as log:
+            def event(result):
+                print(json.dumps([int(time.time()), action, name, result]), file=log, flush=True)
+            event("started")
+            try:
+                version = change(root, action, name)
+            except Exception:
+                event("failed")
+                raise
+            event(version)
+            print(name, version, {"install":"설치", "update":"업데이트", "remove":"제거"}[action], "완료")
+
+
+def list_tasks(root, include_closed):
+    # Read branch-local metadata with the connected checkout's script only.
+    tasks = {}
+    records = run("git", "-C", root, "worktree", "list", "--porcelain", "-z")
+    trees = [(root, None)]
+    for record in records.split("\0\0"):
+        fields = dict(line.split(" ", 1) for line in record.split("\0") if " " in line)
+        if "worktree" not in fields or not fields.get("branch", "").startswith("refs/heads/"):
+            continue
+        path = Path(fields["worktree"])
+        if path.resolve() != root.resolve() and (path / "tasks/_templates").is_dir():
+            trees.append((path, fields["branch"][11:]))
+    for tree, branch in trees:
+        data = json.loads(run_in_repo(root, ["list", "--json", "--all"], tree))
+        require(data["version"] == 1 and isinstance(data["tasks"], list), "작업 목록 버전을 확인하세요.")
+        for item in data["tasks"]:
+            if branch is None or item["id"][11:] == branch:
+                tasks[item["id"]] = {k: item[k] for k in ("id", "type", "status", "updated")}
+    rows = [r for r in tasks.values() if include_closed or r["status"] not in ("done", "dropped")]
+    return {"version": 1, "tasks": rows}
+
+
+def focus_herdr(binary, root):
+    for _ in range(30):
+        try:
+            spaces = json.loads(run(binary, "workspace", "list"))["result"]["workspaces"]
+            break
+        except ValueError:
+            time.sleep(0.2)
+    else:
+        raise ValueError("Herdr 서버가 응답하지 않습니다. Ghostty 창을 확인하세요.")
+    for space in spaces:
+        ident = space["workspace_id"]
+        panes = json.loads(run(binary, "pane", "list", "--workspace", ident))["result"]["panes"]
+        if any(p.get("cwd") == str(root) for p in panes):
+            run(binary, "workspace", "focus", ident)
+            return
+    run(binary, "workspace", "create", "--cwd", root, "--label", root.name,
+        "--env", "PATH=" + os.environ["PATH"], "--focus")
+
+
+def workspace(args):
+    root = repo("agents-workbench")
+    if args in (["tasks"], ["tasks", "--all"]):
+        print(json.dumps(list_tasks(root, "--all" in args), ensure_ascii=False))
+    elif args in (["open", "herdr"], ["open", "omp"]):
+        binary = shutil.which(args[1])
+        require(binary, "개발 도구에서 " + args[1] + " 설치 상태를 확인하세요.")
+        ghostty = Path("/Applications/Ghostty.app/Contents/MacOS/ghostty")
+        require(ghostty.exists(), "Ghostty가 필요합니다.")
+        run("/usr/bin/open", "-na", ghostty.parents[2], "--args", "--working-directory=" + str(root), "-e",
+            "/usr/bin/env", "-C", root, "PATH=" + os.environ["PATH"], binary)
+        if args[1] == "herdr":
+            focus_herdr(binary, root)
+        print("Ghostty에 실행을 요청했습니다.")
+    elif len(args) in (2, 3) and args[0] == "start":
+        import re
+        require(re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", args[1]), "영문 소문자, 숫자, 하이픈으로 입력하세요.")
+        require(args[1] != "main", "main은 사용할 수 없습니다.")
+        flags = ["--agent", "omp"] if len(args) == 3 and args[2] == "--omp" else []
+        require(len(args) == 2 or flags, "지원하지 않는 옵션입니다.")
+        if flags:
+            require(shutil.which("uv") and shutil.which("omp"), "개발 도구에서 uv와 OMP를 설치하세요.")
+        print(run_in_repo(root, ["start", args[1], "--focus"] + flags))
+    else:
+        raise ValueError("maru tasks [--all] | open herdr/omp | start <name> [--omp]")
+
+
+def run_in_repo(root, args, tree=None):
+    result = subprocess.run([sys.executable, "-B", root / "scripts/task", *args], cwd=tree or root,
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    require(result.returncode == 0, result.stderr.strip()[-900:] or "작업 명령 실패")
+    return result.stdout.strip()
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:2] == ["packages"]:
+            packages(sys.argv[2:])
+        else:
+            workspace(sys.argv[1:])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        sys.exit(str(error))

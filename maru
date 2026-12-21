@@ -1,8 +1,9 @@
 #!/bin/bash
 set -eu
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:"$HOME/.local/bin":"$HOME/.bun/bin":"$HOME/.local/share/mise/shims"
-base="$(cd "$(dirname "$0")/../Resources" && pwd)"
+base="$(cd "$(dirname "$0")" && pwd)"
 case "${1:-status}" in
+ packages|tasks|open|start) exec /usr/bin/python3 -I "$base/workbench.py" "$@" ;;
  readiness) exec "$base/readiness" ;;
  github) shift; exec "$base/github-check" "$@" ;;
  repos) shift; exec "$base/repositories" "$@" ;;
@@ -10,8 +11,8 @@ case "${1:-status}" in
   f=$("$base/security-report")
   if [[ ${1:-status} == report ]]; then echo "$f"; else cat "$f"; fi ;;
  tools)
-  for tool in brew chezmoi git ssh herdr omp mise starship clamscan freshclam tailscale; do
+  for tool in brew chezmoi git gh ssh herdr omp mise starship clamscan freshclam tailscale; do
    printf '%s\t%s\n' "$tool" "$(command -v "$tool" || echo '경로에서 찾지 못함')"
   done ;;
- *) echo 'maru status | report | tools | repos | github' >&2; exit 2 ;;
+ *) echo 'maru status | report | tools | repos | github | readiness | packages | tasks | open | start' >&2; exit 2 ;;
 esac

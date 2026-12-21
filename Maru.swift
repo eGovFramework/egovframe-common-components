@@ -6,11 +6,13 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
     p.arguments = [command]+extra
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+    let detail = ["tasks","open","start","packages"].contains(command)
+    if detail { p.standardError = pipe }
     p.standardOutput = pipe
     try p.run()
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
-    guard p.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
+    guard p.terminationStatus == 0 else { throw NSError(domain:"MARU", code:Int(p.terminationStatus), userInfo:[NSLocalizedDescriptionKey:detail ? String(decoding:data,as:UTF8.self) : "명령 실행 실패"]) }
     return String(decoding:data, as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
 }
 
@@ -49,11 +51,12 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
         }
     }
 }
-let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git"]
-let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch"]
+let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업"]
+let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle"]
 struct Board:View {
  @ObservedObject var m:Model
  @StateObject var repos=Repos()
+ @StateObject var w=Workspace()
  @StateObject var gh=GitHubModel()
  var selected:Int {m.tab ?? 0}
  var date:String {m.report.components(separatedBy:"\n").dropFirst(2).first ?? "점검 대기"}
@@ -95,6 +98,7 @@ struct Board:View {
             link(1,"보호 설정 4개  ·  "+m.summary,.teal)
             link(2,"기본 IPv4 인터페이스  ·  "+display(value("default.inet")),.blue)
             link(3,"명령어 \(tools.count)개 중 \(tools.filter{$0[1].hasPrefix("/")}.count)개 확인",.indigo)
+            link(7,"Herdr · OMP 실행과 작업 조회",.mint)
             link(4,"최근 점검 결과와 원문 보기",.orange)
         }
         Section("백신"){
@@ -116,7 +120,9 @@ struct Board:View {
             LabeledContent("관련 시스템 확장 항목",value:display(value("matching_extension_rows")))
             Text("지문은 설정 변화를 비교하는 값입니다. 조회 불가는 연결 실패를 뜻하지 않습니다.").foregroundStyle(.secondary)
         }
+    case 7: TaskPanel(w:w)
     case 3:
+        ToolPanel(w:w,m:m)
         ForEach(m.readiness.components(separatedBy:"@").filter{!$0.isEmpty},id:\.self){group in
             let rows=group.split(separator:"\n").map(String.init)
             Section(rows.first=="agents-workbench" ? "agent-workbench" : "chezmoi-dotfiles"){
@@ -142,7 +148,7 @@ struct Board:View {
  var body:some View {
     NavigationSplitView{
         List(selection:$m.tab){
-            Section("작업 공간"){ForEach(0..<4){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
+            Section("작업 공간"){ForEach([0,1,2,3,7],id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
             Section("통합 관리"){Label(pages[5],systemImage:icons[5]).tag(5);Label(pages[6],systemImage:icons[6]).tag(6)}
             Section("기록"){Label(pages[4],systemImage:icons[4]).tag(4)}
         }.listStyle(.sidebar).navigationSplitViewColumnWidth(min:170,ideal:190,max:260)
@@ -150,11 +156,11 @@ struct Board:View {
         Form{
             if !m.error.isEmpty {Label(m.error,systemImage:"exclamationmark.triangle")}
             content
-        }.formStyle(.grouped).navigationTitle(pages[selected]).onChange(of:selected){_,page in if page==5 {repos.reload()} else if page==6 {gh.load()}}
+        }.formStyle(.grouped).navigationTitle(pages[selected]).onChange(of:selected){_,page in if page==3 {w.perform("packages",["list"])} else if page==5 {repos.reload()} else if page==6 {gh.load()}}
         .toolbar{
             ToolbarItemGroup {
                 if m.busy {ProgressView().controlSize(.small)}
-                Button("다시 점검",systemImage:"arrow.clockwise"){if selected==5 {repos.reload()} else if selected==6 {gh.load()} else {m.refresh()}}.keyboardShortcut("r").disabled(m.busy).help("다시 점검 (⌘R)")
+                Button("다시 점검",systemImage:"arrow.clockwise"){if selected==7 {w.perform("tasks",["--all"])} else if selected==3 {w.perform("packages",["list"]);m.refresh()} else if selected==5 {repos.reload()} else if selected==6 {gh.load()} else {m.refresh()}}.keyboardShortcut("r").disabled(m.busy).help("다시 점검 (⌘R)")
                 Button("Finder에서 보기",systemImage:"folder"){if let f=m.file{NSWorkspace.shared.activateFileViewerSelecting([f])}}.disabled(m.file==nil).help("최근 보고서를 Finder에서 보기")
             }
         }
