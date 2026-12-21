@@ -534,6 +534,10 @@ PACKAGES["security"] = ax_security.TOOLS
 PAGES['security'] = ax_security.panel
 
 
+import ax_knowledge
+PAGES['knowledge'] = ax_knowledge.panel
+
+
 def main(args):
     if args==["inventory"]:
         return portfolio.inventory(policy()["projects"])

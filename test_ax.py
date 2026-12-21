@@ -115,3 +115,22 @@ class Security(unittest.TestCase):
         import ax_security as a
         self.assertIn("--offline-scan",a.TRIVY)
         self.assertIn("--skip-db-update",a.TRIVY)
+
+
+class Knowledge(unittest.TestCase):
+    def test_evidence(self):
+        import ax_knowledge as a
+        with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)/"out"):
+            folder = Path(tmp).resolve()/"demo"
+            folder.mkdir()
+            (folder/"README.md").write_text("REQ-12 로그인\npassword=로그인\n")
+            (folder/"App.java").write_text('@GetMapping("/api")')
+            (folder/"test.sql").write_text("CREATE TABLE IF NOT EXISTS board(id int);")
+            (folder/"TEST-foo.xml").write_text('<testsuite tests="2" failures="1" errors="0" skipped="0"/>')
+            self.assertNotIn("password",a.retrieve(folder,"로그인"))
+            self.assertIn("README.md:1",a.retrieve(folder,"로그인"))
+            output = Path(a.export(folder))
+            self.assertEqual(len(list(output.glob("*.md"))),10)
+            data = str(a.evidence(folder))
+            for value in ("/api","board","failures 1","REQ-12"):
+                self.assertIn(value,data)
