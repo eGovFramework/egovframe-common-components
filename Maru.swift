@@ -47,8 +47,7 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
 
 @MainActor final class Model:ObservableObject {
     @Published var projectPath:String?
-    @Published var menuQuery = ""
-    @Published var english = UserDefaults.standard.bool(forKey:"axEnglish") {didSet { UserDefaults.standard.set(english,forKey:"axEnglish") }}
+    @Published var creating = false
     @Published var studioRefresh = 0
     @Published var diagnostics: NetworkState?
     @Published var palette = false
@@ -60,7 +59,7 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
     @Published var previous:[Int] = []
     @Published var upcoming:[Int] = []
     private var restoring = false
-    @Published var tab:Int? = 0 {
+    @Published var tab:Int? = 18 {
         didSet {
             guard let oldValue, oldValue != tab, !restoring else { return }
             previous = Array((previous + [oldValue]).suffix(50))
@@ -76,7 +75,11 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
     }
     func navigate(_ route:Int) {
         palette = false
-        menuQuery = ""
+        if route == 15 {
+            tab = 18
+            creating = true
+            return
+        }
         projectPath = nil
         tab = route
     }
@@ -153,78 +156,40 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
 let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업","백신 검사","업무 및 복구","설치 및 운영","개발 런타임"] + StudioPage.items.prefix(6).map{$0.title} + ["프로젝트 모음","환경 기준 점검"] + StudioPage.items.dropFirst(6).map{$0.title} + ["AX 작업 공간"]
 let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase","shippingbox","chevron.left.forwardslash.chevron.right"] + StudioPage.items.prefix(6).map{$0.icon} + ["square.grid.2x2","checklist"] + StudioPage.items.dropFirst(6).map{$0.icon} + ["rectangle.3.group"]
 struct MenuGroup: Identifiable {
-    let section, title: String
-    let routes: [Int]
-    let labels: [String]
-    var id: Int { routes[0] }
-
-    init(_ section:String, _ title:String, _ routes:[Int], _ labels:[String] = []) {
-        self.section = section
-        self.title = title
-        self.routes = routes
-        self.labels = labels.isEmpty ? [title] : labels
+    let title, symbol:String
+    let routes:[Int]
+    let labels:[String]
+    var id:Int {routes[0]}
+    init(_ title:String,_ symbol:String,_ routes:[Int],_ labels:[String]) {
+        self.title=title
+        self.symbol=symbol
+        self.routes=routes
+        self.labels=labels
     }
-
-    static let all: [MenuGroup] = [
-        .init("작업 공간","개요",[0]),
-        .init("작업 공간","프로젝트",[18,15,12,22],["모음","새 프로젝트","eGovFrame · Spring","공공·SI"]),
-        .init("작업 공간","AX 작업 공간",[26,20,21,7],["안내","기기 및 로컬 AI","에이전트 실행","Herdr · OMP"]),
-        .init("작업 공간","지식 및 산출물",[24]),
-        .init("개발 환경","개발 도구",[3,11,16],["패키지","개발 런타임","터미널과 테마"]),
-        .init("개발 환경","로컬 서비스",[13,14],["데이터베이스","컨테이너"]),
-        .init("개발 환경","Git 및 저장소",[5,6],["저장소 연결","GitHub 및 Git"]),
-        .init("운영","환경 관리",[19,10,25],["환경 기준 점검","설치 및 운영","조직 정책 및 감사"]),
-        .init("운영","네트워크",[2,17],["연결 진단","SSH 및 연결 도구"]),
-        .init("운영","보안",[1,8,23],["보안 설정","백신 검사","공급망 및 보고서"]),
-        .init("운영","업무 및 복구",[9]),
-        .init("운영","점검 보고서",[4])
+    static let all:[MenuGroup] = [
+        .init("프로젝트","folder",[18,12,22,24],["목록","Java 점검","파일 반입","문서"]),
+        .init("개발 환경","hammer",[3,11,16,13,14],["패키지","런타임","터미널","데이터베이스","컨테이너"]),
+        .init("Git","arrow.triangle.branch",[6,5],["계정 및 인증","저장소 연결"]),
+        .init("에이전트","person.2",[7,21,20],["Herdr · OMP","워크트리","기기 및 로컬 AI"]),
+        .init("연결","network",[2,17,9],["네트워크","SSH 및 앱","업무 계정"]),
+        .init("보안","lock.shield",[1,8,23,4],["시스템","백신","공급망","보고서"]),
+        .init("관리","slider.horizontal.3",[19,10,25],["환경 기준","설치 및 복원","조직 정책"])
     ]
     static let keywords = [3:"Homebrew brew", 8:"ClamAV", 9:"Outlook Proton Google",
-        11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성", 12:"Java 환경 진단", 10:"설치 제거 복원 업데이트", 6:"로그인 인증 GitHub", 7:"작업 시작", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM"]
+        11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 환경 진단", 10:"설치 제거 복원 업데이트", 6:"로그인 인증 GitHub", 7:"작업 시작", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM"]
     static func results(_ input:String)->[Int] {
         let term = input.trimmingCharacters(in:.whitespacesAndNewlines)
         if term.isEmpty {return [18,15,11,20,7,10,1,4]}
         return matches(term)
     }
     static func matches(_ term:String) -> [Int] {
-        all.flatMap { group in
+        let found:[Int] = all.flatMap { group in
             zip(group.routes, group.labels).compactMap { route, label in
                 let text = [group.title, label, pages[route], keywords[route] ?? ""].joined(separator:" ")
                 return text.localizedCaseInsensitiveContains(term) ? route : nil
             }
         }
-    }
-}
-
-private extension Color {
-    var mixForPaper: Color {
-        Color(nsColor:NSColor(self).blended(withFraction:0.42,of:.black) ?? .labelColor)
-    }
-}
-
-struct StatusTile: View {
-    let route:Int
-    let detail:String
-    let ink:Color
-    let open:(Int)->Void
-    @Environment(\.colorSchemeContrast) var contrast
-    @Environment(\.colorScheme) var scheme
-    var body:some View {
-        Button { open(route) } label:{
-            VStack(alignment:.leading,spacing:9) {
-                HStack {
-                    Label(pages[route],systemImage:icons[route]).font(.headline)
-                    Spacer()
-                    Image(systemName:"chevron.right").font(.caption).accessibilityHidden(true)
-                }.foregroundStyle(contrast == .increased ? Color.primary : (scheme == .dark ? ink : ink.mixForPaper))
-                Text(detail).font(.callout.monospacedDigit()).fixedSize(horizontal:false,vertical:true)
-            }.padding(14).frame(maxWidth:.infinity,minHeight:80,alignment:.leading)
-             .background(scheme == .dark ? ink.opacity(0.14) : Color(red:0.98,green:0.97,blue:0.94),in:RoundedRectangle(cornerRadius:12))
-             .overlay(RoundedRectangle(cornerRadius:12).stroke(.primary.opacity(contrast == .increased ? 0.65 : 0.12)))
-             .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityElement(children:.combine)
-         .accessibilityLabel(Text(pages[route])).accessibilityValue(Text(detail))
-         .accessibilityHint("세부 화면 열기")
+        return (keywords[15]?.localizedCaseInsensitiveContains(term) == true ? [15] : []) + found
     }
 }
 
@@ -235,6 +200,8 @@ struct Board:View {
     return NSApplication.shared.applicationIconImage
  }()
  @ObservedObject var m:Model
+ @ObservedObject var locations:Locations
+ @Environment(\.openSettings) private var openSettings
  @StateObject var standards=Standards()
  @StateObject var portfolio=Portfolio()
  @StateObject var repos=Repos()
@@ -244,12 +211,9 @@ struct Board:View {
  @StateObject var av=Antivirus()
  @StateObject var w=Workspace()
  @StateObject var gh=GitHubModel()
- var selected:Int {m.tab ?? 0}
+ var selected:Int {m.tab ?? 18}
  var date:String {m.report.components(separatedBy:"\n").dropFirst(2).first ?? "점검 대기"}
  var tools:[[String]] {m.tools.components(separatedBy:"\n").map{$0.components(separatedBy:"\t")}.filter{$0.count == 2}}
- var network:[[String]] {(m.report.components(separatedBy:"~~~").dropFirst().first ?? "").components(separatedBy:"\n").map{$0.components(separatedBy:"=")}.filter{$0.count==2}}
- func value(_ key:String)->String {network.first{$0[0]==key}?[1] ?? "unavailable"}
- func display(_ value:String)->String {value == "unavailable" ? "조회 불가":value}
  func security(_ r:[String])->some View {
     LabeledContent(r[0]){
         if r[1] == "활성" {Label("활성",systemImage:"checkmark.circle.fill").foregroundStyle(.green)}
@@ -259,48 +223,16 @@ struct Board:View {
  }
  @ViewBuilder var content:some View {
     switch selected {
-    case 0:
-        Section {
-            HStack(spacing:18){
-                Image(nsImage:Self.artwork).resizable().frame(width:78,height:78).accessibilityHidden(true)
-                VStack(alignment:.leading,spacing:5){
-                    HStack { Text("MARU WorkBench").font(.title.bold()); Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                    Text("macOS \(display(value("macOS")))   ·   Apple Silicon").foregroundStyle(.secondary)
-                    Text(date).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                }
-            }.padding(.vertical,8)
-        }
-        if !m.attention.isEmpty {
-            Section("확인이 필요한 항목") {
-                ForEach(Array(m.attention.prefix(3)),id:\.self){security($0)}
-                Button("보안 설정 전체 보기 (\(m.attention.count)건 확인 필요)") { jump(1) }
-            }
-        }
-        Section("최근 점검") {
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:205,maximum:360))],spacing:10) {
-                StatusTile(route:3,detail:tools.isEmpty ? (m.busy ? "조회 중" : "조회 불가") : "명령어 \(tools.filter{$0[1].hasPrefix("/")}.count) / \(tools.count)개 확인",ink:.indigo,open:jump)
-                StatusTile(route:1,detail:m.summary,ink:m.attention.isEmpty ? .teal : .orange,open:jump)
-                StatusTile(route:2,detail:"기본 IPv4 · "+display(value("default.inet")),ink:.blue,open:jump)
-                StatusTile(route:20,detail:m.fleet,ink:.teal,open:jump)
-            }.padding(.vertical,4)
-        }
-        if !portfolio.recent.isEmpty {
-            Section("최근 프로젝트") {
-                ForEach(portfolio.recent,id:\.self) { path in
-                    Button { portfolio.search = URL(fileURLWithPath:path).lastPathComponent
-                        portfolio.scope = "all"
-                        jump(18)
-                    } label:{ Label((path as NSString).abbreviatingWithTildeInPath,systemImage:"folder") }
-                }
-            }
-        }
-        Section("바로 시작") {
-            HStack {
-                Button("프로젝트 열기",systemImage:"folder"){jump(18)}
-                Button("AX 작업 공간",systemImage:icons[26]){jump(26)}
-            }
-        }
     case 1:
+        Section {
+            HStack(spacing:14) {
+                Image(systemName:"lock.shield").font(.largeTitle).foregroundStyle(Color.accentColor)
+                VStack(alignment:.leading,spacing:4) {
+                    Text(m.summary).font(.headline)
+                    Text(date).font(.callout).foregroundStyle(.secondary)
+                }
+            }.padding(.vertical,6)
+        }
         Section("macOS 보호 설정"){ForEach(Array(m.rows.prefix(4)),id:\.self){security($0)}}
         Section("보안 도구"){ForEach(Array(m.rows.dropFirst(4)),id:\.self){security($0)}}
         Text("설치 기록과 명령어 위치만으로 백신의 실행 상태나 최신 여부를 판단할 수 없습니다.").foregroundStyle(.secondary)
@@ -311,20 +243,12 @@ struct Board:View {
             if index==11 { runtimes.folder=nil }
             m.tab=index
         }
-    case 18:
-        PortfolioPanel(model:portfolio) { index,path in
-            if let path {portfolio.record(path)}
-            if index==11 { runtimes.folder=path }
-            else { m.projectPath=path }
-            m.tab=index
-        }
-    case 26: AXHub(model:m)
     case 12...17,20...25:
         if let page = StudioPage.at(selected) { StudioPanel(page:page,refresh:m.studioRefresh,initialFolder:m.projectPath) }
     case 11: RuntimePanel(model:runtimes)
     case 10: OperationsPanel(ops:ops)
     case 9: OfficePanel(office:office)
-    case 8: AntivirusPanel(av:av)
+    case 8: AntivirusPanel(av:av){jump(3)}
     case 7: TaskPanel(w:w)
     case 3:
         ToolPanel(w:w,m:m)
@@ -332,16 +256,14 @@ struct Board:View {
         else if m.readiness.isEmpty { Text("저장소 상태를 확인할 수 없습니다.") }
         ForEach(m.readiness.components(separatedBy:"@").filter{!$0.isEmpty},id:\.self){group in
             let rows=group.split(separator:"\n").map(String.init)
-            Section(rows.first=="agents-workbench" ? "agent-workbench" : "chezmoi-dotfiles"){
+            DisclosureGroup(rows.first=="agents-workbench" ? "agent-workbench" : "chezmoi-dotfiles"){
                 ForEach(Array(rows.dropFirst()),id:\.self){row in
                     let cols=row.components(separatedBy:"\t")
                     if cols.count==2 {LabeledContent(cols[0],value:cols[1])} else {Text(row)}
                 }
             }
         }
-        Text("Brewfile 숫자는 설치 수가 아닌 패키지 선언 수입니다.").foregroundStyle(.secondary)
-        Section("명령어 위치"){ForEach(tools,id:\.self){r in LabeledContent(r[0]){Text(r[1]).font(.body.monospaced()).textSelection(.enabled)}}}
-        Text("앱에서 사용하는 검색 경로 기준입니다. 터미널 환경과 다를 수 있습니다.").foregroundStyle(.secondary)
+        DisclosureGroup("명령어 위치"){ForEach(tools,id:\.self){r in LabeledContent(r[0]){Text(r[1]).font(.body.monospaced()).textSelection(.enabled)}}}
     case 6: GitHubPanel(model:gh)
     case 5:
         RepoPanel(r:repos,i:0)
@@ -353,40 +275,26 @@ struct Board:View {
     }
  }
  var group:MenuGroup { MenuGroup.all.first{$0.routes.contains(selected)} ?? MenuGroup.all[0] }
- var term:String { m.menuQuery.trimmingCharacters(in:.whitespacesAndNewlines) }
  func jump(_ route:Int) {
-    if selected != route { m.navigate(route) }
+    if selected != route {m.navigate(route)}
  }
- @ViewBuilder var sidebar:some View {
-    VStack(spacing:0) {
-        HStack {
-            Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-            TextField("메뉴 검색",text:$m.menuQuery).textFieldStyle(.plain)
-                .onSubmit { if let first = MenuGroup.matches(term).first { jump(first) } }
-            if !m.menuQuery.isEmpty {
-                Button("지우기",systemImage:"xmark.circle.fill"){m.menuQuery=""}
-                    .labelStyle(.iconOnly).buttonStyle(.plain)
-            }
-        }.padding(7).background(.quaternary,in:RoundedRectangle(cornerRadius:8)).padding(10)
-        if term.isEmpty {
-            List(selection:Binding<Int?>(get:{group.id},set:{ if let id=$0, id != group.id {jump(id)} })) {
-                ForEach(["작업 공간","개발 환경","운영"],id:\.self) { section in
-                    Section(section) {
-                        ForEach(MenuGroup.all.filter{$0.section==section}) { item in
-                            Label(item.title,systemImage:icons[item.id]).tag(item.id)
-                        }
-                    }
-                }
-            }.listStyle(.sidebar)
-        } else {
-            let hits = MenuGroup.matches(term)
-            List(hits,id:\.self) { route in
-                Button {jump(route)} label:{
-                    Label(pages[route],systemImage:icons[route]).frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-            }.listStyle(.sidebar).overlay { if hits.isEmpty { Text("검색 결과 없음").foregroundStyle(.secondary) } }
+ var sidebar:some View {
+    List(selection:Binding<Int?>(get:{group.id},set:{ if let id=$0 {jump(id)} })) {
+        ForEach(MenuGroup.all) { item in
+            Label(item.title,systemImage:item.symbol)
+                .badge(item.id == 1 ? m.attention.count : 0)
+                .tag(item.id)
         }
-    }.navigationSplitViewColumnWidth(min:175,ideal:195,max:240)
+    }.listStyle(.sidebar).environment(\.defaultMinListRowHeight,32)
+     .safeAreaInset(edge:.bottom) {
+        VStack(spacing:0) {
+            Divider()
+            Button {openSettings()} label:{
+                Label("설정…",systemImage:"gearshape").frame(maxWidth:.infinity,alignment:.leading)
+                    .padding(.horizontal,18).padding(.vertical,13).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+     }.navigationSplitViewColumnWidth(min:154,ideal:180,max:228)
  }
  var commandPalette:some View {
     let hits = MenuGroup.results(m.command)
@@ -431,7 +339,7 @@ struct Board:View {
         if manual { m.refresh() }
     case 5: repos.reload()
     case 6: gh.load()
-    case 7,26: break // Task listing runs repository code and needs an explicit action.
+    case 7: break // Task listing runs repository code and needs an explicit action.
     case 8: av.run()
     case 9: office.load()
     case 10: ops.load()
@@ -457,10 +365,19 @@ struct Board:View {
                 }.labelsHidden().pickerStyle(.segmented).padding(.horizontal,20).padding(.vertical,10)
                 Divider()
             }
+        if selected == 18 {
+            PortfolioPanel(model:portfolio,locations:locations,navigate:{index,path in
+                if let path {portfolio.record(path)}
+                if index == 11 {runtimes.folder=path}
+                else {m.projectPath=path}
+                m.tab=index
+            },create:{m.creating=true})
+        } else {
         Form{
-            if !m.error.isEmpty {Label(m.error,systemImage:"exclamationmark.triangle")}
+            if [1,2,4].contains(selected) && !m.error.isEmpty {Label(m.error,systemImage:"exclamationmark.triangle")}
             content
-        }.formStyle(.grouped)
+        }.formStyle(.grouped).id(selected)
+        }
         }.navigationTitle(group.title).onChange(of:selected){_,page in
             if StudioPage.at(page) == nil { m.projectPath=nil }
             reload(page)
@@ -471,7 +388,7 @@ struct Board:View {
                 Button("다음",systemImage:"chevron.right"){m.travel(back:false)}.disabled(m.upcoming.isEmpty).keyboardShortcut("]")
                 Button("작업 검색",systemImage:"magnifyingglass"){m.showPalette()}.keyboardShortcut("k").help("작업 검색 (⌘K)")
                 if m.busy {ProgressView("이 Mac 점검 중").labelsHidden().controlSize(.small)}
-                if selected != 26 && selected != 7 {
+                if selected != 7 {
                     Button("새로고침",systemImage:"arrow.clockwise"){reload(selected,manual:true)}
                         .keyboardShortcut("r").disabled(m.busy).help("현재 화면 새로고침 (⌘R)")
                 }
@@ -482,7 +399,33 @@ struct Board:View {
                 }
             }
         }
-    }.sheet(isPresented:$m.palette){commandPalette}.frame(minWidth:760,minHeight:590).onAppear{NSApp.applicationIconImage = Self.artwork; if m.file==nil {m.refresh()};NSApp.activate(ignoringOtherApps:true)}
+    }.sheet(isPresented:Binding(get:{m.palette || m.creating},set:{show in
+        if !show {m.palette=false; m.creating=false}
+    })) {
+        if m.creating {
+        NewProject(locations:locations){name in
+            m.creating=false
+            if let name {portfolio.search=name;portfolio.scope="all";portfolio.refresh()}
+        }
+        } else {commandPalette}
+    }
+    .frame(minWidth:810,minHeight:540)
+    .onAppear {
+        NSApp.applicationIconImage = Self.artwork
+        locations.update()
+        if m.file==nil {m.refresh()}
+        if selected != 18 || locations.current != nil {reload(selected)}
+        NSApp.activate(ignoringOtherApps:true)
+    }.onChange(of:locations.error){_,error in
+        if selected == 18 && !error.isEmpty {portfolio.refresh()}
+    }.onChange(of:locations.current?.root){old,new in
+        if old != new {
+            portfolio.search=""
+            portfolio.scope="all"
+            portfolio.expanded=nil
+            if selected == 18 {portfolio.refresh()}
+        }
+    }
  }
 }
 @main struct Maru:App {
@@ -493,21 +436,17 @@ struct Board:View {
     }
  }
  @StateObject var m=Model()
+ @StateObject var locations=Locations()
  @Environment(\.openWindow) var open
  var body:some Scene {
-    Window("MARU WorkBench",id:"main"){Board(m:m)}.defaultSize(width:930,height:710)
+    Window("MARU WorkBench",id:"main"){Board(m:m,locations:locations)}.defaultSize(width:930,height:710)
         .commands {
             CommandGroup(replacing:.newItem) {
                 Button("새 프로젝트"){open(id:"main"); m.navigate(15)}.keyboardShortcut("n")
                 Button("프로젝트 모음"){open(id:"main"); m.navigate(18)}.keyboardShortcut("o")
             }
         }
-    Settings {
-        Form {
-            Toggle("AX 안내 영어로 표시",isOn:$m.english)
-            Button("환경 기준 및 운영 설정 열기"){open(id:"main"); m.navigate(19)}
-        }.padding().frame(width:330)
-    }
+    Settings {ProjectSettings(locations:locations)}
     MenuBarExtra("MARU WorkBench",systemImage:"mountain.2"){
         Text(m.summary)
         Button("MARU WorkBench 열기"){open(id:"main");NSApp.activate(ignoringOtherApps:true)}

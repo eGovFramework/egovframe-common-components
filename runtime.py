@@ -227,7 +227,7 @@ def change(action,ident,folder,token=None):
             rec = json.loads(file.read_text())
             require(t["version"] not in read(Path(rec["dest"])) and t["version"] not in rec["before"].values(),"설정 또는 백업에서 사용 중입니다.")
     preview = [action+" · "+ident]
-    preview += ["설치 · "+t["version"] for t in missing]
+    preview += ["설치 · "+str(target(t)) for t in missing]
     if action=="remove":
         preview += [str(target(t)),"다른 프로젝트의 사용 여부를 확인하세요. 삭제 후 재설치가 필요합니다."]
     if after is not None:

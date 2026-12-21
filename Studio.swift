@@ -15,7 +15,7 @@ struct StudioPage {
         StudioPage(key:"access",title:"SSH 및 연결 도구",icon:"key",hint:"SSH 설정은 파일에서만 점검합니다. VPN·DNS·방화벽 권한과 규칙은 각 앱에서 관리합니다."),
         StudioPage(key:"fleet",title:"기기 및 로컬 AI",icon:"desktopcomputer",hint:"등록 장치와 Splash를 확인합니다. 질문은 승인 후 로컬 중계기로만 보냅니다.",folder:true,input:true,placeholder:"Brain에 보낼 질문"),
         StudioPage(key:"agents",title:"에이전트 실행",icon:"person.2",hint:"신뢰하는 Git 프로젝트를 선택하세요. 작업별 워크트리를 만들고 단계마다 결과와 변경 사항을 검토합니다.",folder:true,input:true,placeholder:"작업 목표 또는 지시 사항"),
-        StudioPage(key:"delivery",title:"공공·SI 개발",icon:"building.columns",hint:"공식 예제 규격의 Java 17 프로젝트를 만듭니다. 반입할 파일은 전용 폴더에서만 선택하세요.",folder:true,input:true,placeholder:"새 프로젝트 이름 또는 승인된 SHA-256"),
+        StudioPage(key:"delivery",title:"파일 반입",icon:"building.columns",hint:"반입할 파일은 전용 폴더에서만 선택하세요.",folder:true,input:true,placeholder:"승인된 SHA-256"),
         StudioPage(key:"security",title:"공급망 및 보고서",icon:"shield.checkered",hint:"승인한 작업 폴더를 로컬에서 검사합니다. 보안 도구 설치와 검사 실행을 분리하며 원문은 외부로 전송하지 않습니다.",folder:true,input:false,placeholder:""),
         StudioPage(key:"knowledge",title:"지식 및 산출물",icon:"books.vertical",hint:"README와 docs의 Markdown을 로컬에서 검색합니다. 산출물과 인수인계 자료는 별도 폴더에 저장합니다.",folder:true,input:true,placeholder:"검색어 또는 새 ADR 제목"),
         StudioPage(key:"control",title:"조직 정책 및 감사",icon:"person.badge.shield.checkmark",hint:"등록된 계정으로만 자체 호스팅 서버를 조회합니다. 정책은 다른 승인자가 검토한 뒤 배포합니다.",folder:false,input:true,placeholder:"정책 번호 또는 personal · si · public"),
@@ -139,8 +139,8 @@ struct StudioPanel: View {
     let initialFolder: String?
     @StateObject private var model = StudioModel()
     var body: some View {
-        Section(page.title) {
-            Text(page.hint).foregroundStyle(.secondary)
+        Section {
+            DisclosureGroup("사용 안내") {Text(page.hint).foregroundStyle(.secondary)}
             if page.folder {
                 HStack {
                     Button(page.key=="fleet" ? "기록 또는 프로젝트 선택…" : "프로젝트 선택…") { model.pick() }
@@ -166,6 +166,7 @@ struct StudioPanel: View {
         Section {
             ForEach(model.rows.indices,id:\.self) { index in
                 let row = model.rows[index]
+                if page.key != "delivery" || !row.buttons.contains(where:{$0.id.hasSuffix("-egov") || $0.id.hasSuffix("-spring")}) {
                 VStack(alignment:.leading,spacing:6) {
                     Text(row.title).font(.headline)
                     Text(row.detail).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
@@ -177,6 +178,7 @@ struct StudioPanel: View {
                         }.buttonStyle(.bordered)
                     }
                 }.padding(.vertical,3)
+                }
             }
         }.disabled(model.busy)
     }

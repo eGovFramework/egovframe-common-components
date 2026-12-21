@@ -92,6 +92,13 @@ def owns(name):
     return bool(marker and runtime.read(ROOT/(name+".json"))==marker)
 
 
+def scanner_ready(name):
+    folder = keg(name)
+    binary = w.BREW.parent/name
+    return bool(folder and binary.is_file() and os.access(binary,os.X_OK)
+                and Path(folder) in binary.resolve().parents)
+
+
 def package(name, remove=False):
     record = ROOT/(name+".json")
     if remove:
@@ -102,8 +109,11 @@ def package(name, remove=False):
         return name+" 제거 완료"
     require(not (w.CELLAR/name).exists() and not (OPT/name).exists(),"기존 설치 보호")
     brew("install","--formula",name)
-    require(identity(name),"설치 경로를 확인하세요.")
-    runtime.write(record,identity(name))
+    marker = identity(name)
+    require(marker,"설치 경로를 확인하세요 · "+str(OPT/name))
+    if name in PACKAGES["security"]:
+        require(scanner_ready(name),"설치된 실행 파일의 위치와 권한을 확인하세요 · "+str(w.BREW.parent/name))
+    runtime.write(record,marker)
     return name+" 설치 완료"
 
 
@@ -112,10 +122,15 @@ def formula(page,name,extra="",allow_remove=True):
     owned = owns(name)
     external = bool(installed) or (w.CELLAR/name).exists() or (OPT/name).exists()
     status = ("MARU 관리" if owned else "외부 관리") if external else "미설치"
-    detail = " · ".join(filter(None,[status,Path(installed).name,extra]))
+    target = w.BREW.parent/name if page.key=="security" else OPT/name
+    if page.key=="security" and external and not scanner_ready(name):
+        status = "실행 경로 확인 필요"
+    if not external and not w.BREW.is_file():
+        status = "Homebrew 필요"
+    detail = " · ".join(filter(None,[status,Path(installed).name,extra,str(target)]))
     page.row(PACKAGES[page.key][name],detail)
     if not external and w.BREW.is_file():
-        page.action("install-"+name,"설치",f"Homebrew로 {name} 및 의존성을 설치합니다. 서버는 시작하지 않습니다.",
+        page.action("install-"+name,"설치",f"{target}\nHomebrew로 {name} 및 의존성을 설치합니다. 서버는 시작하지 않습니다.",
                     lambda:package(name))
     if owned and allow_remove:
         page.action("remove-"+name,"제거",f"{installed} 패키지를 제거합니다. 데이터는 유지합니다.",
@@ -236,22 +251,47 @@ def database(page):
 PAGES["database"] = database
 
 
+APPLICATIONS = Path("/Applications")
 APP_NAMES = {"orbstack":"OrbStack"}
 PACKAGES["containers"] = {"orbstack":"OrbStack"}
 
 
 def app_control(page,ident):
     name = APP_NAMES[ident]
-    path = next((root/(name+".app") for root in [Path("/Applications"),w.HOME/"Applications"]
-                 if (root/(name+".app")).is_dir()),None)
-    page.row(name,"설치됨" if path else "미설치")
+    target = APPLICATIONS/(name+".app")
+    candidates = (target,w.HOME/"Applications"/target.name)
+    path = next((p for p in candidates if p.exists() or p.is_symlink()),None)
+    def valid(p):
+        info = p/"Contents/Info.plist"
+        return not p.is_symlink() and info.is_file() and not info.is_symlink() and p in info.resolve().parents
     if path:
+        if not valid(path):
+            page.row(name,"앱 경로 확인 필요 · "+str(path))
+            return
+        page.row(name,str(path))
         page.action("open-"+ident,"열기",f"{path} 실행을 요청합니다.",lambda:w.run("/usr/bin/open",path),str(path))
-    elif w.BREW.is_file():
-        def install():
-            brew("install","--cask","--appdir=/Applications",ident)
-            return name+" 설치 요청 완료"
-        page.action("install-"+ident,"설치",f"Homebrew에서 {ident} 앱을 설치합니다. 로그인과 시스템 권한은 직접 확인하세요.",install)
+        return
+    record = w.BREW.parent.parent/"Caskroom"/ident
+    if record.exists() or record.is_symlink():
+        page.row(name,"Homebrew 설치 기록 확인 필요 · "+str(record))
+        return
+    if not w.BREW.is_file():
+        page.row(name,"Homebrew 필요")
+        return
+    package = ident in ("tailscale-app","adguard")
+    hint = " · 관리자 인증 필요 가능" if package else ""
+    page.row(name,"미설치 · "+str(target)+hint)
+    def install():
+        require(not any(p.exists() or p.is_symlink() for p in candidates),"기존 앱을 확인하세요.")
+        try:
+            brew("install","--cask","--appdir="+str(APPLICATIONS),ident)
+        except ValueError as error:
+            if package:
+                raise ValueError(f"{error}\n관리자 인증이 필요하면 터미널에서 확인하세요.\n{w.BREW} install --cask {ident}") from error
+            raise
+        require(valid(target),"설치 후 앱을 확인할 수 없습니다 · "+str(target))
+        return str(target)+" 설치 완료"
+    page.action("install-"+ident,"설치…",f"{target}\nHomebrew로 {name}을 설치합니다{hint}. 로그인과 시스템 권한은 별도로 확인하세요.",install)
 
 
 def docker(sock,*args):
@@ -362,9 +402,10 @@ def projects(page):
         page.row(folder.name,"Git · "+(head or "일반 저장소 HEAD 미확인"))
         for line in runtime.inspect(folder,runtime.current()):
             page.row("프로젝트 선언",line)
+    root = portfolio.project_root()
     for group in policy()["projects"]:
         require(group in GROUPS,"작업 영역 확인 필요")
-        base = w.HOME/"Developer"/group
+        base = root/group
         require(base.resolve()==base,"작업 영역 심볼릭 링크 보호")
         count = sum(1 for d in base.iterdir() if not d.is_symlink() and (d/".git").exists()) if base.is_dir() else 0
         page.row(GROUPS[group],f"{base} · Git 저장소 {count}개")
@@ -581,6 +622,8 @@ PAGES['control'] = ax_control.panel
 
 
 def main(args):
+    if args[:1]==["root"]:
+        return portfolio.location(args[1:])
     if args==["inventory"]:
         return portfolio.inventory(policy()["projects"])
     parser = argparse.ArgumentParser()

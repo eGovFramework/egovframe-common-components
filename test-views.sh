@@ -56,21 +56,31 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         dashboard.moveCursor(-1)
         precondition(dashboard.cursor == 0)
         dashboard.navigate(15)
+        precondition(dashboard.creating && dashboard.tab == 18)
+        dashboard.creating = false
         dashboard.navigate(21)
         dashboard.travel(back:true)
-        precondition(dashboard.tab == 15 && !dashboard.palette)
+        precondition(dashboard.tab == 18 && !dashboard.palette)
         dashboard.travel(back:false)
         precondition(dashboard.tab == 21)
         dashboard.travel(back:true)
         dashboard.navigate(1)
         precondition(dashboard.upcoming.isEmpty)
         precondition(MenuGroup.results(" JDK ").first == 11 && MenuGroup.results(" ").first == 18)
+        let draft = ProjectDraft()
+        draft.group = "si"
+        draft.kind = "egov"
+        precondition(draft.command == ["delivery","plan","si-egov","--stdin"])
+        draft.group = "personal"
+        precondition(draft.kind == "java" && !draft.templates.contains("egov"))
+        draft.name = "../invalid"
+        precondition(!draft.valid)
         let groups = MenuGroup.all
-        precondition(groups.count == 12 && groups.flatMap{$0.routes}.sorted() == Array(pages.indices))
+        precondition(groups.count == 7 && groups.flatMap{$0.routes}.sorted() == pages.indices.filter{![0,15,26].contains($0)})
         precondition(groups.allSatisfy{$0.labels.count == $0.routes.count && $0.routes.first == $0.id})
         precondition(MenuGroup.matches("clamav") == [8] && MenuGroup.matches("SSH") == [17])
         precondition(MenuGroup.matches("자바없는메뉴").isEmpty)
-        for id in pages.indices {
+        for id in pages.indices where ![0,26].contains(id) {
             precondition(MenuGroup.matches(pages[id]).contains(id))
             precondition((StudioPage.at(id) != nil) == ((12...17).contains(id) || (20...25).contains(id)))
         }
@@ -89,7 +99,22 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         }
         let model = StudioModel()
         let home = ProcessInfo.processInfo.environment["MARU_TEST_HOME"]!
-        let project = home+"/Developer/si/sample"
+        let custom = home+"/한글 프로젝트"
+        try FileManager.default.createDirectory(atPath:custom,withIntermediateDirectories:true)
+        let location = Locations()
+        location.update(["set",custom])
+        for _ in 0..<500 where location.busy {try await Task.sleep(nanoseconds:10_000_000)}
+        precondition(location.current?.root == custom,location.error)
+        draft.group = "si"
+        draft.kind = "node"
+        draft.name = "new-api"
+        draft.plan()
+        for _ in 0..<500 where draft.busy {try await Task.sleep(nanoseconds:10_000_000)}
+        precondition(draft.confirmation && draft.details.contains(custom+"/si/new-api"),draft.error)
+        draft.create {name in precondition(name=="new-api")}
+        for _ in 0..<500 where draft.busy {try await Task.sleep(nanoseconds:10_000_000)}
+        precondition(FileManager.default.fileExists(atPath:custom+"/si/new-api/package.json"),draft.error)
+        let project = custom+"/si/sample"
         for key in routes {
             model.select(key)
             try await wait(model)
@@ -127,6 +152,26 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         model.select("security",project)
         try await wait(model)
         precondition(model.rows.contains{$0.title=="보고서"},model.message)
+        let inventory = try JSONDecoder().decode(Inventory.self,from:Data(query("studio",["inventory"]).utf8))
+        precondition(Set(inventory.projects.map{$0.path}) == [custom+"/si/new-api",project])
+        location.update(["reset"])
+        for _ in 0..<500 where location.busy {try await Task.sleep(nanoseconds:10_000_000)}
+        precondition(location.current?.root == home+"/Developer" && FileManager.default.fileExists(atPath:project))
+        print("Project settings, creation, inventory and reset PASS")
+        var checks = 0
+        for key in ["security","access","java","database","containers"] {
+            model.select(key)
+            try await wait(model)
+            let installs = model.rows.flatMap{$0.buttons}.filter{$0.id.hasPrefix("install-")}
+            for button in installs {
+                model.plan(button.id)
+                try await wait(model)
+                precondition(model.confirming && (model.preview.contains("/Applications/") || model.preview.contains("/opt/homebrew/")),button.id+" "+model.message)
+                model.confirming = false
+                checks += 1
+            }
+        }
+        print("Swift installation previews",checks,"PASS")
         print("6 Swift models, approval, stdin, creation, retrieval and rapid switching PASS")
     }
 }
@@ -134,7 +179,7 @@ SWIFT
 for key in fleet agents delivery security knowledge control; do
     "$cli" studio "$key" status > "$temp/$key.json"
 done
-swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" Repos.swift Workspace.swift Antivirus.swift Network.swift Office.swift Operations.swift Runtime.swift Portfolio.swift Baseline.swift AXHub.swift -o "$temp/routes"
+swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" Repos.swift Workspace.swift Antivirus.swift Network.swift Office.swift Operations.swift Runtime.swift Portfolio.swift Baseline.swift ProjectSettings.swift -o "$temp/routes"
 mkdir "$temp/home"
 export MARU_TEST_HOME="$(cd "$temp/home" && pwd -P)"
 export MARU_TEST_CLI="$cli"

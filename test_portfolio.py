@@ -16,6 +16,33 @@ class Inventory(unittest.TestCase):
         override.start()
         self.addCleanup(override.stop)
 
+    def test_custom_location(self):
+        import studio
+        folder = self.home/"외부 작업"
+        folder.mkdir()
+        self.assertTrue(studio.main(["root","set",str(folder)])["custom"])
+        self.assertEqual(p.project_root(),folder)
+        (folder/"si/app").mkdir(parents=True)
+        (folder/"si/app/package.json").touch()
+        self.assertEqual(list(p.candidates(["si"])),[("si",folder/"si/app")])
+        with patch.object(studio,"policy",return_value={"projects":["si"]}):
+            self.assertIn(str(folder/"si"),studio.main(["projects"])["rows"][0]["detail"])
+        folder.rename(self.home/"detached")
+        with self.assertRaises(ValueError):
+            p.project_root()
+        self.assertFalse(studio.main(["root","reset"])["custom"])
+        self.assertTrue(self.project.exists())
+
+    def test_invalid_location(self):
+        alias = self.home/"alias"
+        alias.symlink_to(self.project)
+        for path in [alias,self.home,Path("/"),self.home/"missing",Path("relative")]:
+            with self.assertRaises(ValueError):
+                p.location(["set",str(path)])
+        (self.project/"public").symlink_to(self.home)
+        with self.assertRaises(ValueError):
+            p.location(["set",str(self.project)])
+
     def test_stack(self):
         (self.project/"pom.xml").write_text("org.egovframe spring-boot <java.version>17</java.version>")
         (self.project/".nvmrc").write_text("24")

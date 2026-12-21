@@ -177,7 +177,8 @@ def status():
     reports = sorted(REPORTS.glob("*.txt"), reverse=True)[:30]
     dates = [p.stat().st_mtime for p in DB.glob("daily.c[lv]d")]
     date = datetime.fromtimestamp(max(dates)).strftime("%Y-%m-%d %H:%M") if dates else "설치 필요"
-    return dict(health=health(),notice=restriction(), active=active(), configured=PLIST.is_file(), database=date,
+    installed = all((BIN/tool).is_file() and os.access(BIN/tool,os.X_OK) for tool in ("clamscan","freshclam"))
+    return dict(installed=installed,health=health(),notice=restriction(), active=active(), configured=PLIST.is_file(), database=date,
                 reports=[dict(path=str(p), title="\n".join(p.read_text().splitlines()[:3])) for p in reports])
 
 

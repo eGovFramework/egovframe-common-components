@@ -4,7 +4,7 @@ struct ScanReport: Decodable {
     let path, title: String
 }
 struct ScanStatus: Decodable {
-    let active, configured: Bool
+    let active, configured, installed: Bool
     let database, notice: String
     let reports: [ScanReport]
     let health: [String]
@@ -35,12 +35,17 @@ struct ScanStatus: Decodable {
 }
 struct AntivirusPanel: View {
     @ObservedObject var av: Antivirus
+    let manage:()->Void
     var body: some View {
         Section("ClamAV") {
             Label("다운로드 폴더 검사", systemImage: "shield.lefthalf.filled")
                 .font(.title3.bold()).foregroundStyle(.teal)
             Text("다운로드 폴더와 하위 폴더를 검사합니다. 심볼릭 링크를 따라가지 않으며 파일을 삭제하거나 격리하지 않습니다.")
                 .foregroundStyle(.secondary)
+            if av.state?.installed == false {
+                Button("ClamAV 설치 상태 확인…",action:manage)
+                Text("/opt/homebrew/bin에서 clamscan과 freshclam을 모두 확인할 수 없습니다.").foregroundStyle(.secondary)
+            }
             LabeledContent("daily 서명 파일 수정일", value: av.state?.database ?? "확인 중")
             if let notice = av.state?.notice, !notice.isEmpty {
                 Label(notice, systemImage: "clock").foregroundStyle(.orange)
@@ -52,7 +57,7 @@ struct AntivirusPanel: View {
                 Button("지금 검사", systemImage: "play.fill") { av.run("scan") }.buttonStyle(.borderedProminent)
                 Button("서명 갱신", systemImage: "arrow.down.circle") { av.run("update") }.disabled(av.state?.notice.isEmpty == false)
                 if av.busy { ProgressView().controlSize(.small) }
-            }.disabled(av.busy)
+            }.disabled(av.busy || av.state?.installed != true)
             if !av.failure.isEmpty { Label(av.failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled) }
             if !av.message.isEmpty { Text(av.message).foregroundStyle(.secondary) }
         }

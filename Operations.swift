@@ -2,7 +2,7 @@ import SwiftUI
 
 struct InstallPlan: Decodable {
     struct Row: Identifiable, Decodable {
-        let id, kind, status: String
+        let id, kind, status, target: String
         let install, remove: Bool
     }
     struct Repository: Identifiable, Decodable {
@@ -209,7 +209,7 @@ struct OperationsPanel: View {
                     Toggle(row.id,isOn:Binding(get:{ops.selected.contains(row.id)},set:{ on in
                         if on { ops.selected.insert(row.id) } else { ops.selected.remove(row.id) }
                     })).toggleStyle(.checkbox).disabled(ops.removing ? !row.remove : !row.install)
-                    Text(row.kind).font(.caption).foregroundStyle(.secondary)
+                    Text(row.kind).help(row.target).font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Text(row.status).foregroundStyle(row.install ? Color.accentColor : .secondary)
                 }
@@ -220,7 +220,8 @@ struct OperationsPanel: View {
                 Button("\(chosen.count)개 \(verb)…") {
                     let items = ops.removing ? Array(chosen.reversed()) : chosen
                     let caution = ops.removing ? "실행 중인 앱을 닫으세요. 제거한 항목은 다시 설치해야 합니다." : "Homebrew 의존성도 바뀔 수 있습니다. 실패 시 이번에 설치한 항목의 제거를 시도합니다."
-                    ops.ask(verb,items.joined(separator:" → ") + "\n" + caution,
+                    let paths = items.compactMap { item in plan.rows.first{$0.id==item}?.target }
+                    ops.ask(verb,paths.joined(separator:"\n") + "\n" + caution,
                             ["apply",plan.profile,plan.token,ops.removing ? "remove":"install"] + chosen)
                 }.buttonStyle(.borderedProminent).disabled(chosen.isEmpty)
             }

@@ -25,7 +25,8 @@ struct Inventory: Decodable {
     }
     @Published var search = ""
     @Published var scope = "all"
-    @Published var selected = Set<String>()
+    @Published var expanded:String?
+    private var refreshPending = false
     @Published var favorites = Set(UserDefaults.standard.stringArray(forKey:"favoriteProjects") ?? [])
     @Published var busy = false
     @Published var error = ""
@@ -38,6 +39,9 @@ struct Inventory: Decodable {
         }
         return rows.sorted { a,b in
             if favorites.contains(a.id) != favorites.contains(b.id) { return favorites.contains(a.id) }
+            let left = recent.firstIndex(of:a.path) ?? Int.max
+            let right = recent.firstIndex(of:b.path) ?? Int.max
+            if left != right {return left < right}
             return a.id.localizedStandardCompare(b.id) == .orderedAscending
         }
     }
@@ -46,11 +50,14 @@ struct Inventory: Decodable {
         UserDefaults.standard.set(Array(favorites).sorted(),forKey:"favoriteProjects")
     }
     func refresh() {
-        guard !busy else { return }
+        guard !busy else { refreshPending = true; return }
         busy = true
         error = ""
         Task {
-            defer { busy = false }
+            defer {
+                busy = false
+                if refreshPending { refreshPending = false; refresh() }
+            }
             do {
                 snapshot = try await Task.detached {
                     try JSONDecoder().decode(Inventory.self,from:Data(query("studio",["inventory"]).utf8))
@@ -60,68 +67,118 @@ struct Inventory: Decodable {
     }
 }
 
-struct PortfolioPanel: View {
+struct PortfolioPanel:View {
+    @ObservedObject var model:Portfolio
+    @ObservedObject var locations:Locations
+    let navigate:(Int,String?)->Void
+    let create:()->Void
+    @Environment(\.openSettings) private var openSettings
+
+    var body:some View {
+        let items=model.matches
+        VStack(spacing:0) {
+            HStack(spacing:12) {
+                HStack {
+                    Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+                    TextField("이름, 브랜치 또는 기술 검색",text:$model.search).textFieldStyle(.plain)
+                    if !model.search.isEmpty {
+                        Button("지우기",systemImage:"xmark.circle.fill"){model.search=""}
+                            .labelStyle(.iconOnly).buttonStyle(.plain)
+                    }
+                }.padding(7).background(.quaternary,in:RoundedRectangle(cornerRadius:7))
+                Picker("필터",selection:$model.scope) {
+                    Text("전체").tag("all")
+                    Text("즐겨찾기").tag("star")
+                    Divider()
+                    Text("개인").tag("personal")
+                    Text("SI").tag("si")
+                    Text("공공기관").tag("public")
+                    Text("버전 확인").tag("check")
+                }.labelsHidden().fixedSize()
+                Button("새 프로젝트",systemImage:"plus",action:create).buttonStyle(.borderedProminent)
+            }.padding(.horizontal,20).padding(.vertical,12)
+            Divider()
+            if model.busy && model.snapshot == nil {
+                ProgressView("프로젝트 불러오는 중").frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else if items.isEmpty {
+                ContentUnavailableView {
+                    Label(model.error.isEmpty ? "프로젝트 없음":"폴더 확인 필요",systemImage:"folder")
+                } description:{
+                    Text(!model.error.isEmpty ? model.error : model.scope != "all" || !model.search.isEmpty ? "검색어나 필터를 변경해 보세요." : "프로젝트를 만들거나 기존 프로젝트가 있는 상위 폴더를 지정하세요.")
+                } actions:{
+                    if !model.search.isEmpty || model.scope != "all" {
+                        Button("검색 초기화"){model.search="";model.scope="all"}
+                    } else {Button("기본 폴더 설정…"){openSettings()}}
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else {
+                List(items) { item in
+                    ProjectRow(item:item,model:model,navigate:navigate)
+                }.listStyle(.inset).environment(\.defaultMinListRowHeight,56)
+            }
+            Divider()
+            HStack {
+                Button {openSettings()} label:{
+                    Label(((locations.current?.root ?? "기본 폴더 설정") as NSString).abbreviatingWithTildeInPath,systemImage:"folder")
+                         .lineLimit(1).truncationMode(.middle)
+                }.buttonStyle(.plain).help("기본 프로젝트 폴더 변경")
+                Spacer()
+                if model.busy {ProgressView().controlSize(.small)}
+                Text("프로젝트 \(items.count)개").monospacedDigit()
+            }.font(.callout).foregroundStyle(.secondary).padding(.horizontal,20).padding(.vertical,10)
+        }
+    }
+}
+
+private struct ProjectRow:View {
+    let item:Inventory.Project
     @ObservedObject var model:Portfolio
     let navigate:(Int,String?)->Void
-    var body: some View {
-        Section {
-            HStack {
-                Label("프로젝트 모음",systemImage:"square.grid.2x2").font(.title2.bold())
-                Spacer()
-                if model.busy { ProgressView().controlSize(.small) }
-                Button("프로젝트 만들기",systemImage:"plus"){ navigate(15,nil) }
-            }
-            TextField("저장소, 브랜치 또는 기술 검색",text:$model.search).textFieldStyle(.roundedBorder)
-            Picker("영역",selection:$model.scope) {
-                Text("전체").tag("all")
-                Text("즐겨찾기").tag("star")
-                Text("개인").tag("personal")
-                Text("SI").tag("si")
-                Text("공공기관").tag("public")
-                Text("버전 확인").tag("check")
-            }.pickerStyle(.segmented).labelsHidden()
-            if !model.error.isEmpty { Text(model.error).foregroundStyle(.orange) }
-            Text("로컬 추적 브랜치 기준입니다. 원격 변경을 가져오지 않습니다.").foregroundStyle(.secondary)
-        }
-        let items = model.matches
-        Section("표시된 프로젝트 "+String(items.count)+"개") {
-            if items.isEmpty && !model.busy { Text("조건에 맞는 저장소가 없습니다. ~/Developer 아래 개인·SI·공공기관 폴더를 확인하세요.").foregroundStyle(.secondary) }
-            ForEach(items) { item in
-                VStack(alignment:.leading,spacing:10) {
-                    HStack {
-                        Button { model.star(item.id) } label: {
-                            Image(systemName:model.favorites.contains(item.id) ? "star.fill":"star")
-                                .foregroundStyle(.orange)
-                        }.buttonStyle(.plain).help("즐겨찾기 전환")
-                        Text(item.name).font(.headline).lineLimit(1).help(item.path)
-                        Text(item.scope).font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        if item.attention { Label("버전 확인",systemImage:"exclamationmark.circle").foregroundStyle(.orange) }
-                    }
-                    Label(item.branch,systemImage:"arrow.triangle.branch").font(.callout.monospaced())
-                    if !item.stack.isEmpty { Text(item.stack.joined(separator:"  ·  ")).foregroundStyle(.teal) }
-                    if !item.notes.isEmpty {
-                        DisclosureGroup("환경 선언 "+String(item.notes.count)+"개",isExpanded:Binding(get:{model.selected.contains(item.id)},set:{ on in
-                            if on { model.selected.insert(item.id) } else { model.selected.remove(item.id) }
-                        })) {
-                            ForEach(item.notes.indices,id:\.self) { i in Text(item.notes[i]).font(.caption.monospaced()).textSelection(.enabled) }
+    var expanded:Bool {model.expanded == item.path}
+    var favorite:Bool {model.favorites.contains(item.id)}
+    @ViewBuilder var actions:some View {
+        Button("개발 시작…"){navigate(16,item.path)}
+        Button("Finder에서 열기"){NSWorkspace.shared.open(item.url)}
+        Button(favorite ? "즐겨찾기 해제":"즐겨찾기에 추가"){model.star(item.id)}
+        Divider()
+        Button("런타임"){navigate(11,item.path)}
+        if item.stack.contains("Maven") || item.stack.contains("Gradle") {Button("Java 점검"){navigate(12,item.path)}}
+        if item.stack.contains("Docker") || item.stack.contains("Compose") {Button("컨테이너"){navigate(14,item.path)}}
+        if item.group=="personal" { Button("로컬 AI"){navigate(20,item.path)} }
+        Button("에이전트 실행"){navigate(21,item.path)}
+        Button("공급망 점검"){navigate(23,item.path)}
+        Button("문서 검색"){navigate(24,item.path)}
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:8) {
+            HStack(spacing:12) {
+                Button {model.expanded = expanded ? nil : item.path} label:{
+                    HStack(spacing:12) {
+                        Image(systemName:expanded ? "folder.fill":"folder")
+                            .font(.title2).foregroundStyle(Color.accentColor).frame(width:28)
+                        VStack(alignment:.leading,spacing:4) {
+                            HStack(spacing:6) {
+                                Text(item.name).font(.headline).lineLimit(1)
+                                if favorite {Image(systemName:"star.fill").foregroundStyle(.orange).font(.caption).accessibilityLabel("즐겨찾기")}
+                                if item.attention {Image(systemName:"exclamationmark.triangle").foregroundStyle(.orange).accessibilityLabel("버전 확인 필요")}
+                            }
+                            Text(([item.scope]+item.stack.prefix(3)).joined(separator:" · ")).foregroundStyle(.secondary).font(.callout).lineLimit(1)
                         }
-                    }
-                    HStack {
-                        Button("Finder"){ NSWorkspace.shared.selectFile(nil,inFileViewerRootedAtPath:item.path) }
-                        Button("런타임"){ navigate(11,item.path) }
-                        Button("개발 시작…"){ navigate(16,item.path) }.buttonStyle(.borderedProminent)
-                        Menu("AX") {
-                            if item.group=="personal" { Button("프로젝트 로컬 AI"){navigate(20,item.path)} }
-                            Button("에이전트 실행") { navigate(21,item.path) }
-                            Button("공급망 점검") { navigate(23,item.path) }
-                            Button("지식 및 산출물") { navigate(24,item.path) }
-                        }.fixedSize()
-                        if item.stack.contains("Maven") || item.stack.contains("Gradle") { Button("Java 점검"){ navigate(12,item.path) } }
-                        if item.stack.contains("Docker") || item.stack.contains("Compose") { Button("컨테이너"){ navigate(14,item.path) } }
-                    }.buttonStyle(.bordered)
-                }.padding(.vertical,6)
+                        Spacer()
+                        Label(item.branch,systemImage:"arrow.triangle.branch").font(.callout).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle).frame(maxWidth:170,alignment:.trailing)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).help(item.path)
+                Button("개발 시작",systemImage:"play.fill"){navigate(16,item.path)}
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("개발 환경 확인 후 시작")
+                Menu {actions} label:{Label("프로젝트 작업",systemImage:"ellipsis.circle")}
+                    .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             }
-        }
+            if expanded {
+                VStack(alignment:.leading,spacing:6) {
+                    Text(item.path).textSelection(.enabled).foregroundStyle(.secondary)
+                    ForEach(Array(item.notes.enumerated()),id:\.offset){entry in Text(entry.element).font(.callout.monospaced())}
+                }.padding(.leading,40).padding(.bottom,6)
+            }
+        }.padding(.vertical,8).contextMenu {actions}
     }
 }

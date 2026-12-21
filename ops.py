@@ -74,7 +74,7 @@ def cask_change(root, action, name):
     env = dict(os.environ,HOMEBREW_NO_INSTALL_CLEANUP="1",HOMEBREW_NO_AUTOREMOVE="1")
     if action=="install":
         require(declared(root,name), "Brewfile.desktop 확인 필요")
-        w.run(w.BREW,"install","--cask","--appdir=/Applications",name,env=env)
+        w.run(w.BREW,"install","--cask","--appdir="+str(path.parent),name,env=env)
         info = path/"Contents/Info.plist"
         require(info.is_file() and not path.is_symlink(), "설치 후 앱 경로 확인 필요")
         save(record,dict(file=w.fingerprint(info)))
@@ -108,7 +108,8 @@ def plan(root,key):
         if not declared(root,name):
             status = "선언 없음"
         pending = status=="mise 필요" and any(r["id"]=="mise" and r["install"] for r in rows)
-        rows.append(dict(id=name,kind="앱" if name in CASKS else "CLI",status=status,
+        target = cask_path(name) if name in CASKS else w.install_target(name)
+        rows.append(dict(id=name,target=str(target),kind="앱" if name in CASKS else "CLI",status=status,
                          install=status=="설치 가능" or pending,remove=status=="MARU 관리"))
     receipts = {r["id"]:receipt_id(r["id"]) for r in rows if r["remove"]}
     return dict(profile=key,token=digest([str(root),key,rows,receipts]),rows=rows,bundled=bundled)

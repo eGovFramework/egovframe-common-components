@@ -7,6 +7,7 @@ import stat
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 import ops
+import portfolio
 import runtime
 import workbench as w
 from workbench import require
@@ -149,8 +150,9 @@ def panel(page):
     import studio
     config = rules()
     page.row("반입 환경","Maven 오프라인" if config["offline"] else "Maven 온라인 · 승인 미러 확인 필요")
+    base = portfolio.project_root()
     for group in ("public","si"):
-        root = w.HOME/"Developer"/group
+        root = base/group
         page.row(studio.GROUPS[group]+" · Java 17",str(root))
         for kind in ("egov","spring"):
             key = group+"-"+kind

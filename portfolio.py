@@ -1,5 +1,6 @@
 """Local inventory. Only direct children of approved workspace roots are inspected."""
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
 import re
@@ -14,10 +15,49 @@ MARKERS = {"pom.xml":"Maven","build.gradle":"Gradle","build.gradle.kts":"Gradle"
 GROUPS = {"personal":"개인","si":"SI","public":"공공기관"}
 
 
+def validate_root(folder):
+    w.require(folder.is_absolute() and folder not in (w.HOME,Path("/"))
+              and folder.resolve()==folder and not folder.is_symlink()
+              and not any(ord(c)<32 for c in str(folder)), "프로젝트 전용 폴더를 선택하세요. 링크는 사용할 수 없습니다.")
+    w.require(folder.is_dir() or (folder==w.HOME/"Developer" and not folder.exists()),
+              "저장된 프로젝트 폴더에 접근할 수 없습니다. 설정에서 경로를 변경하세요.")
+    for group in GROUPS:
+        target = folder/group
+        w.require(not target.is_symlink() and (not target.exists() or target.is_dir()),
+                  group+" 하위 폴더를 확인하세요. 링크나 일반 파일은 사용할 수 없습니다.")
+    return folder
+
+
+def location(args):
+    path = w.HOME/".config/maru/projects.json"
+    default = w.HOME/"Developer"
+    w.require(not path.is_symlink() and (not path.exists() or path.is_file()),"프로젝트 설정 경로 확인 필요")
+    if args == ["reset"]:
+        path.unlink(missing_ok=True)
+    elif len(args)==2 and args[0]=="set":
+        folder = validate_root(Path(args[1]).expanduser())
+        w.require(folder.is_dir() and os.access(folder,os.R_OK|os.W_OK|os.X_OK),"읽고 쓸 수 있는 폴더를 선택하세요.")
+        runtime.write(path,json.dumps({"version":1,"root":str(folder)},ensure_ascii=False))
+    else:
+        w.require(not args,"maru studio root [set <folder> | reset]")
+    folder = default
+    if path.exists():
+        obj = json.loads(runtime.read(path))
+        w.require(isinstance(obj,dict) and obj.get("version")==1 and isinstance(obj.get("root"),str),
+                  "프로젝트 설정을 초기화하세요.")
+        folder = Path(obj["root"])
+    return dict(root=str(validate_root(folder)),custom=folder!=default)
+
+
+def project_root():
+    return Path(location([])["root"])
+
+
 def roots(groups):
+    folder = project_root()
     for group in groups:
         w.require(group in GROUPS,"프로젝트 경로 확인 필요")
-        base = w.HOME/"Developer"/group
+        base = folder/group
         if base.resolve()==base and base.is_dir():
             yield group,base
 

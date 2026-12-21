@@ -21,7 +21,8 @@ TRIVY = ["--offline-scan","--skip-db-update","--skip-java-db-update","--skip-che
 def scan(tool,folder):
     ROOT.mkdir(parents=True,exist_ok=True)
     program = w.BREW.parent/tool
-    require(tool in TOOLS and program.is_file(),"도구 설치를 확인하세요.")
+    import studio
+    require(tool in TOOLS and studio.scanner_ready(tool),"도구 설치를 확인하세요.")
     stamp = ops.stamp()
     with tempfile.TemporaryDirectory(dir=ROOT) as temp:
         output = Path(temp)/"result.json"
@@ -96,7 +97,7 @@ def panel(page):
     import studio
     for name in studio.policy().get("security",[]):
         studio.formula(page,name)
-        if page.folder and (w.BREW.parent/name).is_file():
+        if page.folder and studio.scanner_ready(name):
             page.action("scan-"+name,"검사",TOOLS[name]+" · "+str(page.folder)+" · 로컬 보고서 생성",
                         lambda tool=name:scan(tool,page.folder),studio.identity(name))
     page.row("보고서","검사 횟수와 누적 결과를 집계합니다. Trivy는 사전 준비한 로컬 DB가 필요합니다.")

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ManagedTool: Decodable, Identifiable {
-    let id, status, version, path: String
+    let id, status, version, path, target: String
     let declared: Bool
 }
 struct WorkItem: Decodable, Identifiable {
@@ -81,6 +81,8 @@ struct ToolPanel: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(tool.id).font(.headline)
+                        Text(tool.path.isEmpty ? tool.target : tool.path)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                         Text([tool.status, tool.version].filter{ !$0.isEmpty }.joined(separator: " · "))
                             .foregroundStyle(.secondary).font(.callout)
                     }
@@ -105,7 +107,7 @@ struct ToolPanel: View {
         } message: {
             Text(draft.action == "remove" ? "선택한 도구만 제거합니다. 사용자 설정과 프로젝트는 보존됩니다." :
                 (draft.name == "omp" ? "mise로 oh-my-pi를 받아 ~/.local/bin/omp에 연결합니다." :
-                "Homebrew가 선택한 패키지와 필요한 의존성을 변경할 수 있습니다."))
+                (w.tools.first{$0.id == draft.name}?.target ?? "") + "\nHomebrew가 선택한 패키지와 필요한 의존성을 변경할 수 있습니다."))
         }
     }
 }

@@ -56,6 +56,14 @@ def fingerprint(path):
     return [str(path.resolve()), info.st_ino, info.st_mtime_ns, info.st_size]
 
 
+def install_target(name):
+    if name == "omp":
+        return LINK
+    if name in PLUGINS:
+        return BREW.parent.parent/"share"/name/(name+".zsh")
+    return BREW.parent/("clamscan" if name=="clamav" else name)
+
+
 def inspect(root, name):
     if name in PLUGINS:
         plugin = BREW.parent.parent/"share"/name/(name+".zsh")
@@ -81,7 +89,7 @@ def inspect(root, name):
         status = "Homebrew 필요"
     if status == "설치 가능" and not declared(root, name):
         status = "선언 없음"
-    return dict(id=name, status=status, version=version, path=path or "",
+    return dict(id=name, status=status, version=version, path=path or "", target=str(install_target(name)),
                 declared=declared(root, name))
 
 
@@ -127,10 +135,11 @@ def change(root, action, name):
         op = {"install": "install", "update": "upgrade", "remove": "uninstall"}[action]
         run(BREW, op, "--formula", name, env=env)
         if action != "remove":
-            binary = BREW.parent / ("clamscan" if name == "clamav" else name)
-            if name in PLUGINS:
-                binary = BREW.parent.parent/"share"/name/(name+".zsh")
-            require(binary.is_file() and (CELLAR / name) in binary.resolve().parents, "설치 경로 확인 필요")
+            binary = install_target(name)
+            expected = [binary] + ([BREW.parent/"freshclam"] if name=="clamav" else [])
+            for file in expected:
+                require(file.is_file() and (CELLAR/name) in file.resolve().parents and
+                        (name in PLUGINS or os.access(file,os.X_OK)), "설치 경로 확인 필요 · "+str(file))
             version = binary.resolve().relative_to(CELLAR / name).parts[0]
     record = receipt(name)
     if action == "remove":

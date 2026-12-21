@@ -8,6 +8,7 @@ import re
 import subprocess
 import network
 import ops
+import portfolio
 import runtime
 import workbench as w
 from workbench import require
@@ -44,7 +45,7 @@ def validate(obj):
 
 
 def selected_config(config,folder):
-    if not folder or folder.parent!=w.HOME/"Developer"/"personal":
+    if not folder or folder.parent!=portfolio.project_root()/"personal":
         return config
     model = config.get("projectModels",{}).get("personal/"+folder.name)
     return dict(config,model=model) if model else config
@@ -133,7 +134,7 @@ def panel(page):
         return
     cfg = selected_config(validate(json.loads(runtime.read(CONFIG))),page.folder)
     offline = cfg.get("offline",False)
-    workspace = page.folder and page.folder.parent in [w.HOME/"Developer"/g for g in ("personal","si","public")]
+    workspace = page.folder and page.folder.parent in [portfolio.project_root()/g for g in ("personal","si","public")]
     if offline:
         page.row("오프라인 모드","저장된 기록과 파일만 읽습니다. SSH와 추론은 중지됩니다.")
     brain_status = "UNKNOWN"
