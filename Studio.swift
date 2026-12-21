@@ -5,6 +5,7 @@ struct StudioPage {
     let key, title, icon, hint: String
     var folder = false
     var input = false
+    var placeholder = "새 프로젝트 이름"
     static let items: [StudioPage] = [
         StudioPage(key:"java",title:"eGovFrame · Spring",icon:"cup.and.saucer",hint:"프로젝트의 선언과 Wrapper를 읽습니다. 빌드 스크립트는 실행하지 않습니다.",folder:true),
         StudioPage(key:"database",title:"데이터베이스",icon:"cylinder.split.1x2",hint:"기본 포트와 사용자 서비스를 확인합니다. 설치와 실행은 별도이며 데이터는 삭제하지 않습니다."),
@@ -12,9 +13,11 @@ struct StudioPage {
         StudioPage(key:"projects",title:"프로젝트",icon:"folder.badge.plus",hint:"새 프로젝트 이름을 입력하고 업무 영역과 언어를 선택하세요. 선택한 기존 폴더는 조회만 합니다.",folder:true,input:true),
         StudioPage(key:"terminal",title:"터미널과 테마",icon:"terminal",hint:"Ghostty에서 선택한 폴더를 엽니다. 색상 변경 전 기존 설정을 자동 백업합니다.",folder:true),
         StudioPage(key:"access",title:"SSH 및 연결 도구",icon:"key",hint:"SSH 설정은 파일에서만 점검합니다. VPN·DNS·방화벽 권한과 규칙은 각 앱에서 관리합니다."),
+        StudioPage(key:"fleet",title:"기기 및 로컬 AI",icon:"desktopcomputer",hint:"등록 장치와 Splash를 확인합니다. 질문은 승인 후 로컬 중계기로만 보냅니다.",folder:true,input:true,placeholder:"Brain에 보낼 질문"),
     ]
     static func at(_ index:Int) -> StudioPage? {
-        items.indices.contains(index-12) ? items[index-12] : nil
+        let offset = index >= 20 ? index-14 : index-12
+        return items.indices.contains(offset) ? items[offset] : nil
     }
 }
 
@@ -36,10 +39,11 @@ private struct StudioResult: Decodable {
     @Published var message = ""
     @Published var preview = ""
     @Published var confirming = false
+    private var draft = ""
     private var pending:[String] = []
     private var page = ""
     var options:[String] {
-        (folder.map{["--folder",$0]} ?? []) + (name.isEmpty ? [] : ["--name",name])
+        (folder.map{["--folder",$0]} ?? []) + (name.isEmpty ? [] : ["--stdin"])
     }
     func select(_ key:String,_ initial:String? = nil) {
         if key != page {
@@ -62,11 +66,16 @@ private struct StudioResult: Decodable {
         }
     }
     func load() { run([page,"status"] + options) }
-    func plan(_ id:String) { run([page,"plan",id] + options) }
+    func plan(_ id:String) {
+        draft = name
+        run([page,"plan",id] + options)
+    }
     func apply() { run(pending) }
     func fetch(_ args:[String]) async throws -> StudioResult {
-        try await Task.detached {
-            try JSONDecoder().decode(StudioResult.self,from:Data(query("studio",args).utf8))
+        let input = args.contains("--stdin") ? (args[1]=="status" ? "" : draft) : nil
+        guard (input?.utf8.count ?? 0) <= 8192 else { throw NSError(domain:"MARU",code:1,userInfo:[NSLocalizedDescriptionKey:"입력은 8 KiB 이하로 제한됩니다."]) }
+        return try await Task.detached {
+            try JSONDecoder().decode(StudioResult.self,from:Data(query("studio",args,input:input).utf8))
         }.value
     }
     private func run(_ args:[String]) {
@@ -118,7 +127,7 @@ struct StudioPanel: View {
                 }
             }
             if page.input {
-                TextField("새 프로젝트 이름",text:$model.name).textFieldStyle(.roundedBorder)
+                TextField(page.placeholder,text:$model.name).textFieldStyle(.roundedBorder)
             }
             if model.busy { ProgressView().controlSize(.small) }
             if !model.message.isEmpty { Text(model.message).textSelection(.enabled) }

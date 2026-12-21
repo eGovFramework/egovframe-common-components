@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-func query(_ command:String,_ extra:[String]=[]) throws -> String {
+func query(_ command:String,_ extra:[String]=[],input:String? = nil) throws -> String {
     let p = Process(), pipe = Pipe()
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
     p.arguments = [command]+extra
@@ -9,7 +9,13 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
     let detail = ["ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline"].contains(command)
     if detail { p.standardError = pipe }
     p.standardOutput = pipe
+    let request = Pipe()
+    if input != nil { p.standardInput = request }
     try p.run()
+    if let value = input {
+        try request.fileHandleForWriting.write(contentsOf:Data(value.utf8))
+        try request.fileHandleForWriting.close()
+    }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     guard p.terminationStatus == 0 else { throw NSError(domain:"MARU", code:Int(p.terminationStatus), userInfo:[NSLocalizedDescriptionKey:detail ? String(decoding:data,as:UTF8.self) : "명령 실행 실패"]) }
@@ -54,8 +60,8 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
         }
     }
 }
-let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업","백신 검사","업무 및 복구","설치 및 운영","개발 런타임"] + StudioPage.items.map{$0.title} + ["프로젝트 모음","환경 기준 점검"]
-let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase","shippingbox","chevron.left.forwardslash.chevron.right"] + StudioPage.items.map{$0.icon} + ["square.grid.2x2","checklist"]
+let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업","백신 검사","업무 및 복구","설치 및 운영","개발 런타임"] + StudioPage.items.prefix(6).map{$0.title} + ["프로젝트 모음","환경 기준 점검"] + StudioPage.items.dropFirst(6).map{$0.title}
+let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase","shippingbox","chevron.left.forwardslash.chevron.right"] + StudioPage.items.prefix(6).map{$0.icon} + ["square.grid.2x2","checklist"] + StudioPage.items.dropFirst(6).map{$0.icon}
 struct Board:View {
  private static let artwork: NSImage = {
     if let url = Bundle.main.url(forResource:"MaruMoon",withExtension:"icns"),
@@ -140,7 +146,7 @@ struct Board:View {
             else { m.projectPath=path }
             m.tab=index
         }
-    case 12...17:
+    case 12...17,20...:
         if let page = StudioPage.at(selected) { StudioPanel(page:page,refresh:m.studioRefresh,initialFolder:m.projectPath) }
     case 11: RuntimePanel(model:runtimes)
     case 10: OperationsPanel(ops:ops)
@@ -176,6 +182,7 @@ struct Board:View {
         List(selection:$m.tab){
             Section("이 Mac"){ForEach([0,19,1,8,2,17],id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
             Section("개발 환경"){ForEach([18,15,3,11,12,13,14,16,7],id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
+            Section("AX 운영"){ForEach(20..<pages.count,id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
             Section("통합 관리"){Label(pages[10],systemImage:icons[10]).tag(10);Label(pages[9],systemImage:icons[9]).tag(9);Label(pages[5],systemImage:icons[5]).tag(5);Label(pages[6],systemImage:icons[6]).tag(6)}
             Section("기록"){Label(pages[4],systemImage:icons[4]).tag(4)}
         }.listStyle(.sidebar).navigationSplitViewColumnWidth(min:170,ideal:190,max:260)

@@ -517,6 +517,10 @@ def access(page):
 PAGES["access"] = access
 
 
+import ax_fleet
+PAGES['fleet'] = ax_fleet.panel
+
+
 def main(args):
     if args==["inventory"]:
         return portfolio.inventory(policy()["projects"])
@@ -526,11 +530,16 @@ def main(args):
     parser.add_argument("params",nargs="*")
     parser.add_argument("--folder",type=Path)
     parser.add_argument("--name",default="")
+    parser.add_argument("--stdin",action="store_true")
     a = parser.parse_args(args)
+    if a.stdin:
+        a.name = sys.stdin.buffer.read(8193).decode().strip()
+        require(len(a.name.encode())<=8192,"입력 길이 확인 필요")
     require(len(a.params)=={"status":0,"plan":1,"apply":2}[a.verb],"인수 확인 필요")
     folder = a.folder.expanduser().resolve(strict=True) if a.folder else None
     require(not folder or (folder.is_dir() and folder!=w.HOME and folder.parent!=folder),"프로젝트 폴더 확인 필요")
     page = Page(a.page,folder,a.name if a.verb!="status" else "")
+    page.request = a.params[0] if a.params else ""
     if a.page=="projects" and a.verb!="status":
         require(a.name,"새 프로젝트 이름을 입력하세요.")
     if a.verb=="status":
