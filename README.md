@@ -6,7 +6,7 @@
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v1.0.2`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v1.1`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -49,7 +49,7 @@ flowchart TD
 | 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
 | 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
 
-v1.0.2은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+v1.1은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
 
 ## 설치 및 운영
 
@@ -264,3 +264,28 @@ MARU 자체는 기본 경로인 `~/Developer/personal/maru-workbench`에서 관�
 ### 설치 전 점검
 
 **개발 도구** 또는 `"$MARU" readiness`로 두 저장소의 시범 점검 목록을 읽습니다. 시스템 목록은 docs/maru-v1.tsv, 작업 환경 목록은 integrations/maru/v1.tsv입니다. Brewfile 항목 수는 정적 선언 기준이며 설치 여부를 나타내지 않습니다. 이 조회는 저장소 셸 코드를 실행하지 않습니다.
+
+## 개발 런타임 · 1.1
+
+**개발 도구**에서 mise를 준비하고 **개발 런타임**에서 기본 도구를 적용합니다.
+Java 21, Node.js 26(npm 포함), Python 3.14, Maven 3.9, pnpm 10의 패치 버전은
+[dotfiles 카탈로그](https://github.com/leejongyoung/chezmoi-dotfiles/blob/main/docs/maru-runtimes-v1.json)에서 관리합니다.
+연결된 카탈로그가 없으면 패키지에 포함한 사본을 사용합니다. uv와 zsh 플러그인은 Homebrew로 관리합니다.
+
+| 작업 | CLI 예시 |
+|---|---|
+| 홈 기준 활성 버전과 프로젝트 파일 비교 | `maru runtime status "$PWD"` |
+| 기본 도구 설치 및 전역 지정 미리보기 | `maru runtime plan defaults all` |
+| 선택 버전 설치 미리보기 | `maru runtime plan install java@17` |
+| 설치된 버전 지정 | `maru runtime plan project java@17 "$PWD"` |
+| 전역 기본값 변경 | `maru runtime plan default node@24` |
+| 최근 설정 변경 복원 | `maru runtime plan restore all "$PWD"` (전역은 경로 생략) |
+| 미사용 버전 제거 | `maru runtime plan remove java@17` |
+
+계획을 검토한 뒤 같은 인수로 `plan`을 `apply <token>`으로 바꿉니다.
+복원은 마지막 MARU 설정 변경 한 건에만 적용되며 설치 파일은 유지됩니다.
+제거 전 다른 프로젝트 사용 여부를 확인하세요. 프로젝트 전체를 색인하지 않습니다.
+
+프로젝트 검사는 선택한 폴더의 파일만 읽습니다. Maven·Gradle Wrapper를 실행하지 않으며
+동적 표현식, 범위, 별칭은 실제 프로젝트 환경을 보장하지 않습니다.
+프로젝트 설정은 .mise.local.toml에 기록합니다. 팀 저장소에 커밋되지 않도록 제외 여부를 확인하고 신뢰할 수 있는 설정만 승인하세요.

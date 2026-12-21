@@ -1,4 +1,4 @@
-# MARU WorkBench 1.0.2 설치 안내
+# MARU WorkBench 1.1 설치 안내
 
 Apple Silicon Mac과 macOS 14 이상에서 사용하는 개인용 로컬 빌드입니다. Apple 공증과 기관 배포 서명은 별도로 준비해야 합니다. macOS에서 실행을 차단하면 조직의 승인된 배포 절차나 신뢰하는 소스 빌드를 이용하세요.
 
@@ -18,3 +18,9 @@ Homebrew가 없으면 공식 설치 안내 https://brew.sh/ko/ 를 참고하세�
 - MARU 빌드 및 교체는 소스 커밋의 build.sh를 실행합니다. 해당 커밋을 검토하고 신뢰할 때만 진행하세요. 앱을 다시 실행하면 새 버전이 반영됩니다.
 - 앱 교체본은 ~/Library/Application Support/MARU WorkBench/backups/ 아래에 보관합니다. 이전 버전으로 돌아가려면 앱을 종료하고 현재 앱을 별도로 보관한 후 이전 .bundle을 MARU WorkBench.app으로 복사합니다.
 - 터미널 설정 백업은 이 Mac에만 남습니다. 파일 안에 개인 값이 들어 있을 수 있으므로 외부 공유 전에 확인하세요.
+
+### 개발 런타임
+개발 도구에서 mise를 설치하고 개발 런타임에서 기본 도구 적용을 선택합니다.
+dotfiles로 셸 설정을 관리하지 않는 경우 zsh 초기화 파일에 `eval "$(mise activate zsh)"`를 한 번 추가합니다.
+새 터미널에서 `maru runtime status`와 `mise current`로 확인합니다.
+앱 삭제 시 개발 도구와 프로젝트 설정은 유지됩니다. 필요한 설정 복원과 관리 버전 제거를 먼저 진행하세요.
