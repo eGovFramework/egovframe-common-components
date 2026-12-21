@@ -1,0 +1,89 @@
+import json
+import unittest
+from unittest.mock import patch
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import local_ai as ai
+
+
+class Endpoints(unittest.TestCase):
+    def setUp(self):
+        temp=TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home=Path(temp.name)
+        for target,attr,value in [(ai,'HOME',self.home),(ai.network,'read_profile',lambda:('personal',{'valid':True}))]:
+            p=patch.object(target,attr,value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_address(self):
+        self.assertEqual(ai.address('localhost:8080/v1/'),'http://127.0.0.1:8080/v1')
+        self.assertEqual(ai.address('100.100.1.3'),'http://100.100.1.3:8080/v1')
+        for value in ['example.org','127.0.0.1:8080/v1?key=x','127.0.0.1@1.1.1.1','127.0.0.1:0',
+                      '169.254.169.254','100.128.1.1','http://127.0.0.1/v1/models']:
+            with self.assertRaises(ValueError):
+                ai.address(value)
+
+    def test_auth(self):
+        with patch.object(ai,'listing',side_effect=[(401,None),(200,{'data':[{'id':'org/Qwen:35b'}, {'id':'!bad'}]})]),patch.object(ai,'key',return_value='secret'):
+            result=ai.check('localhost')
+            self.assertEqual(result['models'],['org/Qwen:35b'])
+            self.assertNotIn('secret',json.dumps(result))
+            self.assertTrue(result['auth'])
+
+    def test_block(self):
+        with patch.object(ai,'listing') as request,patch.object(ai.network,'read_profile',return_value=('public',{'valid':True})):
+            with self.assertRaises(ValueError):
+                ai.check('localhost')
+            request.assert_not_called()
+        with patch.object(ai,'listing',return_value=(302,None)):
+            with self.assertRaises(ValueError):
+                ai.check('localhost')
+
+    def test_sync(self):
+        base='http://127.0.0.1:8080/v1'
+        result=dict(base=base,device='local',auth=True,models=['foo'])
+        path=self.home/'.omp/agent/models.yml'
+        path.parent.mkdir(parents=True)
+        path.write_text('{"providers":{"custom":{"apiKey":"existing"}}}')
+        with patch.object(ai,'check',return_value=result):
+            row=ai.register(base,'foo',True)
+            with self.assertRaises(ValueError):
+                ai.register(base,'foo',True)
+            with self.assertRaises(ValueError):
+                ai.register(base,'gone',True)
+            with self.assertRaises(ValueError):
+                ai.register(base,'foo',False)
+        self.assertIn('security find-generic-password',path.read_text())
+        self.assertEqual(path.stat().st_mode & 0o777,0o600)
+        ai.remove(row['provider'],ai.catalog()[0])
+        self.assertEqual(json.loads(path.read_text()),{'providers':{'custom':{'apiKey':'existing'}}})
+
+    def test_protect(self):
+        path=self.home/'.omp/agent/models.yml'
+        path.parent.mkdir(parents=True)
+        path.write_text('providers: {}')
+        with self.assertRaises(ValueError):
+            ai.catalog()
+        self.assertEqual(path.read_text(),'providers: {}')
+
+    def test_tailnet_membership_before_http(self):
+        snapshot={'BackendState':'Running','Self':{'TailscaleIPs':['100.100.0.1']},
+                  'Peer':{'device':{'Online':True,'HostName':'mini','TailscaleIPs':['100.100.0.2']}}}
+        result=ai.subprocess.CompletedProcess([],0,json.dumps(snapshot))
+        with patch.object(ai.subprocess,'run',return_value=result),patch.object(Path,'is_file',return_value=True), \
+             patch.object(ai,'listing',return_value=(200,{'data':[{'id':'Qwen'}]})) as listing:
+            for host in ('100.100.0.1','100.100.0.3'):
+                with self.assertRaises(ValueError):
+                    ai.check(host)
+            listing.assert_not_called()
+            self.assertEqual(ai.check('100.100.0.2')['device'],'mini')
+
+    def test_offline(self):
+        path=self.home/'.config/maru/fleet.json'
+        path.parent.mkdir(parents=True)
+        path.write_text('{"offline":true,"devices":[{"role":"brain","id":"mini"}]}')
+        with patch.object(ai,'listing') as listing:
+            with self.assertRaisesRegex(ValueError,'오프라인'):
+                ai.check('localhost')
+            listing.assert_not_called()

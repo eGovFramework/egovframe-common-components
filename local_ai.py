@@ -1,0 +1,211 @@
+"""User-selected OpenAI-compatible endpoints. No discovery scans or inference."""
+import ipaddress
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from http.client import HTTPConnection, HTTPSConnection, HTTPException
+from urllib.parse import urlsplit
+
+sys.dont_write_bytecode = True
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import network
+import ops
+import runtime
+import workbench as w
+from workbench import require
+
+HOME = w.HOME
+LOOP = "127.0.0.1"
+
+
+def address(value):
+    value = value.strip()
+    require(re.fullmatch(r"(?:https?://)?(?:localhost|[0-9.]+)(?::[0-9]{1,5})?(?:/v1)?/?",value),
+            "로컬 또는 Tailscale IPv4 주소와 포트를 입력하세요. 키는 주소에 넣지 마세요.")
+    url = urlsplit(value if "://" in value else "http://"+value)
+    host = LOOP if url.hostname=="localhost" else str(ipaddress.IPv4Address(url.hostname))
+    require(host==LOOP or ipaddress.ip_address(host) in ipaddress.ip_network("100.64.0.0/10"),
+            "127.0.0.1 또는 Tailscale 기기만 지원합니다.")
+    port = url.port if url.port is not None else (443 if url.scheme=="https" else 8080)
+    require(port>0,"포트를 확인하세요.")
+    return f"{url.scheme}://{host}:{port}/v1"
+
+
+def allowed(base):
+    profile,policy = network.read_profile()
+    require(profile=="personal" and policy.get("valid"),"유효한 개인 프로필에서만 연결할 수 있습니다.")
+    file = HOME/".config/maru/fleet.json"
+    if file.exists() or file.is_symlink():
+        import ax_fleet
+        cfg = ax_fleet.validate(json.loads(runtime.read(file)))
+        require(not cfg.get("offline"),"기기 오프라인 모드입니다.")
+    host = urlsplit(base).hostname
+    if host==LOOP:
+        return "이 Mac"
+    cmd = Path("/usr/local/bin/tailscale")
+    if not cmd.exists():
+        cmd = Path("/opt/homebrew/bin/tailscale")
+    require(cmd.is_file(),"Tailscale CLI가 필요합니다.")
+    result = subprocess.run([cmd,"status","--json"],capture_output=True,timeout=6)
+    require(result.returncode==0,"Tailscale 연결 확인 필요")
+    data = json.loads(result.stdout)
+    require(data.get("BackendState")=="Running","Tailscale 연결 확인 필요")
+    require(host not in data["Self"]["TailscaleIPs"],"이 Mac의 주소입니다. 로컬 서버에는 127.0.0.1을 사용하세요.")
+    for peer in data["Peer"].values():
+        if host in peer.get("TailscaleIPs",[]) and peer.get("Online") is True:
+            return peer["HostName"]
+    raise ValueError("온라인 Tailscale 기기에서 주소를 찾지 못했습니다.")
+
+
+def service(base):
+    if base=="http://127.0.0.1:18765/v1":
+        return "local.maru.brain"
+    return "local.maru.omp."+ops.digest(base)[:24]
+
+
+def key(base):
+    result = subprocess.run(["/usr/bin/security","find-generic-password","-s",service(base),
+                             "-a",HOME.name,"-w"],capture_output=True,timeout=30)
+    require(result.returncode==0 and result.stdout.strip(),"API 키가 필요합니다. 키체인 등록 후 다시 확인하세요.")
+    secret = result.stdout.decode().strip()
+    require(re.fullmatch("[!-~]{1,4096}",secret),"키 형식 확인 필요")
+    return secret
+
+
+def listing(base,secret=None):
+    url = urlsplit(base)
+    client = (HTTPSConnection if url.scheme=="https" else HTTPConnection)(url.hostname,url.port,timeout=6)
+    try:
+        client.request("GET","/v1/models",headers={"Authorization":"Bearer "+secret} if secret else {})
+        response = client.getresponse()
+        if response.status!=200:
+            return response.status,None
+        raw = response.read(1048577)
+        require(len(raw)<=1048576,"모델 목록 크기 초과")
+        return response.status,json.loads(raw)
+    except (HTTPException,OSError):
+        raise ValueError("모델 API 연결 실패 · 주소, 포트와 서버 상태를 확인하세요.") from None
+    finally:
+        client.close()
+
+
+def check(value):
+    base = address(value)
+    device = allowed(base)
+    status,data = listing(base)
+    auth = status in (401,403)
+    if auth:
+        status,data = listing(base,key(base))
+    require(status==200,f"모델 목록 요청 실패 · HTTP {status}")
+    require(isinstance(data,dict) and isinstance(data.get("data"),list),"OpenAI 모델 목록 형식 확인 필요")
+    models = sorted({item["id"] for item in data["data"] if isinstance(item,dict)
+                     and isinstance(item.get("id"),str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}",item["id"])})
+    require(0<len(models)<=512,"사용 가능한 모델 ID가 없거나 512개를 초과합니다.")
+    return dict(base=base,device=device,auth=auth,models=models)
+
+
+def catalog():
+    directory = HOME/".omp/agent"
+    path = directory/"models.yml"
+    require(not directory.is_symlink() and not directory.parent.is_symlink() and not path.is_symlink(),
+            "omp 설정 링크는 변경하지 않습니다.")
+    for other in ("models.yaml","models.json"):
+        require(not (directory/other).exists(),"기존 omp 모델 설정을 확인하세요. 자동 변경을 중지했습니다.")
+    raw = runtime.read(path) if path.exists() else None
+    try:
+        data = json.loads(raw) if raw is not None else {}
+    except ValueError:
+        raise ValueError("기존 models.yml은 JSON 호환 형식이 아니므로 보존했습니다.") from None
+    require(isinstance(data,dict) and isinstance(data.setdefault("providers",{}),dict),"omp 설정 형식 확인 필요")
+    return raw,data
+
+
+def save(raw,data):
+    text = json.dumps(data,ensure_ascii=False,indent=2,allow_nan=False)+"\n"
+    require(len(text.encode())<=262144 and catalog()[0]==raw,"omp 설정 크기 또는 변경 여부 확인 필요")
+    runtime.write(HOME/".omp/agent/models.yml",text)
+
+
+def provider(base):
+    return "maru-"+base.split("://")[1].split("/")[0].replace(".","-").replace(":","-")
+
+
+def entry(base,models,auth):
+    credential = '!/usr/bin/security find-generic-password -s '+service(base)+' -a "$(/usr/bin/id -un)" -w'
+    return dict(baseUrl=base,api="openai-completions",apiKey=credential if auth else "maru-local",
+                models=[dict(id=m,name=m,input=["text"]) for m in models])
+
+
+def owned(name,item):
+    try:
+        base = address(item["baseUrl"])
+        models = [m["id"] for m in item["models"]]
+        return name==provider(base) and item==entry(base,models,item["apiKey"]!="maru-local")
+    except (ValueError,KeyError,TypeError,AttributeError):
+        return False
+
+
+def register(value,model,auth):
+    current = check(value)
+    base = current["base"]
+    require(model in current["models"] and current["auth"] is auth,"모델 또는 인증 상태가 변경됐습니다. 다시 확인하세요.")
+    name = provider(base)
+    raw,data = catalog()
+    providers = data["providers"]
+    models = []
+    if name in providers:
+        original = providers[name]
+        require(owned(name,original) and original["baseUrl"]==base and
+                (original["apiKey"]!="maru-local")==auth,"기존 공급자 설정을 보호했습니다.")
+        models = [m["id"] for m in original["models"]]
+    require(model not in models,"이미 등록된 모델입니다.")
+    providers[name] = entry(base,models+[model],auth)
+    save(raw,data)
+    return dict(provider=name,selector=name+"/"+model)
+
+
+def remove(name,previous):
+    raw,data = catalog()
+    require(raw==previous and owned(name,data["providers"].get(name)),"설정이 변경되었습니다. 다시 확인하세요.")
+    del data["providers"][name]
+    save(raw,data)
+    return "omp 연결 제거 완료 · 키체인 항목은 유지됩니다."
+
+
+def panel(page):
+    try:
+        raw,data = catalog()
+    except ValueError as error:
+        page.row("omp 모델 설정",str(error))
+        return
+    for name,item in data["providers"].items():
+        if not owned(name,item):
+            continue
+        models = ", ".join(m["id"] for m in item["models"])
+        page.row("omp · "+name,item["baseUrl"]+" · "+models)
+        page.action("unlink-"+name,"연결 제거","omp에서 이 주소의 등록 모델을 제거합니다. "+models,
+                    lambda n=name:remove(n,raw),ops.digest(raw))
+
+
+def main(args):
+    require(len(args)==1,"maru ai check | add | key")
+    data = json.loads(sys.stdin.read(4096))
+    base = address(data["address"])
+    if args==["check"]:
+        return check(base)
+    if args==["add"]:
+        with w.package_change():
+            return register(base,data["model"],data["auth"])
+    if args==["key"]:
+        allowed(base)
+        return dict(service=service(base),base=base)
+    raise ValueError("maru ai check | add | key")
+
+
+if __name__=="__main__":
+    try:
+        print(json.dumps(main(sys.argv[1:])))
+    except (OSError,ValueError,KeyError,AttributeError,TypeError,subprocess.TimeoutExpired,RecursionError) as error:
+        sys.exit(str(error))

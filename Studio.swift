@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Security
 
 struct StudioPage {
     let key, title, icon, hint: String
@@ -139,6 +140,7 @@ struct StudioPanel: View {
     let initialFolder: String?
     @StateObject private var model = StudioModel()
     var body: some View {
+        if page.key == "fleet" { LocalAISection(studio:model).disabled(model.busy) }
         Section {
             DisclosureGroup("사용 안내") {Text(page.hint).foregroundStyle(.secondary)}
             if page.folder {
@@ -181,5 +183,112 @@ struct StudioPanel: View {
                 }
             }
         }.disabled(model.busy)
+    }
+}
+
+struct AIEndpoint: Decodable {
+    let base,device:String
+    let models:[String]
+    let auth:Bool
+}
+
+@MainActor private struct LocalAISection:View {
+    @ObservedObject var studio:StudioModel
+    @StateObject private var ai = AIRegistration()
+    var body:some View {
+        Section("omp에 로컬 모델 추가") {
+            HStack {
+                TextField("Tailscale IP 또는 127.0.0.1:포트",text:$ai.address)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of:ai.address) { _,_ in
+                        ai.endpoint = nil; ai.model = ""; ai.message = ""; ai.key = ""; ai.showKey = false
+                    }
+                Button("연결 확인") { ai.run("check",studio) }.disabled(ai.address.isEmpty)
+                if ai.busy {ProgressView().controlSize(.small)}
+            }
+            Text("기본 포트 8080 · 개인 프로필에서 /v1/models만 조회합니다.").font(.caption).foregroundStyle(.secondary)
+            DisclosureGroup("API 키",isExpanded:$ai.showKey) {
+                SecureField("이 주소의 API 키",text:$ai.key)
+                Button("키체인에 저장…") {ai.confirmKey = true}.disabled(ai.key.isEmpty || ai.address.isEmpty)
+                    .confirmationDialog("이 주소의 기존 키가 있으면 교체합니다.",isPresented:$ai.confirmKey,titleVisibility:.visible) {
+                        Button("저장") {ai.run("key",studio)}
+                        Button("취소",role:.cancel) {}
+                    } message: {Text(ai.address)}
+            }
+            if let endpoint = ai.endpoint {
+                Label(endpoint.device+" · "+endpoint.base,systemImage:"checkmark.circle.fill").foregroundStyle(.green)
+                Picker("모델",selection:$ai.model) {
+                    ForEach(endpoint.models,id:\.self) {Text($0).tag($0)}
+                }
+                Text("omp 기본 프로필에 추가합니다. 현재 기본 모델은 유지됩니다.").font(.caption).foregroundStyle(.secondary)
+                Button("omp에 추가") {ai.run("add",studio)}.buttonStyle(.borderedProminent).disabled(ai.model.isEmpty)
+            }
+            if !ai.message.isEmpty {Text(ai.message).textSelection(.enabled)}
+        }.disabled(ai.busy).onDisappear {ai.key = ""}
+    }
+
+}
+
+@MainActor private final class AIRegistration:ObservableObject {
+    @Published var address = ""
+    @Published var endpoint:AIEndpoint?
+    @Published var model = ""
+    @Published var key = ""
+    @Published var busy = false
+    @Published var message = ""
+    @Published var showKey = false
+    @Published var confirmKey = false
+    private struct KeyTarget:Decodable {let service,base:String}
+    private struct Added:Decodable {let selector:String}
+
+    func run(_ action:String,_ studio:StudioModel) {
+        guard !busy else {return}
+        let payload:[String:Any] = ["address":address,"model":model,"auth":endpoint?.auth ?? false]
+        guard let data = try? JSONSerialization.data(withJSONObject:payload) else {return}
+        let input = String(decoding:data,as:UTF8.self)
+        busy = true
+        message = ""
+        endpoint = nil
+        Task {
+            defer {busy = false}
+            do {
+                let text = try await Task.detached {try query("ai",[action],input:input)}.value
+                let out = Data(text.utf8)
+                switch action {
+                case "check":
+                    let checked = try JSONDecoder().decode(AIEndpoint.self,from:out)
+                    endpoint = checked
+                    model = checked.models.first ?? ""
+                    showKey = false
+                    key = ""
+                case "key":
+                    let target = try JSONDecoder().decode(KeyTarget.self,from:out)
+                    let secret = Data(key.utf8)
+                    key = ""
+                    try await Task.detached {try Self.store(target,secret)}.value
+                    message = "키체인에 저장했습니다. 연결을 다시 확인하세요."
+                    showKey = false
+                default:
+                    let result = try JSONDecoder().decode(Added.self,from:out)
+                    message = "등록 완료 · omp --model "+result.selector
+                    studio.load()
+                }
+            } catch {
+                message = error.localizedDescription
+                if message.contains("API 키") || message.contains("401") || message.contains("403") {showKey = true}
+            }
+        }
+    }
+
+    private nonisolated static func store(_ target:KeyTarget,_ data:Data) throws {
+        guard !data.isEmpty, data.count<=4096, data.allSatisfy({$0>=33 && $0<=126}) else {
+            throw NSError(domain:"MARU",code:1,userInfo:[NSLocalizedDescriptionKey:"API 키 형식을 확인하세요."])
+        }
+        let match:[String:Any] = [kSecClass as String:kSecClassGenericPassword,
+                                  kSecAttrAccount as String:NSUserName(),kSecAttrService as String:target.service]
+        let value:[String:Any] = [kSecValueData as String:data,kSecAttrLabel as String:"MARU · "+target.base]
+        var status = SecItemAdd(match.merging(value){_,v in v} as CFDictionary,nil)
+        if status == errSecDuplicateItem {status = SecItemUpdate(match as CFDictionary,value as CFDictionary)}
+        guard status == errSecSuccess else {throw NSError(domain:NSOSStatusErrorDomain,code:Int(status))}
     }
 }

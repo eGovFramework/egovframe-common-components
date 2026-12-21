@@ -18,6 +18,9 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         throw NSError(domain:"MARUTest",code:1)
     }
     @MainActor static func main() async throws {
+        let linked = try JSONDecoder().decode(AIEndpoint.self,from:Data(#"{"base":"http://127.0.0.1:8080/v1","device":"local","models":["model"],"auth":true}"#.utf8))
+        precondition(linked.models == ["model"] && linked.auth)
+        precondition(Model.fleetLabel(#"{"rows":[{"title":"omp · local"}]}"#) == "omp · local 등록")
         let routes = ["fleet","agents","delivery","security","knowledge","control"]
         precondition(Portfolio.updated(["a","b","c"],"b") == ["b","a","c"])
         precondition(Portfolio.updated(["a","b","c"],"d") == ["d","a","b"])

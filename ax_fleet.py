@@ -127,10 +127,12 @@ def infer(config,prompt=None):
 
 
 def panel(page):
+    import local_ai
+    local_ai.panel(page)
     memory = int(w.run("/usr/sbin/sysctl","-n","hw.memsize"))//2**30
     page.row("이 Mac",f"메모리 {memory} GB · macOS "+w.run("/usr/bin/sw_vers","-productVersion"))
     if not CONFIG.exists():
-        page.row("기기 등록","~/.config/maru/fleet.json에 등록한 Home·Brain만 표시합니다.")
+        page.row("기기 등록","SSH 상태를 기록하려면 ~/.config/maru/fleet.json에 Home·Brain을 등록하세요.")
         return
     cfg = selected_config(validate(json.loads(runtime.read(CONFIG))),page.folder)
     offline = cfg.get("offline",False)

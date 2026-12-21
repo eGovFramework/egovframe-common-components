@@ -6,7 +6,7 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
     p.arguments = [command]+extra
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-    let detail = ["ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline"].contains(command)
+    let detail = ["ai","ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline"].contains(command)
     if detail { p.standardError = pipe }
     p.standardOutput = pipe
     let request = Pipe()
@@ -92,7 +92,7 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
         guard let data = try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],
               let rows = data["rows"] as? [[String:Any]] else { return "기기 정보 조회 불가" }
         let titles = rows.compactMap { $0["title"] as? String }
-        return titles.first{$0.hasPrefix("Splash · ")}.map{$0+" 등록"} ?? "Brain 미등록"
+        return titles.first{$0.hasPrefix("Splash · ")}.map{$0+" 등록"} ?? titles.first{$0.hasPrefix("omp · ")}.map{$0+" 등록"} ?? "Brain 미등록"
     }
     @Published var report = ""
     @Published var tools = ""
