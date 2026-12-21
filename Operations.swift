@@ -13,6 +13,12 @@ struct InstallPlan: Decodable {
         let id, summary, pending: String
         let undo: Bool
     }
+    struct Selection: Identifiable, Decodable {
+        let id: String
+        let total: Int
+        let missing, skipped: [String]
+    }
+    let selections: [Selection]
     let profile, token: String
     let rows: [Row]
     let repos: [Repository]
@@ -106,6 +112,25 @@ struct OperationsPanel: View {
         if let plan = ops.plan, plan.profile == ops.profile {
             Group {
                 ForEach(plan.errors,id:\.self) { Text($0).foregroundStyle(.orange) }
+                Section("프로필별 설치 목록 복구") {
+                    Button("관리 항목 저장") { ops.run(["checkpoint",plan.profile,plan.token]) }
+                        .disabled(!plan.rows.contains{$0.remove})
+                    Text("패키지 이름만 저장합니다. 누락 항목을 선택하고 아래에서 설치 계획을 검토하세요. 외부 설치와 정책에서 빠진 항목은 건너뜁니다.").foregroundStyle(.secondary)
+                    ForEach(plan.selections) { saved in
+                        VStack(alignment:.leading,spacing:4) {
+                            HStack {
+                                Text(saved.id+" · "+String(saved.total)+"개").monospacedDigit()
+                                Spacer()
+                                Button("누락 "+String(saved.missing.count)+"개 선택") {
+                                    ops.selected = Set(saved.missing)
+                                }.disabled(ops.removing || saved.missing.isEmpty)
+                            }
+                            if !saved.skipped.isEmpty {
+                                Text("제외 · "+saved.skipped.joined(separator:", ")).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
                 packages(plan)
                 repositories(plan)
                 Section("터미널 설정") {

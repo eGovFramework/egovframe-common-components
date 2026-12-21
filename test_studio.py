@@ -113,3 +113,22 @@ class Studio(unittest.TestCase):
             for value in ("대상 없음 1","탐지 없음 1","한도 초과 1","미완료 1","갱신 실패 4","파일 없음"):
                 self.assertIn(value,text)
             self.assertNotIn("secret",text)
+
+    def test_profile_restore(self):
+        current = dict(profile="si",token="a",rows=[dict(id=k,remove=True,install=False) for k in ("git","uv","gh")])
+        with patch.object(s.ops,"STATE",self.root),patch.object(s.ops,"plan",return_value=current):
+            with self.assertRaises(ValueError):
+                s.ops.checkpoint(self.root,"si","wrong")
+            s.ops.checkpoint(self.root,"si","a")
+            path = next(self.root.glob("selection-*"))
+            current["rows"] = [dict(id="uv",remove=False,install=True),dict(id="git",remove=False,install=False)]
+            result = s.ops.recovery(current,path)
+            self.assertEqual(result["missing"],["uv"])
+            self.assertEqual(result["skipped"],["git","gh"])
+            current["profile"]="public"
+            with self.assertRaises(ValueError):
+                s.ops.recovery(current,path)
+            current["profile"]="si"
+            path.write_text(path.read_text().replace('"git"','"mise"'))
+            with self.assertRaises(ValueError):
+                s.ops.recovery(current,path)

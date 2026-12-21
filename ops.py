@@ -311,6 +311,33 @@ def deploy(head):
     return "설치 완료 · MARU를 종료 후 다시 열어 주세요."
 
 
+def checkpoint(root,key,token):
+    current = plan(root,key)
+    require(current["token"]==token,"프로필을 다시 확인하세요.")
+    names = [r["id"] for r in current["rows"] if r["remove"]]
+    require(names,"저장할 MARU 관리 도구가 없습니다.")
+    ident = stamp()
+    payload = dict(version=1,profile=key,packages=names)
+    save(STATE/f"selection-{key}-{ident}.json",dict(data=payload,checksum=digest(payload)))
+    return f"{len(names)}개 관리 항목 저장 · {ident}"
+
+
+def recovery(current,path):
+    key = current["profile"]
+    match = re.fullmatch(r"selection-"+key+r"-(\d{8}-\d{6}-\d{6})\.json",path.name)
+    require(match and not path.is_symlink() and path.is_file() and path.stat().st_size<=8192,"복구 기록 경로 확인 필요")
+    record = json.loads(path.read_text())
+    data = record["data"]
+    names = data["packages"]
+    require(data["version"]==1 and data["profile"]==key and digest(data)==record["checksum"] and
+            isinstance(names,list) and len(names)==len(set(names)) and
+            all(n in w.TOOLS or n in CASKS for n in names),"복구 목록 무결성 확인 실패")
+    allowed = {r["id"]:r for r in current["rows"]}
+    missing = [n for n in allowed if n in names and allowed[n]["install"]]
+    skipped = [n for n in names if n not in allowed or (not allowed[n]["install"] and not allowed[n]["remove"])]
+    return dict(id=match[1],total=len(names),missing=missing,skipped=skipped)
+
+
 def dashboard(key,fetch=False):
     errors=[]
     try:
@@ -334,10 +361,18 @@ def dashboard(key,fetch=False):
                             undo=bool(log["installed"]),pending=log["pending"]))
         if len(batches)>=10:
             break
-    return dict(**result,repos=repos,backups=backups,batches=batches,errors=errors)
+    selections = []
+    for file in sorted(STATE.glob(f"selection-{key}-*.json"),reverse=True)[:5]:
+        try:
+            selections.append(recovery(result,file))
+        except (OSError,KeyError,TypeError,ValueError):
+            errors.append("복구 목록 확인 필요 · "+file.name)
+    return dict(**result,selections=selections,repos=repos,backups=backups,batches=batches,errors=errors)
 
 
 def execute(args):
+    if len(args)==3 and args[0]=="checkpoint":
+        return checkpoint(w.repo(REPOS[0]),args[1],args[2])
     if len(args)==2 and args[0] in ("plan","fetch") and args[1] in PROFILES:
         return dashboard(args[1],args[0]=="fetch")
     if args==["backup"]:
