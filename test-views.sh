@@ -46,6 +46,10 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         dashboard.report = "| 이름 | 상태 |\n| --- | --- |\n| A | 활성 |\n| B | 비활성 |\n| C | 조회 불가 |"
         precondition(dashboard.attention.map{$0[0]} == ["B","C"])
         precondition(dashboard.summary == "비활성 1  ·  조회 불가 1")
+        dashboard.report = "| 이름 | 상태 |\n| --- | --- |\n| XProtect | 업데이트 필요 |"
+        precondition(dashboard.summary == "업데이트 필요 1" && dashboard.attention.count == 1)
+        dashboard.report = "| 이름 | 상태 |\n| --- | --- |\n| clamscan | 실행 확인 |"
+        precondition(dashboard.summary == "1개 항목 확인 완료" && dashboard.attention.isEmpty)
         dashboard.showPalette()
         dashboard.moveCursor(1)
         precondition(dashboard.cursor == 1)

@@ -93,6 +93,23 @@ maru studio root
 
 > **점검 범위**　조회 불가는 비활성 상태와 구분합니다. ClamAV는 다운로드 폴더에 한해 검사합니다. 파일 삭제와 격리, 실시간 감시는 수행하지 않습니다.
 
+보안 도구 목록은 XProtect의 실행 시 검사와 백그라운드 검사 설정, 설치 버전, MARU 전용 데이터베이스를 사용한 clamscan과 freshclam의 실행 결과 및 서명 버전을 보여 줍니다. 자동 보고서는 로컬 정보만 읽습니다. Apple 배포 버전은 아래 명령으로 관리자 인증을 거쳐 조회한 시점의 값입니다. 배포 버전 조회는 선택 사항입니다.
+
+```bash
+(
+  set -e
+  umask 077
+  dir="$HOME/Library/Application Support/MARU WorkBench"
+  mkdir -p "$dir"
+  tmp=$(mktemp "$dir/xprotect.XXXXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  sudo /usr/bin/xprotect check --json > "$tmp"
+  mv "$tmp" "$dir/xprotect-check.json"
+  maru report
+)
+```
+
+
 ## 세 저장소의 역할
 
 ```mermaid

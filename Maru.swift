@@ -105,14 +105,25 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
             $0.split(separator:"|").map{$0.trimmingCharacters(in:.whitespaces)}
         }.filter{$0.count == 2}
     }
+    static func issue(_ value:String)->String? {
+        if value.contains("비활성") {return "비활성"}
+        if value.contains("불가") {return "조회 불가"}
+        if value.contains("업데이트 필요") {return "업데이트 필요"}
+        return nil
+    }
     var attention:[[String]] {
-        rows.filter { $0[1].contains("비활성") || $0[1].contains("불가") }
+        rows.filter { Self.issue($0[1]) != nil }
     }
     var summary:String {
         if busy {return "점검 중…"}
         if !error.isEmpty {return "점검 실패"}
         if rows.isEmpty {return "점검 대기"}
-        return "비활성 \(rows.filter{$0[1].contains("비활성")}.count)  ·  조회 불가 \(rows.filter{$0[1].contains("불가")}.count)"
+        let issues = rows.compactMap { Self.issue($0[1]) }
+        if issues.isEmpty {return "\(rows.count)개 항목 확인 완료"}
+        return ["비활성","조회 불가","업데이트 필요"].compactMap { key -> String? in
+            let count = issues.filter { $0 == key }.count
+            return count > 0 ? "\(key) \(count)" : nil
+        }.joined(separator:"  ·  ")
     }
     typealias Read = @Sendable (String,[String]) throws -> String
     @Published var loadingReadiness = false
@@ -217,7 +228,7 @@ struct Board:View {
  func security(_ r:[String])->some View {
     LabeledContent(r[0]){
         if r[1] == "활성" {Label("활성",systemImage:"checkmark.circle.fill").foregroundStyle(.green)}
-        else if r[1].contains("비활성"){Label(r[1],systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange)}
+        else if Model.issue(r[1]) != nil{Label(r[1],systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange)}
         else {Text(r[1]).foregroundStyle(.secondary)}
     }
  }
@@ -235,7 +246,7 @@ struct Board:View {
         }
         Section("macOS 보호 설정"){ForEach(Array(m.rows.prefix(4)),id:\.self){security($0)}}
         Section("보안 도구"){ForEach(Array(m.rows.dropFirst(4)),id:\.self){security($0)}}
-        Text("설치 기록과 명령어 위치만으로 백신의 실행 상태나 최신 여부를 판단할 수 없습니다.").foregroundStyle(.secondary)
+        Text("XProtect 배포 버전은 마지막 조회 기준입니다. ClamAV는 로컬 명령 실행과 서명 버전을 확인합니다. 검사 결과는 ClamAV에서 확인하세요.").foregroundStyle(.secondary)
     case 2: NetworkPanel(model:m)
     case 19:
         StandardsPanel(model:standards) { index,profile in

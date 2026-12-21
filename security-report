@@ -24,10 +24,7 @@ status() {
  status SIP "$(/usr/bin/csrutil status 2>/dev/null || :)" 'status: enabled.' 'status: disabled.'
  status Gatekeeper "$(/usr/sbin/spctl --status 2>/dev/null || :)" 'assessments enabled' 'assessments disabled'
  status FileVault "$(/usr/bin/fdesetup status 2>/dev/null || :)" 'FileVault is On.' 'FileVault is Off.'
- if /usr/sbin/pkgutil --pkgs 2>/dev/null | grep -qi xprotect; then echo '| XProtect | 설치 기록 있음 · 최신 여부 미검증 |'; else echo '| XProtect | 확인 불가 |'; fi
- for tool in clamscan freshclam mdatp; do
- if command -v "$tool" >/dev/null; then echo "| $tool | 명령 있음 · 실행 상태 미검증 |"; else echo "| $tool | PATH에서 찾지 못함 |"; fi
- done
+ /usr/bin/python3 -I "$(dirname "$0")/antivirus.py" tool-report || echo '| 보안 도구 | 확인 불가 · 도구 점검 오류 |'
  echo
  echo '## 네트워크 및 Git 상태'
  echo '~~~'

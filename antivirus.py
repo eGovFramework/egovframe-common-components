@@ -182,7 +182,64 @@ def status():
                 reports=[dict(path=str(p), title="\n".join(p.read_text().splitlines()[:3])) for p in reports])
 
 
+def probe(*args):
+    try:
+        result = call(*args,timeout=4)
+        return result.stdout.strip() if result.returncode == 0 else ""
+    except (OSError,subprocess.TimeoutExpired):
+        return ""
+
+
+def xprotect_info(key):
+    try:
+        data = json.loads(probe("/usr/bin/xprotect",key,"--json"))
+        return data if isinstance(data,dict) else {}
+    except ValueError:
+        return {}
+
+
+def xprotect_result():
+    state = xprotect_info("status")
+    version = str(xprotect_info("version").get("xprotect_bundle_version",""))
+    flags = [state.get("xprotect_"+key+"_scans") for key in ("launch","background")]
+    if any(flag is False for flag in flags):
+        return "비활성 · " + " 및 ".join(label for label,flag in zip(("실행 시 검사","백그라운드 검사"),flags) if flag is False)
+    if not all(flag is True for flag in flags) or not re.fullmatch(r"[0-9]{1,9}",version):
+        return "확인 불가 · 검사 설정 또는 버전"
+    result = f"실행 시·백그라운드 검사 활성 · {version}"
+    snapshot = ROOT.parent / "xprotect-check.json"
+    try:
+        if snapshot.is_file() and not snapshot.is_symlink() and snapshot.stat().st_size < 4096:
+            available = json.loads(snapshot.read_text()).get("xprotect_update_version")
+            if re.fullmatch(r"[0-9]{1,9}",str(available)):
+                date = datetime.fromtimestamp(snapshot.stat().st_mtime).strftime("%Y-%m-%d")
+                result += f" · {date} 배포 조회 {available}"
+                if int(available) > int(version):
+                    result += " · 업데이트 필요"
+    except (OSError,ValueError,AttributeError):
+        pass
+    return result
+
+
+def tool_rows():
+    rows = [("XProtect",xprotect_result())]
+    for tool in ("clamscan","freshclam"):
+        args = ["--database="+str(DB)] if tool=="clamscan" else [
+            "--config-file="+str(ROOT/"freshclam.conf"),"--datadir="+str(DB)]
+        output = probe(BIN/tool,*args,"--cvdcertsdir="+str(CERTS),"--version")
+        match = re.match(r"ClamAV ([0-9.]+)/([0-9]+)(?:/|$)",output)
+        detail = f"실행 확인 · {match[1]} · 서명 {match[2]}" if match else "확인 불가 · 실행 파일, 설정 또는 서명 확인"
+        if tool=="freshclam" and restriction():
+            detail += " · 갱신 불가 · 서버 요청 제한"
+        rows.append((tool,detail))
+    return rows
+
+
 def main(args):
+    if args == ["tool-report"]:
+        for name,detail in tool_rows():
+            print(f"| {name} | {detail} |")
+        return 0
     if args == ["health"]:
         print("\n".join(health()))
         return 0
