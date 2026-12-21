@@ -135,7 +135,7 @@ struct TaskPanel: View {
                 Button("Herdr 열기", systemImage: "rectangle.split.2x1") { w.perform("open", ["herdr"]) }
                 Button("OMP 열기", systemImage: "terminal") { w.perform("open", ["omp"]) }
                 Spacer()
-                Button("작업 불러오기", systemImage: "arrow.clockwise") { w.perform("tasks", ["--all"]) }
+                Button("작업 불러오기", systemImage: "arrow.clockwise") { w.perform("tasks", ["--all"]) }.keyboardShortcut("r")
             }.disabled(w.busy)
             Text("Ghostty에서 연결된 저장소를 엽니다. 목록 조회와 새 작업 생성은 해당 저장소의 scripts/task를 실행합니다.")
                 .font(.callout).foregroundStyle(.secondary)

@@ -19,6 +19,20 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
     }
     @MainActor static func main() async throws {
         let routes = ["fleet","agents","delivery","security","knowledge","control"]
+        let dashboard = Model()
+        precondition(dashboard.attention.isEmpty && dashboard.summary == "점검 대기")
+        dashboard.report = "| 이름 | 상태 |\n| --- | --- |\n| A | 활성 |\n| B | 비활성 |\n| C | 조회 불가 |"
+        precondition(dashboard.attention.map{$0[0]} == ["B","C"])
+        precondition(dashboard.summary == "비활성 1  ·  조회 불가 1")
+        let groups = MenuGroup.all
+        precondition(groups.count == 12 && groups.flatMap{$0.routes}.sorted() == Array(pages.indices))
+        precondition(groups.allSatisfy{$0.labels.count == $0.routes.count && $0.routes.first == $0.id})
+        precondition(MenuGroup.matches("clamav") == [8] && MenuGroup.matches("SSH") == [17])
+        precondition(MenuGroup.matches("자바없는메뉴").isEmpty)
+        for id in pages.indices {
+            precondition(MenuGroup.matches(pages[id]).contains(id))
+            precondition((StudioPage.at(id) != nil) == ((12...17).contains(id) || (20...25).contains(id)))
+        }
         precondition(pages.count==icons.count && pages.count==27)
         for (index,key) in routes.enumerated() {
             let route = StudioPage.at(20+index)!

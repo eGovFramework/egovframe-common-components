@@ -21,6 +21,7 @@ struct StudioPage {
         StudioPage(key:"control",title:"조직 정책 및 감사",icon:"person.badge.shield.checkmark",hint:"등록된 계정으로만 자체 호스팅 서버를 조회합니다. 정책은 다른 승인자가 검토한 뒤 배포합니다.",folder:false,input:true,placeholder:"정책 번호 또는 personal · si · public"),
     ]
     static func at(_ index:Int) -> StudioPage? {
+        guard (12...17).contains(index) || (20...25).contains(index) else { return nil }
         let offset = index >= 20 ? index-14 : index-12
         return items.indices.contains(offset) ? items[offset] : nil
     }
