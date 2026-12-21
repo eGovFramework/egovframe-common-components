@@ -18,6 +18,7 @@ struct StudioPage {
         StudioPage(key:"delivery",title:"공공·SI 개발",icon:"building.columns",hint:"공식 예제 규격의 Java 17 프로젝트를 만듭니다. 반입할 파일은 전용 폴더에서만 선택하세요.",folder:true,input:true,placeholder:"새 프로젝트 이름 또는 승인된 SHA-256"),
         StudioPage(key:"security",title:"공급망 및 보고서",icon:"shield.checkered",hint:"승인한 작업 폴더를 로컬에서 검사합니다. 보안 도구 설치와 검사 실행을 분리하며 원문은 외부로 전송하지 않습니다.",folder:true,input:false,placeholder:""),
         StudioPage(key:"knowledge",title:"지식 및 산출물",icon:"books.vertical",hint:"README와 docs의 Markdown을 로컬에서 검색합니다. 산출물과 인수인계 자료는 별도 폴더에 저장합니다.",folder:true,input:true,placeholder:"검색어 또는 새 ADR 제목"),
+        StudioPage(key:"control",title:"조직 정책 및 감사",icon:"person.badge.shield.checkmark",hint:"등록된 계정으로만 자체 호스팅 서버를 조회합니다. 정책은 다른 승인자가 검토한 뒤 배포합니다.",folder:false,input:true,placeholder:"정책 번호 또는 personal · si · public"),
     ]
     static func at(_ index:Int) -> StudioPage? {
         let offset = index >= 20 ? index-14 : index-12

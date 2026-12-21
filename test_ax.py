@@ -134,3 +134,52 @@ class Knowledge(unittest.TestCase):
             data = str(a.evidence(folder))
             for value in ("/api","board","failures 1","REQ-12"):
                 self.assertIn(value,data)
+
+
+class Control(unittest.TestCase):
+    def test_policy(self):
+        import ax_control as a
+        with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)):
+            db = a.database()
+            tokens = {r:a.enroll(db,r,r) for r in a.ROLES}
+            def run(role,action,**body):
+                return a.handle(db,tokens[role],action,body)
+            policy = dict(profile="si",organization="테스트",required=["git"],checks=[dict(label="Git",all=["git"])])
+            for _ in range(2):
+                run("author","propose",**policy)
+            with self.assertRaises(ValueError):
+                run("author","approve",id=1)
+            run("reviewer","approve",id=1)
+            with self.assertRaises(ValueError):
+                run("reviewer","approve",id=2)
+            run("device","report",version=1,missing=["git"])
+            self.assertNotIn("devices",run("device","status"))
+            self.assertEqual(len(run("auditor","status")["devices"]),1)
+            with self.assertRaises(ValueError):
+                run("device","report",version=1,missing=["private"])
+            run("author","propose",**policy)
+            run("reviewer","approve",id=3)
+            run("author","rollback",id=1)
+            run("reviewer","approve",id=4)
+            self.assertEqual(run("device","status")["version"],4)
+            with self.assertRaises(ValueError):
+                a.validate(dict(policy,command="hidden"))
+            db.close()
+
+    def test_service(self):
+        import ax_control as a
+        with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)),patch.object(a,"CREDENTIAL",Path(tmp)/"test.token"),HTTPServer(("127.0.0.1",0),a.Handler) as server,patch.object(a,"PORT",server.server_port):
+            a.cli(["enroll","admin","author"])
+            (Path(tmp)/"admin.token").rename(a.CREDENTIAL)
+            def service():
+                server.db=a.database()
+                server.serve_forever()
+                server.db.close()
+            threading.Thread(target=service,daemon=True).start()
+            try:
+                self.assertEqual(a.call("status")["role"],"author")
+                a.cli(["revoke","admin"])
+                with self.assertRaises(ValueError):
+                    a.call("status")
+            finally:
+                server.shutdown()

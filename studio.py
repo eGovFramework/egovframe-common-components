@@ -538,6 +538,10 @@ import ax_knowledge
 PAGES['knowledge'] = ax_knowledge.panel
 
 
+import ax_control
+PAGES['control'] = ax_control.panel
+
+
 def main(args):
     if args==["inventory"]:
         return portfolio.inventory(policy()["projects"])
