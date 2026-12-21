@@ -1,5 +1,6 @@
 """MARU's local package receipts and workbench adapter. No shell evaluation."""
 import fcntl
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,34 @@ os.umask(0o077)
 def require(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+@contextmanager
+def package_change(timeout=8):
+    """Serialize writers across all MARU processes, including older bundles."""
+    STATE.mkdir(parents=True,exist_ok=True)
+    with (STATE/".lock").open("a") as lock:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ValueError("다른 작업이 진행 중입니다. 이번 변경은 실행하지 않았습니다. 완료 후 다시 선택하세요.") from None
+                time.sleep(0.2)
+        yield
+
+
+def package_busy():
+    try:
+        with (STATE/".lock").open("r") as lock:
+            fcntl.flock(lock,fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
 
 
 def run(*args, env=None):
@@ -160,8 +189,7 @@ def packages(args):
             "maru packages list | install/update/remove <도구>")
     action, name = args
     STATE.mkdir(parents=True, exist_ok=True)
-    with (STATE / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with package_change():
         with (STATE / "history.jsonl").open("a") as log:
             def event(result):
                 print(json.dumps([int(time.time()), action, name, result]), file=log, flush=True)

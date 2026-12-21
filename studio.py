@@ -1,6 +1,5 @@
 """Optional development services. Inspection never launches project code."""
 import argparse
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -651,8 +650,10 @@ def main(args):
         return dict(rows=page.rows)
     w.STATE.mkdir(parents=True,exist_ok=True)
     ROOT.mkdir(parents=True,exist_ok=True)
-    with (w.STATE/".lock").open("a") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    if a.verb=="plan":
+        PAGES[a.page](page)
+        return page.execute(*a.params)
+    with w.package_change():
         PAGES[a.page](page)
         return page.execute(*a.params)
 

@@ -19,6 +19,7 @@ struct InstallPlan: Decodable {
         let total: Int
         let missing, skipped: [String]
     }
+    let changing:Bool?
     let selections: [Selection]
     let profile, token: String
     let rows: [Row]
@@ -52,6 +53,32 @@ struct RestorePreview: Decodable {
         confirm = true
     }
     func proceed() { run(pending) }
+    struct Activity:Decodable {let changing:Bool}
+    func watchChanges() async {
+        guard plan?.changing == true else {return}
+        while !Task.isCancelled {
+            do {
+                try await Task.sleep(nanoseconds:2_000_000_000)
+                if busy {continue}
+                let active = try await Task.detached {
+                    try JSONDecoder().decode(Activity.self,from:Data(query("ops",["busy"]).utf8)).changing
+                }.value
+                if !active && !Task.isCancelled && !busy {
+                    load()
+                    while busy {try await Task.sleep(nanoseconds:100_000_000)}
+                    if plan?.changing != true || !error.isEmpty {return}
+                }
+            } catch is CancellationError {return}
+            catch {self.error = "작업 상태를 확인할 수 없습니다. ⌘R로 다시 확인하세요."; return}
+        }
+    }
+    func display(_ data:Data) throws {
+        let update = try JSONDecoder().decode(InstallPlan.self,from:data)
+        if plan?.profile != update.profile {selected.removeAll()}
+        let available = update.rows.filter {removing ? $0.remove : $0.install}
+        selected.formIntersection(available.map{$0.id})
+        plan = update
+    }
     func load(_ key: String? = nil) {
         guard !busy else { return }
         if let key { profile = key }
@@ -86,18 +113,20 @@ struct RestorePreview: Decodable {
                     return
                 }
                 if args.first == "plan" || args.first == "fetch" {
-                    plan = try JSONDecoder().decode(InstallPlan.self,from:Data(output.utf8))
+                    try display(Data(output.utf8))
                     if args.first == "fetch" { notice = "원격 확인을 마쳤습니다. 각 저장소의 결과를 확인하세요." }
-                    selected.removeAll()
                     return
                 }
                 notice = output
             } catch { self.error = error.localizedDescription }
-            selected.removeAll()
+            if error.isEmpty {selected.removeAll()}
             do {
                 let json = try await Task.detached { try query("ops",["plan",key]) }.value
-                plan = try JSONDecoder().decode(InstallPlan.self,from:Data(json.utf8))
-            } catch { plan = nil; self.error = error.localizedDescription }
+                try display(Data(json.utf8))
+            } catch {
+                if self.error.isEmpty { self.error = error.localizedDescription }
+                plan = nil
+            }
         }
     }
 }
@@ -112,6 +141,12 @@ struct OperationsPanel: View {
                 Text("공공기관").tag("public")
             }.pickerStyle(.segmented).disabled(ops.busy)
             Text("설치 후보만 바뀝니다. 네트워크와 업무 프로필은 유지됩니다.").foregroundStyle(.secondary)
+            if ops.plan?.changing == true && !ops.busy {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("다른 작업이 진행 중입니다. 완료되면 설치 목록을 자동으로 갱신합니다.")
+                }
+            }
             if ops.total > 0 {
                 ProgressView("패키지 처리 · \(ops.completed) / \(ops.total)개 완료",value:Double(ops.completed),total:Double(ops.total))
             } else if ops.busy { ProgressView("처리 중…").controlSize(.small) }
@@ -119,7 +154,8 @@ struct OperationsPanel: View {
             if !ops.error.isEmpty {
                 Label(ops.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
             }
-        }.confirmationDialog(ops.title, isPresented:$ops.confirm,titleVisibility:.visible) {
+        }.task(id:ops.plan?.changing) { await ops.watchChanges() }
+        .confirmationDialog(ops.title, isPresented:$ops.confirm,titleVisibility:.visible) {
             Button(ops.title) { ops.proceed() }
             Button("취소",role:.cancel) {}
         } message: { Text(ops.details) }
@@ -184,7 +220,7 @@ struct OperationsPanel: View {
                         }
                     }
                 }
-            }.disabled(ops.busy)
+            }.disabled(ops.busy || plan.changing == true)
         }
     }
     @ViewBuilder func packages(_ plan: InstallPlan) -> some View {

@@ -97,6 +97,16 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
             precondition(Set(ids).count==ids.count)
             print(route.title,rows.count,"rows",ids.count,"actions")
         }
+        let manager = Operations()
+        let activePlan = #"{"changing":true,"rows":[{"id":"proton-mail","kind":"앱","status":"설치 가능","target":"/Applications/Proton Mail.app","install":true,"remove":false}],"profile":"personal","token":"","selections":[],"repos":[],"batches":[],"backups":[],"errors":[]}"#
+        try manager.display(Data(activePlan.utf8))
+        manager.selected = ["proton-mail","unknown"]
+        try manager.display(Data(activePlan.utf8))
+        precondition(manager.plan?.changing == true && manager.selected == ["proton-mail"])
+        await manager.watchChanges()
+        for _ in 0..<500 where manager.busy {try await Task.sleep(nanoseconds:10_000_000)}
+        precondition(manager.plan?.changing == false && !manager.busy,manager.error)
+        print("Concurrent operation auto-refresh PASS")
         let model = StudioModel()
         let home = ProcessInfo.processInfo.environment["MARU_TEST_HOME"]!
         let custom = home+"/한글 프로젝트"

@@ -1,5 +1,4 @@
 """Versioned mise installs and non-executing project inspection."""
-import fcntl
 import hashlib
 import json
 import os
@@ -273,8 +272,9 @@ def main(args):
     if verb=="status":
         return status(folder)
     w.STATE.mkdir(parents=True,exist_ok=True)
-    with (w.STATE/".lock").open("a") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    if verb=="plan":
+        return change(*args,folder)
+    with w.package_change():
         return change(*args,folder,token)
 
 

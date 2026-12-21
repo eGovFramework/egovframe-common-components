@@ -1,6 +1,5 @@
 """MARU local operations. Only reviewed package IDs and configuration paths are accepted."""
 import datetime
-import fcntl
 import hashlib
 import json
 import os
@@ -471,13 +470,27 @@ def execute(args):
     raise ValueError("maru ops plan|fetch <personal/si/public> · backup · preview · restore · apply · undo · sync · deploy")
 
 
+def dispatch(args):
+    if len(args)==2 and args[0]=="plan" and args[1] in PROFILES:
+        active = w.package_busy()
+        result = execute(args)
+        result["changing"] = active or w.package_busy()
+        if result["changing"]:
+            result["token"] = ""
+        return result
+    if args==["busy"]:
+        return dict(changing=w.package_busy())
+    if args==["versions"] or (len(args)==2 and args[0] in ("preview","rollback-plan")):
+        return execute(args)
+    with w.package_change():
+        return execute(args)
+
+
 if __name__=="__main__":
     try:
         STATE.mkdir(parents=True,exist_ok=True)
         w.STATE.mkdir(parents=True,exist_ok=True)
-        with (w.STATE/".lock").open("a") as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            result=execute(sys.argv[1:])
-            print(result if isinstance(result,str) else json.dumps(result,ensure_ascii=False))
+        result = dispatch(sys.argv[1:])
+        print(result if isinstance(result,str) else json.dumps(result,ensure_ascii=False))
     except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired) as error:
         sys.exit(str(error))
