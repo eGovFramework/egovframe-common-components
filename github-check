@@ -38,6 +38,12 @@ if [[ "${1:-}" == protect || "${1:-}" == email || "${1:-}" == inherit ]];then
  exit
 fi
 login=$(gh api --hostname github.com user --jq .login 2>/dev/null || :)
+if [[ "${1:-}" == logout ]];then
+ [[ -n "$login" && "$login" == "${2:-}" ]] || exit 1
+ gh auth logout --hostname github.com --user "$login" --no-revoke </dev/null >/dev/null 2>&1 || exit 1
+ echo '이 Mac의 GitHub CLI에서 로그아웃했습니다.'
+ exit
+fi
 if [[ "${1:-check}" == publish-private || "${1:-}" == push-private ]]; then
  cd "$HOME/Developer/personal/$project"
  [[ "$login" == "$owner" ]] || { echo 'GitHub 활성 계정 확인 필요';exit 1; }

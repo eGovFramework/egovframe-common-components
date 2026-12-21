@@ -1,0 +1,24 @@
+#!/bin/bash
+set -eu
+base="$(cd "$(dirname "$0")" && pwd)"
+for role in chezmoi-dotfiles agents-workbench; do
+ echo "@$role"
+ state=$("$base/repositories" show "$role" || :)
+ if [[ "$state" != 연결됨* ]]; then echo '저장소 연결 필요';continue;fi
+ dir=$(printf '%s\n' "$state" | sed -n 2p)
+ if [[ "$role" == chezmoi-dotfiles ]];then spec=docs/maru-v1.tsv;else spec=tasks/2026-12-21-maru-integration/maru-v1.tsv;fi
+ if [[ ! -f "$dir/$spec" ]];then echo '연동 규격 없음';continue;fi
+ while IFS=$'\t' read -r kind item; do
+   [[ "$item" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$ && "$item" != *..* ]] || continue
+   result='미확인'
+   case "$kind" in
+    tool) if type -P "$item" >/dev/null;then result='경로 확인';else result='경로에서 찾지 못함';fi;;
+    file) if [[ -f "$dir/$item" ]];then result='파일 확인';fi;;
+    dir) if [[ -d "$dir/$item" ]];then result='폴더 확인';fi;;
+    brewfile) if [[ "$item" =~ ^Brewfile(\.(server|desktop|mas))?$ && -f "$dir/$item" && ! -L "$dir/$item" ]];then
+     result=$(awk '/^(cask|brew|mas|uv) /{n++} END{print n+0}' "$dir/$item")'개 선언';fi;;
+    *) continue;;
+   esac
+   printf '%s\t%s\n' "$item" "$result"
+ done < "$dir/$spec"
+done

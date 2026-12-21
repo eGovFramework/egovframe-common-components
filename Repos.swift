@@ -87,6 +87,18 @@ struct RepoPanel:View {
     @Published var notice=""
     @Published var busy=false
     @Published var confirm=false
+    @Published var logout=false
+    var account:String {
+        let candidate=output.components(separatedBy:"\n").first?.components(separatedBy:"\t").last ?? ""
+        return candidate.range(of:"^[A-Za-z0-9-]+$",options:.regularExpression) != nil ? candidate : ""
+    }
+    func login(){
+        let file=Bundle.main.resourceURL!.appendingPathComponent("github-login.command")
+        let terminal=URL(fileURLWithPath:"/System/Applications/Utilities/Terminal.app")
+        NSWorkspace.shared.open([file],withApplicationAt:terminal,configuration:NSWorkspace.OpenConfiguration()){_,error in
+            Task{@MainActor in self.notice=error == nil ? "터미널에서 인증을 마치고 ⌘R로 갱신하세요." : "인증 창을 열지 못했습니다."}
+        }
+    }
     func load(_ args:[String]=[]){
         guard !busy else{return}
         busy=true
@@ -121,6 +133,15 @@ struct GitHubPanel:View {
         Section("GitHub 계정"){
             if model.busy {ProgressView().controlSize(.small)}
             Text(model.output.components(separatedBy:"\n").first ?? "")
+            HStack {
+                Button("GitHub 로그인…"){model.login()}
+                Button("로그아웃…"){model.logout=true}.disabled(model.account.isEmpty)
+                    .confirmationDialog("이 Mac에서 "+model.account+" 계정을 로그아웃할까요?",isPresented:$model.logout,titleVisibility:.visible){
+                        Button("로컬 로그아웃",role:.destructive){model.load(["logout",model.account])}
+                        Button("취소",role:.cancel){}
+                    }message:{Text("저장된 HTTPS 인증에도 영향을 줄 수 있습니다. 서버 토큰은 취소하지 않습니다.")}
+                Button("새로고침"){model.load()}
+            }.disabled(model.busy)
             Text("GitHub 로그인과 커밋 작성자는 별개입니다. 브랜치 차이는 마지막으로 가져온 Git 기록 기준입니다.").foregroundStyle(.secondary)
             if !model.notice.isEmpty {Text(model.notice)}
         }

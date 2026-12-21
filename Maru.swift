@@ -18,6 +18,7 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
     @Published var tab:Int? = 0
     @Published var report = ""
     @Published var tools = ""
+    @Published var readiness = ""
     @Published var file:URL?
     @Published var busy = false
     @Published var error = ""
@@ -40,9 +41,9 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
             do {
                 let result = try await Task.detached {
                     let url = URL(fileURLWithPath:try query("report"))
-                    return (url,try String(contentsOf:url,encoding:.utf8),try query("tools"))
+                    return (url,try String(contentsOf:url,encoding:.utf8),try query("tools"),try query("readiness"))
                 }.value
-                file = result.0; report = result.1; tools = result.2
+                file = result.0; report = result.1; tools = result.2; readiness = result.3
                 if rows.isEmpty {error = "보고서 형식을 확인해 주세요."}
             } catch {self.error = "새 점검 실패 · 이전 결과가 표시될 수 있습니다."}
         }
@@ -116,6 +117,16 @@ struct Board:View {
             Text("지문은 설정 변화를 비교하는 값입니다. 조회 불가는 연결 실패를 뜻하지 않습니다.").foregroundStyle(.secondary)
         }
     case 3:
+        ForEach(m.readiness.components(separatedBy:"@").filter{!$0.isEmpty},id:\.self){group in
+            let rows=group.split(separator:"\n").map(String.init)
+            Section(rows.first=="agents-workbench" ? "agent-workbench" : "chezmoi-dotfiles"){
+                ForEach(Array(rows.dropFirst()),id:\.self){row in
+                    let cols=row.components(separatedBy:"\t")
+                    if cols.count==2 {LabeledContent(cols[0],value:cols[1])} else {Text(row)}
+                }
+            }
+        }
+        Text("Brewfile 숫자는 설치 수가 아닌 패키지 선언 수입니다.").foregroundStyle(.secondary)
         Section("명령어 위치"){ForEach(tools,id:\.self){r in LabeledContent(r[0]){Text(r[1]).font(.body.monospaced()).textSelection(.enabled)}}}
         Text("앱에서 사용하는 검색 경로 기준입니다. 터미널 환경과 다를 수 있습니다.").foregroundStyle(.secondary)
     case 6: GitHubPanel(model:gh)

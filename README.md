@@ -6,7 +6,7 @@
 
 **Mac의 상태와 두 Git 저장소의 변경 사항을 한 창에서 확인합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.5`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.6`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -44,7 +44,7 @@ flowchart TD
 | 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
 | 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
 
-v0.5은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+v0.6은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
 
 ## 빠른 시작
 
@@ -139,3 +139,11 @@ MARU="./MARU WorkBench.app/Contents/Resources/maru"
 MARU 자체는 기본 경로인 `~/Developer/personal/maru-workbench`에서 관리합니다. **비공개 main에 푸시**는 이 저장소만 대상으로 하며 gh 계정, 공개 범위, push 주소, 현재 브랜치와 미커밋 변경을 확인합니다. 강제 푸시는 사용하지 않습니다.
 
 [설치와 제거 설계](docs/lifecycle.md)
+
+### GitHub CLI 인증
+
+**GitHub 로그인**을 누르면 Terminal에서 gh의 웹 인증 절차를 시작합니다. 브라우저에서 본인이 승인한 뒤 ⌘R로 갱신합니다. **로그아웃**은 현재 표시된 계정과 실제 계정이 일치할 때만 이 Mac의 저장된 인증을 해제합니다. 서버 토큰은 취소하지 않으며 HTTPS 인증에 영향을 줄 수 있습니다. 저장소 이메일은 별도 설정입니다.
+
+### 설치 전 점검
+
+**개발 도구** 또는 `"$MARU" readiness`로 두 저장소의 시범 점검 목록을 읽습니다. 시스템 목록은 docs/maru-v1.tsv, 작업 환경 목록은 tasks/2026-12-21-maru-integration/maru-v1.tsv입니다. Brewfile 항목 수는 정적 선언 기준이며 설치 여부를 나타내지 않습니다. 이 조회는 저장소 셸 코드를 실행하지 않습니다.

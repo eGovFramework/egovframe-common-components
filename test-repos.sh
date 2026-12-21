@@ -26,3 +26,21 @@ test "$(git config --global user.email)" = default@example.org
 "$cli" github inherit chezmoi-dotfiles
 test "$(git -C "$repo" config user.email)" = default@example.org
 echo 'Email PASS'
+mkdir -p "$HOME/mock"
+cat > "$HOME/mock/gh" <<'MOCK'
+#!/bin/bash
+case "$*" in
+ "api --hostname github.com user --jq .login") echo test-account;;
+ "auth logout --hostname github.com --user test-account --no-revoke") touch "$HOME/logout-ok";;
+ "auth login --hostname github.com --web --skip-ssh-key") touch "$HOME/login-ok";;
+ *) exit 1;;
+esac
+MOCK
+chmod +x "$HOME/mock/gh"
+export PATH="$HOME/mock:$PATH"
+if ./github-check logout wrong; then exit 1;fi
+test ! -e "$HOME/logout-ok"
+./github-check logout test-account
+sed '/^export PATH=/d' github-login.command | bash
+test -e "$HOME/logout-ok" && test -e "$HOME/login-ok"
+echo 'Mock authentication PASS'
