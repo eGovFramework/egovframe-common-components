@@ -525,6 +525,10 @@ import ax_agents
 PAGES['agents'] = ax_agents.panel
 
 
+import ax_delivery
+PAGES['delivery'] = ax_delivery.panel
+
+
 def main(args):
     if args==["inventory"]:
         return portfolio.inventory(policy()["projects"])

@@ -71,3 +71,31 @@ class Agents(unittest.TestCase):
             (work/"new").unlink()
             a.merge(root,base,record,record["tested"])
             self.assertTrue(Path(a.archive(base,record)).exists())
+
+
+class Delivery(unittest.TestCase):
+    def test_templates(self):
+        import ax_delivery as d
+        import xml.etree.ElementTree as xml
+        cfg = dict(java="17",egov="5.1.0",spring="3.5.7",mirrors={"maven":"https://internal/maven"},offline=True)
+        tools = {"java@17":dict(name="java",version="17"),"maven":dict(name="maven",default=True,version="3.9")}
+        with patch.object(d.runtime,"catalog",return_value=tools):
+            for egov in (True,False):
+                files = d.scaffold("demo",egov,cfg)
+                xml.fromstring(files["pom.xml"])
+                xml.fromstring(files[".mvn/settings.xml"])
+                self.assertIn("--offline",files[".mvn/maven.config"])
+                self.assertEqual(egov,"org.egovframe.boot" in files["pom.xml"])
+
+    def test_transfer(self):
+        import ax_delivery as d
+        with tempfile.TemporaryDirectory() as tmp,patch.object(d,"DEST",Path(tmp)/"out"):
+            source = Path(tmp)/"input"
+            source.mkdir()
+            file = source/"demo.jar"
+            file.write_bytes(b"hello")
+            digest = d.transfer(source,None).split()[-1]
+            self.assertIn("일치",d.transfer(source,digest))
+            file.write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                d.transfer(source,digest)
