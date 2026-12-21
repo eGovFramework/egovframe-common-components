@@ -6,7 +6,7 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
     p.arguments = [command]+extra
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-    let detail = ["ops","office","network","av","tasks","open","start","packages","runtime"].contains(command)
+    let detail = ["ops","office","network","av","tasks","open","start","packages","runtime","studio"].contains(command)
     if detail { p.standardError = pipe }
     p.standardOutput = pipe
     try p.run()
@@ -17,6 +17,7 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
 }
 
 @MainActor final class Model:ObservableObject {
+    @Published var studioRefresh = 0
     @Published var diagnostics: NetworkState?
     @Published var tab:Int? = 0
     @Published var report = ""
@@ -52,8 +53,8 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
         }
     }
 }
-let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업","백신 검사","업무 및 복구","설치 및 운영","개발 런타임"]
-let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase","shippingbox","chevron.left.forwardslash.chevron.right"]
+let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업","백신 검사","업무 및 복구","설치 및 운영","개발 런타임"] + StudioPage.items.map{$0.title}
+let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase","shippingbox","chevron.left.forwardslash.chevron.right"] + StudioPage.items.map{$0.icon}
 struct Board:View {
  private static let artwork: NSImage = {
     if let url = Bundle.main.url(forResource:"MaruMoon",withExtension:"icns"),
@@ -122,6 +123,8 @@ struct Board:View {
         Section("보안 도구"){ForEach(Array(m.rows.dropFirst(4)),id:\.self){security($0)}}
         Text("설치 기록과 명령어 위치만으로 백신의 실행 상태나 최신 여부를 판단할 수 없습니다.").foregroundStyle(.secondary)
     case 2: NetworkPanel(model:m)
+    case 12...:
+        if let page = StudioPage.at(selected) { StudioPanel(page:page,refresh:m.studioRefresh) }
     case 11: RuntimePanel(model:runtimes)
     case 10: OperationsPanel(ops:ops)
     case 9: OfficePanel(office:office)
@@ -155,6 +158,7 @@ struct Board:View {
     NavigationSplitView{
         List(selection:$m.tab){
             Section("작업 공간"){ForEach([0,1,8,2,3,11,7],id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
+            Section("개발 및 운영"){ForEach(12..<pages.count,id:\.self){i in Label(pages[i],systemImage:icons[i]).tag(i)}}
             Section("통합 관리"){Label(pages[10],systemImage:icons[10]).tag(10);Label(pages[9],systemImage:icons[9]).tag(9);Label(pages[5],systemImage:icons[5]).tag(5);Label(pages[6],systemImage:icons[6]).tag(6)}
             Section("기록"){Label(pages[4],systemImage:icons[4]).tag(4)}
         }.listStyle(.sidebar).navigationSplitViewColumnWidth(min:170,ideal:190,max:260)
@@ -166,7 +170,7 @@ struct Board:View {
         .toolbar{
             ToolbarItemGroup {
                 if m.busy {ProgressView().controlSize(.small)}
-                Button("다시 점검",systemImage:"arrow.clockwise"){if selected==11 {runtimes.load()} else if selected==10 {ops.load()} else if selected==9 {office.load()} else if selected==8 {av.run()} else if selected==7 {w.perform("tasks",["--all"])} else if selected==3 {w.perform("packages",["list"]);m.refresh()} else if selected==5 {repos.reload()} else if selected==6 {gh.load()} else {m.refresh()}}.keyboardShortcut("r").disabled(m.busy).help("다시 점검 (⌘R)")
+                Button("다시 점검",systemImage:"arrow.clockwise"){if selected>=12 {m.studioRefresh += 1} else if selected==11 {runtimes.load()} else if selected==10 {ops.load()} else if selected==9 {office.load()} else if selected==8 {av.run()} else if selected==7 {w.perform("tasks",["--all"])} else if selected==3 {w.perform("packages",["list"]);m.refresh()} else if selected==5 {repos.reload()} else if selected==6 {gh.load()} else {m.refresh()}}.keyboardShortcut("r").disabled(m.busy).help("다시 점검 (⌘R)")
                 Button("Finder에서 보기",systemImage:"folder"){if let f=m.file{NSWorkspace.shared.activateFileViewerSelecting([f])}}.disabled(m.file==nil).help("최근 보고서를 Finder에서 보기")
             }
         }

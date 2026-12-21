@@ -1,0 +1,144 @@
+import SwiftUI
+import AppKit
+
+struct StudioPage {
+    let key, title, icon, hint: String
+    var folder = false
+    var input = false
+    static let items: [StudioPage] = [
+        StudioPage(key:"java",title:"eGovFrame · Spring",icon:"cup.and.saucer",hint:"프로젝트의 선언과 Wrapper를 읽습니다. 빌드 스크립트는 실행하지 않습니다.",folder:true),
+    ]
+    static func at(_ index:Int) -> StudioPage? {
+        items.indices.contains(index-12) ? items[index-12] : nil
+    }
+}
+
+private struct StudioResult: Decodable {
+    struct Row: Decodable {
+        struct Action: Decodable, Identifiable { let id, label: String }
+        let title, detail: String
+        let buttons: [Action]
+    }
+    var rows: [Row]?
+    var token, message: String?
+}
+
+@MainActor private final class StudioModel: ObservableObject {
+    @Published var rows:[StudioResult.Row] = []
+    @Published var folder:String?
+    @Published var name = ""
+    @Published var busy = false
+    @Published var message = ""
+    @Published var preview = ""
+    @Published var confirming = false
+    private var pending:[String] = []
+    private var page = ""
+    var options:[String] {
+        (folder.map{["--folder",$0]} ?? []) + (name.isEmpty ? [] : ["--name",name])
+    }
+    func select(_ key:String) {
+        if key != page {
+            page = key
+            folder = nil
+            name = ""
+            rows = []
+            message = ""
+            confirming = false
+        }
+        load()
+    }
+    func pick() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        if panel.runModal() == .OK {
+            folder = panel.url?.path
+            load()
+        }
+    }
+    func load() { run([page,"status"] + options) }
+    func plan(_ id:String) { run([page,"plan",id] + options) }
+    func apply() { run(pending) }
+    func fetch(_ args:[String]) async throws -> StudioResult {
+        try await Task.detached {
+            try JSONDecoder().decode(StudioResult.self,from:Data(query("studio",args).utf8))
+        }.value
+    }
+    private func run(_ args:[String]) {
+        guard !busy else { return }
+        busy = true
+        message = ""
+        if args[1]=="status" { rows = [] }
+        Task {
+            defer {
+                busy = false
+                if page != args[0] { load() }
+            }
+            do {
+                let reply = try await fetch(args)
+                guard page == args[0] else { return }
+                if let token = reply.token {
+                    preview = reply.message ?? ""
+                    pending = [page,"apply",args[2],token] + Array(args.dropFirst(3))
+                    confirming = true
+                } else if let result = reply.rows {
+                    rows = result
+                } else {
+                    message = reply.message ?? "완료"
+                    let result = try await fetch([page,"status"]+options)
+                    if page == args[0] { rows = result.rows ?? [] }
+                }
+            } catch {
+                if page == args[0] { message = error.localizedDescription }
+            }
+        }
+    }
+}
+
+struct StudioPanel: View {
+    let page: StudioPage
+    let refresh: Int
+    @StateObject private var model = StudioModel()
+    var body: some View {
+        Section(page.title) {
+            Text(page.hint).foregroundStyle(.secondary)
+            if page.folder {
+                HStack {
+                    Button("프로젝트 선택…") { model.pick() }
+                    if let path = model.folder {
+                        Text(path).lineLimit(1).truncationMode(.middle).help(path)
+                        Button("해제") { model.folder = nil; model.load() }
+                    }
+                }
+            }
+            if page.input {
+                TextField("새 프로젝트 이름",text:$model.name).textFieldStyle(.roundedBorder)
+            }
+            if model.busy { ProgressView().controlSize(.small) }
+            if !model.message.isEmpty { Text(model.message).textSelection(.enabled) }
+        }.disabled(model.busy)
+        .onAppear { model.select(page.key) }
+        .onChange(of:page.key) { _,key in model.select(key) }
+        .onChange(of:refresh) { _,_ in model.load() }
+        .confirmationDialog("작업 확인",isPresented:$model.confirming,titleVisibility:.visible) {
+            Button("계속") { model.apply() }
+            Button("취소",role:.cancel) {}
+        } message: { Text(model.preview) }
+        Section {
+            ForEach(model.rows.indices,id:\.self) { index in
+                let row = model.rows[index]
+                VStack(alignment:.leading,spacing:6) {
+                    Text(row.title).font(.headline)
+                    Text(row.detail).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                    if !row.buttons.isEmpty {
+                        HStack {
+                            ForEach(row.buttons) { button in
+                                Button(button.label) { model.plan(button.id) }
+                            }
+                        }.buttonStyle(.bordered)
+                    }
+                }.padding(.vertical,3)
+            }
+        }.disabled(model.busy)
+    }
+}
