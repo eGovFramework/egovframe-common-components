@@ -3,17 +3,25 @@ set -eu
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:"$HOME/.local/bin":"$HOME/.bun/bin":"$HOME/.local/share/mise/shims"
 base="$(cd "$(dirname "$0")" && pwd)"
 case "${1:-status}" in
- av) shift; exec /usr/bin/python3 -I "$base/antivirus.py" "$@" ;;
+ network) shift; exec /usr/bin/python3 -I "$base/network.py" "$@" ;;
+ av) shift
+  if [[ "$#" == 1 && "$1" == weekly ]]; then
+   result=0
+   /usr/bin/python3 -I "$base/antivirus.py" weekly || result=$?
+   /usr/bin/python3 -I "$base/network.py" weekly
+   exit "$result"
+  fi
+  exec /usr/bin/python3 -I "$base/antivirus.py" "$@" ;;
  packages|tasks|open|start) exec /usr/bin/python3 -I "$base/workbench.py" "$@" ;;
  readiness) exec "$base/readiness" ;;
  github) shift; exec "$base/github-check" "$@" ;;
  repos) shift; exec "$base/repositories" "$@" ;;
  status|report)
-  f=$("$base/security-report")
+  f=$(/usr/bin/python3 -I "$base/network.py" collect)
   if [[ ${1:-status} == report ]]; then echo "$f"; else cat "$f"; fi ;;
  tools)
   for tool in brew chezmoi git gh ssh herdr omp mise starship clamscan freshclam tailscale; do
    printf '%s\t%s\n' "$tool" "$(command -v "$tool" || echo '경로에서 찾지 못함')"
   done ;;
- *) echo 'maru status | report | tools | repos | github | readiness | packages | tasks | open | start | av' >&2; exit 2 ;;
+ *) echo 'maru status | report | tools | repos | github | readiness | packages | tasks | open | start | av | network' >&2; exit 2 ;;
 esac

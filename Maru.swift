@@ -6,7 +6,7 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
     p.arguments = [command]+extra
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-    let detail = ["av","tasks","open","start","packages"].contains(command)
+    let detail = ["network","av","tasks","open","start","packages"].contains(command)
     if detail { p.standardError = pipe }
     p.standardOutput = pipe
     try p.run()
@@ -17,6 +17,7 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
 }
 
 @MainActor final class Model:ObservableObject {
+    @Published var diagnostics: NetworkState?
     @Published var tab:Int? = 0
     @Published var report = ""
     @Published var tools = ""
@@ -43,9 +44,9 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
             do {
                 let result = try await Task.detached {
                     let url = URL(fileURLWithPath:try query("report"))
-                    return (url,try String(contentsOf:url,encoding:.utf8),try query("tools"),try query("readiness"))
+                    return (url,try String(contentsOf:url,encoding:.utf8),try query("tools"),try query("readiness"),try JSONDecoder().decode(NetworkState.self,from:Data(query("network",["status"]).utf8)))
                 }.value
-                file = result.0; report = result.1; tools = result.2; readiness = result.3
+                file = result.0; report = result.1; tools = result.2; readiness = result.3; diagnostics = result.4
                 if rows.isEmpty {error = "보고서 형식을 확인해 주세요."}
             } catch {self.error = "새 점검 실패 · 이전 결과가 표시될 수 있습니다."}
         }
@@ -110,17 +111,7 @@ struct Board:View {
         Section("macOS 보호 설정"){ForEach(Array(m.rows.prefix(4)),id:\.self){security($0)}}
         Section("보안 도구"){ForEach(Array(m.rows.dropFirst(4)),id:\.self){security($0)}}
         Text("설치 기록과 명령어 위치만으로 백신의 실행 상태나 최신 여부를 판단할 수 없습니다.").foregroundStyle(.secondary)
-    case 2:
-        Section("기본 경로"){
-            LabeledContent("IPv4",value:display(value("default.inet")))
-            LabeledContent("IPv6",value:display(value("default.inet6")))
-        }
-        Section("구성 변경 비교"){
-            LabeledContent("DNS 지문",value:display(value("dns.fingerprint")))
-            LabeledContent("네트워크 지문",value:display(value("nwi.fingerprint")))
-            LabeledContent("관련 시스템 확장 항목",value:display(value("matching_extension_rows")))
-            Text("지문은 설정 변화를 비교하는 값입니다. 조회 불가는 연결 실패를 뜻하지 않습니다.").foregroundStyle(.secondary)
-        }
+    case 2: NetworkPanel(model:m)
     case 8: AntivirusPanel(av:av)
     case 7: TaskPanel(w:w)
     case 3:

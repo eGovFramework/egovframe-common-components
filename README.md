@@ -6,7 +6,7 @@
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.8`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `v0.9`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -21,7 +21,7 @@
 | 개요 | 마지막 점검 시각, 보호 설정 요약, 기본 인터페이스, 명령어 수 |
 | 보안 설정 | 수신 방화벽, SIP, Gatekeeper, FileVault, XProtect 설치 기록 |
 | 백신 검사 | ClamAV 서명 갱신, 다운로드 폴더 수동·정기 검사, 최근 보고서 30건 |
-| 네트워크 | IPv4·IPv6 기본 경로, 설정 변경 지문, 관련 시스템 확장 수 |
+| 네트워크 | VPN·DNS·LuLu 관측 상태, TCP 소켓 수 변화, GitHub 인증 진단 |
 | 개발 도구 | 설치 주체, 개별 설치·업데이트·제거, 실행 경로, 저장소별 준비 상태 |
 | 에이전트 작업 | Ghostty에서 Herdr·OMP 실행, 새 워크트리 만들기, 작업 검색 및 상태 필터 |
 | GitHub 및 Git | gh 로그인·로그아웃, 저장소별 작성자 이메일과 원격 상태 |
@@ -47,7 +47,7 @@ flowchart TD
 | 공통 패키지, 셸, SSH, AI 도구 설정 | [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles) |
 | 개별 작업, 워크트리, 작업 템플릿과 실행 절차 | [agent-workbench](https://github.com/leejongyoung/agent-workbench) |
 
-v0.8은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
+v0.9은 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
 
 ## 첫 작업 시작하기
 
@@ -66,7 +66,7 @@ gh repo clone leejongyoung/maru-workbench
 cd maru-workbench
 ./build.sh
 bash test-repos.sh
-python3 -B -m unittest test_workbench test_antivirus
+python3 -B -m unittest test_workbench test_antivirus test_network
 open "MARU WorkBench.app"
 ```
 
@@ -107,6 +107,31 @@ MARU="./MARU WorkBench.app/Contents/Resources/maru"
 ```
 
 `status`는 새 보고서를 저장하고 원문을 출력합니다. `report`는 새 파일의 경로를 출력합니다. `repos reset <역할>`은 지정 경로만 해제하며 기본 위치의 저장소는 다시 감지될 수 있습니다.
+
+## 네트워크 진단
+
+**네트워크**에서 프로필을 고르고 ⌘R로 점검합니다. 이전 같은 프로필의 결과와 비교합니다. 비교 목록 크기는 연결한 chezmoi-dotfiles의 `docs/maru-network-v1.json`에서 관리합니다. 이 파일을 읽지 못하면 2건만 비교하고 개별 앱 조회와 GitHub 외부 진단을 차단합니다.
+
+| 프로필 | 최근 점검 | GitHub 진단 버튼 | 현재 앱별 연결 수 |
+| --- | ---: | --- | --- |
+| 개인 | 30건 | 사용 | 상위 15개 |
+| SI 프로젝트 | 10건 | 차단 | 차단 |
+| 공공기관 | 2건 | 차단 | 차단 |
+
+이 범위는 네트워크 진단에만 적용합니다. GitHub 및 Git 화면, 백신 서명 갱신, 다른 앱의 통신과 OS 보안 설정에는 영향을 주지 않습니다. 기관 인증이나 망 분리 기능을 제공하지 않습니다.
+
+```sh
+maru report
+maru network status
+maru network profile personal
+maru network processes
+maru network github
+```
+
+- Tailscale, Proton VPN, AdGuard, LuLu의 앱 설치 경로, 프로세스, 시스템 확장과 VPN 상태를 구분합니다. 미발견 또는 조회 불가만으로 연결 장애를 판단할 수 없습니다. 동시 사용 안내는 점검할 후보입니다.
+- GitHub 진단은 직접 요청하면 gh와 SSH로 GitHub 인증을 확인합니다. SSH 호스트 키를 자동 등록하지 않습니다.
+- TCP는 점검 순간 열려 있는 소켓의 관측 수입니다. 실제 차단 규칙은 LuLu에서 확인합니다. 앱 이름, 개별 IP, DNS 서버 주소, Tailscale 피어 목록을 비교 기록에 저장하지 않습니다.
+- 기존 주간 백신 예약이 켜져 있으면 검사 시도 후 통합 Markdown 보고서를 생성합니다. 최근 백신 결과의 요약만 담습니다. 비교 기록은 `~/Library/Application Support/MARU WorkBench/network/`, 원본은 `~/Library/Logs/dotfiles-security/`에 보관합니다. 비교 목록에서 사라져도 원본은 유지됩니다.
 
 ## 백신 검사
 
