@@ -157,9 +157,10 @@ Apple Silicon용 MARU에서 dotfiles 정책에 따라 Java 프로젝트, 로컬 
 - [x] RC 2를 release/10.0-beta로 푸시하고 원격 해시 확인
 - [x] S1 정식 패키지와 4.0 업데이트·복원 검증
 - [x] S2 로컬 정식판 갱신, 확인 후 Preview 앱 및 전용 CLI 정리
-- [ ] S3 main·태그 푸시와 비공개 GitHub Latest 게시 확인
+- [x] S3 main·태그 푸시와 비공개 GitHub Latest 게시 확인
 
 사용자 요청으로 기존 4.0과 동일한 로컬 서명 방식의 비공개 릴리스를 진행한다. Apple 공증, 기관 배포 적합성 및 실기기 검증은 별도 미완료로 남긴다.
 
 - Python 88건, Swift 화면 모델, 설치 승인 미리보기, Git 모의 인증, 오프라인 설치, 4.0.0 → 10.0.0 업데이트 및 실패 자동 복구와 수동 롤백을 검증했다.
 - 기존 앱과 공용 데이터를 백업했다. 일반 비교 도구가 mise의 별칭을 중복 경로로 감지해 링크는 대상 문자열을, 일반 파일 322개는 SHA-256을 대조했다. 설치한 10.0.0의 실행 파일 및 리소스가 패키지와 일치했다. 이전 앱 복원 계획과 예약 상태를 확인하고 Preview 전용 앱과 CLI를 휴지통으로 이동했다.
+- [v10.0.0](https://github.com/leejongyoung/maru-workbench/releases/tag/v10.0.0) 태그 69f0bb5를 비공개 저장소의 Latest로 게시했다. GitHub에서 다시 받은 ZIP과 체크섬이 원본과 일치했다. ZIP SHA-256은 `fa94784b0732320b268251f58905d2740352c26171c8cf511035f21ddbaeec79`이다.
