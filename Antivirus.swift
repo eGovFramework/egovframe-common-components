@@ -7,6 +7,7 @@ struct ScanStatus: Decodable {
     let active, configured: Bool
     let database, notice: String
     let reports: [ScanReport]
+    let health: [String]
 }
 @MainActor final class Antivirus: ObservableObject {
     @Published var state: ScanStatus?
@@ -43,6 +44,9 @@ struct AntivirusPanel: View {
             LabeledContent("daily 서명 파일 수정일", value: av.state?.database ?? "확인 중")
             if let notice = av.state?.notice, !notice.isEmpty {
                 Label(notice, systemImage: "clock").foregroundStyle(.orange)
+            }
+            ForEach(av.state?.health ?? [], id:\.self) { line in
+                Text(line).foregroundStyle(line.contains("확인 필요") ? Color.orange : Color.secondary)
             }
             HStack {
                 Button("지금 검사", systemImage: "play.fill") { av.run("scan") }.buttonStyle(.borderedProminent)

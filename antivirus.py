@@ -138,15 +138,53 @@ def scan(weekly=False):
     return code if code else (2 if "실패" in refresh or "미완료" in title else 0)
 
 
+def health():
+    import time
+    results = {"clear":0,"alert":0,"empty":0,"partial":0}
+    failed = 0
+    weekly = None
+    now = time.time()
+    for path in sorted(REPORTS.glob("*.txt"),reverse=True)[:30]:
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open(errors="replace") as stream:
+            first,title,notice = [stream.readline(1024).strip() for _ in range(3)]
+        if weekly is None and "정기 검사" in first:
+            weekly = int((now-path.stat().st_mtime)//86400)
+        if re.fullmatch(r"[1-9][0-9]*개 검사 · 탐지 없음",title):
+            results["clear"] += 1
+        elif title.startswith("탐지 또는"):
+            results["alert"] += 1
+        elif title=="검사한 파일 없음":
+            results["empty"] += 1
+        else:
+            results["partial"] += 1
+        failed += int("실패" in notice)
+    dates = [p.stat().st_mtime for p in DB.glob("daily.c[lv]d") if not p.is_symlink() and p.is_file()]
+    age = int((now-max(dates))//3600) if dates else None
+    lines = [f"최근 {sum(results.values())}건 · 탐지 없음 {results['clear']} · 탐지 또는 한도 초과 {results['alert']}",
+             f"대상 없음 {results['empty']} · 미완료 {results['partial']} · 갱신 실패 {failed}",
+             "최근 정기 검사 시도 · "+(str(weekly)+"일 전" if weekly is not None else "기록 없음"),
+             "서명 파일 수정 경과 · "+(str(age)+"시간" if age is not None else "파일 없음")]
+    if age is None or age<0 or age>=72:
+        lines.append("서명 파일 상태 확인 필요")
+    if weekly is None or weekly>=8:
+        lines.append("정기 검사 예약과 실행 기록 확인 필요")
+    return lines
+
+
 def status():
     reports = sorted(REPORTS.glob("*.txt"), reverse=True)[:30]
     dates = [p.stat().st_mtime for p in DB.glob("daily.c[lv]d")]
     date = datetime.fromtimestamp(max(dates)).strftime("%Y-%m-%d %H:%M") if dates else "설치 필요"
-    return dict(notice=restriction(), active=active(), configured=PLIST.is_file(), database=date,
+    return dict(health=health(),notice=restriction(), active=active(), configured=PLIST.is_file(), database=date,
                 reports=[dict(path=str(p), title="\n".join(p.read_text().splitlines()[:3])) for p in reports])
 
 
 def main(args):
+    if args == ["health"]:
+        print("\n".join(health()))
+        return 0
     if args == ["status"]:
         print(json.dumps(status(), ensure_ascii=False))
         return 0
