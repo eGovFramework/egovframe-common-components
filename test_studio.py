@@ -89,3 +89,17 @@ class Studio(unittest.TestCase):
             with self.assertRaises(ValueError):
                 s.recolor({"x":"old"},{"x":"new"})
             replace.assert_called_with("x","old")
+
+    def test_ssh(self):
+        (self.root/"config").write_text("# ForwardAgent yes\nHost private-name\n StrictHostKeyChecking=no\n Include /path\n")
+        state = s.ssh_review(self.root)
+        self.assertIn("호스트 키 확인 완화",state)
+        self.assertIn("추가 설정",state)
+        self.assertNotIn("private-name",state)
+        self.assertNotIn("전달",state)
+
+    def test_access_profile(self):
+        p = s.Page("access")
+        with patch.object(s.network,"read_profile",return_value=("public",{"github":False})),patch.object(s,"policy",return_value={}),patch.object(s.network,"STATE",self.root):
+            s.access(p)
+        self.assertNotIn("github",p.actions)

@@ -438,6 +438,61 @@ def terminal(page):
 PAGES["terminal"] = terminal
 
 
+import network
+
+APP_NAMES.update({"tailscale-app":"Tailscale","protonvpn":"ProtonVPN","adguard":"AdGuard","lulu":"LuLu"})
+PACKAGES["access"] = {name:APP_NAMES[name] for name in ("tailscale-app","protonvpn","adguard","lulu")}
+
+
+def ssh_review(base):
+    config = base/"config"
+    if base.is_symlink() or config.is_symlink():
+        return "연결된 경로 · 자동 점검 제외"
+    if not config.is_file():
+        return "사용자 config 없음 · 시스템 기본 설정 확인 필요"
+    if config.stat().st_size>262144:
+        return "설정 파일이 커서 수동 검토 필요"
+    data = runtime.read(config)
+    flags = []
+    if config.stat().st_mode & 0o022 or base.stat().st_mode & 0o022:
+        flags.append("그룹 또는 기타 사용자 쓰기 권한")
+    for key,pattern in (("호스트 키 확인 완화",r"StrictHostKeyChecking\s+(no|off|false)"),
+                        ("에이전트 전달",r"ForwardAgent\s+yes"),
+                        ("추가 설정 파일",r"Include\s+"),
+                        ("프록시 지정",r"Proxy(Command|Jump)\s+")):
+        if re.search(r"(?im)^\s*"+pattern,data.replace("="," ")):
+            flags.append(key)
+    count = len(re.findall(r"(?im)^\s*Host\s+",data))
+    return f"Host 선언 {count}개 · " + (" / ".join(flags) or "점검 대상 설정 미감지")
+
+
+def access(page):
+    key,opts = network.read_profile()
+    page.row("OpenSSH",ssh_review(w.HOME/".ssh"))
+    page.row("SSH 에이전트","소켓 경로 설정됨" if os.environ.get("SSH_AUTH_SOCK") else "환경 변수 없음")
+    page.row("진단 범위",network.LABELS[key]+" · "+("GitHub 연결 확인 가능" if opts["github"] else "GitHub 연결 확인 제한"))
+    if opts["github"]:
+        page.action("github","인증 확인","github.com으로 GitHub CLI 및 SSH 인증을 시도합니다. 사용자 SSH 설정이 사용됩니다.",
+                    network.github,key)
+    app_ids = policy().get("access",[])
+    for ident in app_ids:
+        app_control(page,ident)
+    history = json.loads(runtime.read(network.STATE/(key+".json")) or "[]")
+    if history:
+        latest = history[0]
+        page.row("최근 네트워크 기록",latest["date"])
+        for label in [*network.APPS,"DNS 유형"]:
+            page.row(label,latest["values"].get(label,"확인 불가"))
+        for item in history[:5]:
+            changes = [line for line in item["changes"] if line.split(" · ")[0] in (*network.APPS,"DNS 유형","IPv4","IPv6")]
+            if changes:
+                page.row(item["date"],"\n".join(changes))
+    else:
+        page.row("진단 기록","네트워크에서 새로 점검하세요.")
+
+PAGES["access"] = access
+
+
 def main(args):
     parser = argparse.ArgumentParser()
     parser.add_argument("page",choices=PAGES)
