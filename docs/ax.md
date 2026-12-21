@@ -26,9 +26,13 @@ maru studio agents apply start "$token" --folder "$PWD" --name '결제 모듈 �
     {"id":"mini","role":"brain"}
   ],
   "brain":"mini",
-  "model":"Qwen4-35B-A3B"
+  "model":"Qwen4-35B-A3B",
+  "offline":true,
+  "projectModels":{"personal/demo":"example-model-id"}
 }
 ```
+
+예시는 오프라인 모드다. `offline`이 true이면 기기 화면의 SSH 갱신과 추론 요청이 중지된다. 실제 모델 ID와 연결 경로를 확인한 후 false로 전환한다. 이 옵션은 앱 전체 통신 차단 기능이 아니다. 프로젝트 모음의 개인 프로젝트 → AX → 프로젝트 로컬 AI에서 `projectModels`에 지정한 모델을 사용한다. 모델 ID가 서버에 없으면 요청이 실패하며 다른 모델로 전송하지 않는다. 사용 가능 모델 목록과 대기열 조회는 명시적으로 승인해야 한다.
 
 상태 폴더를 선택하면 기존 maru_probe.py가 만든 파일을 home.json과 mini.json으로 읽는다. SSH 사용 시 장치마다 host에 승인된 SSH 별칭, path에 latest.json으로 끝나는 원격 절대 경로를 지정한다. 기존 호스트 키와 배치 인증을 사용한다. 읽기 작업으로 요약 건수와 시각만 보관한다. 최근 15분 이내의 정상 Brain 상태와 유효한 개인 네트워크 프로필이 필요하다.
 
@@ -90,3 +94,7 @@ enroll은 1인 또는 기기별 토큰 파일의 위치만 출력한다. 안전�
 - 앱 설정과 작업 파일은 ~/Library/Application Support/MARU WorkBench 아래에 있다. 미리보기와 기존 앱이 이 폴더를 공유하므로 동일한 작업을 동시에 실행하지 않는다.
 - maru ops versions로 기존 정식 앱의 백업 목록을 확인한다. maru ops rollback-plan ID로 복원 대상을 확인하고 CLI에서 maru ops rollback ID TOKEN으로 복원한다. 앱만 되돌리며 정책과 프로젝트는 유지한다. 미리보기는 정식 앱 복원 경로에 포함되지 않는다.
 - 기본 빌드는 ad hoc 서명이다. 배포자가 Developer ID를 갖고 있을 때 MARU_SIGN_IDENTITY를 지정한다. MARU_NOTARY_PROFILE 설정 시 package.sh가 공증 제출과 스테이플 검증까지 수행한다. 조직 내 배포 전 별도 승인이 필요하다.
+
+## 오프라인 승인 목록
+
+프로젝트 → 공공·SI에서 전용 폴더를 지정하고 목록을 생성한다. 별도 검토된 목록의 SHA-256을 chezmoi-dotfiles의 `docs/maru-delivery-v1.json` 내 `approvedManifests.public` 또는 `approvedManifests.si`에 등록한다. 기본 목록은 비어 있다. 승인 항목이 있으면 정책 대조 버튼이 나타난다. 대조 성공 시 `~/Library/Application Support/MARU WorkBench/transfer`에 영역, 확인 시각, 목록 해시와 파일 수를 기록한다. 파일은 복사하거나 실행하지 않는다. 해시 비교만으로 기관 승인을 대신할 수 없다.

@@ -34,7 +34,20 @@ def validate(obj):
     if obj.get("brain"):
         require(any(x["role"]=="brain" and x["id"]==obj["brain"] for x in devices)
                 and re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}",obj["model"]),"모델과 기기 ID 확인 필요")
+    require(type(obj.get("offline",False)) is bool,"오프라인 설정 확인 필요")
+    projects = obj.get("projectModels",{})
+    require(isinstance(projects,dict) and len(projects)<=128 and all(
+        re.fullmatch(r"personal/[a-zA-Z0-9_.-]{1,120}",key) and key.split("/")[1] not in (".","..")
+        and isinstance(value,str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}",value)
+        for key,value in projects.items()),"프로젝트 모델 설정 확인 필요")
     return obj
+
+
+def selected_config(config,folder):
+    if not folder or folder.parent!=w.HOME/"Developer"/"personal":
+        return config
+    model = config.get("projectModels",{}).get("personal/"+folder.name)
+    return dict(config,model=model) if model else config
 
 
 def cached(device):
@@ -86,6 +99,7 @@ def request(path,secret,body=None):
 
 
 def infer(config,prompt=None):
+    require(not config.get("offline"),"오프라인 모드 · 외부 호출 없음")
     profile,policy = network.read_profile()
     require(profile=="personal" and policy.get("valid"),"개인 프로필에서만 사용할 수 있습니다.")
     item = next(d for d in config["devices"] if d["id"]==config["brain"])
@@ -94,11 +108,15 @@ def infer(config,prompt=None):
     secret = token()
     selected = config["model"]
     listing = request("models",secret)
-    require(any(m.get("id")==selected for m in listing["data"]),"등록 모델 미발견 · 대체 호출 없음")
+    require(isinstance(listing,dict) and isinstance(listing.get("data"),list),"모델 목록 형식 확인 필요")
+    available = [m["id"] for m in listing["data"] if isinstance(m,dict) and isinstance(m.get("id"),str)
+                 and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}",m["id"])]
+    require(selected in available,"등록 모델 미발견 · fleet.json 모델 ID 확인 필요 · 대체 호출 없음")
     queue = request("queue",secret)
+    require(isinstance(queue,dict),"대기열 응답 형식 확인 필요")
     if prompt is None:
         counts = {k:v for k,v in queue.items() if type(v) in (float,int) and re.fullmatch("[a-z_]{1,32}",k)}
-        return selected+" 연결 확인 · 대기열 "+(json.dumps(counts) if counts else "응답 수신")
+        return selected+" 연결 확인\n사용 가능 · "+", ".join(available[:32])+"\n대기열 "+(json.dumps(counts) if counts else "응답 수신")
     require(prompt.strip(),"질문을 입력하세요.")
     result = request("chat/completions",secret,dict(model=selected,stream=False,max_tokens=512,
         brain_fact_check="off",messages=[dict(role="user",content=prompt)]))
@@ -113,19 +131,31 @@ def panel(page):
     if not CONFIG.exists():
         page.row("기기 등록","~/.config/maru/fleet.json에 등록한 Home·Brain만 표시합니다.")
         return
-    cfg = validate(json.loads(runtime.read(CONFIG)))
+    cfg = selected_config(validate(json.loads(runtime.read(CONFIG))),page.folder)
+    offline = cfg.get("offline",False)
+    workspace = page.folder and page.folder.parent in [w.HOME/"Developer"/g for g in ("personal","si","public")]
+    if offline:
+        page.row("오프라인 모드","저장된 기록과 파일만 읽습니다. SSH와 추론은 중지됩니다.")
+    brain_status = "UNKNOWN"
     for device in cfg["devices"]:
         record = json.loads(runtime.read(cached(device)) or "{}")
         health = state(device,record)
         page.row(device["id"]+" · "+device["role"],health["status"]+" · "+record.get("ts","기록 없음")+" · "+
                  " ".join(f"{k} {v}" for k,v in health["counts"].items()))
-        if page.folder or "host" in device:
+        if device["id"]==cfg.get("brain"):
+            brain_status = health["status"]
+        if not workspace and (page.folder or ("host" in device and not offline)):
             source = str(page.folder/(device["id"]+".json")) if page.folder else device["host"]
             page.action("refresh-"+device["id"],"기록 읽기","승인한 장치의 요약 상태를 읽습니다. "+source,
                         lambda d=device:refresh(d,page.folder),device)
     if cfg.get("brain"):
         page.row("Splash · "+cfg["brain"],cfg["model"]+" · 로컬 중계기 전용")
-        if network.read_profile()[0]=="personal":
+        profile,policy = network.read_profile()
+        if offline or profile!="personal" or not policy.get("valid") or (workspace and page.folder.parent.name!="personal"):
+            page.row("질문 전송 중지","개인 프로필과 개인 프로젝트에서만 연결을 허용합니다.")
+        elif brain_status!="OK":
+            page.row("기록 갱신 필요","Brain의 최신 상태를 읽으세요. 15분 이내 정상 기록과 기존 로컬 터널이 필요합니다.")
+        else:
             page.action("probe","모델 및 대기열","키체인으로 로컬 중계기 모델과 대기열을 조회합니다.",
                         lambda:infer(cfg),cfg)
             page.action("ask","질문 전송","기존 터널을 통해 "+cfg["model"]+"에 입력한 질문만 전송합니다.",

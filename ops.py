@@ -161,7 +161,7 @@ def apply(root,key,token,action,requested):
         if "clamav" in names:
             require(not (HOME/"Library/LaunchAgents/local.maru.workbench.antivirus.plist").exists(),"백신 예약을 먼저 해제하세요.")
     path = STATE/("batch-"+stamp()+".json")
-    log = dict(status="진행 중",action=action,profile=key,installed={},completed=[],pending="")
+    log = dict(status="진행 중",requested=names,action=action,profile=key,installed={},completed=[],pending="")
     for name in names:
         log["pending"]=name
         save(path,log)
@@ -172,6 +172,8 @@ def apply(root,key,token,action,requested):
             log["completed"].append(name)
             log["pending"]=""
             save(path,log)
+            if os.environ.get("MARU_BATCH_PROGRESS")=="1":
+                print("@maru:"+str(len(log["completed"])),flush=True)
         except (ValueError,OSError,KeyError,TypeError) as error:
             log["status"]="일부 제거됨" if log["completed"] else "실패"
             if action=="install":
@@ -377,6 +379,30 @@ def recovery(current,path):
     return dict(id=match[1],total=len(names),missing=missing,skipped=skipped)
 
 
+def batch_status(path,current):
+    require(not path.is_symlink() and path.is_file() and path.stat().st_size<=65536,"작업 기록 확인 필요")
+    log = json.loads(path.read_text())
+    require(isinstance(log,dict) and isinstance(log.get("installed"),dict),"설치 기록 확인 필요")
+    action = log["action"]
+    require(action in ("install","remove"),"작업 유형 확인 필요")
+    retry = []
+    if log["profile"]==current["profile"] and log["status"]!="완료" and action=="install":
+        requested = log.get("requested",[log["pending"]])
+        retry = [row["id"] for row in current["rows"] if row["install"] and row["id"] in requested]
+    owned = []
+    for row in current["rows"]:
+        name = row["id"]
+        if row["remove"] and name in log["installed"]:
+            try:
+                if receipt_id(name)==log["installed"][name]:
+                    owned.append(name)
+            except OSError:
+                pass
+    summary = log["status"]+" · "+", ".join(log["completed"])
+    return dict(id=path.stem[6:],summary=summary,undo=bool(owned) and len(owned)==len(log["installed"])
+                and log["profile"]==current["profile"],pending=log["pending"],retry=retry,owned=owned)
+
+
 def dashboard(key,fetch=False):
     errors=[]
     try:
@@ -395,9 +421,10 @@ def dashboard(key,fetch=False):
     backups=[p.stem[7:] for p in sorted(STATE.glob("config-*.json"),reverse=True)]
     batches=[]
     for p in sorted(STATE.glob("batch-*.json"),reverse=True):
-        log=json.loads(p.read_text())
-        batches.append(dict(id=p.stem[6:],summary=log["status"]+" · "+", ".join(log["completed"]),
-                            undo=bool(log["installed"]),pending=log["pending"]))
+        try:
+            batches.append(batch_status(p,result))
+        except (ValueError,OSError,KeyError,TypeError):
+            errors.append("작업 기록 확인 필요 · "+p.name)
         if len(batches)>=10:
             break
     selections = []
@@ -434,8 +461,10 @@ def execute(args):
         return apply(w.repo(REPOS[0]),*args[1:4],args[4:])
     if len(args)==2 and args[0]=="undo" and re.fullmatch(r"\d{8}-\d{6}-\d{6}",args[1]):
         path=STATE/("batch-"+args[1]+".json")
+        require(not path.is_symlink() and path.stat().st_size<=65536,"작업 기록 확인 필요")
         log=json.loads(path.read_text())
-        require(log["installed"],"되돌릴 설치 없음")
+        current = plan(w.repo(REPOS[0]),log["profile"])
+        require(batch_status(path,current)["undo"],"소유권이나 설치 기록이 변경되었습니다.")
         undo(w.repo(REPOS[0]),log,path)
         return log["status"]
     raise ValueError("maru ops plan|fetch <personal/si/public> · backup · preview · restore · apply · undo · sync · deploy")

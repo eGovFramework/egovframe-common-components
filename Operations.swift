@@ -12,6 +12,7 @@ struct InstallPlan: Decodable {
     struct Batch: Identifiable, Decodable {
         let id, summary, pending: String
         let undo: Bool
+        let retry, owned: [String]
     }
     struct Selection: Identifiable, Decodable {
         let id: String
@@ -36,6 +37,8 @@ struct RestorePreview: Decodable {
     @Published var removing = false
     @Published var selected = Set<String>()
     @Published var busy = false
+    @Published var completed = 0
+    @Published var total = 0
     @Published var notice = ""
     @Published var error = ""
     @Published var confirm = false
@@ -60,10 +63,19 @@ struct RestorePreview: Decodable {
         notice = ""
         error = ""
         let key = profile
-        Task {
-            defer { busy = false }
+        total = args.first=="apply" ? max(0,args.count-4) : 0
+        completed = 0
+        Task { [self] in
+            defer { busy = false; total = 0 }
             do {
-                let output = try await Task.detached { try query("ops",args) }.value
+                let update: @Sendable (Int)->Void = { [weak self] count in
+                    Task { @MainActor [weak self] in
+                        if let self, self.busy, count <= self.total { self.completed = count }
+                    }
+                }
+                let output = try await Task.detached {
+                    try query("ops",args,progress:args.first=="apply" ? update : nil)
+                }.value
                 if args.first == "preview" {
                     let preview = try JSONDecoder().decode(RestorePreview.self,from:Data(output.utf8))
                     if preview.changes.isEmpty { notice = "현재 설정과 같습니다." }
@@ -100,7 +112,9 @@ struct OperationsPanel: View {
                 Text("공공기관").tag("public")
             }.pickerStyle(.segmented).disabled(ops.busy)
             Text("설치 후보만 바뀝니다. 네트워크와 업무 프로필은 유지됩니다.").foregroundStyle(.secondary)
-            if ops.busy { ProgressView("처리 중…").controlSize(.small) }
+            if ops.total > 0 {
+                ProgressView("패키지 처리 · \(ops.completed) / \(ops.total)개 완료",value:Double(ops.completed),total:Double(ops.total))
+            } else if ops.busy { ProgressView("처리 중…").controlSize(.small) }
             if !ops.notice.isEmpty { Text(ops.notice).textSelection(.enabled) }
             if !ops.error.isEmpty {
                 Label(ops.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
@@ -155,9 +169,15 @@ struct OperationsPanel: View {
                                     if !batch.pending.isEmpty { Text("확인 필요 · " + batch.pending).foregroundStyle(.orange) }
                                 }
                                 Spacer()
+                                if !batch.retry.isEmpty {
+                                    Button("재시도 항목 선택") {
+                                        ops.selected = Set(batch.retry)
+                                        ops.notice = "설치 목록에서 확인하세요 · " + batch.retry.joined(separator:", ")
+                                    }.disabled(ops.removing).help(batch.retry.joined(separator:", "))
+                                }
                                 if batch.undo {
                                     Button("설치 되돌리기…") {
-                                        ops.ask("설치 되돌리기",batch.summary + "\n이 설치 기록과 일치하는 항목만 역순으로 제거합니다.",["undo",batch.id])
+                                        ops.ask("설치 되돌리기",batch.owned.joined(separator:", ") + "\n이 설치 기록과 일치하는 항목만 역순으로 제거합니다.",["undo",batch.id])
                                     }
                                 }
                             }

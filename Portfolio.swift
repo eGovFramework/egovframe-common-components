@@ -15,6 +15,14 @@ struct Inventory: Decodable {
 
 @MainActor final class Portfolio: ObservableObject {
     @Published var snapshot: Inventory?
+    @Published var recent = UserDefaults.standard.stringArray(forKey:"recentProjects") ?? []
+    static func updated(_ previous:[String],_ path:String)->[String] {
+        Array(([path] + previous.filter{$0 != path}).prefix(3))
+    }
+    func record(_ path:String) {
+        recent = Self.updated(recent,path)
+        UserDefaults.standard.set(recent,forKey:"recentProjects")
+    }
     @Published var search = ""
     @Published var scope = "all"
     @Published var selected = Set<String>()
@@ -102,8 +110,9 @@ struct PortfolioPanel: View {
                     HStack {
                         Button("Finder"){ NSWorkspace.shared.selectFile(nil,inFileViewerRootedAtPath:item.path) }
                         Button("런타임"){ navigate(11,item.path) }
-                        Button("터미널"){ navigate(16,item.path) }
+                        Button("개발 시작…"){ navigate(16,item.path) }.buttonStyle(.borderedProminent)
                         Menu("AX") {
+                            if item.group=="personal" { Button("프로젝트 로컬 AI"){navigate(20,item.path)} }
                             Button("에이전트 실행") { navigate(21,item.path) }
                             Button("공급망 점검") { navigate(23,item.path) }
                             Button("지식 및 산출물") { navigate(24,item.path) }

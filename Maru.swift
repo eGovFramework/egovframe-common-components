@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-func query(_ command:String,_ extra:[String]=[],input:String? = nil) throws -> String {
+func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@Sendable (Int)->Void)? = nil) throws -> String {
     let p = Process(), pipe = Pipe()
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
     p.arguments = [command]+extra
@@ -11,12 +11,35 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil) throws -> S
     p.standardOutput = pipe
     let request = Pipe()
     if input != nil { p.standardInput = request }
+    if progress != nil {
+        var env = ProcessInfo.processInfo.environment
+        env["MARU_BATCH_PROGRESS"] = "1"
+        p.environment = env
+    }
     try p.run()
     if let value = input {
         try request.fileHandleForWriting.write(contentsOf:Data(value.utf8))
         try request.fileHandleForWriting.close()
     }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    var data = Data()
+    if let progress {
+        var pending = Data()
+        while true {
+            let part = pipe.fileHandleForReading.availableData
+            if part.isEmpty { break }
+            pending.append(part)
+            while let end = pending.firstIndex(of:10) {
+                let line = String(decoding:pending[..<end],as:UTF8.self)
+                if line.hasPrefix("@maru:"), let completed = Int(line.dropFirst(6)) {
+                    progress(completed)
+                } else { data.append(pending[...end]) }
+                pending.removeSubrange(...end)
+            }
+        }
+        data.append(pending)
+    } else {
+        data = pipe.fileHandleForReading.readDataToEndOfFile()
+    }
     p.waitUntilExit()
     guard p.terminationStatus == 0 else { throw NSError(domain:"MARU", code:Int(p.terminationStatus), userInfo:[NSLocalizedDescriptionKey:detail ? String(decoding:data,as:UTF8.self) : "명령 실행 실패"]) }
     return String(decoding:data, as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
@@ -25,10 +48,49 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil) throws -> S
 @MainActor final class Model:ObservableObject {
     @Published var projectPath:String?
     @Published var menuQuery = ""
-    @Published var english = false
+    @Published var english = UserDefaults.standard.bool(forKey:"axEnglish") {didSet { UserDefaults.standard.set(english,forKey:"axEnglish") }}
     @Published var studioRefresh = 0
     @Published var diagnostics: NetworkState?
-    @Published var tab:Int? = 0
+    @Published var palette = false
+    @Published var cursor = 0
+    @Published var command = "" { didSet { cursor = 0 } }
+    func moveCursor(_ delta:Int) {
+        cursor = max(0,min(cursor+delta,MenuGroup.results(command).count-1))
+    }
+    @Published var previous:[Int] = []
+    @Published var upcoming:[Int] = []
+    private var restoring = false
+    @Published var tab:Int? = 0 {
+        didSet {
+            guard let oldValue, oldValue != tab, !restoring else { return }
+            previous = Array((previous + [oldValue]).suffix(50))
+            upcoming = []
+        }
+    }
+    func travel(back:Bool) {
+        guard let current=tab, let next = back ? previous.popLast() : upcoming.popLast() else {return}
+        if back { upcoming.append(current) } else { previous.append(current) }
+        restoring = true
+        navigate(next)
+        restoring = false
+    }
+    func navigate(_ route:Int) {
+        palette = false
+        menuQuery = ""
+        projectPath = nil
+        tab = route
+    }
+    func showPalette() {
+        command = ""
+        palette = true
+    }
+    @Published var fleet = "등록 상태 확인 중"
+    static func fleetLabel(_ raw:String) -> String {
+        guard let data = try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],
+              let rows = data["rows"] as? [[String:Any]] else { return "기기 정보 조회 불가" }
+        let titles = rows.compactMap { $0["title"] as? String }
+        return titles.first{$0.hasPrefix("Splash · ")}.map{$0+" 등록"} ?? "Brain 미등록"
+    }
     @Published var report = ""
     @Published var tools = ""
     @Published var readiness = ""
@@ -59,6 +121,8 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil) throws -> S
                     let url = URL(fileURLWithPath:try query("report"))
                     return (url,try String(contentsOf:url,encoding:.utf8),try query("tools"),try query("readiness"),try JSONDecoder().decode(NetworkState.self,from:Data(query("network",["status"]).utf8)))
                 }.value
+                let raw = await Task.detached { (try? query("studio",["fleet","status"])) ?? "" }.value
+                fleet = Self.fleetLabel(raw)
                 file = result.0; report = result.1; tools = result.2; readiness = result.3; diagnostics = result.4
                 if rows.isEmpty {error = "보고서 형식을 확인해 주세요."}
             } catch {self.error = "새 점검 실패 · 이전 결과가 표시될 수 있습니다."}
@@ -95,7 +159,12 @@ struct MenuGroup: Identifiable {
         .init("운영","점검 보고서",[4])
     ]
     static let keywords = [3:"Homebrew brew", 8:"ClamAV", 9:"Outlook Proton Google",
-        11:"Java Node Python", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM"]
+        11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성", 12:"Java 환경 진단", 10:"설치 제거 복원 업데이트", 6:"로그인 인증 GitHub", 7:"작업 시작", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM"]
+    static func results(_ input:String)->[Int] {
+        let term = input.trimmingCharacters(in:.whitespacesAndNewlines)
+        if term.isEmpty {return [18,15,11,20,7,10,1,4]}
+        return matches(term)
+    }
     static func matches(_ term:String) -> [Int] {
         all.flatMap { group in
             zip(group.routes, group.labels).compactMap { route, label in
@@ -103,6 +172,36 @@ struct MenuGroup: Identifiable {
                 return text.localizedCaseInsensitiveContains(term) ? route : nil
             }
         }
+    }
+}
+
+private extension Color {
+    var mixForPaper: Color {
+        Color(nsColor:NSColor(self).blended(withFraction:0.42,of:.black) ?? .labelColor)
+    }
+}
+
+struct StatusTile: View {
+    let route:Int
+    let detail:String
+    let ink:Color
+    let open:(Int)->Void
+    @Environment(\.colorSchemeContrast) var contrast
+    @Environment(\.colorScheme) var scheme
+    var body:some View {
+        Button { open(route) } label:{
+            VStack(alignment:.leading,spacing:9) {
+                HStack {
+                    Label(pages[route],systemImage:icons[route]).font(.headline)
+                    Spacer()
+                    Image(systemName:"chevron.right").font(.caption).accessibilityHidden(true)
+                }.foregroundStyle(contrast == .increased ? Color.primary : (scheme == .dark ? ink : ink.mixForPaper))
+                Text(detail).font(.callout.monospacedDigit()).fixedSize(horizontal:false,vertical:true)
+            }.padding(14).frame(maxWidth:.infinity,minHeight:80,alignment:.leading)
+             .background(scheme == .dark ? ink.opacity(0.14) : Color(red:0.98,green:0.97,blue:0.94),in:RoundedRectangle(cornerRadius:12))
+             .overlay(RoundedRectangle(cornerRadius:12).stroke(.primary.opacity(contrast == .increased ? 0.65 : 0.12)))
+             .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityElement(children:.combine)
     }
 }
 
@@ -128,16 +227,6 @@ struct Board:View {
  var network:[[String]] {(m.report.components(separatedBy:"~~~").dropFirst().first ?? "").components(separatedBy:"\n").map{$0.components(separatedBy:"=")}.filter{$0.count==2}}
  func value(_ key:String)->String {network.first{$0[0]==key}?[1] ?? "unavailable"}
  func display(_ value:String)->String {value == "unavailable" ? "조회 불가":value}
- func link(_ i:Int,_ detail:String,_ color:Color)->some View {
-    Button {jump(i)} label:{
-        HStack(spacing:14){
-            Image(systemName:icons[i]).font(.title3).foregroundStyle(.white).frame(width:36,height:36).background(color.gradient,in:RoundedRectangle(cornerRadius:9))
-            VStack(alignment:.leading,spacing:4){Text(pages[i]).font(.headline);Text(detail).foregroundStyle(.secondary)}
-            Spacer()
-            Image(systemName:"chevron.right").foregroundStyle(.tertiary)
-        }.padding(.vertical,6).contentShape(Rectangle())
-    }.buttonStyle(.plain)
- }
  func security(_ r:[String])->some View {
     LabeledContent(r[0]){
         if r[1] == "활성" {Label("활성",systemImage:"checkmark.circle.fill").foregroundStyle(.green)}
@@ -165,10 +254,22 @@ struct Board:View {
             }
         }
         Section("최근 점검") {
-            if m.attention.isEmpty { link(1,m.summary,.teal) }
-            link(2,"기본 IPv4 인터페이스  ·  "+display(value("default.inet")),.blue)
-            link(3,tools.isEmpty ? "명령어 조회 대기" : "명령어 \(tools.count)개 중 \(tools.filter{$0[1].hasPrefix("/")}.count)개 확인",.indigo)
-            link(8,"ClamAV  ·  "+(tools.first{$0[0]=="clamscan"}?[1] ?? "미확인"),.teal)
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:205,maximum:360))],spacing:10) {
+                StatusTile(route:3,detail:tools.isEmpty ? "조회 대기" : "명령어 \(tools.filter{$0[1].hasPrefix("/")}.count) / \(tools.count)개 확인",ink:.indigo,open:jump)
+                StatusTile(route:1,detail:m.summary,ink:m.attention.isEmpty ? .teal : .orange,open:jump)
+                StatusTile(route:2,detail:"기본 IPv4 · "+display(value("default.inet")),ink:.blue,open:jump)
+                StatusTile(route:20,detail:m.fleet,ink:.teal,open:jump)
+            }.padding(.vertical,4)
+        }
+        if !portfolio.recent.isEmpty {
+            Section("최근 프로젝트") {
+                ForEach(portfolio.recent,id:\.self) { path in
+                    Button { portfolio.search = URL(fileURLWithPath:path).lastPathComponent
+                        portfolio.scope = "all"
+                        jump(18)
+                    } label:{ Label((path as NSString).abbreviatingWithTildeInPath,systemImage:"folder") }
+                }
+            }
         }
         Section("바로 시작") {
             HStack {
@@ -189,6 +290,7 @@ struct Board:View {
         }
     case 18:
         PortfolioPanel(model:portfolio) { index,path in
+            if let path {portfolio.record(path)}
             if index==11 { runtimes.folder=path }
             else { m.projectPath=path }
             m.tab=index
@@ -228,9 +330,7 @@ struct Board:View {
  var group:MenuGroup { MenuGroup.all.first{$0.routes.contains(selected)} ?? MenuGroup.all[0] }
  var term:String { m.menuQuery.trimmingCharacters(in:.whitespacesAndNewlines) }
  func jump(_ route:Int) {
-    m.menuQuery = ""
-    m.projectPath = nil
-    m.tab = route
+    if selected != route { m.navigate(route) }
  }
  @ViewBuilder var sidebar:some View {
     VStack(spacing:0) {
@@ -262,6 +362,41 @@ struct Board:View {
             }.listStyle(.sidebar).overlay { if hits.isEmpty { Text("검색 결과 없음").foregroundStyle(.secondary) } }
         }
     }.navigationSplitViewColumnWidth(min:175,ideal:195,max:240)
+ }
+ var commandPalette:some View {
+    let hits = MenuGroup.results(m.command)
+    let target = hits.indices.contains(m.cursor) ? hits[m.cursor] : hits.first
+    return VStack(alignment:.leading,spacing:12) {
+        HStack {
+            Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+            TextField("작업 또는 도구 검색",text:$m.command)
+                .font(.title3).textFieldStyle(.plain)
+                .onKeyPress(.upArrow) { m.moveCursor(-1); return .handled }
+                .onKeyPress(.downArrow) { m.moveCursor(1); return .handled }
+                .onSubmit { if let route=target {m.navigate(route)} }
+            Button("닫기"){m.palette=false}.keyboardShortcut(.cancelAction)
+        }
+        Divider()
+        Text(hits.isEmpty ? "검색 결과 없음" : "작업 화면 열기 · 변경 전 별도 확인").foregroundStyle(.secondary)
+        ScrollViewReader { proxy in
+        ScrollView {
+            VStack(spacing:4) {
+                ForEach(hits,id:\.self) { route in
+                    Button {m.navigate(route)} label:{
+                        HStack {
+                            Label(route == 15 ? "새 프로젝트" : pages[route],systemImage:icons[route])
+                            Spacer()
+                            Text(MenuGroup.all.first{$0.routes.contains(route)}?.title ?? "").foregroundStyle(.secondary)
+                            if route == target { Image(systemName:"return") }
+                        }.padding(9).contentShape(Rectangle())
+                         .background(Color.accentColor.opacity(route == target ? 0.12 : 0),in:RoundedRectangle(cornerRadius:8))
+                    }.buttonStyle(.plain).id(route)
+                     .accessibilityAddTraits(route == target ? .isSelected : [])
+                }
+            }
+        }.onChange(of:target) { _,id in if let id { proxy.scrollTo(id) } }
+        }
+    }.padding(20).frame(width:500,height:420)
  }
  func reload(_ route:Int, manual:Bool = false) {
     switch route {
@@ -306,6 +441,9 @@ struct Board:View {
         }
         .toolbar {
             ToolbarItemGroup {
+                Button("이전",systemImage:"chevron.left"){m.travel(back:true)}.disabled(m.previous.isEmpty).keyboardShortcut("[")
+                Button("다음",systemImage:"chevron.right"){m.travel(back:false)}.disabled(m.upcoming.isEmpty).keyboardShortcut("]")
+                Button("작업 검색",systemImage:"magnifyingglass"){m.showPalette()}.keyboardShortcut("k").help("작업 검색 (⌘K)")
                 if m.busy {ProgressView().controlSize(.small)}
                 if selected != 26 && selected != 7 {
                     Button("새로고침",systemImage:"arrow.clockwise"){reload(selected,manual:true)}
@@ -318,7 +456,7 @@ struct Board:View {
                 }
             }
         }
-    }.frame(minWidth:760,minHeight:590).onAppear{NSApp.applicationIconImage = Self.artwork; if m.file==nil {m.refresh()};NSApp.activate(ignoringOtherApps:true)}
+    }.sheet(isPresented:$m.palette){commandPalette}.frame(minWidth:760,minHeight:590).onAppear{NSApp.applicationIconImage = Self.artwork; if m.file==nil {m.refresh()};NSApp.activate(ignoringOtherApps:true)}
  }
 }
 @main struct Maru:App {
@@ -332,6 +470,18 @@ struct Board:View {
  @Environment(\.openWindow) var open
  var body:some Scene {
     Window("MARU WorkBench",id:"main"){Board(m:m)}.defaultSize(width:930,height:710)
+        .commands {
+            CommandGroup(replacing:.newItem) {
+                Button("새 프로젝트"){open(id:"main"); m.navigate(15)}.keyboardShortcut("n")
+                Button("프로젝트 모음"){open(id:"main"); m.navigate(18)}.keyboardShortcut("o")
+            }
+        }
+    Settings {
+        Form {
+            Toggle("AX 안내 영어로 표시",isOn:$m.english)
+            Button("환경 기준 및 운영 설정 열기"){open(id:"main"); m.navigate(19)}
+        }.padding().frame(width:330)
+    }
     MenuBarExtra("MARU WorkBench",systemImage:"mountain.2"){
         Text(m.summary)
         Button("MARU WorkBench 열기"){open(id:"main");NSApp.activate(ignoringOtherApps:true)}

@@ -48,11 +48,14 @@ private struct StudioResult: Decodable {
     private var draft = ""
     private var pending:[String] = []
     private var page = ""
+    private var generation = 0
     var options:[String] {
-        (folder.map{["--folder",$0]} ?? []) + (name.isEmpty ? [] : ["--stdin"])
+        (page == "access" ? ["--compact"] : []) + (folder.map{["--folder",$0]} ?? []) + (name.isEmpty ? [] : ["--stdin"])
     }
     func select(_ key:String,_ initial:String? = nil) {
-        if key != page {
+        if key != page || folder != initial {
+            generation += 1
+            preview = ""
             page = key
             folder = initial
             name = ""
@@ -73,12 +76,23 @@ private struct StudioResult: Decodable {
             load()
         }
     }
-    func load() { run([page,"status"] + options) }
+    func load() {
+        pending = []
+        confirming = false
+        run([page,"status"] + options)
+    }
     func plan(_ id:String) {
+        guard !busy else {return}
         draft = name
         run([page,"plan",id] + options)
     }
-    func apply() { run(pending) }
+    func apply() {
+        guard !busy, pending.count >= 4, pending.first == page, name == draft,
+              Array(pending.dropFirst(4)) == options else { return }
+        let accepted = pending
+        pending = []
+        run(accepted)
+    }
     func fetch(_ args:[String]) async throws -> StudioResult {
         let input = args.contains("--stdin") ? (args[1]=="status" ? "" : draft) : nil
         guard (input?.utf8.count ?? 0) <= 8192 else { throw NSError(domain:"MARU",code:1,userInfo:[NSLocalizedDescriptionKey:"입력은 8 KiB 이하로 제한됩니다."]) }
@@ -91,14 +105,16 @@ private struct StudioResult: Decodable {
         busy = true
         message = ""
         if args[1]=="status" { rows = [] }
+        let ticket = generation
         Task {
             defer {
                 busy = false
-                if page != args[0] { load() }
+                if generation != ticket { load() }
             }
             do {
+                guard ticket == generation else { return }
                 let reply = try await fetch(args)
-                guard page == args[0] else { return }
+                guard generation == ticket else { return }
                 if let token = reply.token {
                     preview = reply.message ?? ""
                     pending = [page,"apply",args[2],token] + Array(args.dropFirst(3))
@@ -108,10 +124,10 @@ private struct StudioResult: Decodable {
                 } else {
                     message = reply.message ?? "완료"
                     let result = try await fetch([page,"status"]+options)
-                    if page == args[0] { rows = result.rows ?? [] }
+                    if generation == ticket { rows = result.rows ?? [] }
                 }
             } catch {
-                if page == args[0] { message = error.localizedDescription }
+                if generation == ticket { message = error.localizedDescription }
             }
         }
     }
@@ -127,7 +143,7 @@ struct StudioPanel: View {
             Text(page.hint).foregroundStyle(.secondary)
             if page.folder {
                 HStack {
-                    Button(page.key=="fleet" ? "상태 폴더 선택…" : "프로젝트 선택…") { model.pick() }
+                    Button(page.key=="fleet" ? "기록 또는 프로젝트 선택…" : "프로젝트 선택…") { model.pick() }
                     if let path = model.folder {
                         Text(path).lineLimit(1).truncationMode(.middle).help(path)
                         Button("해제") { model.folder = nil; model.load() }

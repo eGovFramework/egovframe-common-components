@@ -438,11 +438,46 @@ def launch(folder,tool):
     return "Ghostty 실행 요청 완료"
 
 
+def development(page):
+    folder = page.folder
+    try:
+        active = runtime.current()
+    except (ValueError,OSError):
+        active = {}
+    project = portfolio.describe((folder.parent.name,folder),active)
+    summary = [project["branch"], " · ".join(project["stack"]) or "기술 스택 미확인"]
+    summary.extend(project["notes"] or ["런타임 선언 없음"])
+    summary.extend(f"TCP {port} · {listen(port)}" for port in PORTS.values())
+    page.row("개발 시작 전 확인","\n".join(summary))
+    if not GHOST.is_dir() or not shutil.which("herdr"):
+        page.row("준비 필요","Ghostty와 Herdr 설치를 확인하세요.")
+        return
+
+    def start(omp):
+        launch(folder,"herdr")
+        if omp:
+            launch(folder,"omp")
+        return "Herdr 작업 공간 준비 완료" + (" · 별도 Ghostty 창에서 OMP 실행 요청" if omp else "")
+
+    for omp in (False,True):
+        if omp and not shutil.which("omp"):
+            continue
+        title = "개발 시작" + (" + OMP" if omp else "")
+        tools = ["herdr","omp"] if omp else ["herdr"]
+        snapshot = [project,folder.stat().st_ino,[shutil.which(tool) for tool in tools]]
+        message = f"{folder}\n" + "\n".join(summary) + "\n신뢰하는 프로젝트에서만 Ghostty와 " + " · ".join(tools) + " 실행을 승인하세요. 서비스는 자동 시작하지 않습니다."
+        page.action("develop-omp" if omp else "develop",title,message,lambda enabled=omp:start(enabled),snapshot)
+
+
 def terminal(page):
     folder = page.folder or w.HOME
     page.row("작업 폴더",str(folder))
+    if page.folder:
+        development(page)
     if GHOST.is_dir():
         for tool in ("","herdr","omp"):
+            if page.folder and tool=="herdr":
+                continue
             if not tool or shutil.which(tool):
                 label = tool.upper() if tool else "Ghostty"
                 page.action("open-"+(tool or "ghostty"),label,f"{folder}\n{label} 실행 · 신뢰하는 폴더인지 확인하세요.",
@@ -495,12 +530,15 @@ def access(page):
     page.row("OpenSSH",ssh_review(w.HOME/".ssh"))
     page.row("SSH 에이전트","소켓 경로 설정됨" if os.environ.get("SSH_AUTH_SOCK") else "환경 변수 없음")
     page.row("진단 범위",network.LABELS[key]+" · "+("GitHub 연결 확인 가능" if opts["github"] else "GitHub 연결 확인 제한"))
-    if opts["github"]:
+    if opts["github"] and not getattr(page,"compact",False):
         page.action("github","인증 확인","github.com으로 GitHub CLI 및 SSH 인증을 시도합니다. 사용자 SSH 설정이 사용됩니다.",
                     network.github,key)
     app_ids = policy().get("access",[])
     for ident in app_ids:
         app_control(page,ident)
+    if getattr(page,"compact",False):
+        page.row("인증 및 변경 기록","연결 진단 탭에서 GitHub 인증과 네트워크 기록을 확인하세요.")
+        return
     history = json.loads(runtime.read(network.STATE/(key+".json")) or "[]")
     if history:
         latest = history[0]
@@ -549,6 +587,7 @@ def main(args):
     parser.add_argument("page",choices=PAGES)
     parser.add_argument("verb",choices=["status","plan","apply"],nargs="?",default="status")
     parser.add_argument("params",nargs="*")
+    parser.add_argument("--compact",action="store_true")
     parser.add_argument("--folder",type=Path)
     parser.add_argument("--name",default="")
     parser.add_argument("--stdin",action="store_true")
@@ -560,6 +599,7 @@ def main(args):
     folder = a.folder.expanduser().resolve(strict=True) if a.folder else None
     require(not folder or (folder.is_dir() and folder!=w.HOME and folder.parent!=folder),"프로젝트 폴더 확인 필요")
     page = Page(a.page,folder,a.name if a.verb!="status" else "")
+    page.compact = a.compact
     page.request = a.params[0] if a.params else ""
     if a.page=="projects" and a.verb!="status":
         require(a.name,"새 프로젝트 이름을 입력하세요.")

@@ -13,6 +13,16 @@ export HOME=$(cd "$work/home" && pwd -P)
 "$work"/old/*/install-preview.command
 cli="$HOME/.local/bin/maru-preview"
 app="$HOME/Applications/MARU WorkBench Preview.app"
+# Simulate a live app with an argument, without opening a GUI.
+( exec -a "$app/Contents/MacOS/MaruWorkbench" /bin/sleep 30 ) &
+stub=$!
+trap 'kill "$stub" 2>/dev/null || true; rm -rf "$work"' EXIT
+if "$work"/new/*/install-preview.command --upgrade > "$work/result"; then exit 1; fi
+grep -F '미리보기를 종료하세요.' "$work/result"
+kill "$stub"
+wait "$stub" 2>/dev/null || true
+trap 'rm -rf "$work"' EXIT
+echo "Running preview guard PASS"
 cp "$cli" "$work/cli"
 echo '# local edit' >> "$cli"
 if "$work"/new/*/install-preview.command --upgrade; then exit 1; fi

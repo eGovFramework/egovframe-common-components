@@ -123,6 +123,28 @@ def transfer(folder,expected):
     return str(path)+"\nSHA-256 "+checksum
 
 
+def approved(config,group):
+    require(group in ("public","si"),"반입 영역 확인 필요")
+    policies = config.get("approvedManifests",{})
+    require(isinstance(policies,dict),"반입 정책 형식 확인 필요")
+    hashes = policies.get(group,[])
+    require(isinstance(hashes,list) and all(isinstance(x,str) and re.fullmatch("[0-9a-f]{64}",x) for x in hashes),
+            "승인 목록 해시 형식 확인 필요")
+    return hashes
+
+
+def verify_policy(folder,config,group):
+    accepted = approved(config,group)
+    require(accepted,"승인된 목록이 없습니다. dotfiles 반입 정책을 확인하세요.")
+    body = manifest(folder)
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    require(digest in accepted,"해당 영역의 승인 목록과 다릅니다.")
+    result = dict(group=group,sha256=digest,count=len(json.loads(body)),checked=ops.stamp())
+    report = DEST/("verification-"+result["checked"]+".json")
+    runtime.write(report,json.dumps(result,indent=2))
+    return group+" 정책 일치 · "+str(result["count"])+"개 · "+str(report)
+
+
 def panel(page):
     import studio
     config = rules()
@@ -144,8 +166,20 @@ def panel(page):
     if page.folder:
         if (page.folder/".project").exists():
             page.row("Eclipse 프로젝트","원본 유지 · Maven 전환 전 classpath와 서버 설정 확인")
-        for note in runtime.inspect(page.folder,runtime.current()):
+        try:
+            notes = runtime.inspect(page.folder,runtime.current())
+        except (OSError,ValueError,KeyError,TypeError):
+            notes = ["런타임 조회 불가 · 파일 목록 검증은 계속할 수 있습니다."]
+        for note in notes:
             page.row("호환성 검토",note)
         page.row("반입 파일 목록","파일별 SHA-256 목록 생성 또는 별도 경로로 전달받은 목록 해시와 대조합니다.")
         page.action("manifest","목록 생성",str(page.folder)+" 하위 파일을 해시합니다.",lambda:transfer(page.folder,None))
-        page.action("verify","검증","입력한 목록 해시와 현재 파일을 비교합니다.",lambda:transfer(page.folder,page.name))
+        page.action("verify","해시 비교","입력한 목록 해시와 현재 파일을 비교합니다.",lambda:transfer(page.folder,page.name))
+
+        for group in ("public","si"):
+            hashes = approved(config,group)
+            label = studio.GROUPS[group]
+            page.row(label+" 반입 정책",f"등록 목록 {len(hashes)}개 · 단순 해시 비교와 별도입니다.")
+            if hashes:
+                page.action("verify-"+group,label+" 정책 대조",label+" 승인 목록과 대조하고 경로를 제외한 결과를 저장합니다.",
+                            lambda g=group:verify_policy(page.folder,config,g),hashes)

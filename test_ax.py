@@ -10,6 +10,17 @@ import ax_fleet as f
 
 
 class Fleet(unittest.TestCase):
+    def test_project_and_offline(self):
+        cfg = f.validate(dict(devices=[dict(role="brain",id="mini",host="mini",path="/x/latest.json")],
+                              brain="mini",model="base",offline=True,projectModels={"personal/app":"special"}))
+        self.assertEqual(f.selected_config(cfg,f.w.HOME/"Developer/personal/app")["model"],"special")
+        self.assertEqual(f.selected_config(cfg,f.w.HOME/"Developer/si/app")["model"],"base")
+        with patch.object(f,"token") as token, self.assertRaises(ValueError):
+            f.infer(cfg,"private")
+        token.assert_not_called()
+        with self.assertRaises(ValueError):
+            f.validate(dict(cfg,projectModels={"public/app":"no"}))
+
     def test_loopback(self):
         seen = []
         class Handler(BaseHTTPRequestHandler):
@@ -33,10 +44,11 @@ class Fleet(unittest.TestCase):
                 f.cached(dev).write_text(json.dumps(dict(role="brain",ts=datetime.now(timezone.utc).isoformat(),counts={"OK":1},overall="OK")))
                 self.assertEqual(f.infer(cfg,"hello"),"ok")
                 self.assertEqual(seen[-1]["brain_fact_check"],"off")
+                self.assertIn("사용 가능 · local/qwen",f.infer(cfg))
                 cfg["model"]="other"
                 with self.assertRaises(ValueError):
                     f.infer(cfg,"private")
-                self.assertEqual(len(seen),4)
+                self.assertEqual(len(seen),6)
             finally:
                 server.shutdown()
 
@@ -96,7 +108,26 @@ class Delivery(unittest.TestCase):
             file.write_bytes(b"hello")
             digest = d.transfer(source,None).split()[-1]
             self.assertIn("일치",d.transfer(source,digest))
+            config = {"approvedManifests":{"si":[digest]}}
+            import studio
+            page = studio.Page("delivery",source)
+            page.request = "verify-si"
+            with patch.object(d.runtime,"current",side_effect=ValueError("mise")),patch.object(d,"rules",return_value=dict(config,offline=True,egov="5.1.0",spring="3.5.7")):
+                d.panel(page)
+            self.assertIn("verify-si",page.actions)
+            self.assertNotIn("verify-public",page.actions)
+            plan = page.execute("verify-si")
+            self.assertIn("si 정책 일치",page.execute("verify-si",plan["token"])["message"])
+            with self.assertRaises(ValueError):
+                d.verify_policy(source,config,"public")
+            with self.assertRaises(ValueError):
+                d.approved({"approvedManifests":{"public":["abc"]}},"public")
+            reports = list(d.DEST.glob("verification-*.json"))
+            self.assertEqual(len(reports),1)
+            self.assertNotIn(str(source),reports[0].read_text())
             file.write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                d.verify_policy(source,config,"si")
             with self.assertRaises(ValueError):
                 d.transfer(source,digest)
 

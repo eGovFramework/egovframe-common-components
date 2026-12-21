@@ -19,11 +19,34 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
     }
     @MainActor static func main() async throws {
         let routes = ["fleet","agents","delivery","security","knowledge","control"]
+        precondition(Portfolio.updated(["a","b","c"],"b") == ["b","a","c"])
+        precondition(Portfolio.updated(["a","b","c"],"d") == ["d","a","b"])
+        precondition(Model.fleetLabel(#"{"rows":[{"title":"Splash · mini"}]}"#) == "Splash · mini 등록")
+        precondition(Model.fleetLabel("") == "기기 정보 조회 불가")
         let dashboard = Model()
         precondition(dashboard.attention.isEmpty && dashboard.summary == "점검 대기")
         dashboard.report = "| 이름 | 상태 |\n| --- | --- |\n| A | 활성 |\n| B | 비활성 |\n| C | 조회 불가 |"
         precondition(dashboard.attention.map{$0[0]} == ["B","C"])
         precondition(dashboard.summary == "비활성 1  ·  조회 불가 1")
+        dashboard.showPalette()
+        dashboard.moveCursor(1)
+        precondition(dashboard.cursor == 1)
+        dashboard.command = "clamav"
+        dashboard.moveCursor(2)
+        precondition(dashboard.cursor == 0)
+        dashboard.command = "zzz-no-route"
+        dashboard.moveCursor(-1)
+        precondition(dashboard.cursor == 0)
+        dashboard.navigate(15)
+        dashboard.navigate(21)
+        dashboard.travel(back:true)
+        precondition(dashboard.tab == 15 && !dashboard.palette)
+        dashboard.travel(back:false)
+        precondition(dashboard.tab == 21)
+        dashboard.travel(back:true)
+        dashboard.navigate(1)
+        precondition(dashboard.upcoming.isEmpty)
+        precondition(MenuGroup.results(" JDK ").first == 11 && MenuGroup.results(" ").first == 18)
         let groups = MenuGroup.all
         precondition(groups.count == 12 && groups.flatMap{$0.routes}.sorted() == Array(pages.indices))
         precondition(groups.allSatisfy{$0.labels.count == $0.routes.count && $0.routes.first == $0.id})
@@ -75,6 +98,13 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         model.apply()
         try await wait(model)
         precondition(model.message.contains("README.md"),model.message)
+        model.plan("find")
+        model.select("agents",project)
+        model.select("knowledge",project)
+        try await wait(model)
+        precondition(!model.confirming && model.preview.isEmpty)
+        model.apply()
+        precondition(!model.busy)
         model.select("agents",project)
         model.select("security",project)
         try await wait(model)

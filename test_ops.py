@@ -27,6 +27,33 @@ class OperationTests(unittest.TestCase):
         self.addCleanup(tool.stop)
         self.token=o.plan(root,"personal")["token"]
 
+    def test_batch_retry_ownership(self):
+        path = o.STATE/"batch-id.json"
+        current = o.plan(self.root,"personal")
+        o.w.receipt("uv").write_text("a")
+        current["rows"][0].update(install=False,remove=True)
+        log = dict(profile="personal",action="install",requested=["uv","starship","git"],pending="starship",
+                   completed=["uv"],installed={"uv":o.receipt_id("uv")},status="복구 확인 필요")
+        o.save(path,log)
+        view = o.batch_status(path,current)
+        self.assertEqual(view["retry"],["starship"])
+        self.assertTrue(view["undo"])
+        o.w.receipt("uv").write_text("b")
+        self.assertFalse(o.batch_status(path,current)["undo"])
+        current["profile"]="public"
+        self.assertFalse(o.batch_status(path,current)["retry"])
+        link = o.STATE/"bad.json"
+        link.symlink_to(path)
+        with self.assertRaises(ValueError):
+            o.batch_status(link,current)
+
+    def test_optional_progress(self):
+        def record(root,action,name):
+            o.w.receipt(name).write_text("installed")
+        with patch.object(o,"change",record),patch.dict(o.os.environ,MARU_BATCH_PROGRESS="1"),patch("builtins.print") as output:
+            o.apply(self.root,"personal",self.token,"install",["uv","starship"])
+            self.assertEqual([c.args[0] for c in output.call_args_list],["@maru:1","@maru:2"])
+
     def test_changed_manifest(self):
         (self.root/"Brewfile").write_text('brew "uv"')
         with patch.object(o,"change") as change, self.assertRaises(ValueError):

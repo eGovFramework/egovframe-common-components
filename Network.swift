@@ -16,6 +16,7 @@ struct NetworkState: Decodable {
     let history: [NetworkSnapshot]
 }
 @MainActor final class NetworkActions: ObservableObject {
+    @Published var confirmGit = false
     @Published var result = ""
     @Published var busy = false
     func perform(_ args: [String], model: Model) {
@@ -74,7 +75,11 @@ struct NetworkPanel: View {
                     if state.policy.github || state.policy.processNames {
                         HStack {
                             if state.policy.github {
-                                Button("GitHub API·SSH 인증 확인") { actions.perform(["github"],model:model) }
+                                Button("GitHub API·SSH 인증 확인…") { actions.confirmGit = true }
+                                    .alert("GitHub 연결을 확인할까요?",isPresented:$actions.confirmGit) {
+                                        Button("취소",role:.cancel) {}
+                                        Button("연결 확인") { actions.perform(["github"],model:model) }
+                                    } message:{Text("현재 계정의 GitHub CLI와 SSH 설정으로 github.com에 연결합니다.")}
                             }
                             if state.policy.processNames {
                                 Button("현재 앱별 연결 수") { actions.perform(["processes"],model:model) }

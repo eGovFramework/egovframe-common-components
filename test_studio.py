@@ -11,6 +11,22 @@ class Studio(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_development(self):
+        with patch.object(s,"GHOST",self.root), patch.object(s.runtime,"current",return_value={}), patch.object(s.shutil,"which",return_value="/tool"), patch.object(s,"listen",return_value="미감지"), patch.object(s,"launch") as launch:
+            p = s.Page("terminal",self.root)
+            s.development(p)
+            plan = p.execute("develop-omp")
+            self.assertIn("TCP 5432",plan["message"])
+            launch.assert_not_called()
+            (self.root/"package.json").write_text("{}")
+            q = s.Page("terminal",self.root)
+            s.development(q)
+            with self.assertRaises(ValueError):
+                q.execute("develop-omp",plan["token"])
+            launch.assert_not_called()
+            q.execute("develop-omp",q.execute("develop-omp")["token"])
+            self.assertEqual([c.args[1] for c in launch.call_args_list],["herdr","omp"])
+
     def test_java(self):
         (self.root/"pom.xml").write_text("<parent>spring-boot-starter-parent<version>3.3.0</version></parent>org.egovframe")
         (self.root/"gradlew").write_text("exit 1")
@@ -97,6 +113,14 @@ class Studio(unittest.TestCase):
         self.assertIn("추가 설정",state)
         self.assertNotIn("private-name",state)
         self.assertNotIn("전달",state)
+
+    def test_access_compact(self):
+        with patch.object(s.network,"read_profile",return_value=("personal",{"github":True})),patch.object(s,"policy",return_value={}),patch.object(s.network,"STATE",self.root):
+            compact = s.main(["access","status","--compact"])["rows"]
+            full = s.main(["access","status"])["rows"]
+            self.assertFalse(any(r["buttons"] for r in compact))
+            self.assertTrue(any(b["id"]=="github" for r in full for b in r["buttons"]))
+            self.assertIn("연결 진단",compact[-1]["detail"])
 
     def test_access_profile(self):
         p = s.Page("access")

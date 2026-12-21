@@ -11,7 +11,7 @@
 | 컨테이너 | OrbStack 설치·실행, 로컬 Docker 컨테이너 시작·중지 | 일반 사용자 소켓의 앞 60건을 표시한다. Compose는 실행하지 않는다 |
 | 프로젝트 | Java·Maven, Node·pnpm, Python 시작 파일과 mise.toml 생성 | 프레임워크 의존성을 추가하기 전 팀 JDK 기준을 확인한다 |
 | 터미널과 테마 | Ghostty에서 Herdr·OMP 열기, 청자와 쪽빛 전환 | 기존 Maru 구성에 적용한다. 설치 및 운영에서 백업을 복원한다 |
-| SSH 및 연결 도구 | SSH config 점검, 네트워크 이력 및 앱 열기 | 개인 프로필에서만 명시적으로 GitHub 인증을 점검한다 |
+| SSH 및 연결 도구 | SSH config 점검 및 앱 열기 | 네트워크 → 연결 진단에서 이력과 GitHub 인증을 확인한다 |
 
 ## CLI
 
