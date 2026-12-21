@@ -45,3 +45,29 @@ class Fleet(unittest.TestCase):
             f.validate(dict(devices=[dict(id="mini",role="brain",host="-o",path="/x/latest.json")]))
         with patch.object(f.network,"read_profile",return_value=("public",{})),self.assertRaises(ValueError):
             f.infer({},"private")
+
+
+class Agents(unittest.TestCase):
+    def test_flow(self):
+        import ax_agents as a
+        with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)/"tasks"):
+            root = Path(tmp).resolve()/"repo"
+            root.mkdir()
+            a.git(root,"init","-b","main")
+            a.git(root,"-c","user.name=Test","-c","user.email=test@example.org","commit","--allow-empty","-m","init")
+            work = Path(a.start(root,"demo"))
+            base = work.parent
+            record = json.loads((base/"task.json").read_text())
+            for i in range(3):
+                a.run_job(base,record,["/usr/bin/false"],"test")
+            self.assertEqual(record["status"],"중지")
+            a.transition(base,record,"resume")
+            a.run_job(base,record,["/usr/bin/true"],"test")
+            for role in a.ROLES:
+                a.transition(base,record,"advance")
+            (work/"new").touch()
+            with self.assertRaises(ValueError):
+                a.merge(root,base,record,record["tested"])
+            (work/"new").unlink()
+            a.merge(root,base,record,record["tested"])
+            self.assertTrue(Path(a.archive(base,record)).exists())
