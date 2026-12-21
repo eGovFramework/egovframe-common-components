@@ -55,6 +55,11 @@ func query(_ command:String,_ extra:[String]=[]) throws -> String {
 let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업","백신 검사","업무 및 복구","설치 및 운영"]
 let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase","shippingbox"]
 struct Board:View {
+ private static let artwork: NSImage = {
+    if let url = Bundle.main.url(forResource:"MaruMoon",withExtension:"icns"),
+       let image = NSImage(contentsOf:url) { return image }
+    return NSApplication.shared.applicationIconImage
+ }()
  @ObservedObject var m:Model
  @StateObject var repos=Repos()
  @StateObject var ops=Operations()
@@ -90,7 +95,7 @@ struct Board:View {
     case 0:
         Section {
             HStack(spacing:18){
-                Image(nsImage:NSApplication.shared.applicationIconImage).resizable().frame(width:78,height:78).accessibilityHidden(true)
+                Image(nsImage:Self.artwork).resizable().frame(width:78,height:78).accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:5){
                     Text("MARU WorkBench").font(.title.bold())
                     Text("macOS \(display(value("macOS")))   ·   Apple Silicon").foregroundStyle(.secondary)
@@ -163,7 +168,7 @@ struct Board:View {
                 Button("Finder에서 보기",systemImage:"folder"){if let f=m.file{NSWorkspace.shared.activateFileViewerSelecting([f])}}.disabled(m.file==nil).help("최근 보고서를 Finder에서 보기")
             }
         }
-    }.frame(minWidth:760,minHeight:590).onAppear{if m.file==nil {m.refresh()};NSApp.activate(ignoringOtherApps:true)}
+    }.frame(minWidth:760,minHeight:590).onAppear{NSApp.applicationIconImage = Self.artwork; if m.file==nil {m.refresh()};NSApp.activate(ignoringOtherApps:true)}
  }
 }
 @main struct Maru:App {

@@ -6,7 +6,9 @@ c="$app/Contents"
 mkdir -p "$c"/{Resources,MacOS}
 cp Info.plist "$c/"
 cp ./{security-report,network-check} "$c/Resources/"
-cp AppIcon.icns maru repositories github-check github-login.command readiness workbench.py antivirus.py network.py office.py ops.py "$c/Resources/"
+rm -f "$c/Resources/AppIcon.icns"
+cp AppIcon.icns "$c/Resources/MaruMoon.icns"
+cp maru repositories github-check github-login.command readiness workbench.py antivirus.py network.py office.py ops.py "$c/Resources/"
 if [[ -n "${MARU_POLICY_DIR:-}" ]]; then
     cp "$MARU_POLICY_DIR/maru-install-v1.json" "$c/Resources/"
 else
