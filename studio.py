@@ -529,6 +529,11 @@ import ax_delivery
 PAGES['delivery'] = ax_delivery.panel
 
 
+import ax_security
+PACKAGES["security"] = ax_security.TOOLS
+PAGES['security'] = ax_security.panel
+
+
 def main(args):
     if args==["inventory"]:
         return portfolio.inventory(policy()["projects"])

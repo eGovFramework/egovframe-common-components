@@ -14,6 +14,7 @@ case "${1:-status}" in
    result=0
    /usr/bin/python3 -I "$base/antivirus.py" weekly || result=$?
    /usr/bin/python3 -I "$base/network.py" weekly
+   /usr/bin/python3 -I -B -c 'import sys;sys.path.insert(0,sys.argv[1]);import ax_security;print(ax_security.report(7))' "$base"
    exit "$result"
   fi
   exec /usr/bin/python3 -I "$base/antivirus.py" "$@" ;;

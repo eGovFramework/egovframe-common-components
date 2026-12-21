@@ -99,3 +99,19 @@ class Delivery(unittest.TestCase):
             file.write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 d.transfer(source,digest)
+
+
+class Security(unittest.TestCase):
+    def test_health(self):
+        import ax_security as a
+        with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)),patch.object(a.antivirus,"health",return_value=[]):
+            a.runtime.write(a.ROOT/"sample.summary",json.dumps(dict(tool="syft",date=a.date.today().isoformat(),count=7)))
+            directory = Path(a.report(7))
+            self.assertEqual(json.loads((directory/"summary.json").read_text())["totals"]["syft"],[1,7])
+            self.assertIn("미검사",(directory/"summary.md").read_text())
+            self.assertTrue((directory/"summary.csv").exists())
+
+    def test_local_only(self):
+        import ax_security as a
+        self.assertIn("--offline-scan",a.TRIVY)
+        self.assertIn("--skip-db-update",a.TRIVY)
