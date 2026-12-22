@@ -65,8 +65,8 @@ private struct StudioResult: Decodable {
     var options:[String] {
         if page == "tokens" {
             var flags = ["--tab",tokenTab]
-            if let folder, ["agents","index"].contains(tokenTab) { flags += ["--folder",folder] }
-            if tokenTab == "index" && !name.isEmpty { flags.append("--stdin") }
+            if let folder, ["agents","index","solve"].contains(tokenTab) { flags += ["--folder",folder] }
+            if ["index","solve"].contains(tokenTab) && !name.isEmpty { flags.append("--stdin") }
             return flags
         }
         if page == "containers" {
@@ -182,6 +182,8 @@ struct StudioPanel: View {
                     Text("연결·복원").tag("agents")
                     Text("인덱스").tag("index")
                     Text("서버").tag("servers")
+                    Text("내 문제").tag("solve")
+                    Text("풀이 비교").tag("lab")
                 }.pickerStyle(.segmented).labelsHidden()
             }
             if page.key == "containers" {
@@ -194,7 +196,7 @@ struct StudioPanel: View {
                 }.pickerStyle(.segmented)
             }
             if page.folder && (page.key != "containers" || model.section != "docker") &&
-                (page.key != "tokens" || ["agents","index"].contains(model.tokenTab)) {
+                (page.key != "tokens" || ["agents","index","solve"].contains(model.tokenTab)) {
                 HStack {
                     Button(page.key=="fleet" ? "기록 또는 프로젝트 선택…" : "프로젝트 선택…") { model.pick() }
                     if let path = model.folder {
@@ -207,8 +209,17 @@ struct StudioPanel: View {
             if page.input && page.key != "fleet" && (page.key != "tokens" || model.tokenTab=="index") {
                 TextField(page.placeholder,text:$model.name).textFieldStyle(.roundedBorder)
             }
-            if model.busy { ProgressView().controlSize(.small) }
-            if !model.message.isEmpty { Text(model.message).textSelection(.enabled) }
+            if page.key == "tokens" && model.tokenTab == "solve" {
+                TextField("첫 줄: 질문 또는 심볼 이름\n다음 줄: 비민감 로그 (선택)",text:$model.name,axis:.vertical)
+                    .lineLimit(3...8).textFieldStyle(.roundedBorder)
+            }
+            if model.busy {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    if model.tokenTab == "lab" { Text("문제와 근거를 비교하고 있습니다…").foregroundStyle(.secondary) }
+                }
+            }
+            if !model.message.isEmpty { Text(model.message).textSelection(.enabled).fixedSize(horizontal:false,vertical:true) }
         }.disabled(model.busy)
         .onAppear { model.select(page.key,initialFolder) }
         .onChange(of:page.key) { _,key in model.select(key) }

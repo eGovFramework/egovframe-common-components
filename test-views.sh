@@ -202,6 +202,22 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
             try await wait(model)
             precondition(!model.rows.isEmpty, key+" "+model.message)
         }
+        model.select("tokens")
+        try await wait(model)
+        model.tokenTab = "lab"
+        model.load()
+        try await wait(model)
+        model.plan("lab-apple")
+        try await wait(model)
+        precondition(model.confirming && model.preview.contains("10~15"),model.message)
+        model.tokenTab = "solve"
+        model.name = "sample\nERROR: example"
+        let existing = custom+"/si/new-api"
+        model.folder = existing
+        precondition(model.options.contains("--stdin") && model.options.contains(existing))
+        model.load()
+        try await wait(model)
+        precondition(!model.confirming && model.rows.contains{$0.buttons.contains{$0.id=="solve-apple"}},model.message)
         model.select("delivery")
         try await wait(model)
         model.name = "sample"

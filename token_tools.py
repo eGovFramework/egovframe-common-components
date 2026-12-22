@@ -119,6 +119,9 @@ def overview(page,bins):
 
 
 def panel(page):
+    if page.tab in ('lab','solve'):
+        import lab
+        return lab.benchmark(page) if page.tab=='lab' else lab.personal(page)
     if page.tab=='servers':
         token_servers.panel(page)
         return

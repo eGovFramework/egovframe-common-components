@@ -89,7 +89,7 @@ maru studio root
 | 프로젝트 모음 | 영역·즐겨찾기·버전 필터, 워크트리·브랜치·기술 검색, 프로젝트별 도구 이동 |
 | 개발 환경 | 프로젝트 생성, eGovFrame·Spring 선언과 런타임 확인, 데이터베이스·컨테이너 제어 |
 | 터미널 | Ghostty에서 프로젝트 열기, Herdr·OMP 실행, CodeGraph 설치·에이전트 자동 연결·프로젝트 인덱스 관리 |
-| [토큰 최적화](docs/studio.md) | RTK 출력 통계, Context Mode, QMD 문서 검색, 에이전트 연결과 [Home·Brain 재설정](docs/server-recovery.md) |
+| [토큰 최적화](docs/studio.md) | RTK·Context Mode·QMD·CodeGraph 근거 검색, Apple·Brain 문제 풀이 비교, 에이전트 연결과 [Home·Brain 재설정](docs/server-recovery.md) |
 | SSH 및 연결 도구 | SSH 설정 점검, VPN·DNS·방화벽 앱 연결 |
 | 에이전트 작업 | Ghostty 또는 macOS 터미널에서 Herdr·OMP 실행, 새 워크트리 만들기, 작업 검색 및 상태 필터 |
 | GitHub 및 Git | gh 로그인·로그아웃, 저장소별 작성자 이메일과 원격 상태 |

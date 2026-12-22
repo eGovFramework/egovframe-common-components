@@ -186,7 +186,7 @@ struct MenuGroup: Identifiable {
         .init("보안","lock.shield",[1,8,23,4],["시스템","백신","공급망","보고서"]),
         .init("관리","slider.horizontal.3",[19,10,25],["환경 기준","설치 및 복원","조직 정책"])
     ]
-    static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 서버 복구", 3:"Homebrew brew", 8:"ClamAV", 9:"Outlook Proton Google",
+    static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 서버 복구 문제 풀이 근거 검색 벤치마크 Brain", 3:"Homebrew brew", 8:"ClamAV", 9:"Outlook Proton Google",
         11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 환경 진단", 10:"설치 제거 복원 업데이트", 6:"로그인 인증 GitHub", 7:"작업 시작", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM"]
     static func results(_ input:String)->[Int] {
         let term = input.trimmingCharacters(in:.whitespacesAndNewlines)
