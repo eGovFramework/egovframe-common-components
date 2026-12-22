@@ -24,7 +24,7 @@ class InferenceSafety(unittest.TestCase):
         provider = lab.ai.provider(base)
         entry = lab.ai.entry(base,['demo'],False)
         with patch.object(lab,'executable',return_value=__file__), patch.object(lab.ai,'catalog',return_value=('',{'providers':{provider:entry}})), patch.object(lab.ai.network,'read_profile',return_value=('public',{})):
-            with self.assertRaisesRegex(ValueError,'개인 프로필'):
+            with self.assertRaisesRegex(ValueError,'개발환경 프로필'):
                 lab.target(provider+'/demo')
             with self.assertRaisesRegex(ValueError,'등록'):
                 lab.target(provider+'/other')

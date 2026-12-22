@@ -58,10 +58,12 @@ def policy(key):
         cfg = json.loads(src.read_text())
         roles = [cfg[k] for k in ("primary", "alternate", "recovery")]
         days = cfg["reviewDays"]
-        if (cfg["version"] != 1 or sorted(roles) != sorted(NAMES) or
+        allowed = cfg["profiles"][key]["openServices"]
+        if (type(cfg["version"]) is not int or cfg["version"] != 1 or
+                sorted(roles) != sorted(NAMES) or type(allowed) is not bool or
                 type(days) is not int or not 1 <= days <= 365):
             raise ValueError()
-        return roles, days, key == "personal" and cfg["profiles"][key]["openServices"] is True, True
+        return roles, days, key == "personal" and allowed, True
     except (ValueError, TypeError, KeyError, IndexError, OSError):
         return list(NAMES), 90, False, False
 

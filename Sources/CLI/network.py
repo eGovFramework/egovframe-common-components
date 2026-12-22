@@ -18,7 +18,9 @@ BASE = Path(__file__).resolve().parent
 HOME = Path.home()
 ROOT = HOME / "Library/Application Support/MARU WorkBench"
 STATE = ROOT / "network"
-LABELS = {"personal":"개인", "si":"SI 프로젝트", "public":"공공기관"}
+# Storage keys also identify existing history and the v1 dotfiles policies.
+LABELS = {"personal":"개발환경", "si":"실행환경", "public":"운영환경"}
+ENVIRONMENTS = {"development":"personal", "execution":"si", "operations":"public"}
 APPS = {"Tailscale":["Tailscale"], "Proton VPN":["ProtonVPN", "Proton VPN"],
         "AdGuard":["AdGuard", "Adguard"], "LuLu":["LuLu"]}
 UNKNOWN = "확인 불가"
@@ -105,8 +107,7 @@ def latest():
 
 
 def read_profile():
-    file = STATE / "profile"
-    key = file.read_text().strip() if file.exists() else "personal"
+    key = _active_key()
     if key not in LABELS:
         raise ValueError("프로필 확인 필요")
     rc, output, _ = run(BASE / "repositories", "show", "chezmoi-dotfiles")
@@ -117,12 +118,16 @@ def read_profile():
         src = Path(lines[1]) / "docs/maru-network-v1.json"
         if src.is_symlink() or src.stat().st_size > 4096:
             raise ValueError()
-        spec = json.loads(src.read_text())[key]
+        config = json.loads(src.read_text())
+        spec = config[key]
+        version = config.get("version", 1)
         retain = spec["retain"]
-        if type(retain) is not int or not 2 <= retain <= 30:
+        if (type(version) is not int or version != 1 or
+                type(retain) is not int or not 2 <= retain <= 30 or
+                type(spec["github"]) is not bool or type(spec["processNames"]) is not bool):
             raise ValueError()
-        return key, dict(github=key == "personal" and spec["github"] is True,
-                         processNames=key == "personal" and spec["processNames"] is True,
+        return key, dict(github=key == "personal" and spec["github"],
+                         processNames=key == "personal" and spec["processNames"],
                          retain=retain, valid=True)
     except (ValueError, OSError, KeyError, TypeError, IndexError):
         return key, dict(github=False, processNames=False, retain=2, valid=False)
@@ -238,6 +243,35 @@ def snapshot(check, observations):
     return values
 
 
+def _environment(key, values, previous, report):
+    if key == "personal":
+        for tool, label in (("git", "Git 명령"), ("ssh", "SSH 명령")):
+            match = re.search(rf"^{tool}=(on-path|not-on-path)$", report, re.M)
+            values[label] = (UNKNOWN if not match else
+                             "경로에 있음" if match[1] == "on-path" else "경로에 없음")
+    elif key == "si":
+        raw = local("/usr/sbin/scutil", "--proxy")
+        flags = set(re.findall(r"^\s*(\w+Enable)\s*:\s*1\s*$", raw or "", re.M))
+        names = {"HTTPEnable":"HTTP", "HTTPSEnable":"HTTPS", "SOCKSEnable":"SOCKS",
+                 "FTPEnable":"FTP", "RTSPEnable":"RTSP", "GopherEnable":"Gopher",
+                 "ProxyAutoConfigEnable":"PAC", "ProxyAutoDiscoveryEnable":"자동 검색"}
+        enabled = [name for flag, name in names.items() if flag in flags]
+        values["시스템 프록시"] = " · ".join(enabled) or ("활성 항목 없음" if "<dictionary>" in (raw or "") else UNKNOWN)
+    elif key == "public":
+        raw = local("/usr/libexec/ApplicationFirewall/socketfilterfw", "--getglobalstate")
+        match = re.search(r"\bState\s*=\s*([012])\b", raw or "")
+        values["macOS 앱 방화벽"] = {"0":"꺼짐", "1":"켜짐", "2":"모든 수신 연결 차단"}[match[1]] if match else UNKNOWN
+        notes = []
+        if values["macOS 앱 방화벽"] == "꺼짐":
+            notes.append("macOS 앱 방화벽이 꺼져 있습니다. 운영 보안 기준을 확인하세요.")
+        drift = [k for k in ("IPv4", "IPv6", "DNS 지문", "네트워크 지문")
+                 if k in previous and previous[k] != values[k]]
+        if drift:
+            notes.append("직전 운영 점검과 다릅니다. 예정된 변경인지 확인하세요: " + ", ".join(drift))
+        return notes
+    return []
+
+
 def changes(old, new):
     if not old:
         return []
@@ -281,9 +315,15 @@ def collect(key, policy, history, weekly):
     text, _ = _private_read(path, 1 << 20)
     check = dict(re.findall(r"^(default\.inet6?|(?:dns|nwi)\.fingerprint)=(.*)$", text, re.M))
     values = snapshot(check, observations)
-    diff = changes(history[0]["values"] if history else {}, values)
+    previous = history[0]["values"] if history else {}
+    notes = hints(values)
+    if policy["valid"]:
+        notes.extend(_environment(key, values, previous, text))
+    else:
+        notes.append("진단 정책을 확인할 수 없어 공통 항목만 점검했습니다.")
+    diff = changes(previous, values)
     now = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
-    entry = dict(date=now, values=values, changes=diff, notes=hints(values), path=str(path), weekly=weekly)
+    entry = dict(date=now, values=values, changes=diff, notes=notes, path=str(path), weekly=weekly)
     rc, health, _ = antivirus.result()
     av, _, health = health.partition("\n") if not rc else ("확인 불가", "", "")
     extra = ["", "## " + ("정기" if weekly else "수동") + " 통합 점검 · " + LABELS[key],
@@ -299,11 +339,17 @@ def collect(key, policy, history, weekly):
     extra += ["", "TCP는 점검 시점의 관측값입니다. LuLu 차단 이력이나 전체 트래픽을 나타내지 않습니다."]
     atomic(path, text.replace("로컬 설정 스냅샷만 수집했습니다. 악성코드 검사, 취약점 검사, 외부 통신, 복구 훈련은 수행하지 않았습니다.", "기본 점검은 로컬 상태를 조회합니다.") + "\n".join(extra) + "\n")
     history.insert(0,entry)
-    atomic(STATE / (key + ".json"), json.dumps(history[:policy["retain"]], ensure_ascii=False))
+    del history[policy["retain"]:]
+    atomic(STATE / (key + ".json"), json.dumps(history, ensure_ascii=False))
     print(path)
 
 
 def main(args):
+    # network-check is also called inside the locked security-report collection.
+    if args == ["scope"]:
+        key, policy = read_profile()
+        print(key if policy["valid"] else "restricted")
+        return
     if args == ["latest"]:
         path = latest()
         if path is not None:
@@ -312,8 +358,11 @@ def main(args):
     STATE.mkdir(parents=True, exist_ok=True)
     with (STATE / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if len(args) == 2 and args[0] == "profile" and args[1] in LABELS:
-            atomic(STATE/"profile", args[1])
+        if len(args) == 2 and args[0] == "profile":
+            selected = ENVIRONMENTS.get(args[1], args[1])
+            if selected not in LABELS:
+                raise ValueError("profile development/execution/operations")
+            atomic(STATE/"profile", selected)
             args = ["status"]
         key, policy = read_profile()
         path = STATE / (key + ".json")
@@ -321,6 +370,7 @@ def main(args):
         if args in (["collect"], ["weekly"], ["status"]) and path.exists():
             with path.open() as stream:
                 history = json.load(stream)
+            del history[policy["retain"]:]
         if args in (["collect"], ["weekly"]):
             collect(key,policy,history,args == ["weekly"])
         elif args == ["status"]:
@@ -331,7 +381,7 @@ def main(args):
             counts = sockets(names=True)
             print(UNKNOWN if counts is None else "\n".join(f"{k} · {n}" for k,n in counts.most_common(15)))
         else:
-            raise ValueError("프로필 제한 또는 잘못된 요청 · status | latest | profile personal/si/public | github | processes")
+            raise ValueError("프로필 제한 또는 잘못된 요청 · status | latest | profile development/execution/operations | github | processes")
 
 
 if __name__ == "__main__":

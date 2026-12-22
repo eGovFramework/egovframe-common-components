@@ -226,7 +226,7 @@ private struct CheckList: View {
             switch row.id {
             case "splash","qwen4": Button("구성…") { model.inference = row }
             case "monitor","notify": Button("구성…") { model.configuring = row }
-            case "muse","dots","duet": Button("연동") { navigate(7,row.id) }
+            case "muse","dots","duet","antigravity","copilot","nim": Button("연동") { navigate(7,row.id) }
             case "security": Button("보안 점검") { navigate(1,data.profile) }
             case "jdk17","jdk21","gradle": Button("런타임") { navigate(11,data.profile) }
             case "container": Button("컨테이너") { navigate(EnvironmentTab.start+5,data.profile) }
@@ -315,7 +315,7 @@ private struct CheckFeedback: View {
 
     var body: some View {
         if model.busy {
-            ProgressView("상태 확인 중").controlSize(.small)
+            WBLoading("상태 확인 중…")
         } else if !model.error.isEmpty {
             SecurityWarning(model.error)
             Button("다시 점검", systemImage: "arrow.clockwise") { model.load(force: true) }
@@ -337,7 +337,7 @@ struct EnvironmentPanel: View {
                     if tab.kind == .extras {
                         Text("추론 필수 항목에 포함되지 않습니다. MARU Trend는 공개 기사 제목을 번역하고 요약합니다.")
                     } else if tab.profile == "llm" {
-                        Text("로컬 LLM · 기존 SSH 연결로 조회합니다. 구성에서 세부 상태를 확인하세요.")
+                        Text("Brain 전용 · 기존 SSH 연결로 조회합니다. 다른 등록 서버의 상태가 아닙니다.")
                     } else if tab.profile == "public" && tab.kind == .runtime {
                         Text("이 Mac의 서비스 실행·로그·HTTP 점검 도구입니다. 원격 서버의 실행 상태가 아닙니다.")
                     } else {
@@ -459,7 +459,7 @@ struct JarPanel: View {
                     }
                 }
             }
-        } else if inventory.error.isEmpty { ProgressView("JAR 확인 중") }
+        } else if inventory.error.isEmpty { WBLoading("JAR 확인 중…") }
         else {
             SecurityWarning(inventory.error)
             Button("다시 확인", systemImage: "arrow.clockwise") { inventory.retry += 1 }
@@ -544,7 +544,7 @@ private struct DashboardChecks: View {
             Button("점검표 저장") { model.load(export:true) }
             Button("취소",role:.cancel) {}
         } message: {
-            Text((data.profile == "llm" ? "SSH로 로컬 LLM 상태를 다시 확인합니다. " : "")+"필터와 관계없이 전체 항목의 기준·판정과 이전 결과 대비 변경 사항을 저장합니다. 상세 경로는 제외합니다.")
+            Text((data.profile == "llm" ? "SSH로 Brain 상태를 다시 확인합니다. " : "")+"필터와 관계없이 전체 항목의 기준·판정과 이전 결과 대비 변경 사항을 저장합니다. 상세 경로는 제외합니다.")
         }
     }
 
@@ -612,7 +612,7 @@ struct StandardsPanel: View {
             Text(["personal":"eGovFrame 5.0 개발 도구 · 구현, 단위 테스트와 빌드",
                   "si":"eGovFrame 5.0 웹 MVC 예제 기준 · 로컬 라이브러리는 실제 배포 상태와 다를 수 있습니다.",
                   "public":"모니터링·소통·백업·보안 기능을 확인합니다. 서버는 자동 조회하지 않습니다.",
-                  "llm":"기존 SSH 연결로 추론 엔진, 모델과 이미지 입력 상태를 확인합니다."][model.profile] ?? "")
+                  "llm":"Brain 전용 · 기존 SSH 연결로 추론 엔진, 모델과 이미지 입력 상태를 확인합니다."][model.profile] ?? "")
                 .foregroundStyle(.secondary)
             CheckFeedback(model: model)
             if model.profile == "llm" || model.profile == "personal" {
@@ -672,7 +672,7 @@ struct StandardsHistory: View {
                 SecurityWarning(error)
                 Button("기록 다시 확인", systemImage: "arrow.clockwise") { refresh += 1 }
             }
-            else if entries == nil { ProgressView("기록 확인 중") }
+            else if entries == nil { WBLoading("기록 확인 중…") }
             else if entries?.isEmpty == true { Text("환경 점검에서 점검표를 저장하면 여기에 표시됩니다.") }
         }
         .onWorkbenchRefresh {

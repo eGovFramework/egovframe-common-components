@@ -4,7 +4,7 @@
 
 ## MARU 10.9 · 도구만 다시 구성할 때
 
-1. 서비스 복원은 아래 절차로 별도 진행한다. 두 Mac에 Apple Silicon용 macOS, Command Line Tools의 `/usr/bin/python3`, 복원된 서비스 계정과 신뢰한 SSH 접속, Tailscale을 준비한다. 관리 Mac의 개인 프로필에서 기기 오프라인 모드를 해제한다. 새 장비의 지문은 콘솔에서 직접 확인하고, 변경된 호스트 키를 자동 신뢰하지 않는다.
+1. 서비스 복원은 아래 절차로 별도 진행한다. 두 Mac에 Apple Silicon용 macOS, Command Line Tools의 `/usr/bin/python3`, 복원된 서비스 계정과 신뢰한 SSH 접속, Tailscale을 준비한다. 관리 Mac의 개발환경 프로필에서 기기 오프라인 모드를 해제한다. 새 장비의 지문은 콘솔에서 직접 확인하고, 변경된 호스트 키를 자동 신뢰하지 않는다.
 2. **관리 → 설치 및 복원 → 서버 도구 복원**에서 Brain 연결 점검 → Brain 도구 재설정 → Home 연결 점검 → Home 도구 재설정 순으로 승인한다. 관리 Mac의 `~/.config/maru/token-servers.json`에 역할별 `alias`(known_hosts에 등록된 기존 사설 IP)와 `name`(기존 SSH 키 파일명)이 있으면 Tailscale의 `maru-brain-server`, `maru-home-server`를 사용한다. 이 파일은 0600으로 보관한다. 파일이 없는 새 관리 Mac에서는 신뢰한 SSH 별칭 `maru-brain`(cortex), `maru-agents`(agents)를 사용한다. 기존 Tailscale 장비와 이름이 중복되면 먼저 정리한다.
 3. 관리 Mac이 없으면 배포 앱의 `Contents/Resources` 또는 소스의 `Sources/CLI`에서 해당 서비스 계정으로 `/usr/bin/python3 -I -B token_runtime.py brain check`처럼 실행한다. `brain`/`home`, `check`/`setup`을 구분한다. 설치 파일은 공식 GitHub, Node.js, npm에서 받으며 직접 내려받는 파일의 고정 해시를 확인한다. npm 하위 의존성은 설치 시 해석하고 설치 스크립트는 끈다. 중단 후에는 표시된 실패 원인을 해결하고 재실행한다.
 4. 도구 경로는 각 사용자 `~/.local/share/maru-tools/bin`이다. 기존 프로그램이 있으면 대신 사용한다. 필요할 때만 `export PATH="$HOME/.local/share/maru-tools/bin:$HOME/.local/bin:$PATH"`를 사용한다. Brain은 RTK로 운영 로그를 줄이고 추론을 전담한다. Home은 RTK, Context Mode, QMD, CodeGraph, OMP를 사용한다. `omp --profile maru-home`으로 전용 CodeGraph·Context Mode 설정을 연다. 기존 로그인과 모델 설정은 복제하지 않으므로 새 프로필에 필요한 로그인은 본인이 별도로 진행한다. 원본 서비스의 기본 프로필이나 자동 시작은 바꾸지 않는다.

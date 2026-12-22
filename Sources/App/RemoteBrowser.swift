@@ -127,7 +127,7 @@ struct RemoteBrowser: View {
                 Button("Git 계정",systemImage:"person.crop.circle",action:accounts).help("Git 계정 및 로그인")
                 Button("URL로 복제…",systemImage:"square.and.arrow.down") { clone = CloneRequest(url:"",branch:"") }
                     .buttonStyle(.borderedProminent).fixedSize()
-                if loading { ProgressView().controlSize(.small).accessibilityLabel("호스트 불러오는 중") }
+                if loading { WBLoading("호스트 불러오는 중…") }
             }
             if !hostError.isEmpty {
                 WBRecovery(title:"원격 호스트 확인 필요",detail:hostError) { refresh += 1 }.disabled(loading)

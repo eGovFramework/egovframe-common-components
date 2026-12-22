@@ -105,6 +105,14 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(self.request('/api/start', dict(body,kind='shell'))[0], 400)
         self.spaces.start.assert_called_once_with(PROJECT, 'omp','개발 권한',True)
 
+    def test_native_agent_choices_preserve_consent_and_do_not_launch_nim_as_a_binary(self):
+        self.spaces.start.return_value = self.snapshot
+        for kind in ('agy','copilot','muse'):
+            body = dict(project=PROJECT,kind=kind,permission='직접 승인',predictions=False)
+            self.assertEqual(self.request('/api/start',body)[0],200)
+            self.spaces.start.assert_called_with(PROJECT,kind,'직접 승인',False)
+        self.assertEqual(self.request('/api/start',dict(body,kind='nvidia'))[0],400)
+
     def test_rejected_writes_never_dispatch(self):
         body = dict(project=PROJECT, agent='agent', text='설명해 주세요')
         for key, value, status in [('X-Maru-CSRF', None, 403), ('X-Maru-CSRF', 'wrong', 403),

@@ -77,7 +77,7 @@ struct SessionPermissions: View {
                 picker("default","기본 권한",report.defaultMode)
                 scope(report.defaultMode, title: "기본값 · " + Self.titles[report.defaultMode]!)
             }
-            if busy { ProgressView("권한 확인 중…").controlSize(.small) }
+            if busy { WBLoading("권한 확인 중…") }
             if !issue.isEmpty {
                 WBRecovery(title: "세션 권한 확인 필요", detail: issue) {
                     Task { await load(["status"]) }
@@ -87,7 +87,7 @@ struct SessionPermissions: View {
         } header: {
             WBSectionTitle("Mac 및 모바일 · 새 세션", symbol: "lock.shield")
         } footer: {
-            Text("MARU에서 시작한 OMP·Claude·Codex에 적용됩니다. 로그인, macOS 개인정보 보호, 조직 정책, 모델 전송 제한은 그대로 유지됩니다.")
+            Text("OMP·Claude·Codex는 선택한 권한을 적용합니다. Antigravity·Copilot·Muse CLI는 직접 승인에서만 시작할 수 있으며 각 도구의 기존 허용 설정도 적용됩니다. 다른 권한은 OMP 모델을 이용하세요.")
         }
         .disabled(busy).task(id:refresh){await load(["status"])}
         .confirmationDialog("세션 권한을 변경할까요?",isPresented:Binding(get:{pending != nil},set:{if !$0 {pending=nil}}),titleVisibility:.visible,presenting:pending){change in

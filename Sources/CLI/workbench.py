@@ -328,8 +328,11 @@ def open_tool(name, terminal, selector=None):
     return launch_terminal(name, terminal, repo("agents-workbench"), binary, selector)
 
 
+SESSION_TOOLS = ("omp", "claude", "codex", "copilot", "agy", "muse")
+
+
 def launch_terminal(name, terminal, root, binary, selector=None, *, spaces=False, permission=None):
-    require(name in ("herdr", "omp", "claude", "codex", "hermes") and terminal in ("ghostty", "terminal")
+    require((name in SESSION_TOOLS or name in ("herdr", "hermes")) and terminal in ("ghostty", "terminal")
             and (not selector or name == "omp") and Path(binary).is_absolute(), "실행 옵션을 확인하세요.")
     folder = STATE.parent/"terminal"
     command = ["/usr/bin/env", "-C", str(root), "PATH="+os.environ["PATH"], binary]
@@ -338,7 +341,7 @@ def launch_terminal(name, terminal, root, binary, selector=None, *, spaces=False
         command.extend(["--session","maru-spaces"])
     elif selector:
         command.extend(["--offline","--model",selector])
-    if name in ('omp','claude','codex'):
+    if name in SESSION_TOOLS:
         import session_permissions as permissions
         command.extend(permissions.arguments(name,permission or permissions.effective(root)))
     if terminal == "ghostty":

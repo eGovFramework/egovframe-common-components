@@ -1,5 +1,57 @@
 import SwiftUI
 
+// Bubble initial reads to the viewport, not the first row of a scrolling Form.
+private struct WBLoadingMessage: PreferenceKey {
+    static let defaultValue: String? = nil
+    static func reduce(value: inout String?, nextValue: () -> String?) {
+        if value == nil { value = nextValue() }
+    }
+}
+
+private struct WBLoadingHost: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+    var hostsLoading: Bool {
+        get { self[WBLoadingHost.self] }
+        set { self[WBLoadingHost.self] = newValue }
+    }
+}
+
+struct WBLoading: View {
+    let message: String
+    @Environment(\.hostsLoading) private var hosted
+    init(_ message: String) { self.message = message }
+
+    var body: some View {
+        if hosted {
+            Color.clear.frame(width: 1, height: 1)
+                .preference(key: WBLoadingMessage.self, value: message)
+        } else {
+            VStack(spacing: 12) {
+                ProgressView().controlSize(.regular).accessibilityHidden(true)
+                Text(verbatim: message).font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+extension View {
+    func centeredLoading() -> some View {
+        environment(\.hostsLoading, true)
+            .overlayPreferenceValue(WBLoadingMessage.self) { message in
+                if let message {
+                    WBLoading(message)
+                        .environment(\.hostsLoading, false)
+                        .background(Color(nsColor: .windowBackgroundColor))
+                }
+            }
+    }
+}
+
 // A symbol is never the only description of a state or an action.
 struct WBIcon: View {
     let symbol: String

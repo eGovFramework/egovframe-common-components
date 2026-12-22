@@ -474,7 +474,7 @@ struct PortfolioBrowser:View {
             }.padding(.horizontal,20).padding(.vertical,16)
             Divider()
             if model.busy && items.isEmpty {
-                ProgressView("프로젝트 불러오는 중").frame(maxWidth:.infinity,maxHeight:.infinity)
+                WBLoading("프로젝트 불러오는 중…")
             } else if items.isEmpty {
                 ContentUnavailableView {
                     if !model.error.isEmpty {

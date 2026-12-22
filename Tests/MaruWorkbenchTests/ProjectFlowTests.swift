@@ -3,6 +3,19 @@ import Testing
 @testable import MaruWorkbench
 
 struct ProjectFlowTests {
+    @Test func llmNavigationKeepsRegistrationAndInspectionSeparate() throws {
+        let local = WorkPage.macLLM.rawValue, remote = WorkPage.remoteLLM.rawValue
+        #expect(MenuGroup.owner(of: remote).id == local)
+        #expect(MenuGroup.owner(of: 20).title == "에이전트")
+        #expect(MenuGroup.matches("원격 LLM").first == remote)
+        #expect(MenuGroup.matches("로컬 LLM 환경").first == local)
+        #expect(ToolArea.containing(local) == nil && ToolArea.containing(remote) == nil)
+        let json = #"[{"base":"http://127.0.0.1:8080/v1","transport":"loopback","models":["a"]},{"base":"http://127.0.0.1:18765/v1","transport":"tunnel","models":["b"]},{"base":"http://100.80.1.2:8080/v1","transport":"tailscale","models":["c"]}]"#
+        let endpoints = try JSONDecoder().decode([LLMEndpoint].self, from: Data(json.utf8))
+        #expect(endpoints.filter(\.remote).flatMap(\.models) == ["b","c"])
+        #expect(endpoints.filter { !$0.remote }.flatMap(\.models) == ["a"])
+    }
+
     @Test func environmentChangesPreserveCommonToolsAndFallBackForMissingOnes() {
         for group in [[3,30,36],[11,31,37],[47,29,35],[13,33,38],[14,34,39],[49,51,56]] {
             for source in group {

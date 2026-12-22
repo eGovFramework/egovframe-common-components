@@ -5,6 +5,7 @@ private struct AgentInventory: Decodable {
     struct Tool: Decodable, Identifiable {
         let id, label, path, version: String
         let running: Bool?
+        var isIDE: Bool { id == "antigravity-ide" }
     }
     struct Choice: Decodable, Identifiable { let id, label: String }
     let projects: [Project]
@@ -103,8 +104,12 @@ private struct AgentApproval {
         }
     }
 
-    func plan(_ tool: String, terminal: LaunchTerminal, w: Workspace) {
-        run(.regular(terminal.arguments(for:tool) + [folder] + (tool == "omp" ? [model] : [])), w:w)
+    func plan(_ tool: AgentInventory.Tool, terminal: LaunchTerminal?, w: Workspace) {
+        if tool.isIDE {
+            run(.regular([tool.id, "app", folder]), w:w)
+        } else if let terminal {
+            run(.regular(terminal.arguments(for:tool.id) + [folder] + (tool.id == "omp" ? [model] : [])), w:w)
+        }
     }
 
     func run(_ launch: AgentLaunch, token: String? = nil, w: Workspace) {
@@ -113,7 +118,7 @@ private struct AgentApproval {
         notice = ""
         error = ""
         w.busy = true
-        w.activity = token == nil ? "실행 설정 확인 중…" : "터미널에 실행 요청 중…"
+        w.activity = token == nil ? "실행 설정 확인 중…" : "실행 요청 중…"
         Task {
             defer { w.busy = false }
             do {
@@ -175,6 +180,7 @@ struct AgentHub: View {
     @AppStorage("workspaceTerminal") private var terminalName: String?
     private var terminal: LaunchTerminal? { terminalName.flatMap(LaunchTerminal.init(rawValue:)) }
     @StateObject private var session = AgentSession()
+    @ViewState private var modelSearch = ""
 
     var body: some View {
         Section {
@@ -200,7 +206,8 @@ struct AgentHub: View {
                 if !inventory.projectIssue.isEmpty { WBNotice(inventory.projectIssue, symbol: "exclamationmark.triangle", tint: .orange) }
                 if !inventory.restriction.isEmpty { WBNotice("AI 도구 · " + inventory.restriction, symbol: "lock", tint: .orange) }
             }
-            if session.loading || w.busy { ProgressView(session.loading ? "도구와 모델 확인 중…" : w.activity).controlSize(.small) }
+            if session.loading { WBLoading("도구와 모델 확인 중…") }
+            else if w.busy { ProgressView(w.activity).controlSize(.small) }
             if !session.error.isEmpty { Label(session.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled) }
             if !session.notice.isEmpty { WBNotice(session.notice, symbol: "checkmark.circle", tint: .teal).textSelection(.enabled) }
         } header: {
@@ -212,6 +219,7 @@ struct AgentHub: View {
         .task(id:w.hubRefresh) { await session.refresh(initialFolder) }
         .onChange(of:terminalName) { session.approval = nil }
         .onChange(of:session.folder) { session.approval = nil }
+        .onChange(of:session.model) { session.approval = nil }
         .onChange(of:initialFolder) { _, path in
             if let path { session.folder = session.inventory?.projects.contains { $0.path == path } == true ? path : "" }
         }
@@ -257,15 +265,22 @@ struct AgentHub: View {
                     }.help("터미널 선택과 테마는 패키지 관리와 공유합니다.")
                 }
                 if !inventory.models.isEmpty {
+                    TextField("OMP 모델 또는 제공자 검색", text:$modelSearch)
                     Picker("OMP 모델",selection:Binding(get:{ session.model },set:session.selectModel)) {
                         Text("모델 선택").tag("")
-                        ForEach(inventory.models) { Text($0.label).tag($0.id) }
+                        ForEach(inventory.models) { model in
+                            if modelSearch.isEmpty || model.id == session.model ||
+                                model.label.localizedCaseInsensitiveContains(modelSearch) ||
+                                model.id.localizedCaseInsensitiveContains(modelSearch) {
+                                Text(model.label).tag(model.id)
+                            }
+                        }
                     }
                 }
                 if !inventory.modelIssue.isEmpty { WBNotice(inventory.modelIssue, symbol: "exclamationmark.triangle", tint: .orange) }
                 ForEach(inventory.tools) { tool in
                     HStack(spacing: 12) {
-                        WBIcon(tool.id == "herdr" ? "rectangle.3.group" : "terminal", tint: tool.path.isEmpty ? .secondary : .indigo, size: 28)
+                        WBIcon(tool.isIDE ? "macwindow" : tool.id == "herdr" ? "rectangle.3.group" : "terminal", tint: tool.path.isEmpty ? .secondary : .indigo, size: 28)
                         VStack(alignment:.leading,spacing:4) {
                             HStack {
                                 Text(tool.label).font(.headline)
@@ -283,11 +298,11 @@ struct AgentHub: View {
                                     symbol: tool.running == true ? "play.fill" : nil,
                                     tint: tool.running == true ? .teal : .secondary).fixedSize()
                         }
-                        Button("실행…", systemImage: "play") {
-                            if let terminal { session.plan(tool.id,terminal:terminal,w:w) }
+                        Button(tool.isIDE ? "열기…" : "실행…", systemImage: tool.isIDE ? "folder" : "play") {
+                            session.plan(tool,terminal:terminal,w:w)
                         }
                             .accessibilityLabel(tool.label+" 실행")
-                            .disabled(terminal == nil || session.folder.isEmpty || tool.path.isEmpty || (tool.id == "omp" && session.model.isEmpty) || (tool.id != "herdr" && !inventory.restriction.isEmpty))
+                            .disabled((!tool.isIDE && terminal == nil) || session.folder.isEmpty || tool.path.isEmpty || (tool.id == "omp" && session.model.isEmpty) || (tool.id != "herdr" && !inventory.restriction.isEmpty))
                     }
                 }
             } header: {

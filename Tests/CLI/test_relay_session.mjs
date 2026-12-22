@@ -6,11 +6,10 @@ import test from 'node:test';
 import session from '../../Sources/CLI/relay_session.ts';
 
 // Exercise the real subprocess boundary, without invoking OMP, account discovery or a provider.
-async function open(t) {
+async function open(t, fallback = { provider: 'anthropic', id: 'claude-sonnet-4' }) {
 	const project = mkdtempSync(join(tmpdir(), 'relay test '));
 	const cli = join(project, 'maru');
 	const primary = { provider: 'openai-codex', id: 'gpt-5' };
-	const fallback = { provider: 'anthropic', id: 'claude-sonnet-4' };
 	const allowed = [primary, fallback].map(m => `${m.provider}/${m.id}`);
 	const decision = { ok: true, allowed, priority: allowed, model: allowed[0], concurrency: 2, automatic: true, review: true, quiet: true };
 	writeFileSync(cli, `#!/bin/sh
@@ -99,6 +98,17 @@ test('one bounded continuation switches providers without replaying the original
 	await emit('before_agent_start', { prompt: messages[0] });
 	await fail();
 	assert.equal(timers.length, 0);
+});
+
+test('handoff keeps the exact Muse subscription target for authorization', async t => {
+	const fallback = { provider: 'muse-code', id: 'muse-spark-1.3' };
+	const { emit, ctx, events, fail, timers } = await open(t, fallback);
+	await fail();
+	await timers.shift()();
+	assert.deepEqual(ctx.model, fallback);
+	await emit('before_provider_request');
+	const check = events().at(-1);
+	assert.deepEqual([check.event, check.provider, check.model], ['check', fallback.provider, fallback.id]);
 });
 
 test('requests one review after edits and routes the reviewer without forwarding task content', async t => {

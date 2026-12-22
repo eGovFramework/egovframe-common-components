@@ -21,7 +21,7 @@ from workbench import require
 
 SESSION = 'maru-spaces'
 ROOT = w.STATE.parent/'spaces'
-KINDS = ('omp', 'claude', 'codex')
+KINDS = w.SESSION_TOOLS
 READY = ('idle', 'done')
 OFFLINE = 'Herdr 전용 세션이 꺼져 있습니다. 프로젝트를 열거나 동기화하세요.'
 CHECK = 'Herdr 전용 세션과 설치 상태를 확인하세요.'
@@ -156,7 +156,8 @@ def _receipt(agent, row):
 
 def _kind(agent):
     name = (agent.get('agent') or '').lower()
-    return {'claude code':'claude','oh my pi':'omp','oh-my-pi':'omp'}.get(name,name)
+    return {'claude code':'claude','oh my pi':'omp','oh-my-pi':'omp','github copilot':'copilot',
+            'antigravity':'agy','muse code':'muse'}.get(name,name)
 
 
 def _cwd(agent):
@@ -306,7 +307,8 @@ def _arguments(kind,mode,predictions):
     require(kind in KINDS and shutil.which(kind),'지원하는 에이전트와 설치 상태를 확인하세요.')
     flags = permissions.arguments(kind,mode,managed=True)
     if kind!='omp':
-        return ('Codex' if kind=='codex' else 'Claude Code'),flags
+        return {'codex':'Codex','claude':'Claude Code','copilot':'GitHub Copilot',
+                'agy':'Antigravity','muse':'Muse Code'}[kind],flags
     model,overlay = _omp_model(predictions)
     overlay['tools'] = dict(approvalMode=permissions.OMP[mode])
     key = f"{model}:{mode}:{overlay['composer']['predictions']}"

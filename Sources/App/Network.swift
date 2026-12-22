@@ -28,11 +28,13 @@ struct NetworkState: Decodable {
     }
     @Published var confirmGit = false
     @Published var result = ""
+    @Published var profileError = ""
     @Published var busy = false
     func perform(_ args: [String], model: Model) {
         guard !busy, !model.busy else { return }
         busy = true
         result = ""
+        profileError = ""
         Task {
             defer { busy = false }
             do {
@@ -43,7 +45,10 @@ struct NetworkState: Decodable {
                     model.file = nil
                     model.refresh()
                 } else { result = response }
-            } catch { result = error.localizedDescription }
+            } catch {
+                if args.first == "profile" { profileError = error.localizedDescription }
+                else { result = error.localizedDescription }
+            }
         }
     }
 }
@@ -55,18 +60,34 @@ struct NetworkPanel: View {
         if let state = model.diagnostics {
             Section {
                 Picker("환경", selection: Binding(get: { state.profile }, set: { actions.perform(["profile",$0],model:model) })) {
-                    Text("개인").tag("personal")
-                    Text("SI 프로젝트").tag("si")
-                    Text("공공기관").tag("public")
+                    Text("개발환경").tag("personal")
+                    Text("실행환경").tag("si")
+                    Text("운영환경").tag("public")
                 }.pickerStyle(.segmented).disabled(model.busy || actions.busy)
-                if !state.policy.valid {
-                    Label("dotfiles 규격을 확인하세요. 제한 모드로 동작합니다.", systemImage: "exclamationmark.triangle")
+                if state.policy.valid {
+                    switch state.profile {
+                    case "personal":
+                        Text("Git·SSH 명령과 현재 작업 폴더의 Git 설정 여부를 점검합니다.")
+                    case "si":
+                        Text("시스템 프록시의 활성 유형만 확인합니다. 앱별 설정이나 실제 접속 여부는 확인하지 않습니다.")
+                    case "public":
+                        Text("macOS 앱 방화벽 상태를 확인하고 직전 운영 점검과 기본 경로·DNS·네트워크 지문이 다르면 알립니다.")
+                    default:
+                        EmptyView()
+                    }
+                } else {
+                    Label("dotfiles 정책을 확인할 수 없어 공통 항목만 점검합니다.", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
+                LabeledContent("GitHub 인증 진단", value:state.policy.github ? "확인 후 연결" : "차단")
+                LabeledContent("앱별 TCP 연결 수", value:state.policy.processNames ? "요청 시 상위 15개" : "차단")
+                if !actions.profileError.isEmpty {
+                    Text(actions.profileError).foregroundStyle(.orange).textSelection(.enabled)
+                }
             } header: { WBSectionTitle("네트워크 진단 프로필",symbol:"network") } footer: {
-                Text("이 화면의 진단 범위에만 적용됩니다. 프로필별로 최근 \(state.policy.retain)건을 비교합니다. 기존 보고서는 유지됩니다.")
+                Text("수동·정기 점검은 로컬 상태만 읽고 네트워크 설정을 바꾸지 않습니다. 같은 환경의 최근 \(state.policy.retain)건을 표시하며 기존 보고서 파일은 유지됩니다. 업무 서비스 열기 등도 선택한 환경의 정책을 따릅니다.")
             }
-            .task(id: state.history.first?.path) {
+            .task(id: state.policy.processNames) {
                 if state.policy.processNames { await actions.locateLuLu() }
             }
             if state.policy.processNames, let app = actions.lulu {
@@ -81,6 +102,9 @@ struct NetworkPanel: View {
                     LabeledContent("기본 경로") {
                         Text("IPv4  \(entry.values["IPv4"] ?? "—")   ·   IPv6  \(entry.values["IPv6"] ?? "—")")
                             .multilineTextAlignment(.trailing).textSelection(.enabled)
+                    }
+                    ForEach(["Git 명령", "SSH 명령", "시스템 프록시", "macOS 앱 방화벽"], id: \.self) { key in
+                        if let value = entry.values[key] { LabeledContent(key, value:value) }
                     }
                     ForEach(entry.notes, id: \.self) { Label($0,systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                 }
@@ -142,7 +166,7 @@ struct NetworkPanel: View {
                 }
             }
         } else if model.busy {
-            ProgressView("네트워크 점검 중…").controlSize(.small)
+            WBLoading("네트워크 점검 중…")
         } else {
             ContentUnavailableView("점검 결과가 없습니다", systemImage:"network", description:Text("도구 막대에서 새로고침해 다시 점검하세요."))
         }

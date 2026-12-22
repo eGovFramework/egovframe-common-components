@@ -149,7 +149,7 @@ def draft(key,old,lines):
 
 def ai(folder,req,paths,targets):
     cfg = knowledge.brain(folder)
-    require(cfg,'허가된 개인 프로젝트·개인 프로필 및 온라인 Brain 설정이 필요합니다.')
+    require(cfg,'허가된 개인 프로젝트·개발환경 프로필 및 온라인 Brain 설정이 필요합니다.')
     mode = req['mode']
     if mode=='질의':
         question = req['question'].strip()

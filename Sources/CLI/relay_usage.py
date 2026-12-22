@@ -17,11 +17,19 @@ _CLOUD = {
     'codex': ('openai-codex', 'Codex', 'planType', ('OPENAI_API_KEY', 'CODEX_API_KEY')),
     'claude': ('anthropic', 'Claude', 'subscriptionPlan', ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')),
     'copilot': ('github-copilot', 'GitHub Copilot', 'plan', ('COPILOT_GITHUB_TOKEN',)),
+    'muse': ('muse-code', 'Muse Code', 'tier', ('MODEL_API_KEY', 'META_API_KEY')),
+    # OMP exposes a model catalog but no subscription usage adapter for these.
+    'antigravity': ('antigravity-cli', 'Antigravity CLI', None, ()),
+    'nvidia': ('nvidia', 'NVIDIA NIM', None, ()),
 }
+PROVIDERS = (*_CLOUD, 'local')
+ALIASES = {fields[0]: key for key, fields in _CLOUD.items()}
+CATALOG_ONLY = frozenset(key for key, fields in _CLOUD.items() if fields[2] is None)
 _PLANS = {'prolite': 'Pro Lite', 'plus': 'Plus', 'pro': 'Pro', 'go': 'Go', 'free': 'Free',
           'team': 'Team', 'business': 'Business', 'enterprise': 'Enterprise', 'edu': 'Edu',
           'max': 'Max', 'max5x': 'Max 5x', 'max20x': 'Max 20x', 'individual': 'Individual',
           'individualpro': 'Individual Pro', 'individualproplus': 'Individual Pro+', 'pro+': 'Pro+'}
+_MUSE_PLANS = {'powerusage': 'Power Usage'}
 _METERS = {'copilot:premium': 'AI Credits', 'copilot:chat': 'Chat AI Credits',
            'copilot:completions': 'Completion AI Credits'}
 
@@ -32,6 +40,18 @@ def provider_id(selector):
     if re.fullmatch(r'maru-(?:[0-9]{1,3}-){4}8080/brain-uncensored', selector):
         return 'local'
     provider, _, model = selector.partition('/')
+    if provider == 'nvidia' and len(selector) <= 160 and re.fullmatch(
+            r'[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*', model):
+        return 'nvidia'
+    if provider == 'antigravity-cli' and re.fullmatch(
+            r'(?:gemini|claude|gpt-oss)-[a-z0-9][a-z0-9.-]{0,63}', model) and not model.endswith('-disabled'):
+        return 'antigravity'
+    if provider == 'muse-code' and len(model) <= 128 and re.fullmatch(
+            r'muse-(?:spark|ember|wonder(?:-full)?)-[0-9]+(?:\.[0-9]+)*', model):
+        return 'muse'
+    if provider == 'github-copilot' and re.fullmatch(
+            r'(?:(?:gemini|grok)-[0-9][a-z0-9.-]{0,63}|claude-(?:opus|sonnet|haiku)-[0-9][0-9.-]{0,31}-1m)', model):
+        return 'copilot'
     if re.fullmatch(r'gpt-[0-9][a-z0-9.-]{0,63}', model):
         return {'openai-codex': 'codex', 'github-copilot': 'copilot'}.get(provider)
     if re.fullmatch(r'claude-(?:opus|sonnet|haiku|fable|mythos)-[0-9][0-9.-]{0,31}', model):
@@ -94,9 +114,11 @@ def _window(item, fallback):
     if limit is not None and left is not None and 'used' not in amount:
         used = max(0, limit - left)
     label = _METERS.get(str(item.get('id')))
+    if label and unit == 'requests':
+        label = label.replace('AI Credits', 'Requests')
     if not label:
-        duration = re.fullmatch(r'([0-9]{1,3})(h|d)', str(window.get('id', '')))
-        label = duration[1] + ('시간' if duration[2] == 'h' else '일') if duration else '사용 한도'
+        duration = re.fullmatch(r'([0-9]{1,4})(m|h|d|w)', str(window.get('id', '')))
+        label = duration[1] + {'m': '분', 'h': '시간', 'd': '일', 'w': '주'}[duration[2]] if duration else '사용 한도'
         for family in ('Opus', 'Sonnet', 'Haiku', 'Spark'):
             if family.lower() in str(item.get('label', '')).lower():
                 label = family + ' · ' + label
@@ -110,13 +132,17 @@ def _window(item, fallback):
 
 
 def _account(key, name, models):
-    return dict(id=key, name=name, plan='확인 불가', ready=False, reason='사용량 확인 필요',
+    return dict(id=key, name=name, plan='확인 불가', ready=False, catalogOnly=key in CATALOG_ONLY, reason='사용량 확인 필요',
                 windows=[], remaining=None, reset=None, models=models)
 
 
 def _cloud(key, reports, auth, models, now):
     provider, name, plan_field, overrides = _CLOUD[key]
     row = _account(key, name, models)
+    if key in CATALOG_ONLY:
+        row['reason'] = ('API 키 방식 · 구독 협업 제외' if key == 'nvidia' else
+                         'OMP 구독 잔여량 미지원 · 협업 제외')
+        return row
     matches = [item for item in reports if item.get('provider') == provider]
     if len(matches) > 1 or auth.count(provider) > 1:
         row['reason'] = '계정이 여러 개여서 적용 한도를 확인할 수 없습니다.'
@@ -128,13 +154,18 @@ def _cloud(key, reports, auth, models, now):
     report = matches[0]
     meta = _obj(report.get('metadata'))
     plan = re.sub(r'[ _-]', '', str(meta.get(plan_field, '')).lower())
-    if plan in _PLANS:
-        row['plan'] = _PLANS[plan]
+    plans = _MUSE_PLANS if key == 'muse' else _PLANS
+    if plan in plans:
+        row['plan'] = plans[plan]
     limits = report.get('limits')
     if not isinstance(limits, list) or not all(isinstance(item, dict) for item in limits):
         return row
     relevant = []
     for item in limits:
+        # Muse's idle report may synthesize a fresh window and carry forward
+        # an old weekly reading. Neither is an observed spendable balance.
+        if key == 'muse' and item.get('notes'):
+            continue
         window, percent = _window(item, meta.get('quotaResetDate') if key == 'copilot' else None)
         row['windows'].append(window)
         # Completions and premium credits cannot fund a Copilot chat turn.
@@ -144,8 +175,10 @@ def _cloud(key, reports, auth, models, now):
     meter = _obj(_obj(meta.get('meterStates')).get('chat'))
     if provider not in auth or any(os.environ.get(var) for var in overrides):
         row['reason'] = 'OMP 구독 로그인과 API 키 설정 확인 필요'
-    elif plan not in _PLANS:
+    elif plan not in plans:
         row['reason'] = '구독 유형 확인 필요'
+    elif key == 'muse' and not _measured_muse_limits(limits):
+        row['reason'] = '최근 구간과 주간 잔여량 확인 필요'
     elif not fetched or not -60 <= now - fetched <= 600 or any(t and t <= now for _, t in relevant):
         row['reason'] = '최신 사용량 확인 필요'
     elif not relevant or any(p is None for p, _ in relevant):
@@ -159,6 +192,23 @@ def _cloud(key, reports, auth, models, now):
         else:
             row.update(ready=True, reason='구독 잔여량 확인')
     return row
+
+
+def _measured_muse_limits(limits):
+    if len(limits) != 2:
+        return False
+    windows = set()
+    for item in limits:
+        window = _obj(item.get('window'))
+        key = window.get('id')
+        if (not isinstance(key, str) or item.get('id') != key or item.get('notes')
+                or _obj(item.get('amount')).get('unit') != 'percent' or not _epoch(window.get('resetsAt'))):
+            return False
+        if key == '1w':
+            windows.add('weekly')
+        elif re.fullmatch(r'rolling|[1-9][0-9]{0,3}m', key):
+            windows.add('rolling')
+    return len(windows) == 2
 
 
 def _local(cli, models):
@@ -192,7 +242,7 @@ def unavailable():
     accounts = [_account(key, fields[1], []) for key,fields in _CLOUD.items()]
     accounts.append(_account('local','Qwen4',[]))
     for row in accounts:
-        row['reason'] = '유효한 개인 네트워크 프로필 필요 · 외부 조회 안 함'
+        row['reason'] = '유효한 개발환경 프로필 필요 · 외부 조회 안 함'
     return dict(accounts=accounts,at=int(time.time()))
 
 

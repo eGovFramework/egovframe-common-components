@@ -1,10 +1,9 @@
 """Rank only live, approved OMP selectors. Launch and handoff consent belong to relay."""
 import re
 
-from relay_usage import provider_id
+from relay_usage import CATALOG_ONLY, PROVIDERS, provider_id
 
 
-PROVIDERS = ('codex', 'claude', 'copilot', 'local')
 MODES = ('balanced', 'economy', 'performance', 'subscription', 'local', 'custom')
 FLAGS = ('enabled', 'automatic', 'localHelp', 'resetPriority', 'checkpoint', 'review', 'quiet')
 FIELDS = frozenset((*FLAGS, 'mode', 'reserve', 'concurrency', 'providers', 'roles', 'fees'))
@@ -50,7 +49,9 @@ def validate(settings):
     if (not isinstance(fees, dict) or any(p not in PROVIDERS or type(v) is not int or v < 0
                                          for p, v in fees.items())):
         raise ValueError('제공자별 월 구독료는 0원 이상의 정수로 입력하세요.')
-    return dict(settings, providers=providers.copy(), roles=roles.copy(), fees={**dict.fromkeys(PROVIDERS, 0), **fees})
+    # Missing fees are zero in the UI. Keep saved keys intact: a checkpoint
+    # binds its consent to the digest of these settings.
+    return dict(settings, providers=providers.copy(), roles=roles.copy(), fees=fees.copy())
 
 
 def _tier(model):
@@ -131,7 +132,8 @@ def select(settings, snapshot, role, exclude=()):
     ranked = []
     for account in snapshot['accounts']:
         provider = account['id']
-        if provider not in settings['providers'] or provider in exclude or account['ready'] is not True:
+        if (provider in CATALOG_ONLY or provider not in settings['providers']
+                or provider in exclude or account['ready'] is not True):
             continue
         choice = _rank(settings, account, role, snapshot['at'])
         if choice:

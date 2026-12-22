@@ -36,11 +36,16 @@ SERVICES = {
 }
 UNLINKED = '이 계정과 연결된 로컬 저장소를 확인하지 못했습니다.'
 UNSUPPORTED = '서비스 설정만 확인할 수 있습니다.'
+ACCOUNT_SERVICES = {'Mail', 'Contacts', 'Calendars', 'Reminders', 'Notes'}
+ACCESS = ('인터넷 계정 저장소에 접근할 수 없습니다. 시스템 설정 → 개인정보 보호 및 보안 → '
+          '전체 디스크 접근 권한에서 MARU WorkBench(터미널에서 실행했다면 해당 터미널)의 '
+          '접근 상태를 확인한 뒤 앱을 완전히 종료하고 다시 여세요.')
 
 
 def _open(path):
     db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=0.4)
     db.execute('PRAGMA query_only=ON')
+    db.execute('PRAGMA trusted_schema=OFF')
     db.execute('BEGIN')
     return closing(db)
 
@@ -59,8 +64,11 @@ def _class_name(value):
 def _classes(db, kind):
     # Core Data entity numbers vary by macOS release. Accept only the relationship names.
     pattern = rf'Z_(\d+){kind}DATACLASSES'
-    table, = [t for t, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    tables = [t for t, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
               if re.fullmatch(pattern, t)]
+    if not tables:
+        return None
+    table, = tables
     owner, target = [c for _, c, *_ in db.execute(f'PRAGMA table_info({table})')
                      if re.fullmatch(rf'Z_\d+{kind}(ACCOUNTS|DATACLASSES)', c)]
     if not owner.endswith('ACCOUNTS'):
@@ -75,28 +83,32 @@ def _classes(db, kind):
 def _index(db):
     enabled = _classes(db, 'ENABLED')
     available = _classes(db, 'PROVISIONED')
-    providers = {'com.apple.account.' + k: v for k, v in PROVIDERS.items()}
-    # Do not return usernames to Python, even for unrecognized or malformed addresses.
-    roots = db.execute(f'''SELECT a.Z_PK, t.ZIDENTIFIER, a.ZACTIVE,
-        CASE WHEN a.ZUSERNAME LIKE '___%@_%._%' AND a.ZUSERNAME GLOB '[A-Za-z0-9]*'
-             THEN substr(a.ZUSERNAME,1,1) || '•••@•••' ELSE '' END
+    incomplete = enabled is None or available is None
+    providers = {'com.apple.account.' + k.lower(): v for k, v in PROVIDERS.items()}
+    roots = db.execute('''SELECT a.Z_PK, lower(t.ZIDENTIFIER), a.ZACTIVE
         FROM ZACCOUNT a JOIN ZACCOUNTTYPE t ON t.Z_PK=a.ZACCOUNTTYPE
         WHERE a.ZPARENTACCOUNT IS NULL AND a.ZVISIBLE=1 AND coalesce(t.ZOBSOLETE,0)=0
-          AND t.ZIDENTIFIER IN ({','.join('?' for _ in providers)}) ORDER BY a.Z_PK''',
-                       tuple(providers)).fetchall()
+        ORDER BY a.Z_PK''').fetchall()
     accounts, keys = [], {}
     labels = Counter()
-    for root, kind, active, mask in roots:
+    for root, kind, active in roots:
+        provider = providers.get(kind)
+        # New account types can also be system-only identities. Require evidence
+        # of an Internet Accounts service before showing an unfamiliar provider.
+        if not provider:
+            if not any(classes and ACCOUNT_SERVICES.intersection(classes.get(root, ()))
+                       for classes in (enabled, available)):
+                continue
+            provider = '인터넷 계정'
         members = db.execute('''WITH RECURSIVE family(pk) AS (
             SELECT ? UNION SELECT a.Z_PK FROM ZACCOUNT a JOIN family f ON a.ZPARENTACCOUNT=f.pk)
-            SELECT a.Z_PK, a.ZIDENTIFIER, a.ZACTIVE FROM family f JOIN ZACCOUNT a ON a.Z_PK=f.pk''',
-                             (root,)).fetchall()
-        links = {k for _, k, _ in members if k}
-        root_key = next(k for pk, k, _ in members if pk == root)
+            SELECT a.Z_PK, a.ZIDENTIFIER, a.ZACTIVE FROM family f JOIN ZACCOUNT a ON a.Z_PK=f.pk
+            ORDER BY a.Z_PK=? DESC''', (root, root)).fetchall()
+        links = {k for _, k, _ in members if isinstance(k, str) and k}
+        root_key = members[0][1]
         ident = hashlib.sha256(f'internet-account:{root}:{root_key}'.encode()).hexdigest()[:20]
         keys[ident] = links
-        provider = providers[kind]
-        label = mask or provider
+        label = provider
         labels[label] += 1
         if labels[label] > 1:
             label += f' · {labels[label]}'
@@ -104,10 +116,10 @@ def _index(db):
         for name, (sid, title, unit) in SERVICES.items():
             states = []
             for pk, _, on in members:
-                if name in enabled[pk]:
+                if enabled is not None and name in enabled[pk]:
                     states.append(bool(on) if on in (0, 1) else None)
-                elif name in available[pk]:
-                    states.append(None if None in enabled[pk] else False)
+                elif available is not None and name in available[pk]:
+                    states.append(None if enabled is None or None in enabled[pk] else False)
                 if pk == root and states:
                     break  # Parent preferences override stale child records.
             if not states:
@@ -122,7 +134,22 @@ def _index(db):
     owners = Counter(k for group in keys.values() for k in {v.casefold() for v in group})
     for group in keys.values():
         group.difference_update([k for k in group if owners[k.casefold()] != 1])
-    return accounts, keys
+    return accounts, keys, incomplete
+
+
+def _latest(directory, pattern):
+    candidates = []
+    for path in directory.iterdir():
+        match = re.fullmatch(pattern, path.name)
+        if match and not path.is_symlink():
+            candidates.append((int(match[1] or 0), path))
+    if not candidates:
+        raise FileNotFoundError
+    return max(candidates)[1]
+
+
+def _mail_path(library):
+    return _latest(library / 'Mail', r'V([0-9]+)') / 'MailData/Envelope Index'
 
 
 def _mail(db, keys):
@@ -160,10 +187,7 @@ def _local_counts(library, sid, selected, keys):
         return
     try:
         if sid == 'mail':
-            versions = [p for p in (library / 'Mail').iterdir() if re.fullmatch('V[0-9]+', p.name)]
-            if not versions:
-                raise FileNotFoundError
-            path = max(versions, key=lambda p: int(p.name[1:])) / 'MailData/Envelope Index'
+            path = _mail_path(library)
             query, detail = _mail, '로컬 Mail 색인 · 삭제 표시 제외'
         else:
             path = library / 'Group Containers/group.com.apple.notes/NoteStore.sqlite'
@@ -187,14 +211,55 @@ def _local_counts(library, sid, selected, keys):
             service['note'] = reason
 
 
+def _mail_fallback(library, issue):
+    # Only UUID authorities from remote mailboxes are evidence of a local
+    # Mail account. Never retrieve URLs, addresses or mailbox names.
+    accounts = []
+    try:
+        with _open(_mail_path(library)) as db:
+            rows = db.execute('''WITH boxes AS (
+                SELECT ROWID AS box, substr(url,instr(url,'://')+3) AS tail FROM mailboxes
+                WHERE lower(substr(url,1,instr(url,'://')-1)) IN ('imap','imaps','pop','ews','exchange')
+            ), remote AS (
+                SELECT box, lower(substr(tail,1,instr(tail||'/', '/')-1)) AS host FROM boxes
+            )
+            SELECT host, count(m.ROWID) FROM remote r LEFT JOIN messages m
+              ON m.mailbox=r.box AND m.deleted=0
+            WHERE length(host)=36 AND host GLOB '????????-????-????-????-????????????'
+              AND length(replace(host,'-',''))=32 AND host NOT GLOB '*[^0-9a-f-]*'
+            GROUP BY host ORDER BY host''')
+            for index, (key, count) in enumerate(rows, 1):
+                ident = hashlib.sha256(f'mail-account:{key}'.encode()).hexdigest()[:20]
+                service = dict(id='mail', label='메일', unit='통', active=None, count=count,
+                               note='로컬 Mail 색인 · 삭제 표시 제외 · 활성 상태 미확인')
+                accounts.append(dict(id=ident, label=f'Mail · {index}', provider='Mail', services=[service]))
+    except (OSError, sqlite3.Error):
+        accounts = []
+    notice = ('Mail에 저장된 계정만 표시합니다. 이전에 사용한 계정이 포함될 수 있으며, '
+              '인터넷 계정의 활성 상태와 다른 서비스는 확인할 수 없습니다.') if accounts else ''
+    return dict(accounts=accounts, notice=notice, issue=issue)
+
+
 def snapshot(library):
     try:
-        with _open(library / 'Accounts/Accounts4.sqlite') as db:
-            accounts, keys = _index(db)
+        # Never fall through to stale databases left behind by an OS upgrade.
+        path = _latest(library / 'Accounts', r'Accounts([0-9]*)\.sqlite')
+        with _open(path) as db:
+            accounts, keys, incomplete = _index(db)
+    except FileNotFoundError:
+        return _mail_fallback(library, '인터넷 계정 저장소를 찾지 못했습니다. 시스템 설정 → 인터넷 계정에서 연결 상태를 확인하세요.')
+    except PermissionError:
+        return _mail_fallback(library, ACCESS)
+    except sqlite3.OperationalError as error:
+        if 'locked' in str(error) or 'busy' in str(error):
+            return _mail_fallback(library, '인터넷 계정 저장소를 사용 중입니다. 잠시 후 다시 조회하세요.')
+        if 'unable to open' in str(error) or 'permission' in str(error) or 'authorized' in str(error):
+            return _mail_fallback(library, ACCESS)
+        return _mail_fallback(library, '인터넷 계정 저장소를 읽지 못했습니다. macOS의 저장소 형식을 확인하세요.')
     except (OSError, sqlite3.Error, ValueError):
-        return dict(accounts=[], notice='인터넷 계정 목록을 읽지 못했습니다. 접근 권한과 macOS 버전을 확인하세요.')
+        return _mail_fallback(library, '인터넷 계정 저장소를 읽지 못했습니다. macOS의 저장소 형식을 확인하세요.')
     if not accounts:
-        return dict(accounts=[], notice='표시할 인터넷 계정이 없습니다.')
+        return _mail_fallback(library, '표시 가능한 인터넷 계정을 식별하지 못했습니다. 시스템 설정 → 인터넷 계정에서 연결 상태를 확인하세요.')
     selected = defaultdict(dict)
     for account in accounts:
         for service in account['services']:
@@ -206,7 +271,10 @@ def snapshot(library):
             for sid, value in counts.items():
                 if aid in selected[sid]:
                     selected[sid][aid].update(count=value['count'], note=value['reason'])
-    return dict(accounts=accounts, notice='설정의 활성 상태와 이 Mac에 저장된 건수입니다. 서버의 전체 건수와 다를 수 있습니다.')
+    result = dict(accounts=accounts, notice='설정의 활성 상태와 이 Mac에 저장된 건수입니다. 서버의 전체 건수와 다를 수 있습니다.')
+    if incomplete:
+        result['issue'] = '이 macOS에서 일부 서비스 설정을 읽을 수 없습니다. 인터넷 계정 설정에서 활성 상태를 확인하세요.'
+    return result
 
 
 if __name__ == '__main__':

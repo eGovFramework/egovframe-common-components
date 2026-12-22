@@ -255,7 +255,7 @@ struct ManagedHerdr:View {
                 } else if model.list != nil {
                     Text("Herdr 공간에 연결하려면 프로젝트 모음에 등록하세요.")
                 } else if model.issue.isEmpty {
-                    ProgressView("공간 확인 중…").controlSize(.small)
+                    WBLoading("공간 확인 중…")
                 }
                 Spacer(minLength: 0)
                 ViewThatFits(in: .horizontal) {
@@ -284,6 +284,10 @@ struct ManagedHerdr:View {
 }
 
 struct HerdrPanel:View {
+    private static let launchers: [(id:String,name:String,native:Bool)] = [
+        ("omp","OMP",false), ("claude","Claude",false), ("codex","Codex",false),
+        ("agy","Antigravity",true), ("copilot","GitHub Copilot",true), ("muse","Muse Code",true)
+    ]
     let initialPath:String?
     @Environment(\.scenePhase) private var phase
     @ObservedObject private var model = HerdrModel.shared
@@ -302,7 +306,7 @@ struct HerdrPanel:View {
                     WBMetric("프로젝트", value: "\(projects.count)개", symbol: "folder")
                     WBMetric("실행 중", value: "\(projects.reduce(0){$0+$1.running})개", symbol: "terminal", tint: .teal)
                 } else if model.issue.isEmpty {
-                    ProgressView("공간 확인 중…").controlSize(.small)
+                    WBLoading("공간 확인 중…")
                 } else {
                     WBNotice("공간 상태 미확인", tint: .orange)
                 }
@@ -336,11 +340,14 @@ struct HerdrPanel:View {
                 if p.group=="personal" {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("채팅용 에이전트 · \(p.permission)",systemImage: "lock.shield").font(.headline)
-                        HStack {
-                            ForEach(["omp","claude","codex"],id:\.self) { kind in
-                                Button(kind=="omp" ? "OMP 시작…":kind.capitalized+" 시작…"){action=["start",p.id,kind,p.permission,p.predictions ? "on":"off"]}
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:140))],alignment:.leading) {
+                            ForEach(Self.launchers,id:\.id) { tool in
+                                Button(tool.name+" 시작…") {
+                                    action=["start",p.id,tool.id,p.permission,p.predictions ? "on":"off"]
+                                }.disabled(tool.native && p.permission != "직접 승인")
                             }
                         }.buttonStyle(.bordered)
+                        WBNotice("Antigravity·Copilot·Muse CLI는 직접 승인에서만 시작합니다. NVIDIA NIM은 OMP 모델로 이용하세요.")
                     }
                 } else {
                     WBNotice("채팅용 에이전트와 작업 기억은 개인 프로젝트에서만 사용할 수 있습니다.", symbol: "lock")
@@ -368,7 +375,9 @@ struct HerdrPanel:View {
             } else {
                 let warning = args[2] == "omp" && args[4] == "on" ? "\n다음 요청 추천을 위해 답변마다 대화 전체를 모델에 한 번 더 전송합니다." : ""
                 let name = projects.first { $0.id == args[1] }?.label ?? args[1]
-                Text("\(name) · \(args[2]) · \(args[3])\n전체 허용은 파일 삭제와 명령 실행도 자동 승인합니다. 모델 사용량이 차감될 수 있고, 입력 및 프로젝트 자료가 제공자에게 전달될 수 있습니다.\(warning)")
+                let tool = Self.launchers.first { $0.id == args[2] }
+                let policy = tool?.native == true ? "이 CLI의 기존 신뢰 설정과 도구 허용 권한이 적용됩니다." : "전체 허용은 파일 삭제와 명령 실행도 자동 승인합니다."
+                Text("\(name) · \(tool?.name ?? args[2]) · \(args[3])\n\(policy) 모델 사용량이 차감될 수 있고, 입력 및 프로젝트 자료가 제공자에게 전달될 수 있습니다.\(warning)")
             }
         }
         if let p=selected, p.group=="personal" { SpaceComposer(project:p).id(p.id) }

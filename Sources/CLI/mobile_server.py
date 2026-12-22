@@ -34,7 +34,7 @@ POST_FIELDS = {
     '/api/prompt': {'project', 'agent', 'text'},
     '/api/suggest': {'project', 'agent', 'previous', 'reply', 'draft'},
 }
-KINDS = ('omp', 'claude', 'codex')
+KINDS = herdr_spaces.KINDS
 SOURCE = frozenset('py swift c cpp h m mm go rs java kt kts rb php js jsx ts tsx vue svelte css scss html md rst sh sql dart cs'.split())
 SKIP = frozenset('build dist target vendor node_modules pods deriveddata coverage venv __pycache__ out'.split())
 PRIVATE = re.compile(r'credential|secret|token|password|passwd|private|keychain|wallet|auth|api[-_]?key|id_rsa|id_ed25519|비밀|비밀번호|인증서|(?:^|[._-])(?:env|keys?|pem|p12|pfx|keystore)(?:[._-]|$)', re.I)

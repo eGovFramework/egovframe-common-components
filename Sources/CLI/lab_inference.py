@@ -16,6 +16,8 @@ import ops
 from workbench import require
 
 TOOL = Path(__file__).with_name('lab_evidence.ts')
+PROVIDER_NAMES = {'antigravity-cli':'Antigravity', 'github-copilot':'GitHub Copilot',
+                  'nvidia':'NVIDIA NIM', 'muse-code':'Muse Code'}
 
 
 def executable():
@@ -37,7 +39,8 @@ def choices(items):
         # Splash advertises the same weights under two IDs.
         if provider.startswith('maru-') and model=='local/brain-uncensored':
             continue
-        result[selector] = dict(id=selector,label=f'{name} · {provider}')
+        label = PROVIDER_NAMES.get(provider,provider)
+        result[selector] = dict(id=selector,label=f'{name} · {label}')
     return list(result.values())
 
 

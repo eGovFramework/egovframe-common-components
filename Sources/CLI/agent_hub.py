@@ -1,4 +1,4 @@
-"""Project-scoped terminal launches. Never send prompts or read process arguments."""
+"""Project-scoped launches. Never send prompts or read process arguments."""
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -11,6 +11,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import assistants
 import lab_inference
 import local_ai
 import portfolio
@@ -18,7 +19,9 @@ import studio
 import workbench as w
 from workbench import require
 
-TOOLS = {'herdr':'Herdr', 'omp':'OMP', 'claude':'Claude Code', 'codex':'Codex CLI', 'hermes':'Hermes'}
+TOOLS = {'herdr':'Herdr', 'omp':'OMP', 'claude':'Claude Code', 'codex':'Codex CLI',
+         'copilot':'GitHub Copilot CLI', 'agy':'Antigravity CLI', 'muse':'Muse Code', 'hermes':'Hermes'}
+IDE = 'antigravity-ide'
 TERMINALS = {'ghostty':'Ghostty', 'terminal':'macOS 터미널'}
 
 
@@ -81,7 +84,7 @@ def status(include_models=True):
         try:
             local_ai.allowed('http://127.0.0.1:8080/v1')
         except (ValueError,OSError) as exc:
-            restriction = str(exc) or '개인 네트워크 프로필을 확인하세요.'
+            restriction = str(exc) or '개발환경 네트워크 프로필을 확인하세요.'
         else:
             if include_models and paths['omp']:
                 models, model_issue = lab_inference.catalog(paths['omp'])
@@ -90,6 +93,10 @@ def status(include_models=True):
     tools = [dict(id=name,label=TOOLS[name],path=path,version=versions[name].result() if path else '',
                   running=None if running is None else name in running)
              for name,path in paths.items()]
+    app, _, release, binary = assistants.app_info(IDE,include_binary=True)
+    # The generic Electron process name cannot identify an IDE instance.
+    tools.append(dict(id=IDE,label='Antigravity IDE',path=str(app) if app else '',version=release,
+                      running=None if running is None or not binary or binary.name=='Electron' else binary.name in running))
     return dict(projects=[dict(path=path,label=label) for path,label in rows.items()],tools=tools,
                 models=models,modelIssue=model_issue,projectIssue=project_issue,restriction=restriction)
 
@@ -97,18 +104,35 @@ def status(include_models=True):
 def launch(args, token=None):
     require(len(args) in (3,4), '도구, 터미널, 프로젝트와 OMP 모델을 확인하세요.')
     name, terminal, path = args[:3]
-    require(name in TOOLS and terminal in TERMINALS and (name=='omp')==(len(args)==4), '실행 옵션을 확인하세요.')
+    require((name==IDE and terminal=='app' or name in TOOLS and terminal in TERMINALS)
+            and (name=='omp')==(len(args)==4), '실행 옵션을 확인하세요.')
     root = Path(path)
     require(root.is_dir() and root.resolve()==root and root not in (w.HOME,Path('/'))
             and any(portfolio.path_key(p)==portfolio.path_key(root) and root.samefile(p) for p in projects()[0]),
             '프로젝트가 변경됐습니다. 목록을 새로고침하세요.')
-    binary = executable(name)
-    require(binary, TOOLS[name]+' 설치 상태를 확인하세요.')
     if name!='herdr':
         local_ai.allowed('http://127.0.0.1:8080/v1')
-    selector = None
     info = root.stat()
-    state = [info.st_dev, info.st_ino, w.fingerprint(Path(binary))]
+    state = [info.st_dev, info.st_ino]
+    page = studio.Page('agent-hub',root)
+    warning = '\n신뢰하는 프로젝트만 여세요. 도구가 프로젝트 설정을 읽거나 외부 서비스에 연결할 수 있습니다. 질문은 자동으로 전달하지 않습니다.'
+    if name==IDE:
+        import session_permissions as permissions
+        require(permissions.effective(root)=='ask','Antigravity IDE는 직접 승인 설정에서만 열 수 있습니다.')
+        app, bundle, _, binary = assistants.app_info(IDE,include_binary=True)
+        require(app and binary,'Antigravity IDE 설치 상태를 확인하세요.')
+        state.extend([bundle,w.fingerprint(app/'Contents/Info.plist'),w.fingerprint(binary)])
+        message = f'Antigravity IDE에서 폴더 열기\n{path}\n{app}\nIDE에 저장된 권한과 신뢰 설정이 적용됩니다.'+warning
+        def open_project():
+            w.run('/usr/bin/open','-a',app,root)
+            return 'Antigravity IDE에 프로젝트 열기를 요청했습니다.'
+        page.row('Antigravity IDE',path)
+        page.action(name,'Antigravity IDE',message,open_project,state)
+        return page.execute(name,token)
+    binary = executable(name)
+    require(binary, TOOLS[name]+' 설치 상태를 확인하세요.')
+    state.append(w.fingerprint(Path(binary)))
+    selector = None
     message = f'{TOOLS[name]} · {TERMINALS[terminal]}\n{path}\n{binary}'
     if name=='omp':
         selector = args[3]
@@ -116,14 +140,16 @@ def launch(args, token=None):
         require(any(model['id']==selector for model in models), error or '사용 가능한 OMP 모델을 다시 선택하세요.')
         state.append(lab_inference.target(selector))
         message += '\n모델 · '+selector
-    message += '\n신뢰하는 프로젝트만 여세요. 도구가 프로젝트 설정을 읽거나 외부 서비스에 연결할 수 있습니다. 질문은 자동으로 전달하지 않습니다.'
-    page = studio.Page('agent-hub',root)
+    message += warning
     page.row(TOOLS[name],path)
     mode = None
-    if name in ('omp','claude','codex'):
+    if name in w.SESSION_TOOLS:
         import session_permissions as permissions
         mode = permissions.effective(root)
+        state.append(permissions.arguments(name,mode))
         message += '\n세션 권한 · '+permissions.LABELS[mode]
+        if name in ('copilot','agy','muse'):
+            message += '\nCLI에 저장된 도구 권한과 신뢰 설정이 적용될 수 있습니다. 다른 권한 설정은 OMP를 이용하세요.'
     page.action(name,TOOLS[name],message,lambda:w.launch_terminal(name,terminal,root,binary,selector,permission=mode),state)
     return page.execute(name,token)
 
@@ -139,7 +165,7 @@ def main(args):
     if args[:1]==['apply'] and len(args)>=2:
         with w.package_change():
             return launch(args[2:],args[1])
-    raise ValueError('maru agent-hub status | inventory | plan <도구> <터미널> <프로젝트> [OMP 모델] | apply <승인값> <도구> <터미널> <프로젝트> [OMP 모델]')
+    raise ValueError('maru agent-hub status | inventory | plan 또는 apply <승인값> 뒤에 <도구> <터미널> <프로젝트> [OMP 모델] 또는 antigravity-ide app <프로젝트>')
 
 
 if __name__=='__main__':

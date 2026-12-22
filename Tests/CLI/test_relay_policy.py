@@ -72,6 +72,20 @@ class RelayPolicy(unittest.TestCase):
         self.copilot['remaining'] = 10
         self.assertEqual(self.routes(mode='custom')[0]['model'], ASTRA)
 
+    def test_new_providers_require_opt_in_and_quota_support(self):
+        muse = account('muse', 'muse-code/muse-spark-1.3')
+        self.snapshot['accounts'].extend([muse, account('antigravity', 'antigravity-cli/gemini-4-neon'),
+                                          account('nvidia', 'nvidia/nvidia/llama-3.1-nemotron-70b-instruct')])
+        legacy = dict(self.settings, fees=dict(codex=100, claude=0, copilot=0, local=0))
+        self.assertEqual(policy.validate(legacy), legacy)
+        self.assertNotIn('muse', [route['id'] for route in policy.select(legacy, self.snapshot, 'review')])
+        self.settings['roles']['review'] = 'muse'
+        providers = ['muse', 'antigravity', 'nvidia', 'copilot']
+        options = dict(mode='custom', providers=providers, fees={'muse': 100, 'nvidia': 50})
+        self.assertEqual([r['id'] for r in self.routes('review', **options)], ['muse', 'copilot'])
+        muse['remaining'] = None
+        self.assertEqual([r['id'] for r in self.routes('review', **options)], ['copilot'])
+
     def test_subscription_uses_only_upcoming_resets_when_enabled(self):
         self.codex.update(remaining=99, reset=NOW - 1)
         self.claude.update(remaining=35, reset=NOW + 3600)

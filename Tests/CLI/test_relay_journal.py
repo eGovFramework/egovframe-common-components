@@ -1,4 +1,5 @@
 from pathlib import Path
+import sqlite3
 import stat
 import subprocess
 import tempfile
@@ -133,6 +134,23 @@ class JournalTests(unittest.TestCase):
         self.db.discard(self.sid)
         self.assertEqual(self.db.get(self.sid)['project'], self.project)
         self.git.assert_not_called()
+
+    def test_provider_upgrade_keeps_previous_checkpoint_and_model_totals(self):
+        self.db.record(self.sid, dict(event='record', done=True, input=4))
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM totals WHERE id IN ('muse','nvidia','antigravity')")
+            db.execute('PRAGMA user_version=1')
+        db.close()
+        self.db = Journal(self.path)
+        self.db.record(self.sid, dict(event='record', role='review', provider='muse-code',
+                                      model='muse-spark-1.3', done=True, input=5))
+        self.db.record(self.sid, dict(event='record', role='worker', provider='nvidia',
+                                      model='nvidia/llama-3.1-nemotron-70b-instruct', done=True, input=6))
+        metrics = self.totals()
+        self.assertEqual(self.db.get(self.sid)['provider'], 'codex')
+        self.assertEqual(metrics['codex']['input'], 4)
+        self.assertEqual(metrics['muse']['input'], 5)
+        self.assertEqual(metrics['nvidia']['models'][0]['model'], 'nvidia/nvidia/llama-3.1-nemotron-70b-instruct')
 
     def test_multiple_models_roll_up_independently_of_clear(self):
         for model in ('gpt-5', 'gpt-5-mini', 'gpt-5'):

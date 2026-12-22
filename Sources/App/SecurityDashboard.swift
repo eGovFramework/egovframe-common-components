@@ -29,7 +29,7 @@ struct SystemProtection: View {
         Section {
             HStack(spacing: 12) {
                 if model.busy {
-                    ProgressView().controlSize(.small)
+                    WBLoading("보안 상태 확인 중…")
                 } else {
                     WBIcon(warning ? "exclamationmark.shield" : "lock.shield",
                            tint: warning ? .orange : rows.isEmpty ? .secondary : .teal)
@@ -292,7 +292,7 @@ struct SecurityReports:View {
             .onChange(of:history.showingMac) { _, showing in
                 if showing && history.snapshot.isEmpty { history.select(history.selected) }
             }
-            if history.busy || history.loadingSnapshot { ProgressView("보고서 준비 중").controlSize(.small) }
+            if history.busy || history.loadingSnapshot { WBLoading("보고서 준비 중…") }
             if history.showingMac && history.valid {
                 if history.files.isEmpty {
                     if !history.busy { WBNotice("이 기간에 저장된 시스템 보고서가 없습니다. 점검 기간을 변경해 보세요.", symbol: "calendar") }

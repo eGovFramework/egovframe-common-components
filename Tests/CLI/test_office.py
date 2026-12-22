@@ -33,14 +33,18 @@ class OfficeTests(unittest.TestCase):
     def test_no_implicit_open(self):
         result = json.loads(o.execute(["select","google"]))
         self.assertEqual(result["selected"],"google")
+        self.assertEqual(result["profile"],"개발환경")
         self.assertEqual(o.execute(["summary"]), "Outlook 0/3 · Proton 0/4 · Google 0/5")
         self.assertEqual(self.urls,[])
 
     def test_profile_isolation(self):
         o.execute(["check","google","drive","pass"])
         self.assertIn("Google 1/5",o.execute(["summary"]))
-        for key in ("public","si"):
+        for key, label in (("public","운영환경"),("si","실행환경")):
             self.profile = key
+            state = json.loads(o.execute(["status"]))
+            self.assertEqual(state["profile"],label)
+            self.assertFalse(state["enabled"])
             self.assertIn("Google 0/5",o.execute(["summary"]))
             with self.assertRaises(ValueError):
                 o.execute(["open","gmail","web"])
@@ -59,6 +63,17 @@ class OfficeTests(unittest.TestCase):
         self.assertFalse(json.loads(o.execute(["status"]))["enabled"])
         with self.assertRaises(ValueError):
             o.execute(["open","mail","web"])
+
+    def test_invalid_office_policy_denies_launch(self):
+        spec = json.loads(self.spec.read_text())
+        for version, allowed in ((True,True), (2,True), (1,1)):
+            spec["version"] = version
+            spec["profiles"]["personal"]["openServices"] = allowed
+            self.spec.write_text(json.dumps(spec))
+            self.assertFalse(json.loads(o.execute(["status"]))["valid"])
+            with self.assertRaises(ValueError):
+                o.execute(["open","mail","web"])
+        self.assertFalse(self.urls)
 
     def test_review(self):
         old = str(date.today()-timedelta(days=90))

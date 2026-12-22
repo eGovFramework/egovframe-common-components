@@ -40,7 +40,7 @@ def binding(base):
 
 def allowed(base,bind=False):
     profile,policy = network.read_profile()
-    require(profile=="personal" and policy.get("valid"),"유효한 개인 프로필에서만 연결할 수 있습니다.")
+    require(profile=="personal" and policy.get("valid"),"유효한 개발환경 프로필에서만 연결할 수 있습니다.")
     file = HOME/".config/maru/fleet.json"
     if file.exists() or file.is_symlink():
         import ax_fleet
@@ -300,7 +300,29 @@ def panel(page):
                     lambda n=name:remove(n,raw),ops.digest(raw))
 
 
+def environments():
+    """Read the same MARU-owned registrations as model management, never credentials."""
+    for name,item in catalog()[1]["providers"].items():
+        if not owned(name,item):
+            continue
+        base = item["baseUrl"]
+        if base == "http://127.0.0.1:18765/v1":
+            transport = "tunnel"
+        elif urlsplit(base).hostname == LOOP:
+            transport = "loopback"
+        else:
+            transport = "tailscale"
+        yield dict(base=base,transport=transport,models=[m["id"] for m in item["models"]])
+
+
 def main(args):
+    if args == ["environments"]:
+        return list(environments())
+    if len(args)==2 and args[0]=="inspect":
+        endpoint=next((row for row in environments() if row["base"]==args[1]),None)
+        require(endpoint is not None,"등록이 변경되었습니다. 환경 목록을 새로고침하세요.")
+        current=check(endpoint["base"])
+        return dict(models=current["models"],device=current["device"],auth=current["auth"])
     if len(args)==2 and args[0]=="guard":
         allowed(address(args[1]))
         return True

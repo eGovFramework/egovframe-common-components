@@ -137,8 +137,10 @@ private struct ProjectInspectionPanel: View {
     var body: some View {
         Section {
             HStack(spacing: 12) {
-                if model.busy {
-                    ProgressView(model.report == nil ? "환경 점검 중" : "승인한 명령 실행 중").controlSize(.small)
+                if model.busy && model.report == nil {
+                    WBLoading("환경 점검 중…")
+                } else if model.busy {
+                    ProgressView("승인한 명령 실행 중").controlSize(.small)
                 } else if let report = model.report {
                     WBIcon(tests ? "hammer" : "checklist")
                     VStack(alignment: .leading, spacing: 4) {

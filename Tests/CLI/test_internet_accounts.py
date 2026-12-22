@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import internet_accounts as accounts
 
@@ -92,6 +93,58 @@ class InternetAccountsTest(unittest.TestCase):
         self.assertEqual(self.result()[0]['notes']['count'], 1)
         create(self.notes, "DELETE FROM Z_PRIMARYKEY WHERE Z_NAME='ICNote';")
         self.assertIsNone(self.result()[0]['notes']['count'])
+
+    def test_newest_index_and_unrecognized_service_provider(self):
+        newest = self.index.with_name('Accounts10.sqlite')
+        self.index.rename(newest)
+        create(self.index, 'CREATE TABLE obsolete(value);')
+        create(newest, '''
+            UPDATE ZACCOUNTTYPE SET ZIDENTIFIER='private-vendor' WHERE Z_PK=1;
+            INSERT INTO Z_3ENABLEDDATACLASSES VALUES(1,1);
+        ''')
+        first, second = self.result()
+        self.assertTrue(first['mail']['active'])
+        self.assertFalse(second['mail']['active'])
+
+    def test_missing_enabled_relationship_preserves_account_and_unknown_state(self):
+        create(self.index, 'DROP TABLE Z_3ENABLEDDATACLASSES;')
+        data = accounts.snapshot(self.library)
+        self.assertTrue(data['issue'])
+        self.assertIsNone(self.result()[0]['notes']['active'])
+
+    def test_denied_index_reports_recovery_without_raw_error(self):
+        with patch.object(accounts, '_open', side_effect=PermissionError('private-path')):
+            data = accounts.snapshot(self.library)
+        self.assertEqual(data['accounts'], [])
+        self.assertIn('전체 디스크 접근 권한', data['issue'])
+        self.assertNotIn('private-path', json.dumps(data))
+
+    def test_unsupported_latest_index_never_reuses_stale_accounts(self):
+        create(self.index.with_name('Accounts5.sqlite'), 'CREATE TABLE unknown(value);')
+        data = accounts.snapshot(self.library)
+        self.assertEqual(data['accounts'], [])
+        self.assertIn('형식', data['issue'])
+
+    def test_mail_only_fallback_groups_remote_uuid_without_exposing_identity(self):
+        self.index.unlink()
+        create(self.mail, '''
+            CREATE TABLE mailboxes(url);
+            INSERT INTO mailboxes VALUES('imap://AAAAAAAA-1111-2222-3333-444444444444/private'),
+                ('imap://aaaaaaaa-1111-2222-3333-444444444444/archive'),
+                ('ews://bbbbbbbb-1111-2222-3333-444444444444/empty'),
+                ('local://cccccccc-1111-2222-3333-444444444444/inbox'),
+                ('imap://private@example.invalid/inbox');
+            CREATE TABLE messages(mailbox, deleted);
+            INSERT INTO messages VALUES(1,0),(1,1),(2,0),(4,0),(5,0);
+        ''')
+        data = accounts.snapshot(self.library)
+        self.assertTrue(data['issue'])
+        self.assertIn('Mail', data['notice'])
+        services = [a['services'][0] for a in data['accounts']]
+        self.assertEqual([s['count'] for s in services], [2, 0])
+        self.assertTrue(all(s['active'] is None for s in services))
+        for private in ('-1111-', 'private', 'example.invalid'):
+            self.assertNotIn(private, json.dumps(data))
 
     def test_corrupt_class_does_not_imply_disabled(self):
         create(self.index, "INSERT INTO ZDATACLASS VALUES(3,x'0001'); INSERT INTO Z_3ENABLEDDATACLASSES VALUES(1,3);")

@@ -17,7 +17,8 @@ const readOnlyTool = (name: string) => /^(read|grep|glob|find|wait|yield|submit_
 const managedTool = (name: string) => readOnlyTool(name) || /^(edit|write|ast_edit|bash|task|ask|todo|eval)$/.test(name);
 const selector = (m?: Model) => m && `${m.provider}/${m.id}`;
 const valid = (s: unknown): s is string => typeof s === "string" &&
-	/^(?:(?:openai-codex|anthropic|github-copilot)\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}|maru-(?:\d{1,3}-){4}8080\/brain-uncensored)$/.test(s);
+	!/contributor/i.test(s) &&
+	/^(?:(?:openai-codex|anthropic|github-copilot|muse-code)\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}|maru-(?:\d{1,3}-){4}8080\/brain-uncensored)$/.test(s);
 
 function roleFor(name: string): Role {
 	if (/^(review|reviewer|audit|critic)$/.test(name)) return "review";

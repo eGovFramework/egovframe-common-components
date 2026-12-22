@@ -26,6 +26,7 @@ struct InternetAccounts: Decodable {
     }
     let accounts:[Account]
     let notice:String
+    let issue:String?
 }
 
 @MainActor final class OfficeModel: ObservableObject {
@@ -41,13 +42,15 @@ struct InternetAccounts: Decodable {
         Task {
             defer {busy=false}
             do {
-                data=try await Task.detached {
+                let result=try await Task.detached {
                     try JSONDecoder().decode(InternetAccounts.self,from:queryData("office",["accounts"]))
                 }.value
-                updated=Date()
+                error=result.issue ?? ""
+                data=result.accounts.isEmpty && result.issue != nil ? nil:result
+                updated=data == nil ? nil:Date()
             } catch {
                 data=nil; updated=nil
-                self.error="이 Mac의 인터넷 계정 정보를 읽을 수 없습니다. 시스템 설정에서 계정과 접근 권한을 확인하세요."
+                self.error="계정 조회에 실패했습니다. 시스템 설정 → 개인정보 보호 및 보안 → 전체 디스크 접근 권한에서 MARU WorkBench의 접근 상태를 확인하고 앱을 다시 여세요."
             }
         }
     }
@@ -72,8 +75,14 @@ struct OfficePanel: View {
                     }
                 }
                 Spacer()
-                if office.busy {ProgressView().controlSize(.small).accessibilityLabel("계정 조회 중")}
+                if office.busy {
+                    if office.data == nil { WBLoading("계정 조회 중…") }
+                    else { ProgressView("계정 갱신 중…").controlSize(.small) }
+                }
                 Button("인터넷 계정 설정…",systemImage:"gearshape"){office.settings()}
+            }
+            .onAppear {
+                if office.data == nil && office.error.isEmpty {office.load()}
             }
             if !office.error.isEmpty {
                 WBRecovery(title:"계정 확인 필요",detail:office.error) { office.load() }.disabled(office.busy)
@@ -148,7 +157,7 @@ struct OfficePanel: View {
         HStack(spacing:12) {
             VStack(alignment:.leading,spacing:3) {
                 Label(service.label,systemImage:service.icon)
-                if !service.note.isEmpty && (service.count != nil || service.active == nil) {
+                if !service.note.isEmpty && (service.count != nil || service.active != false) {
                     Text(service.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
             }

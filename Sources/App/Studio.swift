@@ -486,11 +486,12 @@ struct StudioPanel: View {
                 Text("입력을 8 KiB 이하로 줄이세요.").foregroundStyle(.orange)
             }
             if page.key == "tokens" && model.tokenTab == "repair" { RepairForm(model:model) }
-            if model.busy {
+            if model.busy && model.reading {
+                WBLoading("\(page.title) 상태 확인 중…")
+            } else if model.busy {
                 HStack {
                     ProgressView().controlSize(.small)
                     if page.key == "security" { Text("공급망 작업을 처리하고 있습니다…") }
-                    else if model.reading { Text("\(page.title) 상태 확인 중…") }
                     else if model.tokenTab == "lab" { Text("문제와 근거를 비교하고 있습니다…") }
                     else if model.tokenTab == "repair" { Text("처리 중입니다. 코드 생성과 테스트에는 몇 분이 걸릴 수 있습니다.") }
                     else { Text("\(page.title) 작업 처리 중…") }

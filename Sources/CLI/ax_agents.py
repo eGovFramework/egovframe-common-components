@@ -113,7 +113,7 @@ def merge(folder,base,r,expected):
 
 def panel(page):
     folder = page.folder
-    apps = [name for name in ("omp","codex","claude","hermes") if shutil.which(name)]
+    apps = [name for name in (*w.SESSION_TOOLS,"hermes") if shutil.which(name)]
     page.row("실행 도구",", ".join(apps) or "도구 없음")
     if not folder or not (folder/".git").exists():
         page.row("작업 시작","저장소 루트 폴더를 선택하세요.")

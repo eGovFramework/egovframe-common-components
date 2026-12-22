@@ -104,7 +104,7 @@ def request(path,secret,body=None):
 def infer(config,prompt=None):
     require(not config.get("offline"),"오프라인 모드 · 외부 호출 없음")
     profile,policy = network.read_profile()
-    require(profile=="personal" and policy.get("valid"),"개인 프로필에서만 사용할 수 있습니다.")
+    require(profile=="personal" and policy.get("valid"),"개발환경 프로필에서만 사용할 수 있습니다.")
     item = next(d for d in config["devices"] if d["id"]==config["brain"])
     data = json.loads(runtime.read(cached(item)) or "{}")
     require(state(item,data)["status"]=="OK","정상 상태의 최근 Brain 기록이 필요합니다.")
@@ -131,8 +131,6 @@ def infer(config,prompt=None):
 def panel(page):
     import local_ai
     local_ai.panel(page)
-    memory = int(w.run("/usr/sbin/sysctl","-n","hw.memsize"))//2**30
-    page.row("이 Mac",f"메모리 {memory} GB · macOS "+w.run("/usr/bin/sw_vers","-productVersion"))
     if not CONFIG.exists():
         page.row("기기 등록","SSH 상태를 기록하려면 ~/.config/maru/fleet.json에 Home·Brain을 등록하세요.")
         return
@@ -157,7 +155,7 @@ def panel(page):
         page.row("Splash · "+cfg["brain"],cfg["model"]+" · 로컬 중계기 전용")
         profile,policy = network.read_profile()
         if offline or profile!="personal" or not policy.get("valid") or (workspace and page.folder.parent.name!="personal"):
-            page.row("질문 전송 중지","개인 프로필과 개인 프로젝트에서만 연결을 허용합니다.")
+            page.row("질문 전송 중지","개발환경 프로필과 개인 프로젝트에서만 연결을 허용합니다.")
         elif brain_status!="OK":
             page.row("기록 갱신 필요","Brain의 최신 상태를 읽으세요. 15분 이내 정상 기록과 기존 로컬 터널이 필요합니다.")
         else:

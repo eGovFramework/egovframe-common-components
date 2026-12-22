@@ -70,7 +70,7 @@ def action(verb,body):
     if verb=='adapter-edit':
         adapters.edit(root,body['id'],body['scale'],body['enabled'],group)
         return dict(message='프리셋과 adapter_config.scaled.json을 저장했습니다. 서버에는 적용하지 않았습니다.')
-    require(ops_transport.network_allowed(),'온라인 개인 네트워크 프로필이 필요합니다.')
+    require(ops_transport.network_allowed(),'온라인 개발환경 네트워크 프로필이 필요합니다.')
     if verb in ('plan','backup'):
         return backup.transfer(body['id'],body.get('token'))
     if verb=='adapter-plan':

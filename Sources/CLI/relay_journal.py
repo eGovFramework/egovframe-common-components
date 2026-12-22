@@ -11,9 +11,9 @@ import stat
 import subprocess
 import time
 
+from relay_usage import ALIASES, PROVIDERS
 
-PROVIDERS = ('codex', 'claude', 'copilot', 'local')
-ALIASES = {'openai-codex': 'codex', 'anthropic': 'claude', 'github-copilot': 'copilot'}
+
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS sessions(
  id TEXT PRIMARY KEY, project TEXT, provider TEXT, model TEXT, checkpoint INTEGER,
@@ -151,10 +151,11 @@ class Journal:
         finally:
             os.close(fd)
         with self._db() as db:
-            if not db.execute('PRAGMA user_version').fetchone()[0]:
-                db.executescript('BEGIN IMMEDIATE;' + SCHEMA)
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            if version < 2:
+                db.executescript('BEGIN IMMEDIATE;' + (SCHEMA if not version else ''))
                 db.executemany('INSERT OR IGNORE INTO totals(id) VALUES (?)', ((p,) for p in PROVIDERS))
-                db.execute('PRAGMA user_version=1')
+                db.execute('PRAGMA user_version=2')
 
     @contextmanager
     def _db(self, write=False):
@@ -221,7 +222,10 @@ class Journal:
                 raise ValueError('제공자를 확인하세요.')
             provider = 'local' if re.fullmatch(r'maru-(?:\d{1,3}-){4}8080', raw) else ALIASES.get(raw, raw)
             model = event.get('model') or s['model']
-            if isinstance(model, str) and '/' not in model:
+            if isinstance(model, str) and event.get('model') and raw in ALIASES:
+                # OMP sends the native model ID, which may itself contain '/'.
+                model = raw + '/' + model
+            elif isinstance(model, str) and '/' not in model:
                 prefix = next((key for key, value in ALIASES.items() if value == provider), raw)
                 model = prefix + '/' + model
             _route(provider, model)

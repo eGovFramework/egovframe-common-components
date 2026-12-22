@@ -35,6 +35,45 @@ class NetworkTests(unittest.TestCase):
                         net.main([action])
                 self.assertTrue(all(c.args[0] == net.BASE/"repositories" for c in run.call_args_list))
 
+    def test_environment_selection_uses_existing_histories_and_limits(self):
+        for name, key in (("development","personal"), ("execution","si"), ("operations","public")):
+            records = [{"date":key + str(i)} for i in range(3)]
+            (net.STATE/(key + ".json")).write_text(json.dumps(records))
+            result = io.StringIO()
+            with patch.object(net,"run",return_value=self.connected), contextlib.redirect_stdout(result):
+                net.main(["profile",name])
+            status = json.loads(result.getvalue())
+            self.assertEqual(status["profile"],key)
+            self.assertEqual((net.STATE/"profile").read_text(),key)
+            self.assertEqual(status["history"],records[:2])
+            self.assertEqual(status["policy"]["github"],key == "personal")
+            self.assertEqual(status["policy"]["processNames"],key == "personal")
+
+    def test_invalid_policy_blocks_development_diagnostics(self):
+        for version, names in ((2,True), (True,True), (1,1)):
+            self.spec.write_text(json.dumps(dict(version=version,personal=dict(
+                github=True,processNames=names,retain=30))))
+            out = io.StringIO()
+            with patch.object(net,"run",return_value=self.connected), contextlib.redirect_stdout(out):
+                net.main(["scope"])
+                self.assertEqual(out.getvalue(),"restricted\n")
+                with self.assertRaises(ValueError):
+                    net.main(["github"])
+                self.assertEqual(net.read_profile()[1]["retain"],2)
+
+    def test_environment_checks(self):
+        values = {}
+        net._environment("personal",values,{},"git=on-path\nssh=not-on-path\n")
+        self.assertEqual(values,{"Git 명령":"경로에 있음","SSH 명령":"경로에 없음"})
+        values = {}
+        proxy = "<dictionary> {\n HTTPEnable : 0\n HTTPSEnable : 1\n HTTPSProxy : private.invalid\n ProxyAutoConfigEnable : 1\n}"
+        with patch.object(net,"local",return_value=proxy):
+            net._environment("si",values,{},"")
+        self.assertEqual(values,{"시스템 프록시":"HTTPS · PAC"})
+        with patch.object(net,"local",return_value=None):
+            net._environment("si",values,{},"")
+        self.assertEqual(values["시스템 프록시"],net.UNKNOWN)
+
     def test_missing_contract(self):
         self.spec.unlink()
         with patch.object(net,"run",return_value=self.connected):
@@ -82,22 +121,26 @@ class NetworkTests(unittest.TestCase):
         folder = net.ROOT/"antivirus/reports"
         folder.mkdir(parents=True)
         (folder/"test.txt").write_text("today\nresult\n갱신 실패 · secret\nprivate path")
-        items = [{"values":{"TCP 소켓":"9"}},{"values":{}}]
+        items = [{"values":{"TCP 소켓":"9","IPv4":"en1"}},{"values":{}}]
         def run(*args, **kwargs):
             if args[0] == net.BASE/"security-report":
                 return 0,str(report),""
             if args[-1] == "network-health":
                 return 0,"\n".join(av._network_health()),""
+            if args[-1] == "--getglobalstate":
+                return 0,"Firewall is disabled. (State = 0)",""
             if args[0] == "/usr/sbin/lsof":
                 return 0,"f1\nf2\nf3\nf4\n",""
             return -1,"",""
         with patch.object(net,"run",side_effect=run), patch.object(net.shutil,"which",return_value=None), \
                 patch.multiple(av,HOME=self.root,ROOT=folder.parent,REPORTS=folder,DB=folder.parent/"db"), \
                 contextlib.redirect_stdout(self.output):
-            net.collect("public",{"retain":2},items,True)
+            net.collect("public",{"retain":2,"valid":True},items,True)
+        self.assertIn("정기 통합 점검 · 운영환경",report.read_text())
+        self.assertIn("macOS 앱 방화벽이 꺼져",report.read_text())
+        self.assertIn("예정된 변경인지 확인하세요: IPv4",report.read_text())
         self.assertIn("최근 ClamAV 기록 · today · result · 서명 갱신 실패",report.read_text())
         self.assertIn("IPv4 · en0",report.read_text())
-        self.assertIn("정기 통합",report.read_text())
         self.assertIn("9 → 4",report.read_text())
         self.assertNotIn("secret",report.read_text())
         self.assertNotIn("private path",report.read_text())

@@ -62,7 +62,8 @@ private struct TreeManager: View {
                 WBSectionTitle("작업 위치",symbol:"arrow.triangle.branch")
                 if let snapshot { Text("\(snapshot.trees.count)개").monospacedDigit().foregroundStyle(.secondary) }
                 Spacer()
-                if busy { ProgressView(snapshot == nil ? "워크트리 불러오는 중" : "처리 중").controlSize(.small) }
+                if busy && snapshot == nil { WBLoading("워크트리 불러오는 중…") }
+                else if busy { ProgressView("처리 중").controlSize(.small) }
                 Button("새로고침",systemImage:"arrow.clockwise") {
                     refresh += 1
                     load(snapshot?.selected)

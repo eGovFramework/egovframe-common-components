@@ -2,10 +2,12 @@ import SwiftUI
 
 struct AssistantStatus: Decodable {
     struct Service: Decodable, Identifiable {
-        let id, label, guide, web, download, bundle, version: String
+        let id, label, guide, web, bundle, version: String
+        let app, download, docs: String?
         let installed: Bool
         var appState: String {
-            guard installed else { return "앱 미확인" }
+            guard app != nil else { return "웹 전용" }
+            guard installed else { return "Mac 앱 미확인" }
             let running = !NSRunningApplication.runningApplications(withBundleIdentifier:bundle).isEmpty
             return (running ? "실행 중" : "설치됨") + " · " + (version.isEmpty ? "버전 미확인" : version)
         }
@@ -17,7 +19,7 @@ struct AssistantStatus: Decodable {
 @MainActor final class AssistantModel: ObservableObject {
     @Published var status: AssistantStatus?
     @Published var choice = "muse" {
-        didSet { if choice != oldValue { preview = ""; message = "" } }
+        didSet { if choice != oldValue { draft = ""; message = ""; composing = false } }
     }
     @Published var draft = "" { didSet { preview = "" } }
     @Published var busy = false
@@ -44,7 +46,10 @@ struct AssistantStatus: Decodable {
                 let reply = try await Task.detached { try query("assistants",args,input:input) }.value
                 if mode == nil {
                     status = try JSONDecoder().decode(AssistantStatus.self,from:Data(reply.utf8))
-                } else { message = reply }
+                } else if choice == args[1] {
+                    if copy { draft = "" }
+                    message = reply
+                }
             } catch {
                 if mode == nil { status = nil }
                 message = error.localizedDescription
@@ -57,35 +62,61 @@ struct AssistantPanel: View {
     @ObservedObject var model: AssistantModel
 
     var body: some View {
-        Section("AI 비서") {
-            if model.busy { ProgressView().controlSize(.small) }
+        Section {
+            if model.busy { WBLoading("비서 확인 중…") }
             if !model.message.isEmpty { Text(model.message).textSelection(.enabled) }
             if let status = model.status {
-                Picker("서비스",selection:$model.choice) {
-                    ForEach(status.services) { service in
-                        Text(service.label).tag(service.id)
-                    }
-                }.pickerStyle(.segmented)
                 if !status.restriction.isEmpty {
                     Label(status.restriction,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
                 }
-            }
-            if let service = model.selected {
-                LabeledContent(service.label,value:service.appState)
-                Text(service.guide).fixedSize(horizontal:false,vertical:true).foregroundStyle(.secondary)
-                HStack {
-                    if service.installed {
-                        Button("앱 열기") { model.run("app") }
+                ForEach(status.services) { service in
+                    let selected = model.choice == service.id
+                    VStack(alignment:.leading,spacing:8) {
+                        HStack {
+                            Button {
+                                model.choice = service.id
+                            } label: {
+                                Label(service.label,systemImage:selected ? "checkmark.circle.fill" : "circle")
+                            }.buttonStyle(.plain).help("사용 방법 및 설치 안내")
+                            Spacer()
+                            Text(service.appState).font(.caption).foregroundStyle(.secondary)
+                            Group {
+                                if service.installed {
+                                    Button("앱 열기") {
+                                        model.choice = service.id
+                                        model.run("app")
+                                    }.accessibilityLabel(service.label + " 앱 열기")
+                                }
+                                Button("웹 열기") {
+                                    model.choice = service.id
+                                    model.run("web")
+                                }.help(service.web).accessibilityLabel(service.label + " 웹 열기")
+                                Button("요청 작성…") {
+                                    model.choice = service.id
+                                    model.composing = true
+                                }.accessibilityLabel(service.label + " 요청 작성")
+                            }.disabled(!model.enabled)
+                        }
+                        if selected {
+                            Text(service.guide).fixedSize(horizontal:false,vertical:true).foregroundStyle(.secondary)
+                            HStack {
+                                if let download = service.download {
+                                    Button("설치 안내") { model.run("download") }.help(download)
+                                }
+                                if let docs = service.docs {
+                                    Button("공식 도움말") { model.run("docs") }.help(docs)
+                                }
+                            }.disabled(!model.enabled)
+                        }
                     }
-                    Button("공식 웹 열기") { model.run("web") }.help(service.web)
-                    Button("설치 안내") { model.run("download") }.help(service.download)
-                    Spacer()
-                    Button("요청 전달…") { model.composing = true }
-                }.disabled(!model.enabled)
-                Text("로그인과 권한은 서비스에서 확인하세요. 프로젝트 자료나 대화를 자동으로 전달하지 않습니다.")
-                    .font(.caption).foregroundStyle(.secondary)
+                }
             }
-        }.disabled(model.busy)
+        } header: {
+            WBSectionTitle("AI 비서",symbol:"bubble.left.and.bubble.right")
+        } footer: {
+            Text("이름을 선택하면 사용 방법을 볼 수 있습니다. 앱과 웹을 열 때 프로젝트나 대화를 전달하지 않습니다. 작성한 요청은 확인 후 복사만 하며 직접 붙여넣고 전송해야 합니다.")
+        }
+        .disabled(model.busy)
         .sheet(isPresented:$model.composing,onDismiss:{ model.preview = "" }) {
             if let service = model.selected {
                 VStack(alignment:.leading,spacing:12) {
@@ -107,7 +138,7 @@ struct AssistantPanel: View {
                             }.disabled(!model.valid || !model.enabled)
                         }
                     } else {
-                        Text(model.preview == "app" ? "Mac 앱" : service.web)
+                        Text(model.preview == "app" ? (service.app ?? service.label) + ".app" : service.web)
                         ScrollView { Text(verbatim:model.draft).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }
                         Text("기존 클립보드를 덮어씁니다. 다른 기기와 공유될 수 있습니다. 붙여넣기와 전송은 직접 진행하세요.").foregroundStyle(.secondary)
                         HStack {

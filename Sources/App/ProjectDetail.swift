@@ -22,7 +22,7 @@ extension Board {
                 ProjectDetail(project:project,route:selected,portfolio:portfolio,agents:agents,
                               installing:packages.busy,navigate:openProject).id(path)
             } else if portfolio.busy {
-                ProgressView("프로젝트 확인 중").frame(maxWidth:.infinity,maxHeight:.infinity)
+                WBLoading("프로젝트 확인 중…")
             } else {
                 ContentUnavailableView {
                     Label("프로젝트를 찾을 수 없습니다",systemImage:"folder.badge.questionmark")
@@ -115,7 +115,7 @@ private struct ProjectDetail:View {
         ProjectHeader(project:project,route:route,favorite:portfolio.favorites.contains(project.id),
                       toggleFavorite:{ portfolio.star(project.id) },navigate:navigate)
         Divider()
-        Form { detail }.formStyle(.grouped).id(route)
+        Form { detail }.formStyle(.grouped).centeredLoading().id(route)
     }
     @ViewBuilder private var detail:some View {
         switch route {
@@ -196,7 +196,7 @@ private struct ProjectOverview:View {
                 WBNotice(error,symbol:"exclamationmark.triangle",tint:.orange).textSelection(.enabled)
                 Button("개요 다시 확인",systemImage:"arrow.clockwise"){retry += 1}
             } else {
-                ProgressView(refreshing ? "프로젝트 업데이트 중" : "환경과 작업 확인 중").controlSize(.small)
+                WBLoading(refreshing ? "프로젝트 업데이트 중…" : "환경과 작업 확인 중…")
             }
         } footer:{
             if summary != nil {

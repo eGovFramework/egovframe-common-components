@@ -54,6 +54,31 @@ class SubscriptionUsage(unittest.TestCase):
         self.assertFalse(account()['ready'])
         self.assertIsNone(account()['remaining'])
 
+    def test_muse_requires_both_observed_windows_and_subscription_auth(self):
+        rolling, weekly = limit('300m', 81), limit('1w', 21, 86400)
+        for item in (rolling, weekly):
+            item['window']['id'] = item['id']
+        data = report('muse-code', [rolling, weekly], tier='Power Usage')
+
+        def account(auth='muse-code'):
+            return usage._cloud('muse', [data], [auth], ['muse-code/muse-spark-1.3'], NOW)
+
+        row = account()
+        self.assertTrue(row['ready'])
+        self.assertEqual((row['plan'], row['remaining'], row['reset']), ('Power Usage', 21, NOW+86400))
+        self.assertEqual([w['label'] for w in row['windows']], ['300분', '1주'])
+        self.assertNotIn('private', json.dumps(row))
+        self.assertFalse(account('meta')['ready'])
+        with patch.dict(os.environ, {'META_API_KEY': 'private'}):
+            self.assertFalse(account()['ready'])
+        weekly['notes'] = ['Carried from the last reported usage; later usage not visible']
+        self.assertIsNone(account()['remaining'])
+        self.assertEqual([w['label'] for w in account()['windows']], ['300분'])
+        data['limits'].pop()
+        self.assertFalse(account()['ready'])
+        rolling['notes'] = ['Idle: no request has opened this window']
+        self.assertEqual(account()['windows'], [])
+
     def test_missing_unknown_or_contradictory_quota_blocks(self):
         for changes in [dict(status='unknown'), dict(amount={}),
                         dict(amount=dict(unit='percent', used=1, remaining=-1)),
@@ -89,11 +114,15 @@ class SubscriptionUsage(unittest.TestCase):
              patch.object(usage.splash_auth, 'profile', return_value=None), \
              patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'not JSON')):
             rows = usage.snapshot()['accounts']
-        self.assertEqual([r['id'] for r in rows], ['codex', 'claude', 'copilot', 'local'])
+        self.assertTrue({'codex', 'claude', 'copilot', 'local', 'muse', 'antigravity', 'nvidia'} <= {r['id'] for r in rows})
         self.assertFalse(any(r['ready'] for r in rows))
 
     def test_cloud_catalog_gates_brain_and_groups_selectors_once(self):
-        models = [dict(id='anthropic/claude-sonnet-5'), dict(id='openai-codex/gpt-6')]
+        selectors = {'claude': 'anthropic/claude-sonnet-5', 'codex': 'openai-codex/gpt-6',
+                     'copilot': 'github-copilot/claude-haiku-5.5-1m', 'muse': 'muse-code/muse-wonder-full-1.0',
+                     'antigravity': 'antigravity-cli/gemini-4-neon',
+                     'nvidia': 'nvidia/nvidia/llama-3.1-nemotron-70b-instruct'}
+        models = [dict(id=selector) for selector in selectors.values()]
         with patch.object(usage.lab_inference, 'executable', return_value='omp'), \
              patch.object(usage.lab_inference, 'catalog', return_value=(models,'')) as catalog, \
              patch.object(usage, '_usage', return_value=[]), \
@@ -102,7 +131,10 @@ class SubscriptionUsage(unittest.TestCase):
             rows = usage.snapshot()['accounts']
             catalog.assert_called_once()
             probe.assert_not_called()
-        self.assertEqual([row['models'] for row in rows], [['openai-codex/gpt-6'], ['anthropic/claude-sonnet-5'], [], []])
+        self.assertEqual({row['id']: row['models'] for row in rows if row['models']},
+                         {key: [value] for key, value in selectors.items()})
+        self.assertFalse(any(row['ready'] or row['remaining'] is not None for row in rows))
+        self.assertEqual({row['id'] for row in rows if row['catalogOnly']}, {'antigravity', 'nvidia'})
 
     def test_local_only_requires_matching_registered_auth_and_no_cloud_cli(self):
         ai = usage.local_ai
@@ -124,5 +156,7 @@ class SubscriptionUsage(unittest.TestCase):
 
     def test_selector_rejects_other_providers_and_contributor(self):
         for selector in ['openai/gpt-6', 'github-copilot/copilot-search-a', 'anthropic/gpt-6',
+                         'meta/muse-spark-1.3', 'muse-code/muse-wonder-1.0-contributor',
+                         'antigravity-cli/gemini-4-carbon-disabled', 'nvidia/../private', 'nvidia/a//b',
                          'openai-codex/gpt-6-contributor', 'maru-private/brain-uncensored', None]:
             self.assertIsNone(usage.provider_id(selector))

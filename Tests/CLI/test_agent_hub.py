@@ -61,6 +61,61 @@ class AgentHub(unittest.TestCase):
                          'PATH='+os.environ['PATH'],str(self.binary),'--offline','--model','provider/test',
                          '--approval-mode','always-ask-cached'])
 
+    def test_native_agents_require_current_approval_and_interactive_permissions(self):
+        import session_permissions as prefs
+        for name in ('copilot','agy','muse'):
+            with self.subTest(name=name):
+                binary = hub.w.HOME/name
+                binary.symlink_to(self.binary)
+                args = [name,'terminal',str(self.project)]
+                preview = hub.main(['plan',*args])
+                self.assertIn('신뢰 설정',preview['message'])
+                with patch.object(prefs,'effective',return_value='read'), self.assertRaises(ValueError):
+                    hub.main(['apply',preview['token'],*args])
+                with self.assertRaises(ValueError):
+                    hub.main(['plan',*args,'extra'])
+                self.opened.assert_not_called()
+                hub.main(['apply',preview['token'],*args])
+                command = self.opened.call_args.args[-1].read_text().splitlines()[1]
+                self.assertEqual(shlex.split(command),['exec','/usr/bin/env','-C',str(self.project),
+                                 'PATH='+os.environ['PATH'],str(binary),*prefs.arguments(name,'ask')])
+                self.opened.reset_mock()
+
+    def test_ide_approval_binds_verified_app_and_executable(self):
+        app = hub.w.HOME/'Antigravity IDE.app'
+        contents = app/'Contents'
+        (contents/'MacOS').mkdir(parents=True)
+        binary = contents/'MacOS/Electron'
+        binary.touch(mode=0o700)
+        info = contents/'Info.plist'
+        args = ['antigravity-ide','app',str(self.project)]
+        with patch.object(assistants,'ROOTS',(hub.w.HOME,)):
+            info.write_bytes(plistlib.dumps(dict(CFBundleIdentifier='other',CFBundleExecutable='Electron')))
+            with self.assertRaises(ValueError):
+                hub.main(['plan',*args])
+            info.write_bytes(plistlib.dumps(dict(CFBundleIdentifier='com.google.antigravity-ide',CFBundleExecutable='Electron')))
+            preview = hub.main(['plan',*args])
+            binary.write_text('changed')
+            with self.assertRaises(ValueError):
+                hub.main(['apply',preview['token'],*args])
+            self.opened.assert_not_called()
+            preview = hub.main(['plan',*args])
+            hub.main(['apply',preview['token'],*args])
+            self.opened.assert_called_once_with('/usr/bin/open','-a',app,self.project)
+
+    def test_registered_provider_selection_preserves_nested_model_id(self):
+        models = hub.lab_inference.choices([dict(provider='nvidia',id='vendor/chat'),
+                                            dict(provider='muse-code',id='chat')])
+        self.catalog.return_value = (models,'')
+        for selector in ('nvidia/vendor/chat','muse-code/chat'):
+            args = [*self.args[:3],selector]
+            preview = hub.main(['plan',*args])
+            hub.main(['apply',preview['token'],*args])
+            command = shlex.split(self.opened.call_args.args[-1].read_text().splitlines()[1])
+            self.assertEqual(command[command.index('--model')+1],selector)
+        with self.assertRaises(ValueError):
+            hub.main(['plan',*self.args[:3],'nvidia/chat'])
+
     def test_predictions_require_explicit_opt_in_even_with_existing_project_permissions(self):
         import session_permissions as prefs
         self.assertIs(prefs.command(['status'])['predictions'],False)

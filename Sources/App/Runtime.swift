@@ -63,7 +63,7 @@ struct TerminalDiagnostics: View {
                 SecurityWarning(errorMessage)
                 Button("다시 점검", systemImage: "arrow.clockwise") { revision += 1 }
             }
-            else { ProgressView("실행 경로 확인 중").controlSize(.small) }
+            else { WBLoading("실행 경로 확인 중…") }
         }.onWorkbenchRefresh {
             revision += 1
         }.task(id:revision) {
@@ -236,7 +236,8 @@ struct RuntimePanel: View {
                     .disabled(model.status?.rows.contains(where:{$0.default}) != true)
                 Button("전역 설정 복원…") { model.plan("restore") }
                 Spacer()
-                if model.busy { ProgressView().controlSize(.small).accessibilityLabel("런타임 처리 중") }
+                if model.busy && model.status == nil { WBLoading("런타임 확인 중…") }
+                else if model.busy { ProgressView().controlSize(.small).accessibilityLabel("런타임 처리 중") }
             }
             if let data = model.status {
                 ForEach(data.warnings.indices,id:\.self) { i in

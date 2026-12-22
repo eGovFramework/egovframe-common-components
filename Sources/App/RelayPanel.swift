@@ -26,6 +26,7 @@ private struct RelayStatus: Decodable {
         }
         let id, name, plan, reason: String
         let ready: Bool
+        let catalogOnly: Bool?
         let remaining, reset: Double?
         let windows: [Window]
         let models: [String]
@@ -123,7 +124,9 @@ struct RelayPanel: View {
                         WBMetric("자동 인계", value: status.settings.automatic ? "허용" : "꺼짐", symbol: "arrow.triangle.swap")
                     }
                 }
-                if busy || (status == nil && error.isEmpty) {
+                if status == nil && (busy || error.isEmpty) {
+                    WBLoading("협업 상태 확인 중…")
+                } else if busy {
                     ProgressView("협업 상태 확인 중…").controlSize(.small)
                 }
                 if !notice.isEmpty { WBNotice(notice, symbol: "checkmark.circle", tint: .teal) }
@@ -226,7 +229,7 @@ struct RelayPanel: View {
         } header: {
             WBSectionTitle("구독과 사용량", symbol: "chart.bar")
         } footer: {
-            Text("대화 한도 중 가장 낮은 잔여율입니다. 초기화 시각은 이 Mac 기준이며 결제 갱신일과 다릅니다.")
+            Text("대화 한도 중 가장 낮은 잔여율입니다. 초기화 시각은 이 Mac 기준이며 결제 갱신일과 다릅니다. 등록 모델만으로는 로그인이나 잔여량을 확인할 수 없습니다.")
         }
     }
 
@@ -485,8 +488,14 @@ private struct RelayPolicyForm: View {
         Section {
             ForEach(accounts) { account in
                 HStack(spacing: 12) {
-                    Toggle(account.name, isOn: allowed(account.id)).toggleStyle(.checkbox)
-                        .accessibilityLabel("\(account.name) 협업 허용")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(account.name, isOn: allowed(account.id)).toggleStyle(.checkbox)
+                            .accessibilityLabel("\(account.name) 협업 허용")
+                            .disabled(account.catalogOnly == true && !draft.providers.contains(account.id))
+                        if account.catalogOnly == true {
+                            Text("등록 모델과 비용만 표시 · 협업 제외").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 4) {
                         RelayFeeField(name: account.name, initial: saved.fees[account.id, default: 0]) { amount in
@@ -517,7 +526,7 @@ private struct RelayPolicyForm: View {
                     set: { draft.roles[role.0] = $0 }
                 )) {
                     Text("자동").tag("auto")
-                    ForEach(accounts.filter { draft.providers.contains($0.id) }) { account in
+                    ForEach(accounts.filter { $0.catalogOnly != true && draft.providers.contains($0.id) }) { account in
                         Text(account.name).tag(account.id)
                     }
                 }

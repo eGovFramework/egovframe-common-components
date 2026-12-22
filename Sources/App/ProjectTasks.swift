@@ -110,7 +110,8 @@ private struct ProjectTaskPanel: View {
                 }
             }
             Spacer()
-            if busy { ProgressView(activity).controlSize(.small) }
+            if busy && local == nil { WBLoading(activity) }
+            else if busy { ProgressView(activity).controlSize(.small) }
             Button("로컬 새로고침", systemImage: "arrow.clockwise") { request("list") }
                 .labelStyle(.iconOnly).keyboardShortcut("r").help("로컬 작업 새로고침 (⌘R) · GitHub는 별도로 조회하세요.")
         }

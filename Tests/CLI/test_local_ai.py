@@ -16,6 +16,32 @@ class Endpoints(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def test_environment_inventory_separates_tunnel_and_does_not_contact_servers(self):
+        bases=[ai.address(value) for value in ('localhost','127.0.0.1:18765','100.80.1.2')]
+        providers={ai.provider(base):ai.entry(base,['vendor/a','vendor/b'],True) for base in bases}
+        providers['third-party']={'apiKey':'never-export','baseUrl':bases[2]}
+        with patch.object(ai,'catalog',return_value=('',{'providers':providers})), patch.object(ai,'listing') as listing, patch.object(ai,'key') as key:
+            rows=ai.main(['environments'])
+            listing.assert_not_called()
+            key.assert_not_called()
+            self.assertEqual(rows,[dict(base=base,transport=kind,models=['vendor/a','vendor/b'])
+                                   for base,kind in zip(bases,('loopback','tunnel','tailscale'))])
+            with patch.object(ai,'check',return_value=dict(device='test',auth=True,models=['vendor/a'])) as check:
+                self.assertEqual(ai.main(['inspect',bases[2]])['models'],['vendor/a'])
+                del providers[ai.provider(bases[2])]
+                with self.assertRaisesRegex(ValueError,'등록'):
+                    ai.main(['inspect',bases[2]])
+                check.assert_called_once_with(bases[2])
+
+    def test_environment_inspection_obeys_profile_without_reading_keys(self):
+        base=ai.address('100.80.1.2')
+        providers={ai.provider(base):ai.entry(base,['demo'],True)}
+        with patch.object(ai,'catalog',return_value=('',{'providers':providers})), patch.object(ai,'listing') as listing:
+            for profile in ('si','public'):
+                with patch.object(ai.network,'read_profile',return_value=(profile,{'valid':True})), self.assertRaises(ValueError):
+                    ai.main(['inspect',base])
+            listing.assert_not_called()
+
     def test_address(self):
         self.assertEqual(ai.address('localhost:8080/v1/'),'http://127.0.0.1:8080/v1')
         self.assertEqual(ai.address('100.100.1.3'),'http://100.100.1.3:8080/v1')

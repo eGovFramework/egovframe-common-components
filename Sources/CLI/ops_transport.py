@@ -47,7 +47,7 @@ def validate(result,ids):
 def execute(args,ids,install=False):
     require(ids and len(ids)==len(set(ids)) and set(ids)<=ops_worker.PACKAGES.keys(),'지원하지 않는 도구입니다.')
     if install:
-        require(network_allowed(),'설치는 온라인 개인 네트워크 프로필에서만 가능합니다.')
+        require(network_allowed(),'설치는 온라인 개발환경 네트워크 프로필에서만 가능합니다.')
     # Nothing from the catalog, including URLs and package names, becomes code.
     entry = '''
 import json, sys

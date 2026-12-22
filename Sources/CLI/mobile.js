@@ -238,6 +238,10 @@ $("start").onclick = () => {
   refreshing = null;
   $("destination").textContent = `${project.name} · ${project.permission}`;
   $("permissionWarning").hidden = project.permission !== "전체 허용";
+  for (const option of $("kind").querySelectorAll("[data-native]")) {
+    option.disabled = project.permission !== "직접 승인";
+    if (option.disabled && option.selected) $("kind").value = "omp";
+  }
   showPredictionWarning();
   $("launch").showModal();
   $("launch").scrollTop = 0;

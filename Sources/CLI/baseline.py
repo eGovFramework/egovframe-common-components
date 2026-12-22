@@ -29,11 +29,11 @@ ENVIRONMENTS = {
                "logs":"로그 통합","remote":"원격 접속","deploy":"배포 자동화","cert":"인증서 관리"},
     "llm": {"apple-silicon":"Apple Silicon · 추론 장비","splash":"Splash · 추론 엔진",
             "qwen4":"Qwen4 35B A3B · GGUF","health":"Splash API · 상태 응답",
-            "brain-workbench":"로컬 LLM 추론 최적화 작업대","mmproj":"mmproj · 이미지 입력",
+            "brain-workbench":"Brain 추론 최적화 작업대","mmproj":"mmproj · 이미지 입력",
             "trend":"MARU Trend · 헤드라인 번역·요약","tailscale":"Tailscale · 사설 연결"}
 }
 EXTRA = "maru-environments-v3.json"
-PROFILE_NAMES = {"personal":"개발환경","si":"실행환경","public":"운영환경","llm":"로컬 LLM 환경"}
+PROFILE_NAMES = {"personal":"개발환경","si":"실행환경","public":"운영환경","llm":"Brain 전용 환경"}
 
 
 def load(filename,root):
@@ -151,7 +151,7 @@ def environment(key,probe=False):
             import token_servers
             try:
                 checks = token_servers.inventory()
-                require(set(checks)==set(labels),"로컬 LLM 점검 응답을 확인하세요.")
+                require(set(checks)==set(labels),"Brain 점검 응답을 확인하세요.")
                 data["probed"] = True
             except (ValueError,OSError) as error:
                 checks = {}
@@ -169,13 +169,16 @@ def environment(key,probe=False):
         data,active=local_report(key,root)
         checks=egov_checks.inspect([name for name in ids if name not in assistants.APPS],active)
         for name in assistants.APPS.keys() & set(ids):
-            checks[name] = ("ready","Mac 앱 확인 · 계정 상태 미확인") if assistants.installed(name) else ("missing","Mac 앱 미확인 · 공식 웹 이용 가능")
+            if not assistants.APPS[name]["app"]:
+                checks[name] = ("unknown","웹 서비스 · 계정 상태 미확인")
+            else:
+                checks[name] = ("ready","Mac 앱 확인 · 계정 상태 미확인") if assistants.installed(name) else ("missing","Mac 앱 미확인 · 공식 웹 이용 가능")
         require(set(checks)==set(ids),"환경 점검 결과 누락")
     if bundled:
         data["source"] = "bundled"
     data["revision"] = ops.digest([key,data["revision"],policy])[:12]
     for name in ids:
-        state,detail = checks.get(name,("unknown","로컬 LLM 점검 전" if not probe else "연결 확인 필요"))
+        state,detail = checks.get(name,("unknown","Brain 점검 전" if not probe else "연결 확인 필요"))
         data["rows"].append(dict(id=name,label=labels[name],category="environment",
                                  required=name in required or (name in conditional and name not in skipped),
                                  conditional=name in conditional,state=state,detail=detail))
@@ -355,7 +358,7 @@ def main(args):
     require(len(args)==1 or (len(args)==3 and args[1]=="export"),"maru baseline personal|si|public|llm history | [probe] [export TOKEN]")
     data = environment(args[0],probe)
     if len(args)==3 and args[0]=="llm":
-        require(data["probed"],data.get("notice","로컬 LLM 연결을 확인하세요."))
+        require(data["probed"],data.get("notice","Brain 연결을 확인하세요."))
     return audit(data,args[2] if len(args)==3 else None)
 
 

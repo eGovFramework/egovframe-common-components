@@ -353,6 +353,11 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         let groups = MenuGroup.all
         precondition(groups.first{$0.title=="보안"}?.labels == ["보안","공급망","보고서","시스템"])
         precondition(MenuGroup.matches("SSH 설정")==[17] && MenuGroup.matches("인터넷 계정")==[9])
+        let accountData = #"{"accounts":[{"id":"a","label":"Mail","provider":"IMAP","services":[{"id":"mail","label":"메일","active":null,"count":null,"unit":"건","note":""}]}],"notice":"","issue":"일부 서비스 확인 필요"}"#
+        let partialAccounts = try JSONDecoder().decode(InternetAccounts.self,from:Data(accountData.utf8))
+        precondition(partialAccounts.issue != nil && partialAccounts.accounts.first?.services.first?.amount == "미확인")
+        let empty = try JSONDecoder().decode(InternetAccounts.self,from:Data(#"{"accounts":[],"notice":""}"#.utf8))
+        precondition(empty.accounts.isEmpty && empty.issue == nil)
         precondition(ReportDocument.warning("갱신 실패 2회") && !ReportDocument.warning("미완료 0회 · 갱신 실패 0회"))
         precondition(ReportDocument.warning("3건 발견") && !ReportDocument.warning("23개 구성요소"))
         let blocks=ReportDocument.parse("# 점검\n| 항목 | 결과 |\n| --- | --- |\n| 방화벽 | 활성 |\n~~~\n# 원문\n~~~")

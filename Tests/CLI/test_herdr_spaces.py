@@ -146,6 +146,17 @@ class HerdrSpaces(unittest.TestCase):
             rows = h.inventory()['projects']
         self.assertEqual([(r['running'],r['working'],r['agents']) for r in rows],[(2,1,[]),(0,0,[])])
 
+    def test_native_sessions_do_not_silently_downgrade_project_permissions(self):
+        for kind,label in [('copilot','GitHub Copilot'),('agy','Antigravity'),('muse','Muse Code')]:
+            with self.subTest(kind=kind):
+                for mode in ('read','develop','full'):
+                    with self.assertRaisesRegex(ValueError,'직접 승인'):
+                        h._arguments(kind,mode,False)
+                name,args=h._arguments(kind,'ask',False)
+                self.assertEqual(name,label)
+                self.assertEqual(h._kind({'agent':label}),kind)
+                self.assertFalse({'--yolo','--allow-all','--auto-approve'}.intersection(args))
+
     def test_start_rejects_non_personal_or_non_agent_before_creating_workspace(self):
         for project,kind in ((self.projects[1],'codex'),(self.projects[0],'sh'),('unknown','omp')):
             with self.assertRaises(ValueError):
