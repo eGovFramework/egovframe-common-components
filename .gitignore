@@ -1,6 +1,7 @@
 .DS_Store
 *.app/
 .build/
+.codegraph/
 build/
 DerivedData/
 *.xcuserstate

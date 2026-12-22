@@ -11,6 +11,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import code_graph
 import container_tools as ct
 import network
 import ops
@@ -518,6 +519,7 @@ def terminal(page):
                             lambda value=tool:launch(folder,value))
     for tool in ("herdr","omp","starship"):
         page.row(tool,shutil.which(tool) or "개발 도구에서 설치하세요.")
+    code_graph.panel(page)
 
 PAGES["terminal"] = terminal
 

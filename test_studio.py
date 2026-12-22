@@ -27,6 +27,31 @@ class Studio(unittest.TestCase):
             q.execute("develop-omp",q.execute("develop-omp")["token"])
             self.assertEqual([c.args[1] for c in launch.call_args_list],["herdr","omp"])
 
+    def test_codegraph_refuses_linked_index_and_stale_plan(self):
+        folder = self.root.resolve()
+        (folder/".git").mkdir()
+        with patch.object(s.shutil,"which",return_value="/bin/codegraph"), \
+                patch.object(s.code_graph,"run",return_value="1.6.7") as run:
+            page = s.Page("terminal",folder)
+            s.code_graph.panel(page)
+            token = page.execute("codegraph-init")["token"]
+            (folder/".codegraph").symlink_to(folder.parent)
+            with self.assertRaises(ValueError):
+                page.execute("codegraph-init",token)
+            blocked = s.Page("terminal",folder)
+            s.code_graph.panel(blocked)
+            self.assertFalse(blocked.actions)
+            self.assertTrue(all(call.args[1]=="--version" for call in run.call_args_list))
+
+    def test_codegraph_preserves_existing_config(self):
+        config = self.root/"config.toml"
+        config.write_text("[tools]\n")
+        with patch.object(s.code_graph,"CONFIG",config),patch.object(s.code_graph,"run") as run:
+            with self.assertRaises(ValueError):
+                s.code_graph.install()
+            run.assert_not_called()
+        self.assertEqual(config.read_text(),"[tools]\n")
+
     def test_java(self):
         (self.root/"pom.xml").write_text("<parent>spring-boot-starter-parent<version>3.3.0</version></parent>org.egovframe")
         (self.root/"gradlew").write_text("exit 1")

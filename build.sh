@@ -7,7 +7,7 @@ mkdir -p "$c"/{Resources,MacOS}
 mkdir -p "$c/Resources/prototypes"
 cp prototypes/fleet.py "$c/Resources/prototypes/"
 cp Info.plist "$c/"
-cp ./{security-report,network-check} "$c/Resources/"
+cp ./{security-report,network-check,code_graph.py} "$c/Resources/"
 rm -f "$c/Resources/AppIcon.icns"
 cp AppIcon.icns "$c/Resources/MaruMoon.icns"
 cp container_tools.py splash_auth.py ssh-connect.command ssh-tools.command ssh_manage.py authorized_edit.py local_ai.py ax_agents.py ax_control.py ax_knowledge.py ax_security.py ax_delivery.py maru repositories github-check github-login.command readiness workbench.py antivirus.py network.py office.py ops.py runtime.py studio.py portfolio.py baseline.py ax_fleet.py "$c/Resources/"
