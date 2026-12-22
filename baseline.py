@@ -14,7 +14,7 @@ import workbench as w
 from workbench import require
 
 PACKAGES = set(w.TOOLS)|set(ops.CASKS)
-STATES = ("ready","missing","different","unknown")
+STATES = ("ready","missing","different","unknown","unconfigured")
 ENVIRONMENTS = {
     "personal": {"jdk21":"개발 도구용 JDK 21", "junit":"JUnit · 단위 테스트",
                  **{key:spec["label"] for key,spec in assistants.APPS.items()}},
@@ -135,7 +135,16 @@ def environment(key,probe=False):
     else:
         import egov_checks
         data,active = local_report(key,root)
-        checks = egov_checks.inspect([name for name in ids if name not in assistants.APPS],active)
+        import ops_config
+        checks = egov_checks.inspect([name for name in ids if name not in assistants.APPS and name not in ops_config.GROUPS],active)
+        if key=="public":
+            require(not set(required).intersection(ops_config.GROUPS),"운영 도구 구성은 선택 항목입니다.")
+            choices = {}
+            for category in ops_config.GROUPS:
+                state,detail,choices[category] = ops_config.summary(category)
+                checks[category] = state,detail
+            if any(choices.values()):
+                data["revision"] = ops.digest([data["revision"],choices])
         for name in assistants.APPS.keys() & set(ids):
             checks[name] = ("ready","Mac 앱 확인 · 계정 상태 미확인") if assistants.installed(name) else ("missing","Mac 앱 미확인 · 공식 웹 이용 가능")
         require(set(checks)==set(ids),"환경 점검 결과 누락")
@@ -187,7 +196,7 @@ def delta(old,new):
             if item is None:
                 return "없음"
             require(item["state"] in STATES and type(item["required"]) is bool,"점검표 손상")
-            state = {"ready":"확인","missing":"누락","different":"버전 차이","unknown":"미확인"}[item["state"]]
+            state = {"ready":"확인","missing":"누락","different":"버전 차이","unknown":"미확인","unconfigured":"미구성"}[item["state"]]
             return ("필수 " if item["required"] else "선택 ")+state
         changes.append(name+" · "+describe(a)+" → "+describe(b))
     if old["revision"]!=new["revision"]:

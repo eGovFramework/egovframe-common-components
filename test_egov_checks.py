@@ -11,8 +11,7 @@ class EgovChecks(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        paths = patch.multiple(egov, HOME=self.root, APPLICATIONS=self.root/'system-apps',
-                               BREW=self.root/'brew', SYSTEM={'log': self.root/'bin/log'})
+        paths = patch.multiple(egov, HOME=self.root, BREW=self.root/'brew', SYSTEM={'log': self.root/'bin/log'})
         paths.start()
         self.addCleanup(paths.stop)
 
@@ -67,13 +66,7 @@ class EgovChecks(unittest.TestCase):
         (self.root/'brew/opt/tomcat').symlink_to('../Cellar/tomcat/11.0.1_1')
         self.assertIn('Homebrew Tomcat 11.0.1', egov.inspect(['tomcat'], None)['tomcat'][1])
 
-    def test_local_app_and_executable_evidence(self):
-        (self.root/'system-apps/Slack.app').mkdir(parents=True)
-        self.executable('brew/bin/prometheus')
+    def test_system_log_requires_executable(self):
+        self.assertEqual(egov.inspect(['log'], None)['log'][0], 'missing')
         self.executable('bin/log')
-        rows = egov.inspect(['notify', 'monitor', 'log'], None)
-        self.assertEqual(rows['notify'][0], 'missing')
-        self.assertEqual(rows['log'][0], 'ready')
-        self.assertIn('가동 미확인', rows['monitor'][1])
-        self.executable('system-apps/Slack.app/Contents/MacOS/Slack')
-        self.assertEqual(egov.inspect(['notify'], None)['notify'][0], 'ready')
+        self.assertEqual(egov.inspect(['log'], None)['log'][0], 'ready')

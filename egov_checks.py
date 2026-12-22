@@ -4,11 +4,9 @@ from pathlib import Path
 import re
 
 HOME = Path.home()
-APPLICATIONS = Path('/Applications')
 BREW = Path('/opt/homebrew')
 SYSTEM = {'curl': Path('/usr/bin/curl'), 'log': Path('/usr/bin/log'),
           'launchctl': Path('/bin/launchctl')}
-MESSENGERS = ('Slack', 'Microsoft Teams', 'Discord', 'Mattermost', 'Zoom.us')
 # Maven group path, artifact selector, minimum release, optional required major/minor.
 LIBRARIES = {
     'junit': (('org/junit/jupiter', 'junit-jupiter*', (5,), ()),
@@ -38,22 +36,6 @@ def _java(key, active):
 
 def _executable(path):
     return path.is_file() and os.access(path, os.X_OK)
-
-
-def _messenger():
-    for root in (APPLICATIONS, HOME/'Applications'):
-        for name in MESSENGERS:
-            app = root/(name+'.app')
-            if any(_executable(p) for p in (app/'Contents/MacOS').glob('*')):
-                return 'ready', f'{name} 앱 · 연결 미확인'
-    return 'missing', '응용 프로그램 폴더에 앱 미확인'
-
-
-def _monitor():
-    for name in ('prometheus', 'grafana', 'grafana-server', 'node_exporter'):
-        if _executable(BREW/'bin'/name):
-            return 'ready', f'{name} 실행 파일 · 가동 미확인'
-    return 'missing', 'Homebrew 모니터링 실행 파일 미확인'
 
 
 def _versions(key):
@@ -93,16 +75,12 @@ def _library(key):
 def _check(key, active):
     if key in ('jdk21', 'jdk17'):
         return _java(key, active)
-    if key == 'notify':
-        return _messenger()
     if key in LIBRARIES:
         return _library(key)
     if key in SYSTEM:
         if _executable(SYSTEM[key]):
             return 'ready', f'macOS {key} 실행 파일 확인'
         return 'missing', f'macOS {key} 실행 파일 미확인'
-    if key == 'monitor':
-        return _monitor()
     raise ValueError('지원하지 않는 전자정부 표준프레임워크 점검 항목')
 
 

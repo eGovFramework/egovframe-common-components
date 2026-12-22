@@ -15,6 +15,7 @@ fi
 case "${1:-status}" in
  control) shift; exec /usr/bin/python3 -I "$base/ax_control.py" "$@" ;;
  baseline) shift; exec /usr/bin/python3 -I "$base/baseline.py" "$@" ;;
+ configure) shift; exec /usr/bin/python3 -I "$base/ops_config.py" "$@" ;;
  assistants) shift; exec /usr/bin/python3 -I "$base/assistants.py" "$@" ;;
  ssh) shift; exec /usr/bin/python3 -I "$base/ssh_manage.py" "$@" ;;
  ai) shift; exec /usr/bin/python3 -I "$base/local_ai.py" "$@" ;;
@@ -43,5 +44,5 @@ case "${1:-status}" in
   for tool in brew chezmoi git gh ssh herdr omp mise starship clamscan freshclam tailscale; do
    printf '%s\t%s\n' "$tool" "$(command -v "$tool" || echo '경로에서 찾지 못함')"
   done ;;
- *) echo 'maru status | report | tools | repos | github | readiness | packages | tasks | open | start | av | network | office | ops | runtime | ai | ssh | studio | baseline | assistants | control' >&2; exit 2 ;;
+ *) echo 'maru status | report | tools | repos | github | readiness | packages | tasks | open | start | av | network | office | ops | runtime | ai | ssh | studio | baseline | configure | assistants | control' >&2; exit 2 ;;
 esac

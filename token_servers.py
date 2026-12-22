@@ -29,7 +29,7 @@ def target(role):
     return entry
 
 
-def _connection(role):
+def connection(role):
     local_ai.allowed("http://127.0.0.1:8080/v1")
     cfg=target(role)
     if cfg:
@@ -50,7 +50,7 @@ def _connection(role):
 
 def inventory():
     try:
-        args=_connection('brain')
+        args=connection('brain')
         source=Path(__file__).with_name('brain_inventory.py').read_bytes()
         result=subprocess.run(args,input=source,capture_output=True,timeout=30)
     except subprocess.TimeoutExpired:
@@ -68,7 +68,7 @@ def inventory():
 
 def execute(role,verb):
     require(verb in ('check','setup'),'작업 확인 필요')
-    args=_connection(role)+[role,verb]
+    args=connection(role)+[role,verb]
     result=subprocess.run(args,input=WORKER.read_bytes(),capture_output=True,timeout=1800 if verb=='setup' else 110)
     if result.returncode==255:
         raise ValueError(role+' SSH 연결 실패 · 계정, Tailscale, 기존 호스트 지문과 공개키를 확인하세요.')

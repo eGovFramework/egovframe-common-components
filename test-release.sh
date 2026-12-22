@@ -47,6 +47,11 @@ for key in personal si public; do
     "$cli" baseline "$key" export "$token" | /usr/bin/python3 -I -c 'from pathlib import Path;import sys,json;f=Path(json.load(sys.stdin)["saved"]);assert f.is_file() and str(Path.home()) not in f.read_text()'
 done
 "$cli" baseline llm | /usr/bin/python3 -I -c 'import sys,json;d=json.load(sys.stdin);assert d["source"]=="bundled" and not d["probed"] and all(r["state"]=="unknown" for r in d["rows"]) and {r["required"] for r in d["rows"]}=={True,False}'
+for group in monitor notify; do
+    "$cli" configure status "$group" | /usr/bin/python3 -I -c 'import sys,json;d=json.load(sys.stdin);assert not d["ids"] and d["presets"] and d["tools"] and not d["links"]'
+done
+printf '%s' '{"target":"home","ids":["grafana"]}' | "$cli" configure save monitor >/dev/null
+"$cli" baseline public | /usr/bin/python3 -I -c 'import sys,json;rows={r["id"]:r for r in json.load(sys.stdin)["rows"]};assert rows["monitor"]["state"]=="unknown" and rows["notify"]["state"]=="unconfigured"'
 echo 'Baseline export PASS'
 test -s ax.md
 echo 'Offline operations'

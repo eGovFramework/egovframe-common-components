@@ -1,0 +1,369 @@
+import SwiftUI
+
+private struct OperationsConfiguration: Decodable {
+    struct Preset: Decodable, Identifiable {
+        let id, label, detail: String
+        let ids, recommendedTargets: [String]
+    }
+    struct Tool: Decodable, Identifiable {
+        let id, label, detail, license, url, hint, method, package: String
+        let port: Int
+        var source: String {
+            switch method {
+            case "image": return "Docker 이미지 받기만"
+            case "cask": return "Homebrew 앱"
+            default: return "Homebrew 패키지"
+            }
+        }
+    }
+    struct Report: Decodable {
+        struct Check: Decodable {
+            let state, detail: String
+            var label: String {
+                switch state {
+                case "ready": return "준비됨"
+                case "missing": return "미설치"
+                case "blocked": return "차단됨"
+                default: return "미확인"
+                }
+            }
+        }
+        let memory, free: Int
+        let used: [Int]
+        let tools: [String:Check]
+    }
+    let category, title, target, message: String
+    let ids: [String]
+    let selections: [String:[String]]
+    let presets: [Preset]
+    let tools: [Tool]
+    let saved, links: Bool
+    let report: Report?
+    let token, preview: String?
+    let blocked: Bool?
+}
+
+@MainActor private final class OperationsSettings: ObservableObject {
+    private struct Request: Encodable {
+        let target: String
+        let ids: [String]
+        let token: String?
+    }
+    enum Action: String {
+        case status, probe, save, reset, plan, apply
+        var progress: String {
+            switch self {
+            case .status: return "저장값 불러오는 중…"
+            case .probe: return "자원과 설치 상태 점검 중…"
+            case .save: return "선택 저장 중…"
+            case .reset: return "저장값 초기화 중…"
+            case .plan: return "설치 계획 확인 중…"
+            case .apply: return "설치 및 저장 중 · 완료될 때까지 기다려 주세요."
+            }
+        }
+    }
+
+    enum Replacement {
+        case reload, close, target(String)
+    }
+    @Published var pending: Replacement?
+    @Published var confirmReset = false
+    @Published var confirmInstall = false
+    let category: String
+    @Published private(set) var data: OperationsConfiguration?
+    @Published private(set) var target = "home"
+    @Published private(set) var ids = [String]()
+    @Published private(set) var report: OperationsConfiguration.Report?
+    @Published private(set) var action: Action?
+    @Published private(set) var reviewing = false
+    @Published private(set) var message = ""
+    @Published private(set) var warning = false
+    private(set) var changed = false
+
+    init(category: String) { self.category = category }
+
+    var busy: Bool { action != nil }
+    var savedIDs: [String]? { data?.selections[target] }
+    var dirty: Bool { Set(ids) != Set(savedIDs ?? []) }
+    var canApprove: Bool {
+        reviewing && data?.blocked != true && data?.token?.isEmpty == false && data?.preview?.isEmpty == false
+    }
+
+    func switchTarget(_ key: String) {
+        guard !busy, !reviewing else { return }
+        target = key
+        report = nil
+        select(savedIDs ?? [])
+    }
+
+    func select(_ selection: [String]) {
+        guard !busy, !reviewing else { return }
+        ids = selection
+        message = ""
+    }
+
+    func back() {
+        guard !busy else { return }
+        reviewing = false
+        message = ""
+    }
+
+    func run(_ verb: Action) {
+        guard !busy, verb == .apply ? canApprove : !reviewing else { return }
+        let request = Request(target: target, ids: ids, token: verb == .apply ? data?.token : nil)
+        let key = category
+        action = verb
+        message = ""
+        warning = false
+        if verb == .probe || verb == .plan || verb == .apply { report = nil }
+        Task {
+            defer { action = nil }
+            do {
+                let result = try await Task.detached {
+                    let input = verb == .status ? nil : String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+                    let text = try query("configure", [verb.rawValue, key], input: input)
+                    return try JSONDecoder().decode(OperationsConfiguration.self, from: Data(text.utf8))
+                }.value
+                data = result
+                report = result.report
+                message = result.message
+                warning = result.blocked == true
+                reviewing = verb == .plan
+                switch verb {
+                case .status:
+                    target = result.target
+                    ids = result.ids
+                case .reset, .save, .apply:
+                    if !warning {
+                        changed = true
+                        ids = savedIDs ?? []
+                    }
+                case .probe:
+                    if savedIDs != nil { changed = true }
+                case .plan:
+                    if !canApprove && !warning {
+                        warning = true
+                        message = "승인 가능한 계획이 없습니다. \(result.message)"
+                    }
+                }
+            } catch {
+                if savedIDs != nil { changed = true }
+                reviewing = false
+                warning = true
+                message = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct OperationsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var model: OperationsSettings
+    private let onChanged: () -> Void
+    private let jade = Color(red: 0.12, green: 0.49, blue: 0.45)
+
+    init(category: String, onChanged: @escaping () -> Void) {
+        _model = StateObject(wrappedValue: OperationsSettings(category: category))
+        self.onChanged = onChanged
+    }
+
+    private func name(_ target: String) -> String {
+        target == "mac" ? "이 Mac" : target == "home" ? "Home-Server" : "Brain-Server"
+    }
+
+    private func replacingSelection(_ operation: OperationsSettings.Replacement, confirmed: Bool = false) {
+        if model.dirty && !confirmed { model.pending = operation; return }
+        switch operation {
+        case .reload: model.run(.status)
+        case .close: dismiss()
+        case .target(let key): model.switchTarget(key)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(model.data?.title ?? "운영환경 설정").font(.title2.bold())
+                Spacer()
+                if model.reviewing {
+                    Text(name(model.target) + " · 설치 미리보기").font(.headline)
+                } else {
+                    Button("저장값 다시 불러오기", systemImage: "arrow.clockwise") {
+                        replacingSelection(.reload)
+                    }
+                }
+            }.padding(16).disabled(model.busy)
+            Divider()
+            if let data = model.data {
+                if model.reviewing {
+                    review(data)
+                } else {
+                    editor(data)
+                }
+            } else { Spacer() }
+            Divider()
+            footer
+        }
+        .frame(minWidth: 640, idealWidth: 700, maxWidth: 860, minHeight: 430, idealHeight: 560, maxHeight: 720)
+        .interactiveDismissDisabled(model.busy || model.dirty || model.reviewing)
+        .onAppear { if model.data == nil { model.run(.status) } }
+        .onDisappear { if model.changed { onChanged() } }
+        .confirmationDialog("저장하지 않은 선택을 버릴까요?", isPresented: Binding(
+            get: { model.pending != nil }, set: { if !$0 { model.pending = nil } }
+        ), titleVisibility: .visible, presenting: model.pending) { operation in
+            Button("변경 버리기", role: .destructive) { replacingSelection(operation, confirmed: true) }
+            Button("취소", role: .cancel) {}
+        }
+    }
+
+    private func editor(_ data: OperationsConfiguration) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Picker("대상", selection: Binding(get: { model.target }, set: { key in
+                    if key != model.target { replacingSelection(.target(key)) }
+                })) {
+                    ForEach(["mac", "home", "brain"], id: \.self) { key in
+                        Text(name(key) + (data.selections[key] == nil ? "" : " · 저장됨")).tag(key)
+                    }
+                }.pickerStyle(.segmented)
+                Button("대상 점검", systemImage: "stethoscope") { model.run(.probe) }
+            }.padding(.horizontal, 16).padding(.vertical, 10).disabled(model.busy)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let report = model.report { resources(report) }
+                    else {
+                        Text(model.target == "mac" ? "대상 점검으로 이 Mac의 자원과 전체 도구 상태를 확인하세요." : "점검·미리보기·설치 시 기존 SSH 연결로 대상에 접근합니다.")
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("추천 구성").font(.headline)
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        ForEach(data.presets) { preset in
+                            presetCard(preset, tools: data.tools)
+                        }
+                    }
+                    HStack {
+                        Text("직접 선택").font(.headline)
+                        Text("구성을 고른 뒤에도 항목을 바꿀 수 있습니다.").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("선택 해제") { model.select([]) }.disabled(model.ids.isEmpty)
+                    }
+                    Text("Docker 항목은 실행 중인 로컬 ARM64 엔진이 필요합니다. 설치 시 이미지만 받습니다.").font(.callout).foregroundStyle(.secondary)
+                    if !data.links { Text("현재 네트워크 정책에서는 공식 사이트 링크를 열 수 없습니다.").foregroundStyle(.secondary) }
+                    ForEach(data.tools) { tool in
+                        Divider()
+                        toolRow(tool, links: data.links)
+                    }
+                }.padding(.horizontal, 16).padding(.bottom, 16).disabled(model.busy)
+            }.id(model.target)
+        }
+    }
+
+    private func resources(_ report: OperationsConfiguration.Report) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("총 메모리 \(report.memory) MiB   ·   디스크 여유 \(report.free) MiB").monospacedDigit()
+            Text(report.used.isEmpty ? "점검한 TCP 포트 충돌 없음" : "사용 중인 TCP 포트: " + report.used.map(String.init).joined(separator: ", "))
+                .foregroundStyle(report.used.isEmpty ? Color.secondary : .orange)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func presetCard(_ preset: OperationsConfiguration.Preset, tools: [OperationsConfiguration.Tool]) -> some View {
+        let selected = Set(model.ids) == Set(preset.ids)
+        let labels = tools.filter { preset.ids.contains($0.id) }.map(\.label)
+        return Button { model.select(preset.ids) } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    Text(preset.label).font(.headline)
+                    if preset.recommendedTargets.contains(model.target) {
+                        Text("추천").bold().foregroundStyle(jade)
+                    }
+                }
+                Text(preset.detail)
+                Text(labels.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
+            }.fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                .background(selected ? jade.opacity(0.12) : Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func toolRow(_ tool: OperationsConfiguration.Tool, links: Bool) -> some View {
+        let check = model.report?.tools[tool.id]
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Toggle(tool.label, isOn: Binding(get: { model.ids.contains(tool.id) }, set: { enabled in
+                    model.select(enabled ? model.ids + [tool.id] : model.ids.filter { $0 != tool.id })
+                })).toggleStyle(.checkbox).font(.headline)
+                Text(tool.license).foregroundStyle(.secondary)
+                if links, let url = URL(string: tool.url), url.scheme == "https" { Link("공식 사이트", destination: url) }
+                Spacer()
+                if let check {
+                    Text(check.label).bold().foregroundStyle(check.state == "ready" ? jade : Color.orange)
+                } else { Text("미점검").foregroundStyle(.secondary) }
+            }
+            Text(tool.detail)
+            Text(tool.source + " · " + tool.package + (tool.port > 0 ? " · TCP \(tool.port)" : ""))
+                .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            if !tool.hint.isEmpty { Text(tool.hint).foregroundStyle(.secondary) }
+            if let check, !check.detail.isEmpty { Text(check.detail).textSelection(.enabled) }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func review(_ data: OperationsConfiguration) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(model.canApprove ? "설치 전 확인" : "설치 승인 불가").font(.headline)
+                Text(data.tools.filter { model.ids.contains($0.id) }.map(\.label).joined(separator: " · "))
+                if let report = model.report { resources(report) }
+                Divider()
+                if let preview = data.preview { Text(preview).textSelection(.enabled) }
+                Text("패키지만 준비합니다. Docker 이미지는 내려받기만 하며 로그인, 서비스 시작, 포트 개방, 기존 설정 덮어쓰기는 하지 않습니다.")
+                    .foregroundStyle(.secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+        }
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let action = model.action {
+                HStack { ProgressView().controlSize(.small); Text(action.progress) }
+            } else if !model.message.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    notice.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { notice }
+                }.frame(maxHeight: 84, alignment: .topLeading)
+            }
+            HStack {
+                if model.reviewing {
+                    Button("선택으로 돌아가기") { model.back() }.keyboardShortcut(.cancelAction)
+                    Spacer()
+                    Button("설치 및 저장 승인…") { model.confirmInstall = true }
+                        .buttonStyle(.borderedProminent).tint(jade).disabled(!model.canApprove)
+                        .confirmationDialog("\(name(model.target))에 설치하고 선택을 저장할까요?", isPresented: $model.confirmInstall, titleVisibility: .visible) {
+                            Button("승인하고 설치") { model.run(.apply) }
+                            Button("취소", role: .cancel) {}
+                        } message: { Text("미리 본 계획을 실행합니다. 설치 중에는 취소할 수 없습니다.") }
+                } else {
+                    Button("닫기") { replacingSelection(.close) }.keyboardShortcut(.cancelAction)
+                    if model.data != nil {
+                        Button("저장값 초기화…") { model.confirmReset = true }.disabled(model.savedIDs == nil)
+                            .confirmationDialog("\(name(model.target))의 저장값을 지울까요?", isPresented: $model.confirmReset, titleVisibility: .visible) {
+                                Button("저장값 초기화", role: .destructive) { model.run(.reset) }
+                                Button("취소", role: .cancel) {}
+                            } message: { Text("현재 선택도 지워집니다. 다른 대상과 설치된 도구는 그대로 둡니다.") }
+                        Spacer()
+                        Text((model.ids.isEmpty ? "미구성" : "\(model.ids.count)개 선택") + (model.dirty ? " · 변경됨" : ""))
+                        Button("선택만 저장") { model.run(.save) }
+                        Button("설치 미리보기…") { model.run(.plan) }
+                            .buttonStyle(.borderedProminent).tint(jade).disabled(model.ids.isEmpty)
+                    } else { Spacer() }
+                }
+            }.disabled(model.busy)
+        }.padding(16)
+    }
+
+    private var notice: some View {
+        Text(model.message).foregroundStyle(model.warning ? Color.orange : .primary)
+            .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+    }
+}

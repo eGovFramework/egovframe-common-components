@@ -123,7 +123,7 @@ bash test-release.sh
 
 - 개발환경: [eGovFrame 5.0 시작 가이드](https://www.egovframe.go.kr/docs/5.0/getting-started)의 개발 도구용 JDK 21과 Maven 캐시의 JUnit을 점검한다. 특정 편집기는 요구하지 않는다.
 - 실행환경: JDK 17 이상과 웹 MVC 예제용 RTE·Spring MVC, 선택형 MyBatis·Tomcat을 점검한다. Maven 캐시와 Homebrew에서 찾으며 실제 배포나 호환성 인증이 아니다.
-- 운영환경: [운영환경의 모니터링·소통 역할](https://www.egovframe.go.kr/home/sub.do?menuNo=17)을 참고해 시스템 로그·서비스·HTTP 확인 도구와 관제·소통 앱을 점검한다. 도구 선정은 MARU 권장 기준이다.
+- 운영환경: [운영환경의 모니터링·소통 역할](https://www.egovframe.go.kr/home/sub.do?menuNo=17)을 참고해 시스템 로그·서비스·HTTP 확인 도구를 점검한다. 모니터링·운영 소통은 아래에서 선택한 항목만 판정한다.
 - 로컬 LLM 환경: 목록만 볼 때는 접속하지 않는다. **Brain 서버 점검**을 누르면 개인 네트워크 프로필과 기존 SSH 신뢰 설정으로 읽기 전용 조회한다. 이미지 입력·대체 엔진을 포함한 14개 항목이 필수이고 Tailscale만 선택이다. 기존 접속 경로가 Tailscale이면 조회할 때 연결이 필요하다. 연결 실패는 누락이 아닌 미확인으로 표시한다. 저장 시 다시 조회한다.
 
 점검표 저장을 누르면 ~/Library/Application Support/MARU WorkBench/standards 아래 프로필 폴더에 JSON 파일이 생긴다. 이전에 같은 프로필로 저장한 결과와 변경점을 비교한다. 파일에는 기준 식별자, 프로필, 허용된 도구 이름, 필수 여부와 판정이 있다. 조직 밖으로 내보내기 전 소프트웨어 목록 공개 정책을 확인한다. 원본 CLI 응답에는 상세 정보와 저장 경로가 있으므로 공유에는 저장된 파일만 사용한다.
@@ -137,3 +137,19 @@ maru baseline llm probe
 ```
 
 앱 자체는 Apple 공증 전 로컬 서명 빌드다. 개발 환경 점검 결과는 제품 실행, 계정 권한, 기관 보안 요건의 충족을 보증하지 않는다.
+
+### 운영환경 → 선택 항목 → 구성
+
+1. **모니터링 도구** 또는 **운영 소통 도구** 옆에서 **구성**을 연다. 이 Mac·Home-Server·Brain-Server의 선택은 각각 보관한다. 아무것도 고르지 않으면 미구성이며 누락으로 세지 않는다.
+2. 추천 조합을 고른 뒤 체크박스로 바꿀 수 있다. Home의 표준형은 Grafana·Prometheus·Uptime Kuma다. Docker가 없다면 앞의 두 도구만 먼저 선택할 수 있다. 관제 대상에 필요한 수집기와 데이터베이스, 계정·접속 주소는 별도다.
+3. **대상 점검**은 설치 여부, 총 메모리, 디스크 여유와 기본 TCP 포트 사용 여부를 조회한다. 원격 조회는 개인 네트워크 프로필과 기존 SSH 신뢰 설정이 필요하다. 확인 시각과 도구별 상태만 이 Mac에 기록하며 1시간이 지나면 다시 점검해야 한다.
+4. **선택만 저장**은 서버에 접속하지 않는다. 같은 Mac에서 저장값을 다시 불러오거나 서버 초기화 후 연결을 복원하고 **설치 미리보기**로 빠진 도구를 확인한다. 초기화는 해당 대상의 선택을 지울 뿐 소프트웨어를 제거하지 않는다.
+5. **설치 및 저장 승인** 뒤 대상과 상태를 다시 확인한다. 10분이 지나거나 상태가 달라지면 새 계획이 필요하다. 온라인 개인 프로필에서 누락된 Homebrew 도구만 설치하고 Docker 항목은 실행 중인 로컬 ARM64 엔진에 이미지만 받는다. Teams는 관리자가 직접 설치한다. 서비스·컨테이너 시작, 포트 개방, 메시지 전송은 하지 않는다. 중간에 실패하면 이미 설치한 도구는 그대로 두고 다시 점검한다.
+
+기준은 chezmoi-dotfiles의 `docs/maru-operations-v1.json` 또는 앱 내장본이다. 설정은 `~/Library/Application Support/MARU WorkBench/operations/choices/`에 보관한다. CLI 조회 예시:
+
+```sh
+maru configure status monitor
+printf '%s' '{"target":"home","ids":["grafana","prometheus"]}' | maru configure plan monitor
+maru configure status notify
+```

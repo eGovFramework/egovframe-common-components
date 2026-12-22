@@ -10,6 +10,7 @@ cp Info.plist "$c/"
 cp ./{security-report,network-check,code_graph.py,graph_clients.py} "$c/Resources/"
 cp token_{tools,runtime,servers,agents,docs}.py "$c/Resources/"
 cp assistants.py brain_inventory.py egov_checks.py "$c/Resources/"
+cp ops_{config,transport,worker}.py "$c/Resources/"
 cp lab.py lab_{cases,inference,search,runner,repair}.py lab_evidence.ts "$c/Resources/"
 rm -f "$c/Resources/AppIcon.icns"
 cp AppIcon.icns "$c/Resources/MaruMoon.icns"
@@ -20,6 +21,7 @@ if [[ -n "${MARU_POLICY_DIR:-}" ]]; then
     cp "$MARU_POLICY_DIR/maru-studio-v1.json" "$c/Resources/"
     cp "$MARU_POLICY_DIR/maru-standards-v1.json" "$c/Resources/"
     cp "$MARU_POLICY_DIR/maru-environments-v2.json" "$c/Resources/"
+    cp "$MARU_POLICY_DIR/maru-operations-v1.json" "$c/Resources/"
     cp "$MARU_POLICY_DIR/maru-delivery-v1.json" "$c/Resources/"
 else
     rm -f "$c/Resources/maru-install-v1.json"
@@ -27,6 +29,7 @@ else
     rm -f "$c/Resources/maru-studio-v1.json"
     rm -f "$c/Resources/maru-standards-v1.json"
     rm -f "$c/Resources/maru-environments-v2.json"
+    rm -f "$c/Resources/maru-operations-v1.json"
     rm -f "$c/Resources/maru-delivery-v1.json"
 fi
 rm -f "$c/Resources/maru-environments-v1.json"
@@ -36,7 +39,7 @@ clang -Os -target arm64-apple-macosx14.0 -framework JavaScriptCore LabRunner.c -
 codesign --force --options runtime --sign "${MARU_SIGN_IDENTITY:--}" "$c/Helpers/MaruLabRunner"
 swiftc -D MARU_KEY_HELPER -Osize -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" ModelKey.swift -o "$c/Helpers/MaruKeyStore"
 codesign --force --options runtime --sign "${MARU_SIGN_IDENTITY:--}" "$c/Helpers/MaruKeyStore"
-swiftc -Osize -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" Maru.swift Repos.swift Workspace.swift Antivirus.swift Network.swift Office.swift Operations.swift Runtime.swift Studio.swift ModelKey.swift Access.swift Portfolio.swift Baseline.swift Assistants.swift ProjectSettings.swift -o "$c/MacOS/MaruWorkbench"
+swiftc -Osize -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" Maru.swift Repos.swift Workspace.swift Antivirus.swift Network.swift Office.swift Operations.swift OperationsSheet.swift Runtime.swift Studio.swift ModelKey.swift Access.swift Portfolio.swift Baseline.swift Assistants.swift ProjectSettings.swift -o "$c/MacOS/MaruWorkbench"
 if [[ -n "${MARU_SIGN_IDENTITY:-}" ]]; then
     codesign --force --options runtime --timestamp --sign "$MARU_SIGN_IDENTITY" "$app"
 else
