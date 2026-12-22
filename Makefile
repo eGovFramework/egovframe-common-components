@@ -1,4 +1,5 @@
-PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
+# 앱의 maru CLI와 같은 시스템 Python을 기본으로 사용한다.
+PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,/usr/bin/python3)
 VERSION = $(shell /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)
 ARCHIVE = build/MARU-WorkBench-$(VERSION)-arm64.zip
 UNITTEST = PYTHONPATH="$(CURDIR)/Sources/CLI:$(CURDIR)/scripts:$(CURDIR)/Tests/CLI" $(PYTHON) -B -m unittest
@@ -12,7 +13,12 @@ venv:
 	@if test -e .venv || test -L .venv; then test -f .venv/pyvenv.cfg && test -x .venv/bin/python || { echo '기존 .venv 경로를 확인하세요.' >&2; exit 1; }; else uv venv --no-project --python /usr/bin/python3 .venv; fi
 
 build:
-	MARU_POLICY_DIR="$$(Sources/CLI/repositories show chezmoi-dotfiles | sed -n '2p')/docs" ./build.sh
+	@if dir=$$(Sources/CLI/repositories path chezmoi-dotfiles 2>/dev/null) && test -f "$$dir/docs/maru-install-v1.json"; then \
+		MARU_POLICY_DIR="$$dir/docs" ./build.sh; \
+	else \
+		echo '연결된 chezmoi-dotfiles의 설치 규격이 없어 규격 없이 빌드합니다.'; \
+		./build.sh; \
+	fi
 
 # 일부만 실행: make test-cli T="test_relay test_relay_policy"
 test-cli:

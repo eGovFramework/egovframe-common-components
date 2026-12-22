@@ -25,8 +25,8 @@ make check
 | 명령 | 하는 일 |
 | --- | --- |
 | `make ci` | 파일 검사와 Python 프로젝트 점검·작업 테스트 |
-| `make build` | 연결한 설치 규격을 포함해 앱 번들 생성 |
-| `make test-cli` | 전체 Python 테스트. `T="test_relay"`로 일부만 실행 |
+| `make build` | 앱 번들 생성. 연결한 설치 규격이 있으면 포함하고 없으면 규격 없이 빌드 |
+| `make test-cli` | 전체 Python 테스트. `T="test_relay"`로 일부만 실행. `.venv`가 없으면 앱과 같은 `/usr/bin/python3` 사용 |
 | `make test` | `make ci`, 앱 빌드와 Mac Swift 화면 검사 |
 | `make package` | 앱과 ZIP·SHA-256을 `build/`에 만들고 `Tests/Mac/test-release.sh`로 임시 홈 설치 검증 |
 | `make check` | `make test`와 `make package` |

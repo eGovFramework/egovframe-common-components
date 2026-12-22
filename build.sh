@@ -3,9 +3,13 @@
 # 루트에 생긴 "MARU WorkBench.app"을 설치한다. 파일과 출력 위치를 옮기지 않는다.
 set -eu
 cd "$(dirname "$0")"
-app="$PWD/MARU WorkBench.app"
+output="$PWD/MARU WorkBench.app"
+# 임시 폴더에서 서명 확인까지 마친 뒤 교체한다. 실패하면 이전 빌드가 그대로 남는다.
+mkdir -p build
+stage=$(mktemp -d "$PWD/build/stage.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+app="$stage/MARU WorkBench.app"
 c="$app/Contents"
-rm -rf "$c/Resources" "$c/Helpers"
 mkdir -p "$c"/{Resources,Helpers,MacOS}
 cp Resources/Info.plist "$c/"
 # Sources/CLI의 구조가 번들의 Contents/Resources 구조가 된다.
@@ -39,3 +43,5 @@ else
     codesign --force --sign - "$app"
 fi
 codesign --verify --strict "$app"
+rm -rf "$output"
+mv "$app" "$output"

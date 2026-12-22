@@ -15,4 +15,4 @@ MARU 1.0은 연결된 chezmoi-dotfiles의 Brewfile, Brewfile.desktop, dot_config
 3. 제거 시 Homebrew의 설치된 의존 패키지를 확인하고 자동 정리를 끈다. OMP는 기록한 버전과 연결만 제거한다. 이전 버전 캐시, 다른 버전, 사용자 설정 및 인증 파일은 남을 수 있다. 설치 및 운영에서 일괄 설치가 실패하면 이번에 완료한 설치만 역순으로 제거한다. 제거 실패 시 최근 작업에 확인 필요로 남긴다.
 4. 실제 프로젝트, inbox, SSH 키와 보고서는 삭제 대상에 포함하지 않는다.
 
-검증은 python3 -B -m unittest test_workbench test_ops로 실행한다. 임시 저장소와 모의 Homebrew로 설치, 업데이트, 제거, 재설치, 외부 변경, 실패와 워크트리 조회를 확인한다.
+검증은 저장소 루트에서 `make test-cli T="test_workbench test_ops"`로 실행한다. 임시 저장소와 모의 Homebrew로 설치, 업데이트, 제거, 재설치, 외부 변경, 실패와 워크트리 조회를 확인한다.

@@ -125,6 +125,32 @@ class ProjectCheckTests(unittest.TestCase):
         self.assertEqual(rows['Xcode · macOS SDK'],'configure')
         self.assertFalse(next(c for c in commands if c['command']=='xcodebuild build')['available'])
 
+    def test_sources_folder_declares_toolchains(self):
+        self.write('Makefile','build:\n\ttrue\ntest-cli:\n\ttrue\n')
+        for name in ('App/Main.swift','CLI/tool.py','CLI/hook.ts','Helpers/run.c'):
+            self.write('Sources/'+name,'')
+        self.write('Tests/CLI/test_tool.py','')
+        report = pc.inspect(self.project,{})
+        self.assertEqual(report['stack'],['Node.js','Python','Swift','C/C++'])
+        rows = {r['label']:r for r in report['rows']}
+        self.assertEqual({k:(rows[k]['source'],rows[k]['required']) for k in ('Python','Swift','Clang')},
+                         {'Python':('Sources/CLI/tool.py',True),'Swift':('Sources/App/Main.swift',True),
+                          'Clang':('Sources/Helpers/run.c',False)})
+        self.assertEqual([c['command'] for c in report['commands']],['make build','make test-cli'])
+
+    def test_sources_scan_ignores_links_depth_and_bundled_scripts(self):
+        outside = self.root/'outside'
+        outside.mkdir()
+        (outside/'App.swift').touch()
+        self.write('Sources/Web/page.js','')
+        self.write('Sources/App/Deep/tool.py','')
+        (self.project/'Sources/Linked').symlink_to(outside)
+        (self.project/'Sources/App.swift').symlink_to(outside/'App.swift')
+        self.assertEqual(pc.inspect(self.project,{})['stack'],[])
+        (self.project/'Sources').rename(self.root/'moved')
+        (self.project/'Sources').symlink_to(self.root/'moved')
+        self.assertEqual(pc.portfolio.source_files(self.project),[])
+
     def test_custom_xcode_and_unverified_version(self):
         self.write('Package.swift','// swift-tools-version: 6.0')
         root = self.root/'Xcode Beta.app/Contents/Developer'

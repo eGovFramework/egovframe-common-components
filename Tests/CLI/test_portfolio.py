@@ -151,6 +151,17 @@ class Inventory(unittest.TestCase):
             with self.assertRaises(ValueError):
                 overview.selected(str(path))
 
+    def test_sources_folder_labels_only_known_projects(self):
+        source = self.project/"Sources/App/Main.swift"
+        source.parent.mkdir(parents=True)
+        source.touch()
+        self.assertEqual(self.cached_inventory()["projects"],[])
+        (self.project/"package.json").write_text("{}")
+        first = self.cached_inventory()
+        self.assertTrue({"Node","Swift"} <= set(first["projects"][0]["stack"]))
+        (source.parent/"helper.c").touch()
+        self.assertIn("C",self.cached_inventory(first)["projects"][0]["stack"])
+
     def test_boundary(self):
         (self.project/"pom.xml").touch()
         (self.project.parent/"alias").symlink_to(self.project)

@@ -31,7 +31,7 @@ maru project-check "$HOME/Developer/personal/<프로젝트>"
 # maru project-check run "$HOME/Developer/personal/<프로젝트>" <id> --approve <token>
 ```
 
-점검은 루트의 선언 파일과 설치 경로를 비교할 뿐 빌드 성공이나 서비스 연결을 보장하지 않습니다. 실행 명령은 신뢰하는 프로젝트에서만 승인하세요. [보안 안내](SECURITY.md)
+점검은 루트의 선언 파일, `Sources`와 바로 아래 폴더의 소스 종류를 설치 경로와 비교할 뿐 빌드 성공이나 서비스 연결을 보장하지 않습니다. 실행 명령은 신뢰하는 프로젝트에서만 승인하세요. [보안 안내](SECURITY.md)
 
 ## 설치와 업데이트
 

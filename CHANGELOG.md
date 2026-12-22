@@ -7,6 +7,7 @@ Git 커밋과 GitHub Release에서 확인한 내용만 적습니다.
 - `make ci`, `make test`, `make package`, `make check`, `make upgrade-check`, `make venv` 명령을 제공합니다.
 - 앱 버전을 `Resources/Info.plist` 한 곳에서 관리합니다.
 - 소스를 `Sources`, `Resources`, `Tests`, `scripts`로 나눕니다. 설치본의 구조와 업데이트 방법은 그대로입니다.
+- 프로젝트 진단과 목록에서 `Sources`와 바로 아래 폴더의 소스 종류도 확인합니다.
 - Swift, Clang, macOS SDK 감지를 개선하고 필수 항목과 선택 항목을 구분해 안내합니다.
 - 필수·선택별 확인 목록, 해결 방법, 프로젝트 시작 순서와 도구 화면에서 돌아가기를 추가합니다.
 - 프로젝트를 다시 찾거나 조회에 실패했을 때 변경 작업을 자동으로 반복하지 않고 다시 확인할 수 있습니다.

@@ -102,6 +102,21 @@ def _markers(folder):
     return labels,versions
 
 
+def source_files(folder):
+    """Regular files in Sources and its direct child folders. Links and deeper levels are not followed."""
+    base = folder/"Sources"
+    found = []
+    if base.is_symlink() or not base.is_dir():
+        return found
+    folders = [base]
+    with os.scandir(base) as entries:
+        folders += [base/e.name for e in entries if not e.name.startswith(".") and e.is_dir(follow_symlinks=False)]
+    for path in folders:
+        with os.scandir(path) as entries:
+            found += [str((path/e.name).relative_to(folder)) for e in entries if e.is_file(follow_symlinks=False)]
+    return sorted(found)
+
+
 def _stack_key(folder,labels,versions,active):
     # Cache only display data. Recheck directory identity and version file metadata
     # on every scan; never use cached paths to discover or authorize projects.
@@ -330,6 +345,8 @@ def describe(pair,active,root=None,markers=None,cache=None):
         return item
     try:
         stack,versions = markers or _markers(folder)
+        extensions = {os.path.splitext(name)[1] for name in source_files(folder)}
+        stack |= {SOURCE_TYPES[ext] for ext in extensions & SOURCE_TYPES.keys()}
         token = _stack_key(folder,stack,versions,active) if cache is not None else None
         saved = cache.get(token) if token else None
         if (isinstance(saved,dict) and all(isinstance(saved.get(k),list) and

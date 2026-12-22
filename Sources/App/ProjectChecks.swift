@@ -170,7 +170,7 @@ private struct ProjectInspectionPanel: View {
                         Text("선택 확인 \(optional)").tag(Filter.optional)
                     }.pickerStyle(.segmented).labelsHidden()
                     DisclosureGroup("판정 기준과 개인 정보") {
-                        Text("선택 항목은 필수 충족률에 영향을 주지 않습니다. 루트의 선언과 이 Mac의 설치 경로·홈 런타임을 비교하며 실제 빌드는 따로 확인합니다. 환경변수 값과 .env 내용은 표시하지 않으며 서비스에 연결하지 않습니다.")
+                        Text("선택 항목은 필수 충족률에 영향을 주지 않습니다. 루트의 선언, Sources 폴더의 소스 종류와 이 Mac의 설치 경로·홈 런타임을 비교하며 실제 빌드는 따로 확인합니다. 환경변수 값과 .env 내용은 표시하지 않으며 서비스에 연결하지 않습니다.")
                     }
                     checklist(report)
                 }

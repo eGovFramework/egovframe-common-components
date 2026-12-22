@@ -141,6 +141,11 @@ def inspect(folder, active=None):
     def suffix(*extensions):
         return next((n for n in names if n.endswith(extensions)), '')
 
+    nested = portfolio.source_files(folder)
+
+    def source_file(*extensions):
+        return suffix(*extensions) or next((n for n in nested if n.endswith(extensions)), '')
+
     @lru_cache(maxsize=1)
     def developer_dir():
         return _developer_dir()
@@ -267,10 +272,12 @@ def inspect(folder, active=None):
             node_deps.update(package[key])
     optional = package.get('optionalDependencies')
     optional = optional if isinstance(optional,dict) else {}
-    if 'package.json' in files or 'node' in pins or suffix('.js','.ts','.tsx','.jsx','.vue'):
+    # A script bundled under Sources does not imply Node; TypeScript does.
+    node_source = first('package.json') or suffix('.js','.ts','.tsx','.jsx','.vue') or source_file('.ts','.tsx')
+    if node_source or 'node' in pins:
         stack.append('Node.js')
         engines = package.get('engines')
-        source = first('package.json') or suffix('.js','.ts','.tsx','.jsx','.vue')
+        source = node_source
         tool('node',source,'Node.js',version=engines.get('node','') if isinstance(engines,dict) else '',route=11)
         pm = re.fullmatch(r'(npm|pnpm|yarn|bun)(?:@([\d.]+)(?:\+.*)?)?',str(package.get('packageManager','')))
         locks = {'pnpm-lock.yaml':'pnpm','yarn.lock':'yarn','bun.lock':'bun','bun.lockb':'bun','package-lock.json':'npm'}
@@ -320,7 +327,7 @@ def inspect(folder, active=None):
                         state = 'unknown'
             add(dep,source,detail,state,dep not in optional,16)
 
-    py = first('pyproject.toml','requirements.txt','setup.py','Pipfile','uv.lock','poetry.lock','pytest.ini') or suffix('.py')
+    py = first('pyproject.toml','requirements.txt','setup.py','Pipfile','uv.lock','poetry.lock','pytest.ini') or source_file('.py')
     python_text = '\n'.join(read(n) for n in ('pyproject.toml','requirements.txt','Pipfile'))
     if py or 'python' in pins:
         stack.append('Python')
@@ -348,10 +355,10 @@ def inspect(folder, active=None):
             command('빌드','pyproject.toml',python,'-m','build')
         if first('pytest.ini') or 'pytest' in python_text:
             command('테스트',first('pytest.ini') or py,python,'-m','pytest')
-        elif directory(folder,'tests') or suffix('_test.py') or any(n.startswith('test_') and n.endswith('.py') for n in files):
+        elif py not in nested and directory(folder,'tests') or suffix('_test.py') or any(n.startswith('test_') and n.endswith('.py') for n in files):
             command('테스트',py,python,'-m','unittest','discover',*(['-s','tests'] if directory(folder,'tests') else []))
 
-    swift = first('Package.swift') or suffix('.swift')
+    swift = first('Package.swift') or source_file('.swift')
     if swift or xcode or 'swift' in pins:
         stack.append('Swift')
         version = match(r'swift-tools-version:\s*([\d.]+)',read('Package.swift'))
@@ -404,7 +411,7 @@ def inspect(folder, active=None):
             command('테스트',net,'dotnet','test')
     cmake = read('CMakeLists.txt')
     make = first('Makefile','makefile','GNUmakefile')
-    cpp = first('CMakeLists.txt') or suffix('.c','.cpp','.cc','.cxx','.h','.hpp')
+    cpp = first('CMakeLists.txt') or source_file('.c','.cpp','.cc','.cxx','.h','.hpp')
     if cpp:
         stack.append('C/C++')
         tool('clang',cpp,'Clang',required='clang' in cmake.lower(),route=16)
@@ -418,7 +425,7 @@ def inspect(folder, active=None):
                 command('테스트',cpp,'ctest','--test-dir','build')
     if make:
         tool('make',make,'Make',route=16)
-        for target in ('build','all','ci','test','check'):
+        for target in ('build','all','ci','test','test-cli','check'):
             if re.search('^'+target+r'\s*:',read(make),re.M):
                 command('빌드' if target in ('build','all') else '테스트',make,'make',target)
     for script,kind in (('build.sh','빌드'),('test.sh','테스트'),('test-views.sh','화면 테스트')):
