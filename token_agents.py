@@ -263,7 +263,9 @@ def panel(page, bins):
              '명령 자동 변환이나 승인 우회는 없습니다. 비밀값을 도구 입력과 로그에 넣지 마세요.')
     page.row('QMD · 프로젝트 문서', '한 에이전트에 하나의 격리 인덱스만 연결합니다. 변경 전 기존 연결을 해제하세요. '
              '검색은 searches: [{type: "lex", query: "검색어"}], rerank: false를 사용하세요. 인덱스 변경·제거 후 앱을 재시작하세요.')
-    specs = {key: dict(command=command, args=[], type='stdio') for key, command in bins.items() if key != 'qmd'}
+    specs = {}
+    if 'rtk' in bins:
+        specs['rtk'] = dict(command=bins['rtk'], args=[], type='stdio')
     if page.folder and 'qmd' in bins:
         try:
             qmd = token_docs.mcp_config(page.folder)
@@ -273,6 +275,9 @@ def panel(page, bins):
         except (ValueError, OSError):
             page.row('QMD 인덱스', '격리된 문서 인덱스를 확인하세요.')
     for agent, (name, instructions, settings, hooks) in CLIENTS.items():
+        if 'context-mode' in bins:
+            host = 'claude-code' if agent == 'claude' else agent
+            specs['context-mode'] = dict(command=bins['context-mode'], args=['server', '--agent', host], type='stdio')
         installed = shutil.which(agent)
         directory = (w.HOME/instructions).parent
         try:

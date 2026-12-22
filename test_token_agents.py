@@ -59,7 +59,7 @@ class TokenAgents(unittest.TestCase):
         self.apply('token-on-claude-context-mode')
         servers = json.loads(path.read_text())['mcpServers']
         self.assertEqual(servers['other'], {'command': 'x'})
-        self.assertEqual(servers['context-mode'], {'command': self.bins['context-mode'], 'args': [], 'type': 'stdio'})
+        self.assertEqual(servers['context-mode']['args'], ['server', '--agent', 'claude-code'])
         backup, = (self.home/'state/token-agents').iterdir()
         self.assertEqual(backup.stat().st_mode & 0o077, 0)
         page = self.page()
@@ -72,6 +72,7 @@ class TokenAgents(unittest.TestCase):
         self.apply('token-on-omp-context-mode')
         self.apply('token-on-omp-qmd')
         servers = json.loads(path.read_text())['mcpServers']
+        self.assertEqual(servers['context-mode']['args'], ['server', '--agent', 'omp'])
         self.assertEqual(servers['qmd']['args'], self.index[0])
         self.assertEqual(servers['qmd']['env'], self.index[1])
         self.index = None
@@ -123,6 +124,10 @@ class TokenAgents(unittest.TestCase):
         path.write_text(original)
         with patch.dict(os.environ, HOME=str(self.home), CODEX_HOME=str(path.parent)):
             self.apply('token-on-codex-context-mode')
+            import subprocess
+            server = json.loads(subprocess.check_output(['codex', 'mcp', 'get', 'context-mode', '--json'],
+                                                        cwd=self.home))['transport']
+            self.assertEqual(server['args'], ['server', '--agent', 'codex'])
             self.apply('token-on-codex-qmd')
             self.assertIn('QMD_CONFIG_DIR', path.read_text())
             self.apply('token-off-codex-context-mode')

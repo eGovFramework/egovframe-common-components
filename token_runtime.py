@@ -182,9 +182,21 @@ def home_profile(tools):
     private_dir(folder)
     path=folder/'mcp.json'
     data={'mcpServers':{'codegraph':dict(command=str(tools['codegraph']),args=['serve','--mcp','--no-telemetry']),
-                        'context-mode':dict(command=str(tools['context-mode']),args=[])}}
+                        'context-mode':dict(command=str(tools['context-mode']),args=['server','--agent','omp'])}}
     if path.exists():
-        check(not path.is_symlink() and json.loads(path.read_text())==data,'기존 maru-home 프로필을 보존했습니다. 직접 확인하세요.')
+        check(not path.is_symlink() and path.stat().st_nlink==1,'프로필 경로 확인 필요')
+        current=json.loads(path.read_text())
+        if current==data:
+            return
+        servers=data['mcpServers']
+        legacy={'mcpServers':{**servers,'context-mode':dict(servers['context-mode'],args=[])}}
+        check(current==legacy,'기존 maru-home 프로필을 보존했습니다. 직접 확인하세요.')
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            stage=Path(tmp)/'mcp.json'
+            stage.write_text(json.dumps(data,indent=2))
+            stage.chmod(0o600)
+            check(json.loads(path.read_text())==legacy,'프로필 변경 감지')
+            stage.replace(path)
     else:
         with path.open('x') as f:
             json.dump(data,f,indent=2)
