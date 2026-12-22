@@ -622,7 +622,7 @@ def main(args):
     parser.add_argument("verb",choices=["status","plan","apply"],nargs="?",default="status")
     parser.add_argument("params",nargs="*")
     parser.add_argument("--section",choices=("docker","files","kube"),default="docker")
-    parser.add_argument("--tab",choices=("tools","agents","index","servers","lab","solve"),default="tools")
+    parser.add_argument("--tab",choices=("tools","agents","index","servers","lab","solve","repair"),default="tools")
     parser.add_argument("--model-a",default="")
     parser.add_argument("--model-b",default="")
     parser.add_argument("--service",default="")
@@ -658,7 +658,7 @@ def main(args):
     if a.verb=="plan":
         PAGES[a.page](page)
         return page.execute(*a.params)
-    if a.page=="tokens" and a.tab in ("lab","solve"):
+    if a.page=="tokens" and a.tab in ("lab","solve","repair"):
         import lab
         with lab.session_lock():
             PAGES[a.page](page)

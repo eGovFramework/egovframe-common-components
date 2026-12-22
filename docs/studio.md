@@ -1,5 +1,11 @@
 # 개발 환경 운영 가이드
 
+## 에이전트 → AI 비서 연동
+
+[Muse](https://ai.meta.com/muse/download/), [ChatGPT dots](https://chatgpt.com/dots), [Claude Duet](https://claude.ai/duet) 중 하나를 선택해 공식 웹, 설치 안내 또는 확인된 Mac 앱을 연다. 관리 → 환경 기준 → 개발환경의 선택 항목에서도 이동할 수 있다. ChatGPT 앱 설치가 dot 활성화를 뜻하지 않으며 일반 Claude와 Duet은 별도 앱이다.
+
+유효한 개인 네트워크 프로필에서만 열 수 있다. 직접 작성한 공개용 요청을 미리 보고 복사하면 클립보드를 덮어쓴다. 원격 서비스에 자동 전송하지 않으며 붙여넣기, 로그인, 권한 부여, 최종 전송은 사용자가 한다. 클립보드는 기기 간 공유될 수 있다. `maru assistants status`로도 설치 여부와 제한을 확인한다.
+
 ## 에이전트 → 토큰 최적화
 
 - **도구·통계**: Apple Silicon Mac의 사용자 전용 `~/.local/share/maru-tools/bin`에 RTK OSS, Context Mode, QMD를 개별 설치한다. 최신 버전 조회는 GitHub와 npm에 접속한다. MARU 관리 버전이 검증판보다 낮으면 업데이트를 승인할 수 있다. 이전 버전 폴더는 보존한다. 외부 설치는 원래 관리자로 갱신한다. RTK 누적 통계는 `rtk gain` 추정치다. 합성 로그의 바이트 감소율과 모델 청구량은 다르다.
@@ -21,6 +27,31 @@ maru studio tokens status --tab lab
 maru studio tokens plan lab-compare --tab lab --model-a "$A" --model-b "$B"
 maru studio tokens apply lab-compare "$approval" --tab lab --model-a "$A" --model-b "$B"
 printf '%s' 'Reciprocal Rank Fusion' | maru studio tokens plan solve-ask --tab solve --model-a "$A" --stdin
+```
+
+### 코딩 · Qwen4 우선 자동 수정
+
+**에이전트 → 토큰 최적화 → 코딩**에서 문제를 설명하고 입력·기대값을 JSON 배열로 적는다. 예를 들어 “정수 배열의 합을 반환하세요”의 테스트는 다음과 같다.
+
+```json
+[{"input":[2,-1,4],"expected":5},{"input":[],"expected":0}]
+```
+
+- 개인 프로필에서 등록된 Brain과 OMP의 `brain-uncensored`가 필요하다. 서버의 기본 설정은 바꾸지 않는다. 승인하면 `medium`으로 JavaScript `solve(input)`을 생성한다. 함수는 동기적으로 JSON 값을 반환해야 한다. 프로젝트, 패키지, 파일·네트워크 접근은 지원하지 않는다.
+- 전체 요청은 UTF-8 8 KiB, 테스트는 1~32개다. 테스트마다 별도로 격리한 JavaScriptCore에서 실행한다. 입력만 실행기에 보내고 기대값은 바깥에서 비교한다. 배열 순서와 값의 타입은 구분하며 객체 키 순서는 무관하다. 제공한 테스트 통과는 모든 입력의 정답을 보장하지 않는다.
+- 코드 32 KiB, 결과 128 KiB까지 지원한다. 테스트마다 CPU 1초·실행 2초·스택 4 MiB를 제한하고 메모리 사용량이 128 MiB를 넘으면 중단하도록 감시한다. 격리를 준비하지 못하면 코드를 실행하지 않는다.
+- 처음에는 문제만 보낸다. 실패하면 직전 코드와 첫 실패의 입력·기대값·실제 결과 또는 오류를 보내 최대 세 번 수정한다. 매번 첫 테스트부터 다시 확인하고 전부 통과하면 멈춘다. 모델 요청당 최대 900초이며 통신·인증·격리 환경 오류는 다른 제공자에 넘기지 않는다.
+- 세 번 수정해도 실패하면 위임할 OMP 모델을 직접 선택한다. 같은 문제와 테스트가 필요하다. 외부 전송 대상·문제·직전 코드·첫 실패를 확인하고 별도 승인해야 한 번만 위임한다. 위임 결과도 똑같이 검사한다. 요금과 공유 권한을 확인하고 비밀·개인 자료는 입력하지 않는다.
+- 마지막 코드, 판정 이력, 문제와 테스트의 일치 여부 확인용 해시, 첫 실패 사례가 `~/Library/Application Support/MARU WorkBench/problem-lab/repair.json`에 남는다. **결과 삭제**로 지울 수 있다. 코드가 프로젝트에 자동 반영되지는 않는다.
+
+```sh
+input='{"problem":"정수 배열의 합을 반환하세요","tests":[{"input":[2,-1,4],"expected":5},{"input":[],"expected":0}]}'
+printf '%s' "$input" | maru studio tokens plan repair-run --tab repair --stdin
+# 내용을 검토한 뒤 위에서 받은 승인 토큰 사용
+printf '%s' "$input" | maru studio tokens apply repair-run "$approval" --tab repair --stdin
+maru studio tokens status --tab repair
+# 위임 가능한 경우에만 상태 목록의 id로 별도 승인 요청
+printf '%s' "$input" | maru studio tokens plan repair-delegate --tab repair --model-b "$model" --stdin
 ```
 
 ## 시작하기
@@ -86,9 +117,14 @@ bash test-release.sh
 
 검색창에 저장소명이나 브랜치, 기술을 입력한다. 별을 누르면 이 Mac에 즐겨찾기를 보관한다. 버전 확인 필터로 홈 mise 설정과 다른 선언을 찾아 런타임이나 터미널 화면으로 이동한다. 범위와 별칭은 실제 빌드 결과를 보장하지 않는다.
 
-## 환경 기준 점검 · 4.0
+## 관리 → 환경 기준
 
-환경 기준 점검에서 개인, SI 프로젝트, 공공기관을 선택한다. 연결된 dotfiles의 docs/maru-standards-v1.json이 필수 항목을 정하고, 설치 카탈로그의 나머지는 선택 사항으로 표시한다. 런타임은 홈에서 활성화된 패치 버전을 카탈로그와 비교한다. 프로젝트별 예외는 프로젝트 모음에서 따로 확인한다.
+기존 `personal`·`si`·`public` 점검 이력과 설치 목록은 유지한다. 연결된 chezmoi-dotfiles의 `docs/maru-standards-v1.json`은 기본 필수 항목과 홈 런타임을, `docs/maru-environments-v1.json`은 추가 점검의 필수·선택 구분을 정한다. 원본이 없으면 내장본을 사용한다. 네트워크 프로필과 조직 정책은 바꾸지 않는다.
+
+- 개발환경: [eGovFrame 5.0 시작 가이드](https://www.egovframe.go.kr/docs/5.0/getting-started)의 개발 도구용 JDK 21, IDE와 JUnit을 점검한다.
+- 실행환경: JDK 17 이상과 웹 MVC 예제용 RTE·Spring MVC, 선택형 MyBatis·Tomcat을 점검한다. Maven 캐시와 Homebrew에서 찾으며 실제 배포나 호환성 인증이 아니다.
+- 운영환경: [운영환경의 모니터링·소통 역할](https://www.egovframe.go.kr/home/sub.do?menuNo=17)을 참고해 시스템 로그·서비스·HTTP 확인 도구와 관제·소통 앱을 점검한다. 도구 선정은 MARU 권장 기준이다.
+- 로컬 LLM 환경: 목록만 볼 때는 접속하지 않는다. **Brain 서버 점검**을 누르면 개인 네트워크 프로필과 기존 SSH 신뢰 설정으로 읽기 전용 조회한다. Splash 1.8.1·Qwen4 텍스트 추론 기준이며 이미지 입력과 대체 엔진 등은 선택 사항이다. 연결 실패는 누락이 아닌 미확인으로 표시한다. 저장 시 다시 조회한다.
 
 점검표 저장을 누르면 ~/Library/Application Support/MARU WorkBench/standards 아래 프로필 폴더에 JSON 파일이 생긴다. 이전에 같은 프로필로 저장한 결과와 변경점을 비교한다. 파일에는 기준 식별자, 프로필, 허용된 도구 이름, 필수 여부와 판정이 있다. 조직 밖으로 내보내기 전 소프트웨어 목록 공개 정책을 확인한다. 원본 CLI 응답에는 상세 정보와 저장 경로가 있으므로 공유에는 저장된 파일만 사용한다.
 
@@ -96,6 +132,8 @@ bash test-release.sh
 maru baseline si
 # 위 결과의 token으로 동일한 상태에서 점검표를 저장한다.
 maru baseline si export "$token"
+maru baseline llm
+maru baseline llm probe
 ```
 
 앱 자체는 Apple 공증 전 로컬 서명 빌드다. 개발 환경 점검 결과는 제품 실행, 계정 권한, 기관 보안 요건의 충족을 보증하지 않는다.

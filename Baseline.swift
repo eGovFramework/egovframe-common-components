@@ -4,6 +4,7 @@ import AppKit
 struct EnvironmentCheck: Decodable {
     struct Item: Decodable, Identifiable {
         let id, category, state, detail: String
+        let label: String?
         let required: Bool
         var status: String {
             ["ready":"확인","missing":"누락","different":"버전 차이","unknown":"미확인"][state] ?? "미확인"
@@ -12,6 +13,8 @@ struct EnvironmentCheck: Decodable {
     let rows: [Item]
     let source, profile, revision, token: String
     let saved, previous: String?
+    let notice: String?
+    let probed: Bool?
     let changes: [String]
     var required: [Item] { rows.filter{$0.required} }
     var ready: Int { required.filter{$0.state=="ready"}.count }
@@ -25,10 +28,11 @@ struct EnvironmentCheck: Decodable {
     @Published var confirm = false
     @Published var issuesOnly = false
     @Published var saved: URL?
-    func load(_ key:String? = nil,export:Bool = false) {
+    func load(_ key:String? = nil,export:Bool = false,probe:Bool = false) {
         guard !busy else { return }
-        if let key { profile = key; saved = nil }
+        if let key { profile = key; saved = nil; issuesOnly = false }
         var args = [profile]
+        if profile == "llm" && (probe || export) { args.append("probe") }
         if export,let report { args += ["export",report.token] }
         let request = args
         busy = true
@@ -37,10 +41,8 @@ struct EnvironmentCheck: Decodable {
             defer { busy = false }
             do {
                 let result = try await Self.read(request)
-                if let path = result.saved {
-                    saved = URL(fileURLWithPath:path)
-                    report = try await Self.read([profile])
-                } else { report = result }
+                if let path = result.saved { saved = URL(fileURLWithPath:path) }
+                report = result
             } catch { self.error = error.localizedDescription; report = nil }
         }
     }
@@ -54,17 +56,27 @@ struct StandardsPanel: View {
     let navigate: (Int,String)->Void
     let jade = Color(red:0.12,green:0.49,blue:0.45)
     var body: some View {
-        Section("개발 환경 기준") {
+        Section("환경 기준") {
             Picker("비교 기준",selection:Binding(get:{model.profile},set:{model.load($0)})) {
-                Text("개인").tag("personal")
-                Text("SI 프로젝트").tag("si")
-                Text("공공기관").tag("public")
+                Text("개발환경").tag("personal")
+                Text("실행환경").tag("si")
+                Text("운영환경").tag("public")
+                Text("로컬 LLM 환경").tag("llm")
             }.pickerStyle(.segmented).labelsHidden()
             if model.busy { ProgressView().controlSize(.small) }
             if !model.error.isEmpty { Text(model.error).foregroundStyle(.orange).textSelection(.enabled) }
-            Text("도구 설치 상태와 홈 버전을 확인합니다. 네트워크 정책은 유지됩니다.").foregroundStyle(.secondary)
+            if model.profile == "llm" {
+                Text("Brain 서버 기준입니다. 이 Mac의 설치 여부와 무관합니다. 개인 네트워크 프로필에서 기존 SSH 연결로 도구·모델과 서비스 상태만 읽습니다.").foregroundStyle(.secondary)
+                Button("Brain 서버 점검",systemImage:"server.rack") { model.load(probe:true) }
+            } else {
+                Text(["personal":"eGovFrame 5.0 개발 도구 · 구현, 단위 테스트와 빌드",
+                      "si":"eGovFrame 5.0 웹 MVC 예제 기준 · 로컬 라이브러리는 실제 배포 상태와 다를 수 있습니다.",
+                      "public":"eGovFrame 운영 역할 참고 · 로그, 모니터링과 소통을 위한 이 Mac의 도구입니다."][model.profile] ?? "")
+                Text("기존 도구와 홈 버전에 MARU 권장 점검을 추가합니다. 네트워크 정책은 유지됩니다.").foregroundStyle(.secondary)
+            }
         }.disabled(model.busy)
         if let data = model.report, data.profile==model.profile {
+            if let notice = data.notice { Text(notice).foregroundStyle(.orange).textSelection(.enabled) }
             Section {
                 HStack(spacing:18) {
                     ZStack {
@@ -74,13 +86,13 @@ struct StandardsPanel: View {
                         Text(String(data.ready)+"/"+String(data.required.count)).bold().monospacedDigit()
                     }.frame(width:76,height:76).padding(6)
                     VStack(alignment:.leading,spacing:5) {
-                        Text(data.ready==data.required.count ? "필수 항목 모두 확인" : "필수 항목 "+String(data.required.count-data.ready)+"개 점검 필요").font(.title3.bold())
+                        Text(data.probed == false ? "Brain 서버 미확인" : (data.ready==data.required.count ? "필수 항목 모두 확인" : "필수 항목 "+String(data.required.count-data.ready)+"개 점검 필요")).font(.title3.bold())
                         Text((data.source=="dotfiles" ? "chezmoi-dotfiles":"앱 내장 기준 포함")+" · "+data.revision).font(.caption.monospaced())
-                        Text("기관 승인과 보안 적합성은 별도 확인이 필요합니다.").foregroundStyle(.secondary)
+                        Text(data.profile == "llm" ? "텍스트 추론 기준 · 이미지 입력은 선택 사항입니다." : "기관 승인과 보안 적합성은 별도 확인이 필요합니다.").foregroundStyle(.secondary)
                     }
                 }
                 HStack {
-                    Button("점검표 저장…",systemImage:"square.and.arrow.down") { model.confirm = true }.buttonStyle(.borderedProminent).tint(jade)
+                    Button("점검표 저장…",systemImage:"square.and.arrow.down") { model.confirm = true }.buttonStyle(.borderedProminent).tint(jade).disabled(data.probed == false)
                     if let url = model.saved {
                         Button("파일 보기"){ NSWorkspace.shared.activateFileViewerSelecting([url]) }
                     }
@@ -92,13 +104,13 @@ struct StandardsPanel: View {
                 Button("점검표 저장") { model.load(export:true) }
                 Button("취소",role:.cancel) {}
             } message: {
-                Text("프로필, 기준 식별자, 도구명과 판정만 저장합니다. 파일은 외부에 전송하지 않습니다.")
+                Text((data.profile == "llm" ? "SSH로 Brain 상태를 다시 확인합니다. " : "")+"프로필, 기준 식별자, 도구명과 판정만 저장합니다. 파일은 외부에 전송하지 않습니다.")
             }
-            Section("이전 점검표와 비교") {
+            if data.probed != false { Section("이전 점검표와 비교") {
                 Text(data.previous ?? "이 프로필에 저장한 점검표가 없습니다.").foregroundStyle(.secondary)
                 if data.previous != nil && data.changes.isEmpty { Text("변경 없음") }
                 ForEach(data.changes,id:\.self) { Text($0) }
-            }
+            } }
             ForEach([true,false],id:\.self) { required in
                 let rows = data.rows.filter{$0.required==required && (!model.issuesOnly || $0.state != "ready")}
                 if !rows.isEmpty {
@@ -108,12 +120,14 @@ struct StandardsPanel: View {
                                 Image(systemName:row.state=="ready" ? "checkmark.circle.fill":"exclamationmark.circle")
                                     .foregroundStyle(row.state=="ready" ? jade:Color.orange)
                                 VStack(alignment:.leading) {
-                                    Text(row.id).font(.headline)
+                                    Text(row.label ?? row.id).font(.headline)
                                     Text(row.detail).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Text(row.status)
-                                if row.state != "ready" {
+                                if row.category == "environment" && ["muse","dots","duet"].contains(row.id) {
+                                    Button("연동") { navigate(28,row.id) }
+                                } else if row.state != "ready" && row.category != "environment" {
                                     Button("관리") { navigate(row.category=="runtime" ? 11:10,data.profile) }
                                 }
                             }

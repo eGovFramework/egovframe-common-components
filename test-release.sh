@@ -18,6 +18,9 @@ app="$HOME/Applications/MARU WorkBench.app"
 codesign --verify --strict "$app"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$ver"
 cli="$HOME/.local/bin/maru"
+codesign --verify --strict "$app/Contents/Helpers/MaruLabRunner"
+"$cli" studio tokens status --tab repair | /usr/bin/python3 -I -c 'import sys,json; p=json.load(sys.stdin); assert not any(row["buttons"] for row in p["rows"])'
+/usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0,sys.argv[1]); import lab_runner; assert lab_runner.run("function solve(x){return x+1}",41)=={"value":42}' "$app/Contents/Resources"
 "$cli" studio tokens status --tab lab | /usr/bin/python3 -I -c 'import sys,json;data=json.load(sys.stdin);assert not data["models"] and any("OMP" in row["title"] for row in data["rows"])'
 for page in java database containers projects terminal access fleet agents delivery security knowledge control tokens; do
     "$cli" studio "$page" | /usr/bin/python3 -I -c 'import sys,json;assert json.load(sys.stdin)["rows"]'
@@ -43,6 +46,7 @@ for key in personal si public; do
     token=$("$cli" baseline "$key" | /usr/bin/python3 -I -c 'import sys,json;d=json.load(sys.stdin);assert d["source"]=="bundled";print(d["token"])')
     "$cli" baseline "$key" export "$token" | /usr/bin/python3 -I -c 'from pathlib import Path;import sys,json;f=Path(json.load(sys.stdin)["saved"]);assert f.is_file() and str(Path.home()) not in f.read_text()'
 done
+"$cli" baseline llm | /usr/bin/python3 -I -c 'import sys,json;d=json.load(sys.stdin);assert d["source"]=="bundled" and not d["probed"] and all(r["state"]=="unknown" for r in d["rows"]) and {r["required"] for r in d["rows"]}=={True,False}'
 echo 'Baseline export PASS'
 test -s ax.md
 echo 'Offline operations'

@@ -79,7 +79,7 @@ maru studio root
 | 화면 | 확인할 수 있는 것 |
 | --- | --- |
 | 개요 | 마지막 점검 시각, 보호 설정 요약, 기본 인터페이스, 명령어 수 |
-| 환경 기준 점검 | 프로필별 필수 도구·홈 버전 누락과 차이, 공유용 JSON 저장 및 직전 결과 비교 |
+| 환경 기준 점검 | 개발환경·실행환경·운영환경의 기존 도구와 eGovFrame 참고 항목, 로컬 LLM 환경의 Brain 서버 필수·선택 항목, JSON 저장 및 직전 결과 비교 |
 | 보안 설정 | 수신 방화벽, SIP, Gatekeeper, FileVault, XProtect 설치 기록 |
 | 백신 검사 | ClamAV 서명 갱신, 다운로드 폴더 수동·정기 검사, 최근 보고서 30건 |
 | 업무 및 복구 | Outlook · Proton · Google 실행, 직접 점검, 가상 자료 생성 |
@@ -89,7 +89,7 @@ maru studio root
 | 프로젝트 모음 | 영역·즐겨찾기·버전 필터, 워크트리·브랜치·기술 검색, 프로젝트별 도구 이동 |
 | 개발 환경 | 프로젝트 생성, eGovFrame·Spring 선언과 런타임 확인, 데이터베이스·컨테이너 제어 |
 | 터미널 | Ghostty에서 프로젝트 열기, Herdr·OMP 실행, CodeGraph 설치·에이전트 자동 연결·프로젝트 인덱스 관리 |
-| [토큰 최적화](docs/studio.md) | RTK·Context Mode·QMD·CodeGraph 근거 검색, OMP 모델 선택과 풀이 비교, 에이전트 연결과 [Home·Brain 재설정](docs/server-recovery.md) |
+| [토큰 최적화](docs/studio.md) | OMP 근거 검색·풀이 비교, Qwen4 코드 생성·격리 테스트·자체 수정과 승인 후 위임, 에이전트 연결과 [Home·Brain 재설정](docs/server-recovery.md) |
 | SSH 및 연결 도구 | SSH 설정 점검, VPN·DNS·방화벽 앱 연결 |
 | 에이전트 작업 | Ghostty 또는 macOS 터미널에서 Herdr·OMP 실행, 새 워크트리 만들기, 작업 검색 및 상태 필터 |
 | GitHub 및 Git | gh 로그인·로그아웃, 저장소별 작성자 이메일과 원격 상태 |

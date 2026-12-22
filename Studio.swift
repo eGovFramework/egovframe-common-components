@@ -43,6 +43,36 @@ private struct StudioResult: Decodable {
     var token, message: String?
 }
 
+private struct RepairDraft {
+    var problem = ""
+    var tests = ""
+    static let sample = RepairDraft(
+        problem:"정수 배열을 받아 모든 원소의 합을 반환하세요. 빈 배열의 합은 0입니다.",
+        tests:"""
+        [
+          {"input":[1,2,3],"expected":6},
+          {"input":[-5,3],"expected":-2},
+          {"input":[],"expected":0}
+        ]
+        """)
+
+    func validated() -> (text:String,notice:String) {
+        guard !problem.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+            return ("","문제를 입력하세요.")
+        }
+        let limit = "문제와 테스트를 합친 전송 JSON은 UTF-8 기준 8192바이트 이하여야 합니다."
+        guard problem.utf8.count <= 8192, tests.utf8.count <= 8192 else { return ("",limit) }
+        guard let cases = try? JSONSerialization.jsonObject(with:Data(tests.utf8)) as? [[String:Any]],
+              (1...32).contains(cases.count),
+              cases.allSatisfy({ $0.count == 2 && $0["input"] != nil && $0["expected"] != nil }) else {
+            return ("","input과 expected가 있는 객체 1~32개를 JSON 배열로 입력하세요.")
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject:["problem":problem,"tests":cases],options:[.withoutEscapingSlashes]),
+              data.count <= 8192 else { return ("",limit) }
+        return (String(decoding:data,as:UTF8.self),"테스트 \(cases.count)개 · 전송 JSON \(data.count) / 8192 B")
+    }
+}
+
 @MainActor private final class StudioModel: ObservableObject {
     @Published var rows:[StudioResult.Row] = []
     @Published var folder:String?
@@ -55,6 +85,21 @@ private struct StudioResult: Decodable {
     @Published private(set) var models:[StudioResult.Model] = []
     @Published private(set) var modelA = ""
     @Published private(set) var modelB = ""
+    @Published private(set) var fallbackID = ""
+    @Published var repair = RepairDraft() {
+        didSet {
+            repairInput = repair.validated()
+            if !pending.isEmpty { clearApproval() }
+        }
+    }
+    private(set) var repairInput = RepairDraft().validated()
+    func offersRepair(_ id:String) -> Bool {
+        tokenTab == "repair" && rows.contains { $0.buttons.contains { $0.id == id } }
+    }
+    var reviewModel:String {
+        guard tokenTab == "repair" else { return modelA }
+        return pending.dropFirst(2).first == "repair-delegate" ? fallbackID : "Qwen4 · 자동 선택"
+    }
     @Published var section = "docker"
     @Published var tokenTab = "tools"
     @Published var service = ""
@@ -79,6 +124,10 @@ private struct StudioResult: Decodable {
     func updateModels(_ available:[StudioResult.Model]) {
         clearApproval()
         models = available
+        if tokenTab == "repair" {
+            if !offersRepair("repair-delegate") || !models.contains(where:{$0.id == fallbackID}) { fallbackID = "" }
+            return
+        }
         let brain = models.first { $0.id.hasSuffix("/brain-uncensored") }?.id
         let apple = models.first { $0.id == "apple/on-device" }?.id
         if !models.contains(where:{$0.id == modelB}) { modelB = "" }
@@ -92,7 +141,9 @@ private struct StudioResult: Decodable {
     func chooseModel(_ id:String,second:Bool) {
         guard !busy, models.contains(where:{$0.id == id}) else { return }
         clearApproval()
-        if second {
+        if tokenTab == "repair" {
+            if offersRepair("repair-delegate") { fallbackID = id }
+        } else if second {
             modelB = id == modelA ? "" : id
         } else {
             modelA = id
@@ -105,6 +156,10 @@ private struct StudioResult: Decodable {
             return tokenTab == "lab" && !modelA.isEmpty && !modelB.isEmpty && modelA != modelB
         case "solve-ask":
             return tokenTab == "solve" && !modelA.isEmpty && !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+        case "repair-run","repair-delegate":
+            return offersRepair(id) && !repairInput.text.isEmpty && (id == "repair-run" || !fallbackID.isEmpty)
+        case "repair-clear":
+            return offersRepair(id)
         default: return true
         }
     }
@@ -156,15 +211,29 @@ private struct StudioResult: Decodable {
         if busy { generation += 1; return }
         run([page,"status"] + options)
     }
+    func actionOptions(_ id:String) -> [String] {
+        switch id {
+        case "repair-run": return options + ["--stdin"]
+        case "repair-delegate": return options + ["--model-b",fallbackID,"--stdin"]
+        default: return options
+        }
+    }
+    private func actionInput(_ id:String) -> String {
+        switch id {
+        case "repair-run","repair-delegate": return repairInput.text
+        case "repair-clear": return ""
+        default: return name
+        }
+    }
     func plan(_ id:String) {
         guard !busy, canPlan(id) else {return}
         clearApproval()
-        draft = name
-        run([page,"plan",id] + options)
+        draft = actionInput(id)
+        run([page,"plan",id] + actionOptions(id))
     }
     var canApply:Bool {
-        !busy && pending.count >= 4 && pending.first == page && name == draft &&
-            canPlan(pending[2]) && pending.dropFirst(4).elementsEqual(options)
+        !busy && pending.count >= 4 && pending.first == page && actionInput(pending[2]) == draft &&
+            canPlan(pending[2]) && pending.dropFirst(4).elementsEqual(actionOptions(pending[2]))
     }
     func apply() {
         guard canApply else { return }
@@ -174,7 +243,7 @@ private struct StudioResult: Decodable {
     }
     private func display(_ result:StudioResult) {
         rows = result.rows ?? []
-        if page == "tokens" && (tokenTab == "lab" || tokenTab == "solve") {
+        if page == "tokens" && ["lab","solve","repair"].contains(tokenTab) {
             updateModels(result.models ?? [])
         }
     }
@@ -203,7 +272,7 @@ private struct StudioResult: Decodable {
                 if let token = reply.token {
                     preview = reply.message ?? ""
                     pending = [page,"apply",args[2],token] + Array(args.dropFirst(3))
-                    if args[2] == "solve-ask" { reviewingQuestion = true }
+                    if ["solve-ask","repair-run","repair-delegate"].contains(args[2]) { reviewingQuestion = true }
                     else { confirming = true }
                 } else if reply.rows != nil {
                     display(reply)
@@ -239,7 +308,8 @@ struct StudioPanel: View {
                     Text("서버").tag("servers")
                     Text("내 문제").tag("solve")
                     Text("풀이 비교").tag("lab")
-                }.pickerStyle(.segmented).labelsHidden()
+                    Text("코딩").tag("repair")
+                }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
             }
             if page.key == "containers" {
                 Picker("관리 대상",selection:Binding(get:{model.section},set:{ section in
@@ -281,10 +351,12 @@ struct StudioPanel: View {
                 TextField("첫 줄: 질문 또는 심볼 이름\n다음 줄: 비민감 로그 (선택)",text:$model.name,axis:.vertical)
                     .lineLimit(3...8).textFieldStyle(.roundedBorder)
             }
+            if page.key == "tokens" && model.tokenTab == "repair" { RepairForm(model:model) }
             if model.busy {
                 HStack {
                     ProgressView().controlSize(.small)
                     if model.tokenTab == "lab" { Text("문제와 근거를 비교하고 있습니다…").foregroundStyle(.secondary) }
+                    if model.tokenTab == "repair" { Text("처리 중입니다. 코드 생성과 테스트에는 몇 분이 걸릴 수 있습니다.").foregroundStyle(.secondary) }
                 }
             }
             if !model.message.isEmpty { Text(model.message).textSelection(.enabled).fixedSize(horizontal:false,vertical:true) }
@@ -298,8 +370,8 @@ struct StudioPanel: View {
         } message: { Text(model.preview) }
         .sheet(isPresented:Binding(get:{model.reviewingQuestion},set:{ if !$0 { model.clearApproval() } })) {
             VStack(alignment:.leading,spacing:12) {
-                Text("질문과 전송할 근거 확인").font(.title2.bold())
-                Text(verbatim:model.modelA).textSelection(.enabled)
+                Text(model.tokenTab == "repair" ? "코딩 작업과 전송 내용 확인" : "질문과 전송할 근거 확인").font(.title2.bold())
+                Text(verbatim:model.reviewModel).textSelection(.enabled)
                 Divider()
                 ScrollView {
                     Text(verbatim:model.preview).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
@@ -320,8 +392,20 @@ struct StudioPanel: View {
                 if (page.key != "containers" || model.search.isEmpty || (row.title+" "+row.detail).localizedCaseInsensitiveContains(model.search)) &&
                     (page.key != "delivery" || !row.buttons.contains(where:{$0.id.hasSuffix("-egov") || $0.id.hasSuffix("-spring")})) {
                 VStack(alignment:.leading,spacing:6) {
-                    Text(row.title).font(.headline)
-                    Text(row.detail).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                    if model.tokenTab == "repair" && row.title == "제출 코드" {
+                        HStack {
+                            Text(row.title).font(.headline)
+                            Spacer()
+                            Button("코드 복사",systemImage:"doc.on.doc") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(row.detail,forType:.string)
+                            }
+                        }
+                        Text(verbatim:row.detail).font(.body.monospaced()).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                    } else {
+                        Text(row.title).font(.headline)
+                        Text(row.detail).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                    }
                     if !row.buttons.isEmpty {
                         LazyVGrid(columns:[GridItem(.adaptive(minimum:140),alignment:.leading)],alignment:.leading) {
                             ForEach(row.buttons.filter{page.key != "fleet" || $0.id != "ask"}) { button in
@@ -337,6 +421,34 @@ struct StudioPanel: View {
     }
 }
 
+private struct RepairForm:View {
+    @ObservedObject var model:StudioModel
+    var body:some View {
+        Text("Qwen4가 JavaScript solve(input)을 작성하고 테스트에 실패하면 최대 3회 수정합니다. 이후 다른 모델에 위임하려면 별도 승인이 필요합니다.")
+            .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        HStack {
+            Text("문제").font(.headline)
+            Spacer()
+            Button("예제로 채우기") { model.repair = .sample }
+        }
+        TextEditor(text:$model.repair.problem).autocorrectionDisabled()
+            .frame(height:80).border(.quaternary).accessibilityLabel("문제")
+        Text("테스트 · JSON 배열").font(.headline)
+        TextEditor(text:$model.repair.tests).font(.body.monospaced()).autocorrectionDisabled()
+            .frame(height:116).border(.quaternary).accessibilityLabel("테스트 JSON 배열")
+        Text(model.repairInput.notice).font(.caption).foregroundStyle(.secondary)
+        if model.offersRepair("repair-delegate") {
+            Text("위임하려면 실패한 실행과 동일한 문제와 테스트를 입력하세요. 승인 후 선택한 모델의 수정 코드를 다시 테스트합니다.")
+                .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            if model.models.isEmpty {
+                Text("위임 가능한 OMP 모델이 없습니다. 연결과 인증을 확인한 뒤 새로고침하세요.").foregroundStyle(.secondary)
+            } else {
+                OMPModelPicker(model:model,second:true)
+            }
+        }
+    }
+}
+
 private struct OMPModelPicker:View {
     @ObservedObject var model:StudioModel
     let second:Bool
@@ -346,9 +458,10 @@ private struct OMPModelPicker:View {
     }
     @StateObject private var filter = Filter()
     var body:some View {
-        let selected = second ? model.modelB : model.modelA
+        let fallback = model.tokenTab == "repair"
+        let selected = fallback ? model.fallbackID : (second ? model.modelB : model.modelA)
         HStack {
-            Text(model.tokenTab == "solve" ? "OMP 모델" : (second ? "모델 B" : "모델 A"))
+            Text(fallback ? "위임할 OMP 모델" : model.tokenTab == "solve" ? "OMP 모델" : (second ? "모델 B" : "모델 A"))
             Spacer()
             Button {
                 filter.search = ""
@@ -380,7 +493,7 @@ private struct OMPModelPicker:View {
                                         if item.id == selected { Image(systemName:"checkmark") }
                                     }.padding(5).contentShape(Rectangle())
                                 }.buttonStyle(.plain).help(item.id)
-                                    .disabled(second && item.id == model.modelA)
+                                    .disabled(!fallback && second && item.id == model.modelA)
                             }
                         }
                     }

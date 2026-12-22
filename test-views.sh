@@ -87,6 +87,61 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         precondition(model.modelA == "local/brain-uncensored" && model.modelB == "apple/on-device")
         print("OMP model selection, shared options and approval guards PASS ·",available.count,"available")
     }
+    @MainActor private static func checkRepair(_ model:StudioModel) async throws {
+        let a = model.modelA, b = model.modelB
+        model.tokenTab = "repair"
+        model.repair = .sample
+        model.load()
+        try await wait(model)
+        precondition(model.rows.contains{$0.title == "Qwen4 코드 생성과 자체 수정"},model.message)
+        precondition(model.options == ["--tab","repair"] && !model.canPlan("repair-delegate"))
+        if model.offersRepair("repair-run") {
+            model.plan("repair-run")
+            try await wait(model)
+            precondition(model.reviewingQuestion && model.canApply && model.reviewModel.contains("Qwen4"),model.message)
+            model.repair.problem += "!"
+            precondition(!model.reviewingQuestion && !model.canApply && model.preview.isEmpty)
+        }
+        // Exercise button eligibility and request construction locally, without invoking a model.
+        model.rows = [.init(title:"",detail:"",buttons:[.init(id:"repair-run",label:"")])]
+        model.updateModels([.init(id:a,label:"OMP")])
+        model.chooseModel(a,second:true)
+        precondition(model.fallbackID.isEmpty && !model.canPlan("repair-delegate"))
+        let test = #"{"input":{"x":[null,true,"한글"]},"expected":null}"#
+        model.repair = RepairDraft(problem:" \n",tests:"[\(test)]")
+        precondition(!model.canPlan("repair-run"))
+        model.repair.problem = "문제\n두 번째 줄"
+        let data = Data(model.repairInput.text.utf8)
+        let request = try JSONSerialization.jsonObject(with:data) as! [String:Any]
+        let cases = request["tests"] as! [[String:Any]]
+        let input = cases[0]["input"] as! [String:Any]
+        precondition(request["problem"] as? String == model.repair.problem && cases[0]["expected"] is NSNull)
+        precondition((input["x"] as! [Any])[2] as? String == "한글")
+        model.repair.problem += String(repeating:"x",count:8192-data.count)
+        precondition(model.canPlan("repair-run") && model.repairInput.text.utf8.count == 8192)
+        model.repair.problem += "가"
+        precondition(!model.canPlan("repair-run"))
+        model.repair.problem = "문제"
+        for invalid in ["[","[]","{}","[1]",#"[{"input":null}]"#,#"[{"expected":0}]"#,
+                        "["+Array(repeating:test,count:33).joined(separator:",")+"]"] {
+            model.repair.tests = invalid
+            precondition(!model.canPlan("repair-run"))
+        }
+        model.repair.tests = "["+Array(repeating:test,count:32).joined(separator:",")+"]"
+        model.rows[0] = .init(title:"",detail:"",buttons:model.rows[0].buttons + [
+            .init(id:"repair-delegate",label:""),.init(id:"repair-clear",label:"")])
+        precondition(model.canPlan("repair-run") && !model.canPlan("repair-delegate"))
+        model.chooseModel(a,second:true)
+        precondition(model.canPlan("repair-delegate") && model.modelA == a && model.modelB == b)
+        precondition(model.actionOptions("repair-delegate") == ["--tab","repair","--model-b",a,"--stdin"])
+        precondition(model.actionOptions("repair-run") == ["--tab","repair","--stdin"])
+        model.updateModels([])
+        precondition(!model.canPlan("repair-delegate") && model.canPlan("repair-run"))
+        model.repair = RepairDraft()
+        precondition(model.canPlan("repair-clear") && model.actionOptions("repair-clear") == ["--tab","repair"])
+        precondition(model.modelA == a && model.modelB == b)
+        print("Coding input, byte limits and independent fallback selection PASS")
+    }
     @MainActor static func main() async throws {
         let homeURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:homeURL) }
@@ -227,6 +282,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
             precondition((StudioPage.at(id) != nil) == ((12...17).contains(id) || (20...26).contains(id)))
         }
         precondition(pages.count==icons.count && MenuGroup.matches("QMD")==[26])
+        for term in ["Muse","ChatGPT dots","Claude Duet"] { precondition(MenuGroup.matches(term)==[28]) }
         for (index,key) in routes.enumerated() {
             let route = StudioPage.at(20+index)!
             precondition(route.key == key && route.title == pages[20+index] && route.icon == icons[20+index])
@@ -275,6 +331,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         model.select("tokens")
         try await wait(model)
         try await checkModelSelection(model)
+        try await checkRepair(model)
         model.tokenTab = "solve"
         let existing = custom+"/si/new-api"
         model.folder = existing
@@ -364,7 +421,7 @@ SWIFT
 for key in fleet agents delivery security knowledge control; do
     "$cli" studio "$key" status > "$temp/$key.json"
 done
-swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" Repos.swift Workspace.swift Antivirus.swift Network.swift Office.swift Operations.swift Runtime.swift ModelKey.swift Access.swift Portfolio.swift Baseline.swift ProjectSettings.swift -o "$temp/routes"
+swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" Repos.swift Workspace.swift Antivirus.swift Network.swift Office.swift Operations.swift Runtime.swift ModelKey.swift Access.swift Portfolio.swift Baseline.swift Assistants.swift ProjectSettings.swift -o "$temp/routes"
 mkdir "$temp/home"
 export MARU_TEST_HOME="$(cd "$temp/home" && pwd -P)"
 export MARU_TEST_CLI="$cli"

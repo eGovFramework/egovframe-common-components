@@ -119,6 +119,9 @@ def overview(page,bins):
 
 
 def panel(page):
+    if page.tab=='repair':
+        import lab_repair
+        return lab_repair.panel(page)
     if page.tab in ('lab','solve'):
         import lab
         return lab.panel(page)

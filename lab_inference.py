@@ -101,10 +101,12 @@ class Model:
         self.name = name
         self.approval = approval
 
-    def ask(self, question, evidence=''):
+    def ask(self, question, evidence='', *, limit=90, thinking=None):
         require(target(self.name)==self.approval,'OMP 모델 설정이 변경됐습니다. 다시 승인하세요.')
         args = [executable(),'-p','--model',self.name,'--mode','json','--no-session','--no-title',
-                '--no-context-files','--no-skills','--no-rules','--no-extensions','--offline','--max-time','90']
+                '--no-context-files','--no-skills','--no-rules','--no-extensions','--offline','--max-time',str(limit)]
+        if thinking:
+            args.extend(['--thinking',thinking])
         system = 'Follow the requested answer format exactly. Do not execute any code.'
         with tempfile.TemporaryDirectory() as tmp:
             if evidence:
@@ -116,10 +118,10 @@ class Model:
             start = perf_counter()
             try:
                 run = subprocess.run(args+['--system-prompt',system],cwd=tmp,input=question.encode(),
-                                     capture_output=True,timeout=100,env=dict(os.environ,PI_AUTO_QA='0'))
+                                     capture_output=True,timeout=limit+10,env=dict(os.environ,PI_AUTO_QA='0'))
             except subprocess.TimeoutExpired:
                 raise ValueError(f'{self.name} · OMP 응답 시간 초과') from None
             elapsed = (perf_counter()-start)*1000
-        require(run.returncode==0,f'{self.name} · OMP 실행 실패 · 인증, 사용 한도와 90초 제한을 확인하세요.')
+        require(run.returncode==0,f'{self.name} · OMP 실행 실패 · 인증, 사용 한도와 {limit}초 제한을 확인하세요.')
         answer,tokens,read = response(run.stdout,self.name,bool(evidence))
         return answer,tokens,elapsed,read

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 
+import brain_inventory
 import local_ai
 import ssh_manage as ssh
 import token_runtime as tools
@@ -28,8 +29,7 @@ def target(role):
     return entry
 
 
-def execute(role,verb):
-    require(verb in ('check','setup'),'작업 확인 필요')
+def _connection(role):
     local_ai.allowed("http://127.0.0.1:8080/v1")
     cfg=target(role)
     if cfg:
@@ -45,7 +45,30 @@ def execute(role,verb):
         args=['/usr/bin/ssh','-oBatchMode=yes','-oStrictHostKeyChecking=yes','-oUpdateHostKeys=no',
               '-oConnectTimeout=6','-oForwardAgent=no','-oPreferredAuthentications=publickey']
         host=ALIASES[role]
-    args+=['-T','-oClearAllForwardings=yes','-oControlPath=none',host,'/usr/bin/python3','-I','-B','-',role,verb]
+    return args+['-T','-oClearAllForwardings=yes','-oControlPath=none',host,'/usr/bin/python3','-I','-B','-']
+
+
+def inventory():
+    try:
+        args=_connection('brain')
+        source=Path(__file__).with_name('brain_inventory.py').read_bytes()
+        result=subprocess.run(args,input=source,capture_output=True,timeout=30)
+    except subprocess.TimeoutExpired:
+        raise ValueError('Brain 조회 시간 초과') from None
+    except (OSError,KeyError,TypeError,AttributeError,subprocess.CalledProcessError):
+        raise ValueError('Brain SSH 설정과 Tailscale 연결을 확인하세요.') from None
+    require(result.returncode==0,'Brain SSH 조회 실패 · 연결, 호스트 지문과 공개키를 확인하세요.')
+    require(len(result.stdout)<=4096,'Brain 점검 응답 크기 확인 필요')
+    try:
+        states=json.loads(result.stdout)
+    except (ValueError,RecursionError):
+        raise ValueError('Brain 점검 응답 형식 확인 필요') from None
+    return brain_inventory.evidence(states)
+
+
+def execute(role,verb):
+    require(verb in ('check','setup'),'작업 확인 필요')
+    args=_connection(role)+[role,verb]
     result=subprocess.run(args,input=WORKER.read_bytes(),capture_output=True,timeout=1800 if verb=='setup' else 110)
     if result.returncode==255:
         raise ValueError(role+' SSH 연결 실패 · 계정, Tailscale, 기존 호스트 지문과 공개키를 확인하세요.')

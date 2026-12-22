@@ -7,6 +7,7 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0,str(Path(__file__).resolve().parent))
+import assistants
 import ops
 import runtime
 import workbench as w
@@ -14,16 +15,32 @@ from workbench import require
 
 PACKAGES = set(w.TOOLS)|set(ops.CASKS)
 STATES = ("ready","missing","different","unknown")
+ENVIRONMENTS = {
+    "personal": {"jdk21":"개발 도구용 JDK 21", "ide":"eGovFrame IDE · Eclipse / VS Code", "junit":"JUnit · 단위 테스트",
+                 **{key:spec["label"] for key,spec in assistants.APPS.items()}},
+    "si": {"jdk17":"실행 JDK 17 이상", "rte":"eGovFrame RTE", "spring-mvc":"Spring MVC · 웹 처리",
+           "mybatis":"MyBatis · 데이터 처리", "tomcat":"Tomcat · 외부 WAS"},
+    "public": {"curl":"curl · HTTP 점검", "log":"log · 시스템 로그", "launchctl":"launchctl · 서비스 관리",
+               "monitor":"모니터링 도구", "notify":"운영 소통 도구"},
+    "llm": {"apple-silicon":"Apple Silicon · 추론 장비", "tailscale":"Tailscale · 사설 연결",
+            "python3":"Python 3 · 서버 관리", "splash":"Splash · 추론 엔진", "qwen4":"Qwen4 35B A3B · GGUF",
+            "launchd":"launchd · Qwen4 서비스", "health":"Splash API · 상태 응답",
+            "mmproj":"mmproj · 이미지 입력", "brew":"Homebrew · 패키지 관리", "uv":"uv · Python 도구 관리",
+            "mlx-lm":"MLX LM · 대체 추론", "rtk":"RTK · 출력 압축", "graphify":"Graphify · 지식 그래프",
+            "brain-live":"Brain Live", "brain-auto":"Brain Auto"}
+}
+EXTRA = "maru-environments-v1.json"
 
 
 def load(filename,root):
     local = root/"docs"/filename if root else None
-    bundled = not local or not local.exists()
+    bundled = not local or (not local.exists() and not local.is_symlink())
     file = w.BASE/filename if bundled else local
     require(file.is_file() and not file.is_symlink() and file.stat().st_size<16384,
             "기준 파일 확인 필요 · "+filename)
     obj = json.loads(file.read_text())
-    require(obj["version"]==1 and set(obj["profiles"])==set(ops.PROFILES),"프로필 규격 확인 필요")
+    expected = ENVIRONMENTS if filename==EXTRA else ops.PROFILES
+    require(obj["version"]==1 and set(obj["profiles"])==set(expected),"프로필 규격 확인 필요")
     return obj["profiles"],bundled
 
 
@@ -50,12 +67,19 @@ def package_state(name,root):
     return "missing","경로 미확인"
 
 
+def policy_root():
+    try:
+        return w.repo("chezmoi-dotfiles")
+    except ValueError:
+        return None
+
+
 def report(key):
     require(key in ops.PROFILES,"프로필을 확인하세요.")
-    try:
-        root = w.repo("chezmoi-dotfiles")
-    except ValueError:
-        root = None
+    return local_report(key,policy_root())[0]
+
+
+def local_report(key,root):
     profiles,a = load("maru-standards-v1.json",root)
     install,b = load("maru-install-v1.json",root)
     names = validate(install[key],PACKAGES)
@@ -66,6 +90,7 @@ def report(key):
         state,detail = package_state(name,root)
         rows.append(dict(id=name,category="package",required=name in required,state=state,detail=detail))
     pins = {}
+    active = None
     if runtimes:
         pins = {tool["name"]:tool["version"] for tool in runtime.catalog().values() if tool["default"]}
         try:
@@ -81,7 +106,46 @@ def report(key):
             rows.append(dict(id=name,category="runtime",required=True,state=state,detail=detail))
     source = "bundled" if a or b or (runtimes and (not root or not (root/"docs/maru-runtimes-v1.json").exists())) else "dotfiles"
     revision = ops.digest([key,profiles[key],names,{n:pins[n] for n in runtimes}])[:12]
-    return dict(profile=key,source=source,revision=revision,rows=rows)
+    return dict(profile=key,source=source,revision=revision,rows=rows),active
+
+
+def environment(key,probe=False):
+    require(key in ENVIRONMENTS and (not probe or key=="llm"),"환경을 확인하세요.")
+    root = policy_root()
+    policies,bundled = load(EXTRA,root)
+    policy = policies[key]
+    labels = ENVIRONMENTS[key]
+    required = validate(policy["required"],labels)
+    ids = required + validate(policy["optional"],labels)
+    require(required and len(ids)==len(set(ids)) and set(labels)-set(ids)<=assistants.APPS.keys()
+            and not set(required).intersection(assistants.APPS),"환경 점검 항목 중복·누락 또는 비서 필수 지정")
+    if key=="llm":
+        data = dict(profile=key,source="dotfiles",revision="",rows=[],probed=False)
+        checks = {}
+        if probe:
+            import token_servers
+            try:
+                checks = token_servers.inventory()
+                require(set(checks)==set(labels),"Brain 점검 응답을 확인하세요.")
+                data["probed"] = True
+            except (ValueError,OSError) as error:
+                checks = {}
+                data["notice"] = str(error)
+    else:
+        import egov_checks
+        data,active = local_report(key,root)
+        checks = egov_checks.inspect([name for name in ids if name not in assistants.APPS],active)
+        for name in assistants.APPS.keys() & set(ids):
+            checks[name] = ("ready","Mac 앱 확인 · 계정 상태 미확인") if assistants.installed(name) else ("missing","Mac 앱 미확인 · 공식 웹 이용 가능")
+        require(set(checks)==set(ids),"환경 점검 결과 누락")
+    if bundled:
+        data["source"] = "bundled"
+    data["revision"] = ops.digest([key,data["revision"],policy])[:12]
+    for name in ids:
+        state,detail = checks.get(name,("unknown","Brain 점검 전" if not probe else "연결 확인 필요"))
+        data["rows"].append(dict(id=name,label=labels[name],category="environment",
+                                 required=name in required,state=state,detail=detail))
+    return data
 
 
 EXPORTS = ops.ROOT/"standards"
@@ -89,12 +153,14 @@ EXPORTS = ops.ROOT/"standards"
 
 def clean_report(data):
     key = data["profile"]
-    require(key in ops.PROFILES and re.fullmatch("[0-9a-f]{12}",data["revision"]),"점검표 규격 오류")
+    require(key in ENVIRONMENTS and re.fullmatch("[0-9a-f]{12}",data["revision"]),"점검표 규격 오류")
     rows = {}
+    allowed = {"environment":ENVIRONMENTS[key]}
+    if key!="llm":
+        allowed.update(package=PACKAGES,runtime=runtime.TOOLS)
     for row in data["rows"]:
         category = row["category"]
-        allowed = {"package":PACKAGES,"runtime":runtime.TOOLS}[category]
-        require(row["id"] in allowed and row["state"] in STATES and type(row["required"]) is bool,
+        require(row["id"] in allowed.get(category,()) and row["state"] in STATES and type(row["required"]) is bool,
                 "점검 항목 오류")
         name = category+"/"+row["id"]
         require(name not in rows,"중복 점검 항목")
@@ -105,7 +171,9 @@ def clean_report(data):
 def delta(old,new):
     require(old["profile"]==new["profile"] and old["schema"]==1,"이전 결과 형식 오류")
     changes = []
-    allowed = {"package/"+n for n in PACKAGES}|{"runtime/"+n for n in runtime.TOOLS}
+    allowed = {"environment/"+n for n in ENVIRONMENTS[new["profile"]]}
+    if new["profile"]!="llm":
+        allowed |= {"package/"+n for n in PACKAGES}|{"runtime/"+n for n in runtime.TOOLS}
     left,right = old["checks"],new["checks"]
     require(isinstance(left,dict) and set(left)<=allowed,"이전 점검 항목 오류")
     for name in sorted(set(left)|set(right)):
@@ -147,12 +215,19 @@ def audit(data,token=None):
             json.dump(cleaned,file,indent=2,sort_keys=True)
             file.write("\n")
         saved = str(dest)
+        fingerprint = ops.digest([cleaned,saved])
     return dict(**data,token=fingerprint,previous=last.stem if last else None,changes=changes,saved=saved)
 
 
 def main(args):
-    require(len(args)==1 or (len(args)==3 and args[1]=="export"),"maru baseline personal|si|public [export TOKEN]")
-    return audit(report(args[0]),args[2] if len(args)==3 else None)
+    probe = args[:2]==["llm","probe"]
+    if probe:
+        args = args[:1]+args[2:]
+    require(len(args)==1 or (len(args)==3 and args[1]=="export"),"maru baseline personal|si|public|llm [probe] [export TOKEN]")
+    data = environment(args[0],probe)
+    if len(args)==3 and args[0]=="llm":
+        require(data["probed"],data.get("notice","Brain을 먼저 점검하세요."))
+    return audit(data,args[2] if len(args)==3 else None)
 
 
 if __name__=="__main__":
