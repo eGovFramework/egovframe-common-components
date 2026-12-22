@@ -69,12 +69,10 @@ class EgovChecks(unittest.TestCase):
 
     def test_local_app_and_executable_evidence(self):
         (self.root/'system-apps/Slack.app').mkdir(parents=True)
-        self.executable('Applications/Visual Studio Code.app/Contents/MacOS/Electron')
         self.executable('brew/bin/prometheus')
         self.executable('bin/log')
-        rows = egov.inspect(['ide', 'notify', 'monitor', 'log'], None)
+        rows = egov.inspect(['notify', 'monitor', 'log'], None)
         self.assertEqual(rows['notify'][0], 'missing')
-        self.assertEqual(rows['ide'][0], 'ready')
         self.assertEqual(rows['log'][0], 'ready')
         self.assertIn('가동 미확인', rows['monitor'][1])
         self.executable('system-apps/Slack.app/Contents/MacOS/Slack')

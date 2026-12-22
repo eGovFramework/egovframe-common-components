@@ -22,6 +22,13 @@ class Baseline(unittest.TestCase):
             self.assertEqual(b.report("public")["rows"][0]["state"],"unknown")
             get.assert_not_called()
 
+    def test_prior_editor_check_does_not_hide_junit_change(self):
+        old = dict(schema=1,profile="personal",revision="a"*12,checks={
+            "environment/ide":dict(required=False,state="missing"),
+            "environment/junit":dict(required=False,state="missing")})
+        new = dict(old,checks={"environment/junit":dict(required=False,state="ready")})
+        self.assertEqual(b.delta(old,new),["environment/junit · 선택 누락 → 선택 확인"])
+
     def test_export(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path

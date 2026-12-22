@@ -119,12 +119,12 @@ bash test-release.sh
 
 ## 관리 → 환경 기준
 
-기존 `personal`·`si`·`public` 점검 이력과 설치 목록은 유지한다. 연결된 chezmoi-dotfiles의 `docs/maru-standards-v1.json`은 기본 필수 항목과 홈 런타임을, `docs/maru-environments-v1.json`은 추가 점검의 필수·선택 구분을 정한다. 원본이 없으면 내장본을 사용한다. 네트워크 프로필과 조직 정책은 바꾸지 않는다.
+기존 `personal`·`si`·`public` 점검 이력과 설치 목록은 유지한다. 연결된 chezmoi-dotfiles의 `docs/maru-standards-v1.json`은 기본 필수 항목과 홈 런타임을, `docs/maru-environments-v2.json`은 추가 점검의 필수·선택 구분을 정한다. 원본이 없으면 내장본을 사용한다. 네트워크 프로필과 조직 정책은 바꾸지 않는다.
 
-- 개발환경: [eGovFrame 5.0 시작 가이드](https://www.egovframe.go.kr/docs/5.0/getting-started)의 개발 도구용 JDK 21, IDE와 JUnit을 점검한다.
+- 개발환경: [eGovFrame 5.0 시작 가이드](https://www.egovframe.go.kr/docs/5.0/getting-started)의 개발 도구용 JDK 21과 Maven 캐시의 JUnit을 점검한다. 특정 편집기는 요구하지 않는다.
 - 실행환경: JDK 17 이상과 웹 MVC 예제용 RTE·Spring MVC, 선택형 MyBatis·Tomcat을 점검한다. Maven 캐시와 Homebrew에서 찾으며 실제 배포나 호환성 인증이 아니다.
 - 운영환경: [운영환경의 모니터링·소통 역할](https://www.egovframe.go.kr/home/sub.do?menuNo=17)을 참고해 시스템 로그·서비스·HTTP 확인 도구와 관제·소통 앱을 점검한다. 도구 선정은 MARU 권장 기준이다.
-- 로컬 LLM 환경: 목록만 볼 때는 접속하지 않는다. **Brain 서버 점검**을 누르면 개인 네트워크 프로필과 기존 SSH 신뢰 설정으로 읽기 전용 조회한다. Splash 1.8.1·Qwen4 텍스트 추론 기준이며 이미지 입력과 대체 엔진 등은 선택 사항이다. 연결 실패는 누락이 아닌 미확인으로 표시한다. 저장 시 다시 조회한다.
+- 로컬 LLM 환경: 목록만 볼 때는 접속하지 않는다. **Brain 서버 점검**을 누르면 개인 네트워크 프로필과 기존 SSH 신뢰 설정으로 읽기 전용 조회한다. 이미지 입력·대체 엔진을 포함한 14개 항목이 필수이고 Tailscale만 선택이다. 기존 접속 경로가 Tailscale이면 조회할 때 연결이 필요하다. 연결 실패는 누락이 아닌 미확인으로 표시한다. 저장 시 다시 조회한다.
 
 점검표 저장을 누르면 ~/Library/Application Support/MARU WorkBench/standards 아래 프로필 폴더에 JSON 파일이 생긴다. 이전에 같은 프로필로 저장한 결과와 변경점을 비교한다. 파일에는 기준 식별자, 프로필, 허용된 도구 이름, 필수 여부와 판정이 있다. 조직 밖으로 내보내기 전 소프트웨어 목록 공개 정책을 확인한다. 원본 CLI 응답에는 상세 정보와 저장 경로가 있으므로 공유에는 저장된 파일만 사용한다.
 

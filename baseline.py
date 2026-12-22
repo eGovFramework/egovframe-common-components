@@ -16,7 +16,7 @@ from workbench import require
 PACKAGES = set(w.TOOLS)|set(ops.CASKS)
 STATES = ("ready","missing","different","unknown")
 ENVIRONMENTS = {
-    "personal": {"jdk21":"개발 도구용 JDK 21", "ide":"eGovFrame IDE · Eclipse / VS Code", "junit":"JUnit · 단위 테스트",
+    "personal": {"jdk21":"개발 도구용 JDK 21", "junit":"JUnit · 단위 테스트",
                  **{key:spec["label"] for key,spec in assistants.APPS.items()}},
     "si": {"jdk17":"실행 JDK 17 이상", "rte":"eGovFrame RTE", "spring-mvc":"Spring MVC · 웹 처리",
            "mybatis":"MyBatis · 데이터 처리", "tomcat":"Tomcat · 외부 WAS"},
@@ -29,7 +29,7 @@ ENVIRONMENTS = {
             "mlx-lm":"MLX LM · 대체 추론", "rtk":"RTK · 출력 압축", "graphify":"Graphify · 지식 그래프",
             "brain-live":"Brain Live", "brain-auto":"Brain Auto"}
 }
-EXTRA = "maru-environments-v1.json"
+EXTRA = "maru-environments-v2.json"
 
 
 def load(filename,root):
@@ -40,7 +40,8 @@ def load(filename,root):
             "기준 파일 확인 필요 · "+filename)
     obj = json.loads(file.read_text())
     expected = ENVIRONMENTS if filename==EXTRA else ops.PROFILES
-    require(obj["version"]==1 and set(obj["profiles"])==set(expected),"프로필 규격 확인 필요")
+    version = 2 if filename==EXTRA else 1
+    require(obj["version"]==version and set(obj["profiles"])==set(expected),"프로필 규격 확인 필요")
     return obj["profiles"],bundled
 
 
@@ -175,6 +176,8 @@ def delta(old,new):
     if new["profile"]!="llm":
         allowed |= {"package/"+n for n in PACKAGES}|{"runtime/"+n for n in runtime.TOOLS}
     left,right = old["checks"],new["checks"]
+    if new["profile"]=="personal" and isinstance(left,dict) and "environment/ide" in left:
+        left = {name:item for name,item in left.items() if name!="environment/ide"}
     require(isinstance(left,dict) and set(left)<=allowed,"이전 점검 항목 오류")
     for name in sorted(set(left)|set(right)):
         a,b = left.get(name),right.get(name)

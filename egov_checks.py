@@ -8,8 +8,7 @@ APPLICATIONS = Path('/Applications')
 BREW = Path('/opt/homebrew')
 SYSTEM = {'curl': Path('/usr/bin/curl'), 'log': Path('/usr/bin/log'),
           'launchctl': Path('/bin/launchctl')}
-APPS = {'ide': ('eGovFrame*', 'Eclipse', 'Visual Studio Code'),
-        'notify': ('Slack', 'Microsoft Teams', 'Discord', 'Mattermost', 'Zoom.us')}
+MESSENGERS = ('Slack', 'Microsoft Teams', 'Discord', 'Mattermost', 'Zoom.us')
 # Maven group path, artifact selector, minimum release, optional required major/minor.
 LIBRARIES = {
     'junit': (('org/junit/jupiter', 'junit-jupiter*', (5,), ()),
@@ -41,13 +40,12 @@ def _executable(path):
     return path.is_file() and os.access(path, os.X_OK)
 
 
-def _app(key):
+def _messenger():
     for root in (APPLICATIONS, HOME/'Applications'):
-        for name in APPS[key]:
-            for app in root.glob(name+'.app'):
-                if any(_executable(p) for p in (app/'Contents/MacOS').glob('*')):
-                    note = '플러그인 미확인' if key == 'ide' else '연결 미확인'
-                    return 'ready', f'{app.stem} 앱 · {note}'
+        for name in MESSENGERS:
+            app = root/(name+'.app')
+            if any(_executable(p) for p in (app/'Contents/MacOS').glob('*')):
+                return 'ready', f'{name} 앱 · 연결 미확인'
     return 'missing', '응용 프로그램 폴더에 앱 미확인'
 
 
@@ -95,8 +93,8 @@ def _library(key):
 def _check(key, active):
     if key in ('jdk21', 'jdk17'):
         return _java(key, active)
-    if key in APPS:
-        return _app(key)
+    if key == 'notify':
+        return _messenger()
     if key in LIBRARIES:
         return _library(key)
     if key in SYSTEM:

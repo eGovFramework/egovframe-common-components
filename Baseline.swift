@@ -88,7 +88,7 @@ struct StandardsPanel: View {
                     VStack(alignment:.leading,spacing:5) {
                         Text(data.probed == false ? "Brain 서버 미확인" : (data.ready==data.required.count ? "필수 항목 모두 확인" : "필수 항목 "+String(data.required.count-data.ready)+"개 점검 필요")).font(.title3.bold())
                         Text((data.source=="dotfiles" ? "chezmoi-dotfiles":"앱 내장 기준 포함")+" · "+data.revision).font(.caption.monospaced())
-                        Text(data.profile == "llm" ? "텍스트 추론 기준 · 이미지 입력은 선택 사항입니다." : "기관 승인과 보안 적합성은 별도 확인이 필요합니다.").foregroundStyle(.secondary)
+                        Text(data.profile == "llm" ? "Tailscale은 선택 항목이지만 기존 접속 경로에 따라 필요할 수 있습니다." : "기관 승인과 보안 적합성은 별도 확인이 필요합니다.").foregroundStyle(.secondary)
                     }
                 }
                 HStack {
