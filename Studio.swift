@@ -95,6 +95,7 @@ private struct RepairDraft {
     @Published var name = ""
     @Published var busy = false
     @Published var message = ""
+    @Published private(set) var loadFailed = false
     @Published var preview = ""
     @Published var confirming = false
     @Published var reviewingQuestion = false
@@ -258,7 +259,8 @@ private struct RepairDraft {
             self.mode = mode
             initialFolder = initial
             inputs.removeAll()
-            tokenTab = mode == "bench" ? "solve" : mode == "servers" ? "servers" : "tools"
+            // Entering token tools from a project means its CodeGraph and document index.
+            tokenTab = mode == "bench" ? "solve" : mode == "servers" ? "servers" : key == "tokens" && initial != nil ? "index" : "tools"
             models = []; matrix = []; modelA = ""; modelB = ""; fallbackID = ""
             repair = RepairDraft()
             section = key == "containers" && initial != nil ? "files" : "docker"
@@ -343,6 +345,7 @@ private struct RepairDraft {
         guard !busy else { return }
         busy = true
         message = ""
+        loadFailed = false
         let ticket = generation
         let status = args[1] == "status"
         let task = Task {
@@ -377,7 +380,7 @@ private struct RepairDraft {
                 }
             } catch {
                 if !Task.isCancelled, generation == ticket {
-                    if status { rows = []; matrix = [] }
+                    if status { rows = []; matrix = []; loadFailed = true }
                     message = error.localizedDescription
                 }
             }
@@ -492,6 +495,9 @@ struct StudioPanel: View {
                 }
             }
             if !model.message.isEmpty { Text(model.message).textSelection(.enabled).fixedSize(horizontal:false,vertical:true) }
+            if model.loadFailed && !model.busy {
+                Button("다시 시도",systemImage:"arrow.clockwise") { model.load() }
+            }
         }.disabled(model.busy && !(model.reading && (page.key == "tokens" || page.key == "containers")))
         .onChange(of:[page.key,initialFolder,mode],initial:true) { _,_ in model.select(page.key,initialFolder,mode:mode) }
         .onDisappear { model.cancelStatus() }

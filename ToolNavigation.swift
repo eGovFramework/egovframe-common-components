@@ -147,6 +147,13 @@ extension Board {
         }
     }
     @ViewBuilder var header:some View {
+        // Tools opened from a project keep its path; offer the way back to the section they came from.
+        if let path=m.projectPath, let project=portfolio.snapshot?.projects.first(where:{$0.path==path}) {
+            Button(project.name+" 프로젝트로 돌아가기",systemImage:"chevron.left") {
+                openProject(m.previous.last{$0.path==path && ProjectSection.contains($0.route)}?.route ?? 0,path)
+            }.buttonStyle(.link).lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth:.infinity,alignment:.leading)
+        }
         if let area = ToolArea.containing(selected) {
             if area.id != "llm" {
                 Picker("기준 환경",selection:Binding(get:{area.overview},set:jump)) {
@@ -172,7 +179,12 @@ extension Board {
         jump(route)
     }
     var essentials:some View {
-        EssentialPanel(openProject:{path in m.setup=false; openProject(0,path)},accounts:{leaveSetup(6)},ssh:{leaveSetup(17)},install:{leaveSetup(19)})
+        EssentialPanel(openProject:{path in
+            m.setup=false
+            // Opening from the setup sheet does not change screens, so a just-cloned repository needs a rescan.
+            if selected == 18 || ProjectSection.contains(selected) {portfolio.refresh()}
+            openProject(0,path)
+        },accounts:{leaveSetup(6)},ssh:{leaveSetup(17)},install:{leaveSetup(19)})
     }
     var recoverySheet:some View {
         VStack(spacing:0) {

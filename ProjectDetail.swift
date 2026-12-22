@@ -27,7 +27,11 @@ extension Board {
                 ContentUnavailableView {
                     Label("프로젝트를 찾을 수 없습니다",systemImage:"folder.badge.questionmark")
                 } description:{ Text(portfolio.error.isEmpty ? "프로젝트 폴더가 이동했거나 접근할 수 없습니다.":portfolio.error) }
-                  actions:{ Button("목록으로 돌아가기"){m.navigate(18)} }
+                  actions:{
+                    Button("다시 확인"){portfolio.refresh()}.buttonStyle(.borderedProminent)
+                    SettingsLink { Text("프로젝트 폴더 설정…") }
+                    Button("목록으로 돌아가기"){m.navigate(18)}
+                  }
             }
         } else {
             if selected != 18 {
@@ -38,7 +42,10 @@ extension Board {
                 }.padding(.horizontal,20).padding(.top,12)
             }
             PortfolioPanel(model:portfolio,locations:locations,navigate:{ route,path in
-                openProject(selected != 18 && ProjectSection.contains(route) ? selected:route,path)
+                // A row click passes the saved start page; keep the screen being picked for.
+                // Any other menu choice is explicit and wins.
+                let start=portfolio.snapshot?.projects.first{$0.path==path}.map{portfolio.startPage($0)}
+                openProject(selected != 18 && route == start ? selected:route,path)
             },create:{m.creating=true})
         }
     }
@@ -125,6 +132,31 @@ private struct ProjectSummary:Decodable {
     }
 }
 
+// Collapsible so returning users keep the overview uncluttered; the choice persists on this Mac.
+private struct ProjectGuide:View {
+    let open:(Int)->Void
+    @AppStorage("projectGuideExpanded") private var expanded=true
+    private func step(_ title:String,_ detail:String,_ route:Int) -> some View {
+        LabeledContent {
+            Button(pages[route],systemImage:icons[route]){open(route)}.fixedSize()
+        } label:{
+            Text(title)
+            Text(detail)
+        }
+    }
+    var body:some View {
+        Section {
+            DisclosureGroup("처음이라면 · 시작 순서",isExpanded:$expanded) {
+                step("1. 환경 확인","부족한 항목은 옆의 관리 버튼에서 해결합니다.",12)
+                step("2. 개발 시작","브랜치와 런타임을 확인하고 승인하면 Herdr를 엽니다.",16)
+                step("3. 빌드 및 테스트","명령을 검토하고 승인한 것만 실행합니다.",ProjectSection.tests)
+                Text("다른 화면에서는 상단의 ‘프로젝트로 돌아가기’ 또는 ⌘[로 돌아옵니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 private struct ProjectOverview:View {
     let project:Inventory.Project
     let refreshing:Bool
@@ -173,6 +205,7 @@ private struct ProjectOverview:View {
                 if !Task.isCancelled {summary=result}
             } catch { if !Task.isCancelled {summary=nil;self.error=error.localizedDescription} }
         }
+        ProjectGuide(open:open)
         if let pending=summary?.pending,!pending.isEmpty {
             Section("열린 항목") {
                 ForEach(pending.indices,id:\.self){i in Text(verbatim:pending[i]).lineLimit(2)}

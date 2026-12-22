@@ -97,6 +97,64 @@ class ProjectCheckTests(unittest.TestCase):
         self.assertEqual(rows['libpq']['route'],10)
         self.assertFalse((self.project/'unexpected').exists())
 
+    def test_apple_shims_need_selected_tools_and_sdk(self):
+        self.write('App.swift','import Foundation')
+        self.write('helper.c','int main(void) { return 0; }')
+        self.write('Makefile','ci:\n\ttrue\n')
+        root = self.root/'CommandLineTools'
+        def inspect():
+            with patch.object(pc.sys,'platform','darwin'), patch.object(pc,'_developer_dir',return_value=root), \
+                 patch.object(pc.shutil,'which',side_effect=lambda name:'/usr/bin/'+name if name in ('swift','clang','make','xcodebuild') else None):
+                report = pc.inspect(self.project,{})
+                return {r['label']:r['state'] for r in report['rows']}, report['commands']
+        rows, commands = inspect()
+        self.assertEqual([rows[name] for name in ('Swift','Clang','Make','Xcode · macOS SDK')],['unknown']*4)
+        self.assertFalse(commands[0]['available'])
+        for name in ('swift','clang','make'):
+            tool = root/'usr/bin'/name
+            tool.parent.mkdir(parents=True,exist_ok=True)
+            tool.touch(mode=0o755)
+        sdk = root/'SDKs/MacOSX.sdk'
+        sdk.mkdir(parents=True)
+        (sdk/'SDKSettings.json').write_text('{}')
+        rows, commands = inspect()
+        self.assertEqual([rows[name] for name in ('Swift','Clang','Make','Xcode · macOS SDK')],['ready']*4)
+        self.assertTrue(commands[0]['available'])
+        self.write('App.xcodeproj/project.pbxproj','{}')
+        rows, commands = inspect()
+        self.assertEqual(rows['Xcode · macOS SDK'],'configure')
+        self.assertFalse(next(c for c in commands if c['command']=='xcodebuild build')['available'])
+
+    def test_custom_xcode_and_unverified_version(self):
+        self.write('Package.swift','// swift-tools-version: 6.0')
+        root = self.root/'Xcode Beta.app/Contents/Developer'
+        tool = root/'Toolchains/XcodeDefault.xctoolchain/usr/bin/swift'
+        tool.parent.mkdir(parents=True)
+        tool.touch(mode=0o755)
+        sdk = root/'Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk'
+        sdk.mkdir(parents=True)
+        (sdk/'SDKSettings.json').write_text('{}')
+        with patch.object(pc,'_developer_dir',return_value=root), patch.object(pc.sys,'platform','darwin'), \
+             patch.object(pc.shutil,'which',return_value='/usr/bin/swift'):
+            report = pc.inspect(self.project,{})
+        rows = {row['label']:row for row in report['rows']}
+        self.assertEqual(rows['Swift']['state'],'unknown')
+        self.assertEqual(rows['Xcode · macOS SDK']['state'],'ready')
+        self.assertTrue(report['commands'][0]['available'])
+
+    def test_venv_and_ci_are_independent_of_required_total(self):
+        self.write('test_sample.py','import unittest')
+        before = pc.inspect(self.project,{'python':'3.11'})
+        self.write('.venv/bin/python','#!/bin/sh\nexit 1\n').chmod(0o755)
+        self.write('.github/workflows/ci.yml','name: CI')
+        after = pc.inspect(self.project,{'python':'3.11'})
+        for report, state in ((before,'configure'),(after,'ready')):
+            rows = {r['label']:r for r in report['rows']}
+            self.assertEqual((report['ready'],report['required']),(1,1))
+            for label in ('가상환경','CI/CD'):
+                self.assertEqual(rows[label]['state'],state)
+        self.assertEqual(after['commands'][0]['argv'][0],'.venv/bin/python')
+
     def test_reject_outside_and_unapproved_paths(self):
         import studio
         (self.root/'si/link').symlink_to(self.project)
