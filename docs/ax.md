@@ -111,7 +111,7 @@ enroll은 1인 또는 기기별 토큰 파일의 위치만 출력한다. 안전�
 - 새 Mac은 install.command --offline, 기존 정식판은 종료 후 install.command --upgrade를 사용한다. 정기 작업은 정식 앱 경로를 유지한다.
 - 앱 설정과 작업 파일은 ~/Library/Application Support/MARU WorkBench 아래에 있다. 미리보기와 기존 앱이 이 폴더를 공유하므로 동일한 작업을 동시에 실행하지 않는다.
 - maru ops versions로 기존 정식 앱의 백업 목록을 확인한다. maru ops rollback-plan ID로 복원 대상을 확인하고 CLI에서 maru ops rollback ID TOKEN으로 복원한다. 앱만 되돌리며 정책과 프로젝트는 유지한다. 미리보기는 정식 앱 복원 경로에 포함되지 않는다.
-- 기본 빌드는 ad hoc 서명이다. 배포자가 Developer ID를 갖고 있을 때 MARU_SIGN_IDENTITY를 지정한다. MARU_NOTARY_PROFILE 설정 시 package.sh가 공증 제출과 스테이플 검증까지 수행한다. 조직 내 배포 전 별도 승인이 필요하다.
+- 기본 빌드는 ad hoc 서명이다. 배포자가 Developer ID를 갖고 있을 때 MARU_SIGN_IDENTITY를 지정한다. MARU_NOTARY_PROFILE 설정 시 scripts/package.sh가 공증 제출과 스테이플 검증까지 수행한다. 조직 내 배포 전 별도 승인이 필요하다.
 
 ## 오프라인 승인 목록
 

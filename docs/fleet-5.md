@@ -28,10 +28,10 @@
 ## 오프라인 계약 시험
 
 ```sh
-/usr/bin/python3 -B -m unittest test_fleet
-/usr/bin/python3 -B prototypes/fleet.py
+make test-cli T=test_fleet
+/usr/bin/python3 -B Sources/CLI/prototypes/fleet.py
 # 승인된 상태 파일이 있는 경우
-/usr/bin/python3 -B prototypes/fleet.py --home "$home_file" --brain "$brain_file" --models "$models_file" --model-id "$selected_id"
+/usr/bin/python3 -B Sources/CLI/prototypes/fleet.py --home "$home_file" --brain "$brain_file" --models "$models_file" --model-id "$selected_id"
 ```
 
 입력 모델 목록은 data 배열의 id를 사용한다. 모델명은 이 Mac에서 직접 지정한다. eligibleForLiveCheck는 다음 연결 시험을 할 수 있다는 뜻이다. 인증, 실제 추론, 메모리 적합성 검증을 대신하지 않는다. 이 실험은 네트워크 요청을 보내지 않으며 키·토큰을 받지 않는다.

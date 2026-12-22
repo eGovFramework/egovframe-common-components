@@ -13,6 +13,6 @@
 ## 확인
 - [ ] 기존 개인 설정과 세션 유지
 - [ ] 권한·설치·파일 변경에는 승인 절차 유지 ([SECURITY.md](https://github.com/leejongyoung/maru-workbench/blob/main/SECURITY.md))
-- [ ] 새 파일을 `build.sh` 복사 목록 또는 `views.sh`에 반영
+- [ ] 새 파일을 [배치 규칙](https://github.com/leejongyoung/maru-workbench/blob/main/docs/architecture.md#%EB%B0%B0%EC%B9%98-%EA%B7%9C%EC%B9%99)에 맞는 폴더에 추가
 - [ ] 사용자에게 보이는 변경을 CHANGELOG의 미배포 항목에 기록
 - [ ] 비밀 값, 개인 경로, 보고서, 빌드 산출물 없음

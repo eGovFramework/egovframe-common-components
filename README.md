@@ -223,7 +223,7 @@ maru studio containers status --section kube --namespace default
 
 [새 Mac 설치 안내](docs/install.md) · [설치 및 제거 범위](docs/lifecycle.md)
 
-`./package.sh`로 연결된 dotfiles 규격을 포함한 Apple Silicon용 ZIP과 SHA-256 확인 파일을 build/에 만듭니다. 압축 파일에 사용자 설정, 토큰, 보고서와 Git 저장소를 포함하지 않습니다.
+`scripts/package.sh`로 연결된 dotfiles 규격을 포함한 Apple Silicon용 ZIP과 SHA-256 확인 파일을 build/에 만듭니다. 압축 파일에 사용자 설정, 토큰, 보고서와 Git 저장소를 포함하지 않습니다.
 
 - 개발환경, 실행환경, 운영환경 중 하나를 고르고 설치할 항목을 선택합니다. gh, chezmoi, git은 Homebrew 설치와 개별 업데이트를 지원하며 제거와 일괄 복구 대상에서 제외합니다.
 - 실패 시 같은 작업에서 설치를 완료한 선택 도구만 역순으로 제거합니다. 실패한 항목의 일부 파일이나 공유 의존성은 남을 수 있습니다. 사용자가 직접 제거한 패키지는 자동 재설치하지 않습니다.
@@ -258,10 +258,10 @@ Apple Silicon Mac과 Xcode Command Line Tools가 필요합니다. GitHub 복제�
 gh auth status
 gh repo clone leejongyoung/maru-workbench
 cd maru-workbench
-./build.sh
-bash test-repos.sh
-/usr/bin/python3 -B -m unittest
-bash test-views.sh
+make build
+bash Tests/Mac/test-repos.sh
+make test-cli
+bash Tests/Mac/test-views.sh
 open "MARU WorkBench.app"
 ```
 
@@ -387,15 +387,19 @@ maru av disable
 
 ## 개발과 검증
 
-| 파일 | 역할 |
+| 위치 | 역할 |
 | --- | --- |
-| `Maru.swift` · `Repos.swift` | 메인 창, 메뉴 막대, 저장소 화면 |
-| `maru` · `repositories` | CLI 명령 분기, 연결 검증 및 로컬 상태 |
-| `security-report` · `network-check` | macOS 점검과 보고서 생성 |
-| `build.sh` · `Info.plist` | ARM64 앱 번들 생성 및 서명 확인 |
-| `test-repos.sh` | 임시 Git 저장소에서 원격 주소, 한글 경로, 연결 해제 검증 |
+| `Sources/App/` | SwiftUI 화면과 메뉴 막대 |
+| `Sources/CLI/` | `maru` CLI, Python 모듈, 모바일 웹, macOS 점검 스크립트 |
+| `Sources/Helpers/` | 앱과 함께 배포하는 도우미 실행 파일 |
+| `Resources/` | `Info.plist`와 앱 아이콘 |
+| `Tests/CLI/` · `Tests/Mac/` | Python·Node 단위 테스트와 앱·설치·업그레이드 검증 |
+| `scripts/` | 패키징, 설치, 아이콘과 저장소 검사 도구 |
+| `build.sh` | ARM64 앱 번들 생성 및 서명 확인 |
 
-변경 후 깨끗한 체크아웃에서 빌드와 테스트를 실행하고 앱에서 연결 대기, 변경 목록, 조회 실패를 확인합니다. 아이콘을 바꿀 때는 `swift icon.swift && python3 pack.py`로 모든 크기와 README 미리보기를 다시 생성합니다.
+파일을 추가할 위치는 [배치 규칙](docs/architecture.md#배치-규칙)을 확인하세요.
+
+변경 후 깨끗한 체크아웃에서 빌드와 테스트를 실행하고 앱에서 연결 대기, 변경 목록, 조회 실패를 확인합니다. 아이콘을 바꿀 때는 저장소 루트에서 `swift scripts/icon.swift && python3 scripts/pack.py`로 모든 크기와 README 미리보기를 다시 생성합니다.
 
 ## 개발 현황
 

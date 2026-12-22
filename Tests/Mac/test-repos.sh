@@ -1,6 +1,6 @@
 #!/bin/bash
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../.."
 cli="$PWD/MARU WorkBench.app/Contents/Resources/maru"
 export HOME=$(mktemp -d)
 trap 'rm -rf "$HOME"' EXIT
@@ -38,9 +38,9 @@ esac
 MOCK
 chmod +x "$HOME/mock/gh"
 export PATH="$HOME/mock:$PATH"
-if ./github-check logout wrong; then exit 1;fi
+if Sources/CLI/github-check logout wrong; then exit 1;fi
 test ! -e "$HOME/logout-ok"
-./github-check logout test-account
-sed '/^export PATH=/d' github-login.command | bash
+Sources/CLI/github-check logout test-account
+sed '/^export PATH=/d' Sources/CLI/github-login.command | bash
 test -e "$HOME/logout-ok" && test -e "$HOME/login-ok"
 echo 'Mock authentication PASS'

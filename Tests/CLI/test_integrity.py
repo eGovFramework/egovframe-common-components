@@ -7,9 +7,7 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import integrity
-sys.path.pop(0)
 
 
 class IntegrityTests(unittest.TestCase):

@@ -25,8 +25,10 @@ make check
 | 명령 | 하는 일 |
 | --- | --- |
 | `make ci` | 파일 검사와 Python 프로젝트 점검·작업 테스트 |
-| `make test` | `make ci`와 Mac Swift 화면 검사 |
-| `make package` | 앱과 ZIP·SHA-256을 `build/`에 만들고 `test-release.sh`로 임시 홈 설치 검증 |
+| `make build` | 연결한 설치 규격을 포함해 앱 번들 생성 |
+| `make test-cli` | 전체 Python 테스트. `T="test_relay"`로 일부만 실행 |
+| `make test` | `make ci`, 앱 빌드와 Mac Swift 화면 검사 |
+| `make package` | 앱과 ZIP·SHA-256을 `build/`에 만들고 `Tests/Mac/test-release.sh`로 임시 홈 설치 검증 |
 | `make check` | `make test`와 `make package` |
 | `make upgrade-check PREVIOUS=이전.zip` | 이전 ZIP에서의 업그레이드 검증 |
 | `make venv` | uv로 저장소 로컬 가상환경 생성 |
@@ -34,7 +36,8 @@ make check
 `make ci`와 `make test`는 전체 Python 테스트를 대신하지 않습니다. 변경한 모듈의 테스트를 함께 실행하세요.
 
 ```sh
-/usr/bin/python3 -B -m unittest test_relay test_relay_policy
+make test-cli T="test_relay test_relay_policy"
+node --test Tests/CLI/test_relay_session.mjs
 ```
 
 [자동 검사](../.github/workflows/ci.yml)는 기본 브랜치 변경, PR, 주간 일정과 수동 실행에서 Linux로 `make ci`를 실행합니다. 저장소 읽기만 허용하며 앱을 설치하거나 배포하지 않습니다. Swift 화면과 설치·복구는 Mac에서 별도로 검증합니다.
@@ -51,7 +54,7 @@ make check
 [보고 양식](../.github/ISSUE_TEMPLATE/bug.md)을 사용합니다.
 
 - 임시 홈이나 새 샘플 프로젝트와 합성 자료로 먼저 재현합니다. 개인 설정, 세션, 프로젝트를 지워 재현하지 않습니다.
-- 앱 버전과 빌드 번호는 **관리 → 앱 관리** 또는 `Info.plist`에서 확인합니다.
+- 앱 버전과 빌드 번호는 **관리 → 앱 관리** 또는 `Resources/Info.plist`에서 확인합니다.
 - 화면 문제는 이동 경로와 누른 순서를, CLI 문제는 명령과 종료 코드를 적습니다.
 - 느림은 **관리 → 앱 관리 → 성능 진단**의 화면 전환 시간과 외부 명령 완료 시간을 구분해 적습니다.
 - 환경 문제는 [프로젝트 진단](../README.md#프로젝트-진단)의 상태값을 적습니다. 원문 출력에는 경로가 포함될 수 있으므로 필요한 항목만 옮깁니다.
@@ -91,7 +94,7 @@ MARU_NOTARY_PROFILE=<키체인 프로필> make package
 
 ## 릴리스
 
-버전의 원본은 `Info.plist` 하나입니다. 빌드와 패키지 이름은 여기서 읽습니다.
+버전의 원본은 `Resources/Info.plist` 하나입니다. 빌드와 패키지 이름은 여기서 읽습니다.
 
 1. `CFBundleShortVersionString`과 `CFBundleVersion`을 올립니다. 빌드 번호는 이전보다 커야 업그레이드됩니다.
 2. CHANGELOG의 **미배포** 내용을 새 버전 항목으로 옮기고, README의 설치 명령 파일명을 맞춥니다.

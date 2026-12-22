@@ -16,7 +16,7 @@ class DocumentExportTests(unittest.TestCase):
         self.parent = Path(directory.name).resolve()
 
     def run_export(self, documents):
-        return subprocess.run(['/usr/bin/python3', '-I', str(Path(__file__).with_name('doc_export.py')), str(self.parent)],
+        return subprocess.run(['/usr/bin/python3', '-I', str(Path(__file__).resolve().parents[2]/'Sources/CLI/doc_export.py'), str(self.parent)],
                               input=json.dumps(documents, ensure_ascii=False), capture_output=True, text=True)
 
     def test_delivery(self):

@@ -118,13 +118,13 @@ maru av health
 
 ## 검증
 
-저장소 루트에서 다음 순서로 실행한다. package.sh는 연결된 dotfiles 규격이 필요하다.
+저장소 루트에서 다음 순서로 실행한다. scripts/package.sh는 연결된 dotfiles 규격이 필요하다.
 
 ```sh
-/usr/bin/python3 -B -m unittest
-bash test-repos.sh
-./package.sh
-bash test-release.sh
+make test-cli
+scripts/package.sh
+bash Tests/Mac/test-repos.sh
+bash Tests/Mac/test-release.sh
 ```
 
 마지막 명령은 ZIP을 풀고 임시 홈에 설치한 뒤 중복 설치 차단, 내장 정책, Git 프로젝트 생성과 덮어쓰기 방지를 확인한다. 서버 시작과 종료는 모의 테스트로 확인한다. 실서버 연결이나 기관 인증을 보장하지 않는다.

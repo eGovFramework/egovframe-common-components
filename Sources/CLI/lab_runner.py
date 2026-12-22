@@ -6,7 +6,7 @@ import subprocess
 
 
 HERE = Path(__file__).resolve().parent
-CONTENTS = HERE.parent if HERE.name == 'Resources' else HERE/'MARU WorkBench.app/Contents'
+CONTENTS = HERE.parent if HERE.name == 'Resources' else HERE.parents[1]/'MARU WorkBench.app/Contents'
 HELPER = CONTENTS/'Helpers/MaruLabRunner'
 TIMEOUT = '시간 제한 초과 · 무한 반복이나 재귀를 확인하세요.'
 ERRORS = {

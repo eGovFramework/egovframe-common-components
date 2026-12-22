@@ -2,12 +2,32 @@
 
 [README](../README.md) · [개발과 검증](development.md) · [보안](../SECURITY.md)
 
-SwiftUI 앱이 번들 안의 `maru` CLI를 호출하고, CLI는 명령에 맞는 Python 모듈이나 셸 스크립트를 실행합니다. 화면과 CLI는 같은 로직을 사용합니다. 소스는 저장소 루트에 있습니다.
+SwiftUI 앱이 번들 안의 `maru` CLI를 호출하고, CLI는 명령에 맞는 Python 모듈이나 셸 스크립트를 실행합니다. 화면과 CLI는 같은 로직을 사용합니다.
+
+## 배치 규칙
+
+| 위치 | 넣는 파일 | 빌드 반영 |
+| --- | --- | --- |
+| `Sources/App/` | SwiftUI 화면과 앱 코드 | `*.swift`를 모두 컴파일 |
+| `Sources/CLI/` | `maru`, Python 모듈, 관리형 OMP 확장, 모바일 웹, 점검 스크립트 | 폴더 전체를 번들의 `Contents/Resources`로 복사 |
+| `Sources/Helpers/` | 별도 실행 파일이 되는 Swift·C 코드 | `build.sh`에 빌드 명령 추가 |
+| `Resources/` | `Info.plist`, 앱 아이콘 | `build.sh`가 처리 |
+| `Tests/CLI/` | `test_*.py`, Node 테스트 | 배포하지 않음 |
+| `Tests/Mac/` | 앱 번들, 설치, 업그레이드, 화면 검사 | 배포하지 않음 |
+| `scripts/` | 패키징, 설치, 아이콘, 저장소 검사 | 설치 스크립트만 ZIP에 포함 |
+
+- `Sources/CLI/`에는 배포할 파일만 둡니다. 모듈은 같은 폴더의 파일을 이름으로 찾으므로 하위 폴더로 나누지 않습니다. 소스에서 실행할 때와 설치본의 구조가 같습니다.
+- `build.sh`와 빌드 결과 `MARU WorkBench.app`은 저장소 루트에 둡니다. 이미 설치된 앱의 소스 업데이트가 이 경로를 사용합니다.
+- `ModelKey.swift`는 앱과 `MaruKeyStore` 도우미가 함께 사용하므로 `Sources/App/`에 둡니다.
+- 루트에 새 파일을 추가하면 `make ci`의 `scripts/check-tree.sh`가 실패합니다.
+
+## 작업별 진입 파일
+
+`.swift`는 `Sources/App/`, 나머지는 따로 표시하지 않으면 `Sources/CLI/`에 있습니다.
 
 | 작업 | 진입 파일 | 점검할 동작 |
 | --- | --- | --- |
 | 창, 메뉴 막대, 탐색 | `Maru.swift`, `ToolNavigation.swift`, `Workspace.swift` | 화면 이동 기록, 단축키 |
-| Swift 화면 목록 | `views.sh` | 앱 빌드와 `test-views.sh`가 함께 사용 |
 | CLI 분기 | `maru` | Preview의 정식 앱 변경 차단 |
 | 프로젝트 목록과 상세 | `Portfolio.swift`, `portfolio.py`, `ProjectDetail.swift`, `project_overview.py` | 등록 폴더 경계, 워크트리 묶음 |
 | 프로젝트 진단과 실행 | `ProjectChecks.swift`, `project_check.py` | 선언만 읽기, 명령별 승인 토큰, 출력 미수집 |
@@ -15,10 +35,8 @@ SwiftUI 앱이 번들 안의 `maru` CLI를 호출하고, CLI는 명령에 맞는
 | 세션 권한 | `SessionPermissions.swift`, `session_permissions.py` | 기본값 `ask`, 실행기별 인자 |
 | Herdr와 모바일 채팅 | `HerdrPanel.swift`, `spaces.py`, `herdr_spaces.py`, `mobile_server.py`, `mobile.js` | 루프백 수신, 소유자 확인, CSRF |
 | 협업과 자동 전환 | `RelayPanel.swift`, `relay.py`, `relay_session.ts` | 한도 판정, 인계와 복구 |
-| 설치·복구 | `ops.py`, `workbench.py`, `install.command` | 설치 소유권, 백업과 되돌리기 |
-| 빌드와 배포 | `build.sh`, `package.sh`, `Info.plist` | 번들에 복사하는 파일 목록, 서명, 버전 |
-
-새 Python 모듈이나 리소스를 추가하면 `build.sh`의 복사 목록에도 넣어야 설치본에서 동작합니다. 새 Swift 파일은 `views.sh`에 등록합니다.
+| 설치·복구 | `ops.py`, `workbench.py`, `scripts/install.command` | 설치 소유권, 백업과 되돌리기 |
+| 빌드와 배포 | 루트의 `build.sh`, `scripts/package.sh`, `Resources/Info.plist` | 번들 구성, 서명, 버전 |
 
 ## 프로젝트 진단 흐름
 

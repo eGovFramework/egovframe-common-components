@@ -1,8 +1,8 @@
 #!/bin/bash
 # Verify the packaged application in a disposable home, without GitHub or package installs.
 set -euo pipefail
-cd "$(dirname "$0")"
-ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
+cd "$(dirname "$0")/../.."
+ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)
 base="MARU-WorkBench-$ver-arm64"
 (cd build && shasum -a 256 -c "$base.zip.sha256")
 tmp=$(mktemp -d)

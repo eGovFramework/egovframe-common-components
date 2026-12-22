@@ -1,12 +1,12 @@
 #!/bin/bash
 # Compile the app's actual Swift routes and decoder with a test entry point.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../.."
 cli=${1:-"$PWD/MARU WorkBench.app/Contents/Resources/maru"}
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
-sed '/^@main struct Maru:App/,$d' Maru.swift > "$temp/Board.swift"
-cp Studio.swift "$temp/Studio.swift"
+sed '/^@main struct Maru:App/,$d' Sources/App/Maru.swift > "$temp/Board.swift"
+cp Sources/App/Studio.swift "$temp/Studio.swift"
 cat >> "$temp/Studio.swift" <<'SWIFT'
 
 @main struct ScreenTests {
@@ -535,7 +535,11 @@ SWIFT
 for key in fleet agents delivery security knowledge control; do
     "$cli" studio "$key" status > "$temp/$key.json"
 done
-source ./views.sh
+# Maru.swift와 Studio.swift는 위에서 만든 검사용 사본으로 대신한다.
+views=()
+for file in Sources/App/*.swift; do
+    case "$file" in */Maru.swift|*/Studio.swift) ;; *) views+=("$file") ;; esac
+done
 swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" "${views[@]}" -o "$temp/routes"
 mkdir "$temp/home"
 export MARU_TEST_HOME="$(cd "$temp/home" && pwd -P)"

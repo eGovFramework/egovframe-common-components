@@ -251,7 +251,7 @@ def pdf_renderer():
     else:
         with tempfile.TemporaryDirectory() as temp:
             helper = Path(temp) / 'MaruDocPDF'
-            subprocess.run(['/usr/bin/swiftc', '-parse-as-library', str(base / 'DocPDF.swift'), '-o', str(helper)], check=True)
+            subprocess.run(['/usr/bin/swiftc', '-parse-as-library', str(base.parent / 'Helpers' / 'DocPDF.swift'), '-o', str(helper)], check=True)
             yield helper
 
 

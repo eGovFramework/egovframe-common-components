@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import session from './relay_session.ts';
+import session from '../../Sources/CLI/relay_session.ts';
 
 // Exercise the real subprocess boundary, without invoking OMP, account discovery or a provider.
 async function open(t) {

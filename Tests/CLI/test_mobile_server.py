@@ -4,13 +4,11 @@ import os
 from pathlib import Path
 import signal
 import socket
-import sys
 import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mobile_server as mobile
 
 

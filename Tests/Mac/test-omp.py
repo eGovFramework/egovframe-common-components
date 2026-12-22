@@ -1,4 +1,7 @@
-"""Exercise a temporary loopback endpoint and the installed omp without touching user settings."""
+"""Exercise a temporary loopback endpoint and the installed omp without touching user settings.
+
+Run from the repository root: PYTHONPATH=Sources/CLI /usr/bin/python3 -B Tests/Mac/test-omp.py
+"""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import json
