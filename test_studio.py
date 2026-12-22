@@ -9,7 +9,7 @@ class Studio(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
 
     def test_development(self):
         with patch.object(s,"GHOST",self.root), patch.object(s.runtime,"current",return_value={}), patch.object(s.shutil,"which",return_value="/tool"), patch.object(s,"listen",return_value="미감지"), patch.object(s,"launch") as launch:
@@ -153,16 +153,22 @@ class Studio(unittest.TestCase):
         self.assertNotIn("전달",state)
 
     def test_access_compact(self):
-        with patch.object(s.network,"read_profile",return_value=("personal",{"github":True})),patch.object(s,"policy",return_value={}),patch.object(s.network,"STATE",self.root):
+        apps = ["tailscale-app","protonvpn","adguard","lulu"]
+        with patch.object(s.network,"read_profile",return_value=("personal",{"github":True})), \
+             patch.object(s,"policy",return_value={"access":apps}), patch.object(s.network,"STATE",self.root), \
+             patch.multiple(s.w,HOME=self.root,STATE=self.root), patch.object(s,"ROOT",self.root):
             compact = s.main(["access","status","--compact"])["rows"]
             full = s.main(["access","status"])["rows"]
+            self.assertEqual([r["title"] for r in compact],["OpenSSH","SSH 에이전트"])
             self.assertFalse(any(r["buttons"] for r in compact))
-            self.assertTrue(any(b["id"]=="github" for r in full for b in r["buttons"]))
-            self.assertIn("연결 진단",compact[-1]["detail"])
+            self.assertEqual([b["id"] for r in full for b in r["buttons"]],["github"])
+            for action in ("install-tailscale-app","open-protonvpn"):
+                with self.assertRaises(ValueError):
+                    s.main(["access","plan",action])
 
     def test_access_profile(self):
         p = s.Page("access")
-        with patch.object(s.network,"read_profile",return_value=("public",{"github":False})),patch.object(s,"policy",return_value={}),patch.object(s.network,"STATE",self.root):
+        with patch.object(s.network,"read_profile",return_value=("public",{"github":False})),patch.object(s.w,"HOME",self.root),patch.object(s.network,"STATE",self.root):
             s.access(p)
         self.assertNotIn("github",p.actions)
 

@@ -6,7 +6,7 @@ if [[ -f "$base/../Info.plist" && "$base" == */Contents/Resources ]]; then
     bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$base/../Info.plist")
     if [[ "$bundle" == local.maru.workbench.preview ]]; then
         case "${1:-}/${2:-}" in
-            ops/deploy|ops/rollback|av/enable|av/disable|av/weekly)
+            ops/deploy|ops/rollback|av/enable|av/disable|av/weekly|av/restore)
                 echo '정식 앱의 업데이트·복원·검사 예약은 정식 앱에서 관리하세요.' >&2
                 exit 2 ;;
         esac
@@ -14,6 +14,7 @@ if [[ -f "$base/../Info.plist" && "$base" == */Contents/Resources ]]; then
 fi
 case "${1:-status}" in
  control) shift; exec /usr/bin/python3 -I "$base/ax_control.py" "$@" ;;
+ security) shift; exec /usr/bin/python3 -I -B -c 'import sys;sys.path.insert(0,sys.argv[1]);import ax_security;ax_security.command(sys.argv[2:])' "$base" "$@" ;;
  baseline) shift; exec /usr/bin/python3 -I "$base/baseline.py" "$@" ;;
  models) shift; exec /usr/bin/python3 -I "$base/model_library.py" "$@" ;;
  configure) shift; exec /usr/bin/python3 -I "$base/ops_config.py" "$@" ;;
@@ -23,7 +24,11 @@ case "${1:-status}" in
  studio) shift; exec /usr/bin/python3 -I "$base/studio.py" "$@" ;;
  runtime) shift; exec /usr/bin/python3 -I "$base/runtime.py" "$@" ;;
  ops) shift; exec /usr/bin/python3 -I "$base/ops.py" "$@" ;;
- office) shift; exec /usr/bin/python3 -I "$base/office.py" "$@" ;;
+ office) shift
+  if [[ "$#" == 1 && "$1" == accounts ]]; then
+   exec /usr/bin/python3 -I -B "$base/internet_accounts.py"
+  fi
+  exec /usr/bin/python3 -I "$base/office.py" "$@" ;;
  network) shift; exec /usr/bin/python3 -I "$base/network.py" "$@" ;;
  av) shift
   if [[ "$#" == 1 && "$1" == weekly ]]; then
@@ -45,5 +50,5 @@ case "${1:-status}" in
   for tool in brew chezmoi git gh ssh herdr omp mise starship clamscan freshclam tailscale; do
    printf '%s\t%s\n' "$tool" "$(command -v "$tool" || echo '경로에서 찾지 못함')"
   done ;;
- *) echo 'maru status | report | tools | repos | github | readiness | packages | tasks | open | start | av | network | office | ops | runtime | ai | ssh | studio | baseline | models | configure | assistants | control' >&2; exit 2 ;;
+ *) echo 'maru status | report | security | tools | repos | github | readiness | packages | tasks | open | start | av | network | office | ops | runtime | ai | ssh | studio | baseline | models | configure | assistants | control' >&2; exit 2 ;;
 esac

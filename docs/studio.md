@@ -71,7 +71,7 @@ printf '%s' "$input" | maru studio tokens plan repair-delegate --tab repair --mo
 | 컨테이너 | OrbStack 설치·실행, 로컬 Docker 컨테이너 시작·중지 | 일반 사용자 소켓의 앞 60건을 표시한다. Compose는 실행하지 않는다 |
 | 프로젝트 | Java·Maven, Node·pnpm, Python 시작 파일과 mise.toml 생성 | 프레임워크 의존성을 추가하기 전 팀 JDK 기준을 확인한다 |
 | 터미널 | Ghostty에서 프로젝트 열기, Herdr·OMP 실행, CodeGraph 관리 | 신뢰하는 작업 폴더인지 확인하고 실행한다 |
-| SSH 및 연결 도구 | SSH config 점검 및 앱 열기 | 연결 → 네트워크에서 이력과 GitHub 인증을 확인한다 |
+| SSH 설정 | OpenSSH 설정과 키·에이전트 점검 | 연결 → 네트워크에서 이력과 GitHub 인증을 확인한다 |
 
 ## CLI
 

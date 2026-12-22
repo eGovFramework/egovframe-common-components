@@ -13,11 +13,11 @@ struct StudioPage {
         StudioPage(key:"containers",title:"컨테이너",icon:"shippingbox.fill",hint:"로컬 엔진만 사용합니다. 실행 중인 컨테이너는 중지한 뒤 삭제하세요. Compose와 Dockerfile은 신뢰하는 프로젝트에서만 실행하세요.",folder:true),
         StudioPage(key:"projects",title:"프로젝트",icon:"folder.badge.plus",hint:"새 프로젝트 이름을 입력하고 업무 영역과 언어를 선택하세요. 선택한 기존 폴더는 조회만 합니다.",folder:true,input:true),
         StudioPage(key:"terminal",title:"터미널",icon:"terminal",hint:"Ghostty에서 Herdr와 OMP를 실행합니다. Git 프로젝트를 선택하면 CodeGraph 인덱스를 만들거나 갱신할 수 있습니다.",folder:true),
-        StudioPage(key:"access",title:"SSH 및 연결 도구",icon:"key",hint:"공개키 지문을 대조하고 대체 키 인증 후 기존 키를 회수합니다. VPN·DNS·방화벽 권한과 규칙은 각 앱에서 관리합니다."),
+        StudioPage(key:"access",title:"SSH 설정",icon:"key",hint:"~/.ssh/config에서 확인이 필요한 설정을 찾습니다. 추가 설정 파일은 읽지 않으며 서버에 연결하지 않습니다."),
         StudioPage(key:"fleet",title:"기기 및 로컬 AI",icon:"desktopcomputer",hint:"연결 후 모델을 고르세요. 승인한 질문만 선택한 서버에 보냅니다.",folder:true,input:true,placeholder:"Brain에 보낼 질문"),
         StudioPage(key:"agents",title:"에이전트 실행",icon:"person.2",hint:"신뢰하는 Git 프로젝트를 선택하세요. 작업별 워크트리를 만들고 단계마다 결과와 변경 사항을 검토합니다.",folder:true,input:true,placeholder:"작업 목표 또는 지시 사항"),
         StudioPage(key:"delivery",title:"파일 반입",icon:"building.columns",hint:"반입할 파일은 전용 폴더에서만 선택하세요.",folder:true,input:true,placeholder:"승인된 SHA-256"),
-        StudioPage(key:"security",title:"공급망 및 보고서",icon:"shield.checkered",hint:"승인한 작업 폴더를 로컬에서 검사합니다. 보안 도구 설치와 검사 실행을 분리하며 원문은 외부로 전송하지 않습니다.",folder:true,input:false,placeholder:""),
+        StudioPage(key:"security",title:"공급망",icon:"shield.checkered",hint:"홈이나 디스크 전체가 아닌 승인된 프로젝트 폴더를 선택하세요. 도구 설치와 검사는 각각 승인해야 합니다. 검사는 오프라인으로 실행됩니다.",folder:true),
         StudioPage(key:"knowledge",title:"지식 및 산출물",icon:"books.vertical",hint:"README와 docs의 Markdown을 로컬에서 검색합니다. 산출물과 인수인계 자료는 별도 폴더에 저장합니다.",folder:true,input:true,placeholder:"검색어 또는 새 ADR 제목"),
         StudioPage(key:"control",title:"조직 정책 및 감사",icon:"person.badge.shield.checkmark",hint:"등록된 계정으로만 자체 호스팅 서버를 조회합니다. 정책은 다른 승인자가 검토한 뒤 배포합니다.",folder:false,input:true,placeholder:"정책 번호 또는 personal · si · public"),
         StudioPage(key:"tokens",title:"토큰 최적화",icon:"text.magnifyingglass",hint:"도구를 설치한 뒤 에이전트별로 연결하세요. 문서 검색은 프로젝트를 선택하고 인덱스를 만든 뒤 사용합니다. 서버 설정은 별도 승인합니다.",folder:true,input:true,placeholder:"문서 검색어"),
@@ -34,6 +34,8 @@ private struct StudioResult: Decodable {
         struct Action: Decodable, Identifiable { let id, label: String }
         let title, detail: String
         let buttons: [Action]
+        let kind, role: String?
+        let ready, warning: Bool?
     }
     struct Model: Decodable, Identifiable {
         let id, label: String
@@ -108,6 +110,7 @@ private struct RepairDraft {
     @Published var search = ""
     @Published var editing: String?
     var deleting: Bool { pending.count > 2 && (Self.removesContainer(pending[2]) || pending[2]=="qmd-remove") }
+    var removingTool: Bool { page == "security" && pending.count > 2 && pending[2].hasPrefix("remove-") }
     static func removesContainer(_ id:String) -> Bool {
         id.hasPrefix("OrbStack-rm-") || id.hasPrefix("Docker-rm-")
     }
@@ -292,12 +295,29 @@ struct StudioPanel: View {
     let page: StudioPage
     let refresh: Int
     let initialFolder: String?
+    var openReports: (() -> Void)? = nil
     @StateObject private var model = StudioModel()
     var body: some View {
-        if page.key == "access" || page.key == "fleet" { AccessSection(scope:page.key).id(page.key) }
+        if page.key == "access" || page.key == "fleet" {
+            AccessSection(scope:page.key,refresh:page.key == "access" ? refresh : 0).id(page.key)
+        }
         if page.key == "fleet" { LocalAISection(studio:model).disabled(model.busy) }
         Section {
-            DisclosureGroup("사용 안내") {Text(page.hint).foregroundStyle(.secondary)}
+            if page.key == "access" {
+                Label("SSH 설정 점검",systemImage:"checklist").font(.headline)
+                Text(page.hint).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                ForEach(model.rows.indices,id:\.self) { index in
+                    let row = model.rows[index]
+                    LabeledContent(row.title) {
+                        Text(row.detail).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                    }
+                }
+            } else if page.key == "security" {
+                Label("검사 대상",systemImage:"folder").font(.headline)
+                Text(page.hint).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            } else {
+                DisclosureGroup("사용 안내") {Text(page.hint).foregroundStyle(.secondary)}
+            }
             if page.key == "tokens" {
                 Picker("토큰 최적화",selection:Binding(get:{model.tokenTab},set:{ tab in
                     model.tokenTab=tab; model.name=""; model.load()
@@ -323,7 +343,13 @@ struct StudioPanel: View {
             if page.folder && (page.key != "containers" || model.section != "docker") &&
                 (page.key != "tokens" || ["agents","index","solve"].contains(model.tokenTab)) {
                 HStack {
-                    Button(page.key=="fleet" ? "기록 또는 프로젝트 선택…" : "프로젝트 선택…") { model.pick() }
+                    if page.key == "security" {
+                        Button(model.folder == nil ? "검사 폴더 선택…" : "폴더 변경…") { model.pick() }
+                            .buttonStyle(.borderedProminent)
+                        if model.folder == nil { Text("선택 후 설치된 도구로 검사할 수 있습니다.").foregroundStyle(.secondary) }
+                    } else {
+                        Button(page.key=="fleet" ? "기록 또는 프로젝트 선택…" : "프로젝트 선택…") { model.pick() }
+                    }
                     if let path = model.folder {
                         Text(path).lineLimit(1).truncationMode(.middle).help(path)
                         Button("해제") { model.folder = nil; model.service = ""; model.tag = ""; model.load() }
@@ -355,6 +381,7 @@ struct StudioPanel: View {
             if model.busy {
                 HStack {
                     ProgressView().controlSize(.small)
+                    if page.key == "security" { Text("공급망 작업을 처리하고 있습니다…").foregroundStyle(.secondary) }
                     if model.tokenTab == "lab" { Text("문제와 근거를 비교하고 있습니다…").foregroundStyle(.secondary) }
                     if model.tokenTab == "repair" { Text("처리 중입니다. 코드 생성과 테스트에는 몇 분이 걸릴 수 있습니다.").foregroundStyle(.secondary) }
                 }
@@ -365,7 +392,11 @@ struct StudioPanel: View {
         .onChange(of:page.key) { _,key in model.select(key) }
         .onChange(of:refresh) { _,_ in model.load() }
         .confirmationDialog("작업 확인",isPresented:$model.confirming,titleVisibility:.visible) {
-            Button(model.deleting ? "컨테이너 삭제" : "계속",role:model.deleting ? .destructive : nil) { model.apply() }
+            if model.removingTool {
+                Button("도구 제거",role:.destructive) { model.apply() }
+            } else {
+                Button(model.deleting ? "컨테이너 삭제" : "계속",role:model.deleting ? .destructive : nil) { model.apply() }
+            }
             Button("취소",role:.cancel) {}
         } message: { Text(model.preview) }
         .sheet(isPresented:Binding(get:{model.reviewingQuestion},set:{ if !$0 { model.clearApproval() } })) {
@@ -386,6 +417,14 @@ struct StudioPanel: View {
                 }
             }.padding(20).frame(minWidth:600,idealWidth:720,minHeight:460,idealHeight:600)
         }
+        if page.key == "security" {
+            SupplyRows(model:model,openReports:openReports)
+        } else if page.key != "access" {
+            standardRows
+        }
+    }
+
+    private var standardRows: some View {
         Section {
             ForEach(model.rows.indices,id:\.self) { index in
                 let row = model.rows[index]
@@ -418,6 +457,79 @@ struct StudioPanel: View {
                 }
             }
         }.disabled(model.busy)
+    }
+}
+
+private struct SupplyRows: View {
+    @ObservedObject var model: StudioModel
+    let openReports: (() -> Void)?
+
+    var body: some View {
+        if !model.rows.isEmpty {
+            Section("검사 도구") {
+                if !model.rows.contains(where: { $0.kind == "tool" }) {
+                    Text("정책에서 허용한 검사 도구가 없습니다.").foregroundStyle(.secondary)
+                }
+                rows("tool")
+            }.disabled(model.busy)
+            Section("최근 검사 · 모든 프로젝트") {
+                if !model.rows.contains(where: { $0.kind == "history" }) {
+                    Text("아직 검사 기록이 없습니다.").foregroundStyle(.secondary)
+                }
+                rows("history")
+            }
+        }
+        Section("보고서") {
+            HStack {
+                Text("날짜를 지정하거나 Markdown 보고서를 읽으려면 보고서 탭을 여세요.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Spacer()
+                if let openReports {
+                    Button("보고서 탭 열기",systemImage:"doc.text") { openReports() }
+                }
+            }
+            rows("report")
+        }.disabled(model.busy)
+    }
+
+    private func rows(_ kind: String) -> some View {
+        ForEach(model.rows.indices,id:\.self) { index in
+            let row = model.rows[index]
+            if row.kind == kind {
+                VStack(alignment:.leading,spacing:6) {
+                    HStack {
+                        Text(row.title).font(.headline)
+                        Spacer()
+                        if let ready = row.ready {
+                            Label(ready ? "실행 파일 준비됨" : "준비 필요",
+                                  systemImage:ready ? "checkmark.circle.fill" : "circle.dashed")
+                                .foregroundStyle(ready ? Color.green : Color.secondary).font(.caption)
+                        } else if row.warning == true {
+                            Label("검사 경고",systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        }
+                    }
+                    if let role = row.role {
+                        Text(role).foregroundStyle(row.warning == true ? Color.orange : Color.primary)
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
+                    Text(verbatim:row.detail).foregroundStyle(.secondary).textSelection(.enabled)
+                        .fixedSize(horizontal:false,vertical:true)
+                    if !row.buttons.isEmpty {
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:120),alignment:.leading)],alignment:.leading) {
+                            ForEach(row.buttons) { button in
+                                if button.id.hasPrefix("scan-") {
+                                    Button(button.label) { model.plan(button.id) }.buttonStyle(.borderedProminent)
+                                } else {
+                                    Button(button.label,role:button.id.hasPrefix("remove-") ? .destructive : nil) {
+                                        model.plan(button.id)
+                                    }.buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                    }
+                }.padding(.vertical,3)
+            }
+        }
     }
 }
 

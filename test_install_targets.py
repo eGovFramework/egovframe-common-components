@@ -56,7 +56,7 @@ class InstallTargets(unittest.TestCase):
             (self.bin/tool).symlink_to(exe)
 
     def test_visible_install_actions(self):
-        for page in ("security","java","database","access","containers"):
+        for page in ("security","java","database","containers"):
             for name in s.PACKAGES[page]:
                 with self.subTest(page=page,name=name):
                     action = "install-"+name
@@ -80,9 +80,41 @@ class InstallTargets(unittest.TestCase):
                             s.ax_security.panel(panel)
                             self.assertIn("scan-"+name,panel.actions)
 
+    def test_supply_scan_requires_target_and_valid_binary(self):
+        self.brew("install","--formula","trivy")
+        def actions(*args):
+            rows = s.main(["security","status",*args])["rows"]
+            return {b["id"] for row in rows for b in row["buttons"]}
+        project = self.root/"project"
+        project.mkdir()
+        target = ["--folder",str(project)]
+        with self.assertRaises(ValueError):
+            actions("--folder",str(self.root))
+        self.assertNotIn("scan-trivy",actions())
+        self.assertIn("scan-trivy",actions(*target))
+        plan = s.main(["security","plan","scan-trivy",*target])
+        self.assertIn("로컬 DB",plan["message"])
+        (self.bin/"trivy").unlink()
+        self.assertNotIn("scan-trivy",actions(*target))
+
+    def test_supply_history_distinguishes_inventory_and_partial_scan(self):
+        root = s.ax_security.ROOT
+        root.mkdir()
+        for tool,count,warning in [("syft",17,False),("trivy",0,True)]:
+            (root/(tool+".summary")).write_text(json.dumps(dict(
+                tool=tool,count=count,warning=warning,date="2026-04-03",project="abc123")))
+        rows = s.main(["security","status"])["rows"]
+        history = {row["title"]:row["detail"] for row in rows if row.get("kind")=="history"}
+        inventory = history[s.ax_security.TOOLS["syft"]]
+        self.assertIn("구성요소 17개",inventory)
+        self.assertNotIn("탐지",inventory)
+        partial = history[s.ax_security.TOOLS["trivy"]]
+        self.assertIn("탐지 0건",partial)
+        self.assertIn("경고",partial)
+
     def test_false_success(self):
         with patch.object(s,"brew",return_value="ok"):
-            for page,name in [("security","syft"),("access","lulu")]:
+            for page,name in [("security","syft"),("containers","orbstack")]:
                 key = "install-"+name
                 token = s.main([page,"plan",key])["token"]
                 with self.assertRaises(ValueError):

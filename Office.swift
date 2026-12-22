@@ -1,116 +1,125 @@
 import SwiftUI
+import AppKit
 
-struct OfficeStatus: Decodable {
+struct InternetAccounts: Decodable {
     struct Service: Decodable, Identifiable {
-        let id, label, domain: String
-        let installed, native: Bool
+        let id,label,unit,note:String
+        let active:Bool?
+        let count:Int?
+        var icon:String {
+            ["mail":"envelope","contacts":"person.2","calendar":"calendar","reminders":"checklist","notes":"note.text","drive":"icloud"][id] ?? "square.grid.2x2"
+        }
+        var amount:String {
+            if let count {return count.formatted()+(unit.isEmpty ? "건":unit)}
+            return active == false ? "—":"미확인"
+        }
     }
-    struct Check: Decodable, Identifiable {
-        let id, label, status, date: String
+    struct Account: Decodable, Identifiable {
+        let id,label,provider:String
+        let services:[Service]
+        var summary:String {
+            let active=services.filter{$0.active==true}.count
+            let unknown=services.filter{$0.active==nil}.count
+            if services.isEmpty {return "서비스 미확인"}
+            return "활성 \(active) / \(services.count)"+(unknown>0 ? " · 미확인 \(unknown)":"")
+        }
     }
-    struct Group: Decodable, Identifiable {
-        let id, role, name: String
-        let links: [Service]
-        let checks: [Check]
-        let passed: Int
-    }
-    let selected, profile, samples: String
-    let enabled, valid: Bool
-    let days: Int
-    let groups: [Group]
+    let accounts:[Account]
+    let notice:String
 }
 
 @MainActor final class OfficeModel: ObservableObject {
-    @Published var data: OfficeStatus?
-    @Published var busy = false
-    @Published var error = ""
-    func load(_ args: [String] = ["status"]) {
-        guard !busy else { return }
-        busy = true
-        error = ""
+    @Published var data:InternetAccounts?
+    @Published var busy=false
+    @Published var error=""
+    @Published var activeOnly=false
+    @Published var search=""
+    @Published var updated:Date?
+    func load() {
+        guard !busy else {return}
+        busy=true; error=""
         Task {
-            defer { busy = false }
+            defer {busy=false}
             do {
-                let json = try await Task.detached { try query("office",args) }.value
-                let status = try JSONDecoder().decode(OfficeStatus.self,from:Data(json.utf8))
-                data = status
-                if !status.samples.isEmpty {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: status.samples))
-                }
-            } catch { self.error = error.localizedDescription }
+                data=try await Task.detached {
+                    let value=try query("office",["accounts"])
+                    return try JSONDecoder().decode(InternetAccounts.self,from:Data(value.utf8))
+                }.value
+                updated=Date()
+            } catch {
+                data=nil; updated=nil
+                self.error="이 Mac의 인터넷 계정 정보를 읽을 수 없습니다. 시스템 설정에서 계정과 접근 권한을 확인하세요."
+            }
         }
+    }
+    func settings() {
+        let url=URL(string:"x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension")!
+        if !NSWorkspace.shared.open(url) {error="시스템 설정 → 인터넷 계정에서 확인하세요."}
     }
 }
 
 struct OfficePanel: View {
-    @ObservedObject var office: OfficeModel
-    var body: some View {
-        Section("업무 연속성") {
-            if office.busy { ProgressView().controlSize(.small) }
-            if !office.error.isEmpty {
-                Label(office.error, systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
-            }
-            if let data = office.data {
-                LabeledContent("현재 프로필",value:data.profile)
-                Picker("업무 역할",selection:Binding(get:{data.selected},set:{office.load(["select",$0])})) {
-                    ForEach(data.groups) { g in
-                        Text(g.name + " · " + g.role).tag(g.id)
-                    }
-                }.pickerStyle(.segmented)
-                if !data.valid {
-                    Label("dotfiles 연동 설정을 확인하세요. 외부 서비스 열기가 꺼져 있습니다.",systemImage:"exclamationmark.triangle")
-                } else if !data.enabled {
-                    Label("현재 프로필에서는 서비스 열기가 제한됩니다. 로컬 점검과 연습은 가능합니다.",systemImage:"lock")
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }.disabled(office.busy)
-        if let data = office.data, let group = data.groups.first(where: { $0.id == data.selected }) {
-            Section(group.role + " · " + group.name) {
-                ForEach(group.links) { item in
-                    HStack {
-                        VStack(alignment:.leading,spacing:3) {
-                            Text(item.label).font(.headline)
-                            Text(item.domain).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if item.installed {
-                            Button("앱 열기") { office.load(["open",item.id,"app"]) }
-                        } else if item.native {
-                            Text("앱 미발견").font(.callout).foregroundStyle(.secondary)
-                        }
-                        Button("웹 열기",systemImage:"arrow.up.right") { office.load(["open",item.id,"web"]) }
-                    }.disabled(!data.enabled || office.busy)
-                }
-                Text("역할을 선택하면 표시할 도구만 바뀝니다. 메일 전달, 동기화, 계정 전환은 실행하지 않습니다.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            Section("직접 점검 · \(group.passed)/\(group.checks.count) 확인") {
-                ProgressView(value:Double(group.passed),total:Double(group.checks.count))
-                    .tint(.teal)
-                ForEach(group.checks) { check in
-                    HStack {
-                        VStack(alignment:.leading,spacing:3) {
-                            Text(check.label).fixedSize(horizontal:false,vertical:true)
-                            if !check.date.isEmpty { Text(check.date).font(.caption).foregroundStyle(.secondary) }
-                        }
-                        Spacer()
-                        Menu {
-                            Button("확인 완료") { office.load(["check",group.id,check.id,"pass"]) }
-                            Button("조치 필요") { office.load(["check",group.id,check.id,"fail"]) }
-                            Button("미점검으로 되돌리기") { office.load(["check",group.id,check.id,"reset"]) }
-                        } label: { Text(check.status) }.frame(width:115).disabled(office.busy)
+    @ObservedObject var office:OfficeModel
+    var body:some View {
+        Section {
+            HStack(spacing:12) {
+                Image(systemName:"person.crop.circle.badge.checkmark").font(.largeTitle).foregroundStyle(.tint)
+                VStack(alignment:.leading,spacing:4) {
+                    Text("인터넷 계정").font(.headline)
+                    if let data=office.data,let updated=office.updated {
+                        Text("이 Mac · \(data.accounts.count)개 계정 · \(updated.formatted(date:.omitted,time:.shortened)) 조회").foregroundStyle(.secondary)
                     }
                 }
-                Text("실제로 확인한 결과만 기록하세요. 확인 후 \(data.days)일이 지나면 재점검으로 표시합니다.")
-                    .foregroundStyle(.secondary).font(.callout)
+                Spacer()
+                if office.busy {ProgressView().controlSize(.small)}
+                Button("인터넷 계정 설정…",systemImage:"gearshape"){office.settings()}
             }
-            Section("복구 연습") {
-                Button("가상 연락처·일정·문서 만들기",systemImage:"folder.badge.plus") {
-                    office.load(["samples"])
-                }.disabled(office.busy)
-                Text("Finder에서 생성된 파일을 확인하고 허용된 테스트 계정에서만 복원해 보세요. 실제 자료를 읽거나 업로드하지 않습니다.")
-                    .foregroundStyle(.secondary).font(.callout)
+            if !office.error.isEmpty {Label(office.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
+            if let data=office.data {
+                if !data.notice.isEmpty {Label(data.notice,systemImage:"info.circle").foregroundStyle(.secondary)}
+                if data.accounts.isEmpty && data.notice.isEmpty {Text("등록된 인터넷 계정이 없습니다.")}
+                if !data.accounts.isEmpty {
+                    HStack {
+                        TextField("계정 또는 서비스 검색",text:$office.search).textFieldStyle(.roundedBorder)
+                        Toggle("활성만",isOn:$office.activeOnly).toggleStyle(.checkbox)
+                        Button("새로고침",systemImage:"arrow.clockwise"){office.load()}.disabled(office.busy)
+                    }
+                }
+            }
+            Text("계정별로 구분할 수 없거나 읽기 권한이 없으면 미확인으로 표시합니다.").font(.callout).foregroundStyle(.secondary)
+        }
+        if let data=office.data {
+            let term=office.search.trimmingCharacters(in:.whitespacesAndNewlines)
+            let matches=data.accounts.filter { account in
+                let named=term.isEmpty || (account.provider+" "+account.label).localizedCaseInsensitiveContains(term)
+                return (named && !office.activeOnly) || account.services.contains { service in
+                    (!office.activeOnly || service.active==true) && (named || service.label.localizedCaseInsensitiveContains(term))
+                }
+            }
+            if !data.accounts.isEmpty && matches.isEmpty {Text("필터에 맞는 계정이 없습니다.").foregroundStyle(.secondary)}
+            ForEach(matches) { account in
+                Section {
+                    HStack {
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(account.provider).font(.headline)
+                            if account.label != account.provider {Text(verbatim:account.label).foregroundStyle(.secondary)}
+                        }
+                        Spacer()
+                        Text(account.summary).font(.callout).monospacedDigit()
+                    }
+                    ForEach(account.services.filter { !office.activeOnly || $0.active==true }) { service in
+                        HStack(spacing:12) {
+                            Label(service.label,systemImage:service.icon)
+                            Spacer()
+                            if !service.note.isEmpty && (service.count != nil || service.active == nil) {
+                                Text(service.note).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing).fixedSize(horizontal:false,vertical:true)
+                            }
+                            Text(service.amount).monospacedDigit().frame(minWidth:68,alignment:.trailing).help(service.note)
+                            Label(service.active.map{$0 ? "활성":"꺼짐"} ?? "미확인",systemImage:service.active.map{$0 ? "checkmark.circle.fill":"minus.circle"} ?? "questionmark.circle")
+                                .foregroundStyle(service.active == true ? Color.teal:.secondary).frame(width:72,alignment:.leading)
+                        }
+                    }
+                }
             }
         }
     }

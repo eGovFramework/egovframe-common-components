@@ -103,7 +103,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
             precondition(!model.reviewingQuestion && !model.canApply && model.preview.isEmpty)
         }
         // Exercise button eligibility and request construction locally, without invoking a model.
-        model.rows = [.init(title:"",detail:"",buttons:[.init(id:"repair-run",label:"")])]
+        model.rows = [.init(title:"",detail:"",buttons:[.init(id:"repair-run",label:"")],kind:nil,role:nil,ready:nil,warning:nil)]
         model.updateModels([.init(id:a,label:"OMP")])
         model.chooseModel(a,second:true)
         precondition(model.fallbackID.isEmpty && !model.canPlan("repair-delegate"))
@@ -129,7 +129,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         }
         model.repair.tests = "["+Array(repeating:test,count:32).joined(separator:",")+"]"
         model.rows[0] = .init(title:"",detail:"",buttons:model.rows[0].buttons + [
-            .init(id:"repair-delegate",label:""),.init(id:"repair-clear",label:"")])
+            .init(id:"repair-delegate",label:""),.init(id:"repair-clear",label:"")],kind:nil,role:nil,ready:nil,warning:nil)
         precondition(model.canPlan("repair-run") && !model.canPlan("repair-delegate"))
         model.chooseModel(a,second:true)
         precondition(model.canPlan("repair-delegate") && model.modelA == a && model.modelB == b)
@@ -284,6 +284,15 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
             precondition(required.filter{$0.state != "ready"}.map(\.id) == (parent.isEmpty ? [] : [parent]))
         }
         let groups = MenuGroup.all
+        precondition(groups.first{$0.title=="보안"}?.labels == ["보안","공급망","보고서","시스템"])
+        precondition(MenuGroup.matches("SSH 설정")==[17] && MenuGroup.matches("인터넷 계정")==[9])
+        precondition(ReportDocument.warning("갱신 실패 2회") && !ReportDocument.warning("미완료 0회 · 갱신 실패 0회"))
+        precondition(ReportDocument.warning("3건 발견") && !ReportDocument.warning("23개 구성요소"))
+        let blocks=ReportDocument.parse("# 점검\n| 항목 | 결과 |\n| --- | --- |\n| 방화벽 | 활성 |\n~~~\n# 원문\n~~~")
+        guard blocks.count==4,case .code("# 원문")=blocks.last else {preconditionFailure("Markdown 표 또는 코드 구분 실패")}
+        let service=InternetAccounts.Service(id:"mail",label:"메일",unit:"건",note:"",active:true,count:0)
+        precondition(service.amount=="0건")
+        precondition(InternetAccounts.Service(id:"mail",label:"메일",unit:"건",note:"",active:true,count:nil).amount=="미확인")
         precondition(groups.flatMap{$0.destinations.map(\.route)}.sorted() == pages.indices.filter{![0,15,27].contains($0)})
         let github = GitHubModel()
         github.update("GitHub CLI\ttest-user\n@agents-workbench\n브랜치\tfeature/ui\n미해결 충돌 파일\t2\nPush 대상\t미설정 또는 불일치")
@@ -409,7 +418,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         model.select("agents",project)
         model.select("security",project)
         try await wait(model)
-        precondition(model.rows.contains{$0.title=="보고서"},model.message)
+        precondition(model.rows.contains{$0.kind=="report" && $0.buttons.contains{$0.id=="report-7"}},model.message)
         for args in [["-c","user.name=Test","-c","user.email=test@example.invalid","commit","--allow-empty","-m","first"],["worktree","add","-b","feature/login",custom+"/si/별도 작업"]] {
             let git = Process()
             git.executableURL = URL(fileURLWithPath:"/usr/bin/git")
@@ -450,7 +459,7 @@ SWIFT
 for key in fleet agents delivery security knowledge control; do
     "$cli" studio "$key" status > "$temp/$key.json"
 done
-swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" Repos.swift Workspace.swift Antivirus.swift Network.swift Office.swift Operations.swift OperationsSheet.swift Runtime.swift ModelKey.swift Access.swift Portfolio.swift Baseline.swift EnvironmentScope.swift ModelLibrarySheet.swift Assistants.swift ProjectSettings.swift -o "$temp/routes"
+swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" Repos.swift Workspace.swift Antivirus.swift SecurityDashboard.swift Network.swift Office.swift Operations.swift OperationsSheet.swift Runtime.swift ModelKey.swift Access.swift Portfolio.swift Baseline.swift EnvironmentScope.swift ModelLibrarySheet.swift Assistants.swift ProjectSettings.swift -o "$temp/routes"
 mkdir "$temp/home"
 export MARU_TEST_HOME="$(cd "$temp/home" && pwd -P)"
 export MARU_TEST_CLI="$cli"

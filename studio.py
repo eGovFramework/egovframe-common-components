@@ -123,19 +123,25 @@ def formula(page,name,extra="",allow_remove=True):
     owned = owns(name)
     external = bool(installed) or (w.CELLAR/name).exists() or (OPT/name).exists()
     status = ("MARU 관리" if owned else "외부 관리") if external else "미설치"
-    target = w.BREW.parent/name if page.key=="security" else OPT/name
-    if page.key=="security" and external and not scanner_ready(name):
+    scanner = page.key=="security"
+    target = w.BREW.parent/name if scanner else OPT/name
+    ready = scanner and external and scanner_ready(name)
+    if scanner and external and not ready:
         status = "실행 경로 확인 필요"
-    if not external and not w.BREW.is_file():
-        status = "Homebrew 필요"
+    can_install = not external and w.BREW.is_file()
+    if not external and not can_install:
+        status = "미설치 · Homebrew 필요" if scanner else "Homebrew 필요"
     detail = " · ".join(filter(None,[status,Path(installed).name,extra,str(target)]))
     page.row(PACKAGES[page.key][name],detail)
-    if not external and w.BREW.is_file():
+    if scanner:
+        page.rows[-1].update(kind="tool",ready=ready)
+    if can_install:
         page.action("install-"+name,"설치",f"{target}\nHomebrew로 {name} 및 의존성을 설치합니다. 서버는 시작하지 않습니다.",
                     lambda:package(name))
     if owned and allow_remove:
         page.action("remove-"+name,"제거",f"{installed} 패키지를 제거합니다. 데이터는 유지합니다.",
                     lambda:package(name,True),identity(name))
+    return ready
 
 
 def java(page):
@@ -279,20 +285,13 @@ def app_control(page,ident):
     if not w.BREW.is_file():
         page.row(name,"Homebrew 필요")
         return
-    package = ident in ("tailscale-app","adguard")
-    hint = " · 관리자 인증 필요 가능" if package else ""
-    page.row(name,"미설치 · "+str(target)+hint)
+    page.row(name,"미설치 · "+str(target))
     def install():
         require(not any(p.exists() or p.is_symlink() for p in candidates),"기존 앱을 확인하세요.")
-        try:
-            brew("install","--cask","--appdir="+str(APPLICATIONS),ident)
-        except ValueError as error:
-            if package:
-                raise ValueError(f"{error}\n관리자 인증이 필요하면 터미널에서 확인하세요.\n{w.BREW} install --cask {ident}") from error
-            raise
+        brew("install","--cask","--appdir="+str(APPLICATIONS),ident)
         require(valid(target),"설치 후 앱을 확인할 수 없습니다 · "+str(target))
         return str(target)+" 설치 완료"
-    page.action("install-"+ident,"설치…",f"{target}\nHomebrew로 {name}을 설치합니다{hint}. 로그인과 시스템 권한은 별도로 확인하세요.",install)
+    page.action("install-"+ident,"설치…",f"{target}\nHomebrew로 {name}을 설치합니다. 로그인과 시스템 권한은 별도로 확인하세요.",install)
 
 
 def docker(sock,*args):
@@ -524,10 +523,6 @@ def terminal(page):
 PAGES["terminal"] = terminal
 
 
-APP_NAMES.update({"tailscale-app":"Tailscale","protonvpn":"ProtonVPN","adguard":"AdGuard","lulu":"LuLu"})
-PACKAGES["access"] = {name:APP_NAMES[name] for name in ("tailscale-app","protonvpn","adguard","lulu")}
-
-
 def ssh_review(base):
     config = base/"config"
     if base.is_symlink() or config.is_symlink():
@@ -551,19 +546,15 @@ def ssh_review(base):
 
 
 def access(page):
-    key,opts = network.read_profile()
     page.row("OpenSSH",ssh_review(w.HOME/".ssh"))
-    page.row("SSH 에이전트","소켓 경로 설정됨" if os.environ.get("SSH_AUTH_SOCK") else "환경 변수 없음")
+    page.row("SSH 에이전트","소켓 경로 설정됨" if os.environ.get("SSH_AUTH_SOCK") else "소켓 경로 미설정")
+    if getattr(page,"compact",False):
+        return
+    key,opts = network.read_profile()
     page.row("진단 범위",network.LABELS[key]+" · "+("GitHub 연결 확인 가능" if opts["github"] else "GitHub 연결 확인 제한"))
-    if opts["github"] and not getattr(page,"compact",False):
+    if opts["github"]:
         page.action("github","인증 확인","github.com으로 GitHub CLI 및 SSH 인증을 시도합니다. 사용자 SSH 설정이 사용됩니다.",
                     network.github,key)
-    app_ids = policy().get("access",[])
-    for ident in app_ids:
-        app_control(page,ident)
-    if getattr(page,"compact",False):
-        page.row("인증 및 변경 기록","연결 진단 탭에서 GitHub 인증과 네트워크 기록을 확인하세요.")
-        return
     history = json.loads(runtime.read(network.STATE/(key+".json")) or "[]")
     if history:
         latest = history[0]

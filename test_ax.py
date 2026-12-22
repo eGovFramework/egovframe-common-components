@@ -133,6 +133,27 @@ class Delivery(unittest.TestCase):
 
 
 class Security(unittest.TestCase):
+    def test_date_ranges_and_warnings(self):
+        import ax_security as a
+        today=a.date.today()
+        with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)),patch.object(a.antivirus,"REPORTS",Path(tmp)),patch.object(a.antivirus,"health",return_value=[]):
+            for age in (0,1,6,7,29,30):
+                day=today-a.timedelta(days=age)
+                a.runtime.write(a.ROOT/f"{age}.summary",json.dumps(dict(tool="trivy",date=day.isoformat(),count=2,warning=age==6)))
+                (a.ROOT/(day.strftime("%Y%m%d")+"-sample.txt")).write_text("일시\n탐지 또는 검사 한도 초과\n갱신 실패\n비공개 경로")
+            for days,expected in [(1,1),(7,3),(30,5)]:
+                result=a.summary_between(today-a.timedelta(days=days-1),today)
+                self.assertEqual(result["totals"]["trivy"],[expected,expected*2])
+                self.assertEqual(result["scans"]["alert"],expected)
+                self.assertEqual(result["scans"]["updateFailed"],expected)
+                self.assertNotIn("비공개",a.markdown(result))
+            old=today-a.timedelta(days=6)
+            custom=a.summary_between(old,old)
+            self.assertEqual(custom["warnings"],1)
+            self.assertIn("경고 포함 검사 1회",a.markdown(custom))
+            for start,end in [(today,old),(today,today+a.timedelta(days=1))]:
+                with self.assertRaises(ValueError):
+                    a.summary_between(start,end)
     def test_health(self):
         import ax_security as a
         with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)),patch.object(a.antivirus,"health",return_value=[]):
