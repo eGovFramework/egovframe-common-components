@@ -1,7 +1,7 @@
 #!/bin/bash
 # Verify upgrade and rollback against a previous stable archive in an isolated home.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../.."
 old=${1:?previous stable zip required}
 new=${2:?new stable zip required}
 work=$(mktemp -d)

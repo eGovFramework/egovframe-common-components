@@ -1,7 +1,7 @@
 #!/bin/bash
 # Exercise a real previous app, a modified CLI and the side-by-side update.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../.."
 old=${1:?Pass a previous preview ZIP}
 new=${2:?Pass a newer preview ZIP}
 work=$(mktemp -d)
