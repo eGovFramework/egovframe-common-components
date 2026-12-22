@@ -26,7 +26,9 @@ Swift 6 도구 체인과 GitHub CLI를 사용합니다. `make issues`에서 승�
 
 `spec.md`에 사용자 시나리오와 실패·취소 조건, `plan.md`에 영향과 검증 방법, `tasks.md`에 `- [ ]` 단위 작업을 작성합니다. [에이전트 절차](../AGENTS.md)에 따라 구현과 검사를 반복하고 통과한 항목만 `- [x]`로 바꿉니다. `make issue-check ISSUE=3`은 명세·계획·작업 완료와 기본 회귀를 검사합니다. `make test-session`은 Node 24 이상에서 권한과 게시 범위를 별도로 검사합니다. PR 검토 후 다시 `make issues`로 다음 대상을 정합니다. 명령은 외부 이슈를 변경하지 않습니다.
 
-`Resources/Policies`는 `maru-env-dotfiles`를 포함하는 [chezmoi-dotfiles 고정본](https://github.com/leejongyoung/chezmoi-dotfiles/tree/04e0477e248de53d43d1845ea88b2974f16cf5e1/docs)의 배포용 JSON 7개입니다. 규격 갱신 시 이 경로의 파일만 비교하고 출처 커밋과 설치·복구 결과를 함께 갱신합니다. 개인 환경 설정은 앱과 분리합니다.
+`make env-source`는 별도 접근 권한이 필요한 [chezmoi-dotfiles](https://github.com/leejongyoung/chezmoi-dotfiles)를 `Dependencies/maru-env-dotfiles`에 독립 복제합니다. `Makefile`의 `ENV_REV`로 고정하며 기존 폴더를 덮어쓰거나 개인 설정을 적용하지 않습니다. 일반 빌드와 검사는 복제 없이 동작합니다.
+
+`Resources/Policies`는 고정한 환경 저장소의 `docs/`에서 가져온 배포용 JSON 7개입니다. 갱신 시 `ENV_REV`와 이 파일만 함께 변경하고 `make policy-check`로 대조한 뒤 설치·복구를 검사합니다. 개인 환경 설정은 앱과 분리합니다.
 
 ## 명령
 

@@ -7,6 +7,7 @@ __pycache__/
 .codegraph/
 build/
 DerivedData/
+/Dependencies/maru-env-dotfiles/
 *.xcuserstate
 xcuserdata/
 AppIcon.iconset/

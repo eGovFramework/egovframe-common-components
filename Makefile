@@ -5,7 +5,21 @@ ARCHIVE = build/MARU-WorkBench-$(VERSION)-arm64.zip
 UNITTEST = PYTHONPATH="$(CURDIR)/Sources/CLI:$(CURDIR)/scripts:$(CURDIR)/Tests/CLI" $(PYTHON) -B -m unittest
 
 .DEFAULT_GOAL := ci
-.PHONY: issues issue issue-check test-session
+ENV_REV := 04e0477e248de53d43d1845ea88b2974f16cf5e1
+ENV_DIR := Dependencies/maru-env-dotfiles
+.PHONY: issues issue issue-check test-session env-source policy-check
+env-source:
+	@if ! test -e "$(ENV_DIR)"; then \
+		git clone --no-checkout https://github.com/leejongyoung/chezmoi-dotfiles.git "$(ENV_DIR)" && \
+		git -C "$(ENV_DIR)" switch --detach "$(ENV_REV)"; \
+	fi
+	$(MAKE) policy-check
+
+policy-check:
+	@test "$$(git -C "$(ENV_DIR)" rev-parse HEAD)" = "$(ENV_REV)" || { echo '환경 저장소 버전을 확인하세요. 기존 작업은 변경하지 않습니다.' >&2; exit 1; }
+	@set -e; for file in Resources/Policies/*.json; do \
+		cmp "$$file" "$(ENV_DIR)/docs/$${file##*/}"; \
+	done
 export ISSUE
 issues:
 	gh issue list --state open --limit 100 --json number,title,url --jq 'sort_by(.number)[] | [.number,.title,.url] | @tsv'

@@ -12,5 +12,7 @@
 6. 승인한 범위에 다음 이슈가 있을 때만 1로 돌아간다. 대기열 소진·중복·차단 시 종료한다. 별도 요청 없이 푸시·Issue 종료·병합·릴리스를 하지 않는다. 배포 요청 시 `docs/development.md`의 패키지·업그레이드 절차를 따른다.
 
 ## 구조와 정보 보호
+
+`Dependencies/maru-env-dotfiles`는 별도 비공개 저장소다. 명시적인 환경 작업이 아니면 재귀 검색·색인·설정 적용 대상에서 제외한다. 배포에는 `Resources/Policies`의 고정 규격만 사용한다.
 파일 위치는 docs/architecture.md의 배치 규칙을 따른다. Sources/CLI는 번들의 Contents/Resources로 그대로 복사되므로 배포할 파일만 두고 하위 폴더로 나누지 않는다. 루트의 build.sh와 앱 출력 위치는 설치본의 소스 업데이트가 사용하므로 옮기지 않는다.
 Git 요약은 RTK, 긴 비민감 로그는 Context Mode로 필요한 구간만 검색한다. 정확한 판정은 원본으로 한다. QMD는 공개 도구 문서만 사용한다. 비공개 자료를 공유 색인이나 Contributor 모델에 보내지 않는다.
