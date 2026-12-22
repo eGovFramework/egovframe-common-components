@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 
+import graph_clients
 import workbench as w
 from workbench import require
 
@@ -88,6 +89,7 @@ def panel(page):
                 page.row('먼저 준비할 도구','패키지 관리에서 mise, 런타임에서 Node.js를 준비하세요.')
         return
     page.row('CodeGraph · 코드 탐색',f'{version} · {cli}\n파일 전체 대신 관련 심볼과 호출 관계를 찾습니다.')
+    graph_clients.panel(page,cli)
     folder = page.folder
     if not folder or not ((folder/'.git').is_dir() or (folder/'.git').is_file()):
         page.row('프로젝트 인덱스','프로젝트 선택에서 Git 저장소 또는 워크트리의 최상위 폴더를 선택하세요.')

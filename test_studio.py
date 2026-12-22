@@ -31,6 +31,7 @@ class Studio(unittest.TestCase):
         folder = self.root.resolve()
         (folder/".git").mkdir()
         with patch.object(s.shutil,"which",return_value="/bin/codegraph"), \
+                patch.object(s.code_graph.graph_clients,"clients",return_value=[]), \
                 patch.object(s.code_graph,"run",return_value="1.6.7") as run:
             page = s.Page("terminal",folder)
             s.code_graph.panel(page)
@@ -40,8 +41,35 @@ class Studio(unittest.TestCase):
                 page.execute("codegraph-init",token)
             blocked = s.Page("terminal",folder)
             s.code_graph.panel(blocked)
-            self.assertFalse(blocked.actions)
+            self.assertFalse({"codegraph-init","codegraph-index","codegraph-sync"} & blocked.actions.keys())
             self.assertTrue(all(call.args[1]=="--version" for call in run.call_args_list))
+
+    def test_agent_registration_preserves_other_servers_and_disabled_entries(self):
+        clients = s.code_graph.graph_clients
+        path = self.root.resolve()/"mcp.json"
+        path.write_text('{"other":42,"mcpServers":{"local":{"command":"abc"}}}')
+        clients.register("OMP",path,"/bin/codegraph")
+        data = s.json.loads(path.read_text())
+        self.assertEqual(data["other"],42)
+        self.assertEqual(data["mcpServers"]["local"],{"command":"abc"})
+        data["mcpServers"]["codegraph"]["disabled"] = True
+        path.write_text(s.json.dumps(data))
+        with self.assertRaises(ValueError):
+            clients.register("OMP",path,"/bin/codegraph")
+        self.assertEqual(s.json.loads(path.read_text()),data)
+
+    def test_agent_registration_blocks_malformed_and_linked_files(self):
+        clients = s.code_graph.graph_clients
+        path = self.root.resolve()/"mcp.json"
+        path.write_text("{")
+        with self.assertRaises(ValueError):
+            clients.register("Claude Desktop",path,"/bin/codegraph")
+        self.assertEqual(path.read_text(),"{")
+        link = path.with_name("link")
+        link.symlink_to(path)
+        with self.assertRaises(ValueError):
+            clients.register("OMP",link,"/bin/codegraph")
+        self.assertTrue(link.is_symlink())
 
     def test_codegraph_preserves_existing_config(self):
         config = self.root/"config.toml"
