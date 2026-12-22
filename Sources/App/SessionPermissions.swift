@@ -64,7 +64,14 @@ struct SessionPermissions: View {
             ForEach(Self.choices,id:\.self){mode in Text(Self.titles[mode]!).tag(mode)}
         }
     }
-    var body:some View {
+    private func confirmation(_ change: Change) -> String {
+        let effective = change.mode == "inherit" ? (report?.defaultMode ?? change.mode) : change.mode
+        let inherited = change.mode == "inherit" ? " · " + Self.titles[effective]! : ""
+        let title = Self.titles[change.mode]!
+        return "\(change.label) → \(title)\(inherited)\n\(Self.consequence(effective))\n이미 열린 세션에는 적용되지 않습니다."
+    }
+
+    private var defaultsSection: some View {
         Section {
             if let report {
                 picker("default","기본 권한",report.defaultMode)
@@ -82,10 +89,12 @@ struct SessionPermissions: View {
         .confirmationDialog("세션 권한을 변경할까요?",isPresented:Binding(get:{pending != nil},set:{if !$0 {pending=nil}}),titleVisibility:.visible,presenting:pending){change in
             Button("저장"){Task {await load(["set",change.id,change.mode])}}
         } message:{change in
-            let effective = change.mode == "inherit" ? report?.defaultMode ?? change.mode : change.mode
-            let inherited = change.mode == "inherit" ? " · " + Self.titles[effective]! : ""
-            Text(change.label + " → " + Self.titles[change.mode]! + inherited + "\n" + Self.consequence(effective) + "\n이미 열린 세션에는 적용되지 않습니다.")
+            Text(verbatim: confirmation(change))
         }
+    }
+
+    var body: some View {
+        defaultsSection
         if let report {
             if !report.projects.isEmpty {
                 Section {
@@ -107,6 +116,11 @@ struct SessionPermissions: View {
                     ForEach(Self.choices, id: \.self) { mode in scope(mode, title: Self.titles[mode]!) }
                 }
             }
+            predictionSection(report)
+        }
+    }
+
+    private func predictionSection(_ report: Report) -> some View {
             Section {
                 Toggle("다음 요청 추천 · 최대 4개", isOn:Binding(get:{report.predictions},set:{on in
                     if on { confirmPredictions=true }
@@ -125,6 +139,5 @@ struct SessionPermissions: View {
             } footer: {
                 Text("추천을 꺼도 @파일과 /작업은 사용할 수 있습니다.")
             }.disabled(busy)
-        }
     }
 }
