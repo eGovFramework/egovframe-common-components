@@ -280,7 +280,7 @@ struct HerdrPanel:View {
                         Text("채팅용 에이전트 · \(p.permission)")
                         Spacer()
                         ForEach(["omp","claude","codex"],id:\.self) { kind in
-                            Button(kind=="omp" ? "OMP 시작…":kind.capitalized+" 시작…"){action=["start",p.id,kind,p.permission]}
+                            Button(kind=="omp" ? "OMP 시작…":kind.capitalized+" 시작…"){action=["start",p.id,kind,p.permission,p.predictions ? "on":"off"]}
                         }
                     }
                 }
@@ -299,7 +299,7 @@ struct HerdrPanel:View {
             Button(args.first=="sync" ? "공간 동기화":"시작"){model.update(args)}
         } message:{ args in
             Text(args.first=="sync" ? "저장소마다 터미널을 시작하므로 메모리와 셸 초기화 자원을 사용합니다. 기존 공간을 닫지 않습니다.":"\(args[2]) · \(args[3])\n전체 허용은 파일 삭제와 명령 실행도 자동 승인합니다. 모델 사용량이 차감될 수 있고, 입력 및 프로젝트 자료가 제공자에게 전달될 수 있습니다.")
-            if args.first=="start", args[2]=="omp", selected?.predictions==true {
+            if args.first=="start", args[2]=="omp", args[4]=="on" {
                 Text("다음 요청 추천을 위해 답변마다 대화 전체를 모델에 한 번 더 전송합니다.")
             }
         }

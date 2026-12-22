@@ -13,6 +13,7 @@ struct SessionPermissions: View {
     @ViewState private var report:Report?
     @ViewState private var selection=""
     @ViewState private var pending:Change?
+    @ViewState private var confirmPredictions=false
     @ViewState private var busy=false
     @ViewState private var issue=""
     let initialPath:String?
@@ -56,9 +57,17 @@ struct SessionPermissions: View {
         if let report {
             Section("자동 완성") {
                 Toggle("다음 요청 추천 · 최대 4개", isOn:Binding(get:{report.predictions},set:{on in
-                    Task {await load(["predictions",on ? "on":"off"])}
+                    if on { confirmPredictions=true }
+                    else { Task {await load(["predictions","off"])} }
                 }))
-                Text("새 관리형 OMP와 Herdr OMP는 답변마다 전체 대화를 모델에 한 번 더 보내며 사용량이 차감될 수 있습니다. Mac과 모바일 채팅의 추천은 이 Mac에서 생성합니다.").font(.caption).foregroundStyle(.secondary)
+                .alert("다음 요청 추천을 켤까요?",isPresented:$confirmPredictions) {
+                    Button("취소",role:.cancel) {}
+                    Button("동의하고 켜기") { Task {await load(["predictions","on"])} }
+                } message: {
+                    Text("새 관리형 OMP와 Herdr OMP 세션에서 답변마다 코드와 도구 결과를 포함한 전체 대화를 선택한 모델에 한 번 더 전송합니다. 외부 모델 제공자에게 민감한 정보가 전달되거나 추가 비용이 발생할 수 있습니다. Mac과 모바일 채팅의 로컬 추천도 함께 켜집니다.")
+                }
+                Text("새 관리형 OMP와 Herdr OMP는 답변마다 전체 대화를 모델에 한 번 더 보냅니다. 꺼도 실행 중인 OMP에는 적용되지 않으므로 해당 세션을 종료하고 다시 시작하세요.").font(.caption).foregroundStyle(.secondary)
+                Text("Mac과 모바일 채팅의 추천은 이 Mac에서 생성합니다.").font(.caption).foregroundStyle(.secondary)
                 Text("추천을 선택하면 입력창만 채웁니다. 꺼도 @파일과 /작업은 사용할 수 있습니다.").font(.caption).foregroundStyle(.secondary)
             }.disabled(busy)
         }

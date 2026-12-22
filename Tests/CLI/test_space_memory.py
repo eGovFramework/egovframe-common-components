@@ -33,6 +33,7 @@ class Checkpoints(unittest.TestCase):
         self.assertFalse(memory._location(p)[0].exists())
 
     def test_submitted_suggestion_learning_and_project_identity(self):
+        self.set_predictions('on')
         p = self.first
         memory.status(p,'enable')
         token = memory.begin(p,'first','결과 확인')
@@ -51,12 +52,30 @@ class Checkpoints(unittest.TestCase):
         p.mkdir()
         self.assertFalse(memory.status(p)['enabled'])
 
+    def set_predictions(self,value):
+        import agent_hub
+        with patch.object(agent_hub,'projects',return_value=({},'')):
+            memory.permissions.command(['predictions',value])
+
+    def test_revocation_during_suggestion_hides_offers_but_preserves_pending(self):
+        self.set_predictions('on')
+        p = self.first
+        memory.status(p,'enable')
+        token = memory.begin(p,'first','결과 확인')
+        memory.complete(p,'first',token,dict(state='idle',text='실패'))
+        memory.begin(p,'second','아직 진행 중')
+        def revoke(*args):
+            self.set_predictions('off')
+            return ['추가 추천']
+        with patch.object(memory.next_task,'suggest',side_effect=revoke):
+            self.assertEqual(memory.predict(p,'first','결과 확인','실패',''),[])
+        self.assertEqual([item['text'] for item in memory.status(p)['items']],['아직 진행 중'])
+
     def test_predictions_off_finishes_pending_without_new_recommendation(self):
         p = self.first
         memory.status(p,'enable')
         token = memory.begin(p,'agent','결과 확인')
-        with patch.object(memory.permissions,'predictions_enabled',return_value=False), \
-                patch.object(memory.next_task,'suggest',side_effect=AssertionError):
+        with patch.object(memory.next_task,'suggest',side_effect=AssertionError):
             self.assertEqual(memory.predict(p,'agent','결과 확인','실패',''),[])
             memory.complete(p,'agent',token,dict(state='idle',text='실패'))
         self.assertEqual(memory.status(p),dict(enabled=True,items=[]))

@@ -15,18 +15,23 @@ let projects = [], project, agent, thread, csrf, online = false, predictions = f
 const ready = () => online && !busy && (agent?.state === "idle" || agent?.state === "done");
 const command = text => /^\s*[!/]/m.test(text) || /[\x00-\x09\x0b-\x1f\x7f]/.test(text);
 
-async function api(path, data, signal) {
-  const options = {cache: "no-store", mode: "same-origin", redirect: "error", signal};
+// OMP can spend 120 seconds waiting for a reply. A timeout never retries a POST.
+async function api(path, data, request = new AbortController()) {
+  const options = {cache: "no-store", mode: "same-origin", redirect: "error", signal: request.signal};
   if (data) Object.assign(options, {
     method: "POST", headers: {"Content-Type": "application/json", "X-Maru-CSRF": csrf},
     body: JSON.stringify(data),
   });
   let response, result;
+  const timeout = setTimeout(() => request.abort(), path === "prompt" ? 150000 : path === "start" ? 30000 : 10000);
   try {
     response = await fetch(`/api/${path}`, options);
     result = await response.json();
   } catch {
+    if (request.signal.aborted) throw new Error("응답 시간이 초과되었습니다.");
     throw new Error("Mac 연결과 네트워크를 확인하세요.");
+  } finally {
+    clearTimeout(timeout);
   }
   if (!response.ok || result.error) throw new Error(result.error || "요청을 처리하지 못했습니다.");
   return result;
@@ -49,15 +54,20 @@ function selectTarget(projectId, agentId) {
   options("project", projects, project, "프로젝트 없음", p => p.name);
   options("agent", agents, agent, "실행 전", a => `${a.name} · ${stateLabel(a.state)}`);
   const key = agent && JSON.stringify([project.id, agent.id]);
-  if (key && !threads.has(key)) threads.set(key, {messages: document.createElement("div"), draft: "", suggestions: []});
+  if (key && !threads.has(key)) threads.set(key, {
+    projectId: project.id, messages: document.createElement("div"), draft: "", suggestions: [],
+  });
   const next = threads.get(key);
   const changedThread = next !== thread;
   if (changedThread) {
-    if (thread) thread.draft = input.value;
+    if (thread) {
+      thread.draft = input.value;
+      thread.notice = $("notice").textContent;
+    }
     thread = next;
     $("messages").replaceChildren(...(thread ? [thread.messages] : []));
     input.value = thread?.draft || "";
-    $("notice").textContent = "";
+    $("notice").textContent = thread?.notice || "";
     dismiss();
     $("conversation").scrollTop = $("conversation").scrollHeight;
   }
@@ -78,8 +88,9 @@ function render() {
   const status = busy || (!online ? "연결 끊김 · 새로고침해 주세요" : !project ? "개인 프로젝트 없음" :
     !agent ? "에이전트를 실행해 주세요" : active ? "대화 가능" : agent.state === "working" ? "작업 중 · 잠시 기다려 주세요" :
     `${stateLabel(agent.state)} · Mac에서 직접 확인해 주세요`);
-  $("status").textContent = project && online ?
-    `${status} · 실행 ${project.running}개 · 작업 중 ${project.working}개` : status;
+  const counts = project && online ? ` · 실행 ${project.running}개 · 작업 중 ${project.working}개` : "";
+  if ($("activity").textContent !== status) $("activity").textContent = status;
+  if ($("counts").textContent !== counts) $("counts").textContent = counts;
   $("status").className = active ? "ready" : busy || agent?.state === "working" ? "" : "blocked";
   $("welcome").hidden = Boolean(thread?.messages.childElementCount);
   $("title").textContent = project?.name || "프로젝트 대화";
@@ -87,35 +98,41 @@ function render() {
   $("examples").hidden = !active || Boolean(input.value);
 }
 
+function forgetSuggestions(projectId) {
+  for (const value of threads.values()) {
+    if (projectId !== undefined && value.projectId !== projectId) continue;
+    value.suggestions = [];
+    value.previous = value.reply = "";
+  }
+}
+
 function applyState(state, startedKind) {
   projects = state.projects.filter(p => p.group === "personal");
   csrf = state.csrf;
   online = true;
-  const resumed = state.predictions && !predictions;
+  if (predictions && !state.predictions) {
+    if (!token) dismiss(); // Manual @ and / completions are independent.
+    forgetSuggestions();
+  }
   predictions = state.predictions;
-  // Turning predictions off leaves the manual @ and / popup alone.
-  if (!predictions && !token) dismiss();
   const added = startedKind && projects.find(p => p.id === project.id)?.agents.find(a =>
     a.kind === startedKind && !project.agents.some(old => old.id === a.id));
   selectTarget(project?.id, added?.id || agent?.id);
-  if (resumed) suggest();
 }
 
-async function refresh() {
+async function refresh(resume = false) {
   if (busy || refreshing || $("launch").open || $("recall").open) return;
   const request = refreshing = new AbortController();
-  const timeout = setTimeout(() => request.abort(), 10000);
   $("refresh").disabled = true;
   const wasReady = ready(), previousThread = thread;
   try {
-    const state = await api("state", null, request.signal);
+    const state = await api("state", null, request);
     if (refreshing !== request) return;
     applyState(state);
-    if (!wasReady && ready() && thread === previousThread) suggest();
+    if ((resume || !wasReady) && ready() && thread === previousThread) suggest();
   } catch {
     if (refreshing === request) online = false;
   } finally {
-    clearTimeout(timeout);
     if (refreshing === request) {
       refreshing = null;
       render();
@@ -133,18 +150,21 @@ function lock(label) {
 
 $("project").onchange = event => selectTarget(event.target.value);
 $("agent").onchange = event => selectTarget(project.id, event.target.value);
-$("refresh").onclick = refresh;
+$("refresh").onclick = () => refresh();
 let memoryRequest;
 async function recall(action) {
+  memoryRequest?.abort();
   const request = memoryRequest = new AbortController();
   $("toggleMemory").disabled = true;
+  if (action !== "status") {
+    // Even if the response is lost, the Mac may have deleted the history.
+    forgetSuggestions(project.id);
+  }
   $("tasks").replaceChildren();
   $("memoryState").textContent = "작업 기억 확인 중…";
   try {
-    const {enabled, items} = await api("memory", {project: project.id, action}, request.signal);
-    // Cached candidates may come from history that was just enabled or deleted.
-    if (action !== "status") for (const value of threads.values()) value.suggestions = [];
-    if (memoryRequest !== request) return;
+    const {enabled, items} = await api("memory", {project: project.id, action}, request);
+    if (memoryRequest !== request || !$("recall").open) return;
     $("memoryState").textContent = !enabled ? "꺼짐" : !items.length ? "켜짐 · 아직 저장된 작업이 없습니다." :
       "전송 여부가 불확실하면 Mac에서 먼저 확인하세요. 복원은 입력창만 채웁니다.";
     for (const task of items) {
@@ -179,13 +199,25 @@ $("memory").onclick = () => {
   recall("status");
 };
 $("closeRecall").onclick = () => $("recall").close();
-$("recall").onclose = () => { memoryRequest?.abort(); memoryRequest = null; render(); suggest(); };
+$("recall").onclose = () => {
+  if ($("recall").open) return;
+  memoryRequest?.abort();
+  memoryRequest = null;
+  $("tasks").replaceChildren();
+  render();
+  refresh(true);
+};
+function showPredictionWarning() {
+  $("predictionWarning").hidden = $("kind").value !== "omp" || !project.predictions;
+}
+$("kind").onchange = showPredictionWarning;
 $("start").onclick = () => {
   dismiss();
   refreshing?.abort();
   refreshing = null;
   $("destination").textContent = `${project.name} · ${project.permission}` +
     (project.permission === "전체 허용" ? " — 파일 삭제와 명령 실행도 자동 승인됩니다." : "");
+  showPredictionWarning();
   $("launch").showModal();
 };
 $("cancel").onclick = () => $("launch").close();
@@ -196,9 +228,11 @@ $("confirm").onclick = async () => {
   $("launch").close();
   lock("에이전트 실행 중…");
   try {
-    applyState(await api("start", {project: project.id, kind, permission: project.permission}), kind);
+    applyState(await api("start", {
+      project: project.id, kind, permission: project.permission, predictions: project.predictions,
+    }), kind);
   } catch (error) {
-    $("notice").textContent = error.message;
+    $("notice").textContent = `${error.message} 다시 실행하기 전에 Mac에서 실행 여부를 확인하세요.`;
   } finally {
     busy = "";
     render();
@@ -223,8 +257,9 @@ function message(author, text, mine = false) {
 }
 
 async function send() {
-  const text = input.value.trim();
-  if (!ready() || !text || command(text)) return;
+  const draft = input.value;
+  const text = draft.trim();
+  if (composing || !ready() || !text || command(draft)) return;
   lock("답변을 기다리는 중…");
   input.value = "";
   const pending = message("나", text, true);
@@ -234,25 +269,26 @@ async function send() {
     const result = await api("prompt", {project: project.id, agent: agent.id, text});
     agent.state = result.state;
     if (result.text) message(agent.name, result.text);
-    thread.previous = text.slice(-1200);
-    thread.reply = result.state === "blocked" ? "" : result.text.slice(-1200);
+    if (predictions && result.state !== "blocked") {
+      thread.previous = text.slice(-1200);
+      thread.reply = result.text.slice(-1200);
+    }
   } catch (error) {
     pending.remove();
-    input.value = text;
+    input.value = draft;
     $("notice").textContent = `${error.message} 다시 보내기 전에 Mac에서 처리 여부를 확인하세요.`;
     agent.state = "unknown";
   } finally {
     busy = "";
     render();
-    refresh();
+    refresh(true);
     if (ready() && document.activeElement === document.body && matchMedia("(pointer: fine)").matches) input.focus();
-    suggest();
   }
 }
 $("send").onclick = send;
 
 // Only one completion source owns the editor at a time.
-let timer, lookup, token, selected = 0;
+let timer, lookup, token, selected = 0, composing = false;
 function dismiss() {
   clearTimeout(timer);
   lookup?.abort();
@@ -291,7 +327,7 @@ function showSuggestions(values) {
 }
 function suggest() {
   const draft = input.value;
-  if (!predictions || document.hidden || !ready() || token || !thread.reply || draft.length > 200 || command(draft) ||
+  if (!predictions || composing || document.hidden || !ready() || token || !thread.reply || draft.length > 200 || command(draft) ||
       input.selectionStart !== draft.length || input.selectionEnd !== draft.length) return;
   clearTimeout(timer);
   lookup?.abort();
@@ -300,9 +336,10 @@ function suggest() {
   timer = setTimeout(async () => {
     const request = lookup = new AbortController();
     try {
-      const {suggestions} = await api("suggest", body, request.signal);
+      const {suggestions} = await api("suggest", body, request);
       // Draft edits and agent switches dismiss(), which replaces the current lookup.
-      if (lookup !== request || !ready() || input.value !== draft) return;
+      if (lookup !== request || !predictions || !ready() || input.value !== draft ||
+          input.selectionStart !== draft.length || input.selectionEnd !== draft.length) return;
       thread.suggestions = suggestions;
       showSuggestions(suggestions);
     } catch { /* Optional local suggestions must not interrupt composition. */ }
@@ -343,7 +380,7 @@ function choices(items) {
 }
 function complete() {
   dismiss();
-  if (!ready() || input.selectionStart !== input.selectionEnd) return;
+  if (composing || !ready() || input.selectionStart !== input.selectionEnd) return;
   const end = input.selectionStart;
   const match = input.value.slice(0, end).match(/(?:^|\s)([@/])([^\s]*)$/);
   if (!match) return suggest();
@@ -360,8 +397,10 @@ function complete() {
   timer = setTimeout(async () => {
     const request = lookup = new AbortController();
     try {
-      const {files} = await api(`files?${params}`, null, request.signal);
-      if (request === lookup) choices(files.map(path => [path, `@${path} `]));
+      const {files} = await api(`files?${params}`, null, request);
+      if (request !== lookup) return;
+      if (input.selectionStart !== end || input.selectionEnd !== end) return dismiss();
+      choices(files.map(path => [path, `@${path} `]));
     } catch (error) {
       if (request === lookup) $("hint").textContent = error.message;
     }
@@ -385,14 +424,24 @@ for (const [, title, text] of snippets.slice(0, 3)) {
   button.onclick = () => replace(0, 0, text);
   $("examples").append(button);
 }
-input.oninput = event => event.isComposing ? dismiss() : changed();
-input.oncompositionend = changed;
+input.oncompositionstart = () => {
+  composing = true;
+  dismiss();
+};
+input.oninput = event => {
+  if (composing || event.isComposing) render();
+  else changed();
+};
+input.oncompositionend = () => {
+  composing = false;
+  changed();
+};
 input.onclick = complete;
 document.addEventListener("pointerdown", event => {
   if (!event.target.closest(".composer")) dismiss();
 });
 input.onkeydown = event => {
-  if (event.isComposing || event.keyCode === 229) return;
+  if (composing || event.isComposing || event.keyCode === 229) return;
   const key = event.key;
   const rows = $("choices").children;
   if (key === "Escape") dismiss();
@@ -413,12 +462,21 @@ input.onkeydown = event => {
 };
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) dismiss();
-  else {
-    refresh();
-    suggest();
-  }
+  if (document.hidden) {
+    dismiss();
+    refreshing?.abort();
+    refreshing = null;
+  } else refresh(true);
 });
+// Safari's software keyboard shrinks the visual viewport, not the layout viewport.
+if (window.visualViewport) {
+  const fitKeyboard = () => {
+    const {height, scale} = window.visualViewport;
+    document.body.style.setProperty("--viewport", scale === 1 ? `${height}px` : "");
+  };
+  window.visualViewport.addEventListener("resize", fitKeyboard);
+  fitKeyboard();
+}
 setInterval(() => { if (!document.hidden) refresh(); }, 12000);
 refresh();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {

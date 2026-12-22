@@ -28,13 +28,21 @@ def load():
     require(info.st_uid==os.getuid() and not info.st_mode&0o077 and info.st_size<=262144 and file.is_file(),error)
     cfg = json.loads(file.read_text())
     require(isinstance(cfg,dict) and cfg.get('default') in tuple(LABELS) and isinstance(cfg.get('projects'),dict)
-            and isinstance(cfg.get('predictions',True),bool)
+            and isinstance(cfg.get('predictions',False),bool)
             and all(mode in tuple(LABELS) for mode in cfg['projects'].values()),error)
     return cfg
 
 
 def predictions_enabled(cfg=None):
-    return (load() if cfg is None else cfg).get('predictions',True)
+    return (load() if cfg is None else cfg).get('predictions') is True
+
+
+def preference_lock():
+    import relay
+    file = _path()
+    require(file.parent.resolve()==file.parent,'권한 설정 경로 확인 필요')
+    file.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    return relay.lock(file.with_suffix('.lock'),True)
 
 
 def _key(path):
@@ -81,10 +89,7 @@ def command(args):
     paths,issue = agent_hub.projects()
     projects = [dict(id=_key(p),path=p,label=label) for p,label in paths.items() if Path(p).is_dir()]
     if args[0]!='status':
-        file = _path()
-        require(file.parent.resolve()==file.parent,'권한 설정 경로 확인 필요')
-        file.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-        with relay.lock(file.with_suffix('.lock'),True):
+        with preference_lock():
             cfg = load()
             if args[0]=='predictions':
                 cfg['predictions']=args[1]=='on'
@@ -99,7 +104,7 @@ def command(args):
                 else:
                     require(mode in LABELS,'프로젝트 권한을 선택하세요.')
                     cfg['projects'][key]=mode
-            relay.store(file,cfg)
+            relay.store(_path(),cfg)
     else:
         cfg=load()
     for row in projects:

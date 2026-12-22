@@ -30,11 +30,12 @@ NOT_READY = '입력 대기 상태가 아닙니다. Mac의 Herdr에서 직접 확
 UNCERTAIN = '응답을 확인하지 못했습니다. 중복 전송하지 말고 Mac의 Herdr를 확인하세요.'
 
 
-def _projects():
+def _projects(cfg=None):
     rows = portfolio.inventory(portfolio.GROUPS)['projects']
     projects = {}
     roots = {}
-    cfg = permissions.load()
+    if cfg is None:
+        cfg = permissions.load()
     for row in rows:
         path = row['path']
         key = portfolio.path_key(path)
@@ -284,7 +285,7 @@ def focus(project_id):
     return _inventory(projects,roots,row['name']+' 작업공간 선택됨')
 
 
-def _omp_model():
+def _omp_model(predictions):
     import lab_inference, relay_usage
     cfg = relay.settings()
     if cfg['enabled']:
@@ -298,15 +299,15 @@ def _omp_model():
     model = choices['lead'][0]['model']
     require(relay_usage.provider_id(model)==choices['lead'][0]['id'],'허용된 OMP 모델을 확인하세요.')
     lab_inference.target(model)
-    return model,relay.overlay(cfg,choices,model,[model],predictions=permissions.predictions_enabled())
+    return model,relay.overlay(cfg,choices,model,[model],predictions=predictions)
 
 
-def _arguments(kind,mode):
+def _arguments(kind,mode,predictions):
     require(kind in KINDS and shutil.which(kind),'지원하는 에이전트와 설치 상태를 확인하세요.')
     flags = permissions.arguments(kind,mode,managed=True)
     if kind!='omp':
         return ('Codex' if kind=='codex' else 'Claude Code'),flags
-    model,overlay = _omp_model()
+    model,overlay = _omp_model(predictions)
     overlay['tools'] = dict(approvalMode=permissions.OMP[mode])
     key = f"{model}:{mode}:{overlay['composer']['predictions']}"
     config = ROOT/('omp-'+hashlib.sha256(key.encode()).hexdigest()+'.yml')
@@ -333,14 +334,17 @@ def _foreground(agent,kind):
     raise ValueError(NOT_READY)
 
 
-def start(project_id,kind,expected=None):
-    projects,roots = _projects()
-    row = _project(projects,project_id)
+def start(project_id,kind,expected=None,predictions=None):
     relay.personal()
+    changed = '세션 권한 또는 다음 요청 추천 설정이 변경되었습니다. 새로고침 후 다시 시작하세요.'
     with _lock():
-        mode = permissions.effective(row['path'])
-        require(expected is None or permissions.LABELS[mode]==expected,'세션 권한이 변경되었습니다. 새로고침 후 다시 시작하세요.')
-        label,args = _arguments(kind,mode)
+        cfg = permissions.load()
+        projects,roots = _projects(cfg)
+        row = _project(projects,project_id)
+        mode = permissions.effective(row['path'],cfg)
+        require((expected is None and predictions is None) or
+                (expected==row['permission'] and predictions is row['predictions']),changed)
+        label,args = _arguments(kind,mode,row['predictions'])
         snapshot = _ensure()
         wid = _spaces(snapshot,projects).get(project_id)
         if wid:
@@ -349,7 +353,12 @@ def start(project_id,kind,expected=None):
             pane = _create(row)
         name = 'maru-'+secrets.token_hex(12)
         info = Path(row['path']).stat()
-        agent = _api('agent','start',name,'--kind',kind,'--pane',pane['pane_id'],'--',*args,timeout=36)['agent']
+        # Model discovery and workspace creation may outlive the confirmation.
+        with permissions.preference_lock():
+            current = permissions.load()
+            require(permissions.effective(row['path'],current)==mode and
+                    permissions.predictions_enabled(current)==row['predictions'],changed)
+            agent = _api('agent','start',name,'--kind',kind,'--pane',pane['pane_id'],'--',*args,timeout=36)['agent']
         require(agent.get('name')==name and agent['terminal_id']==pane['terminal_id'] and _kind(agent)==kind
                 and _cwd(agent)==portfolio.path_key(row['path']),DENIED)
         record = dict(project=project_id, identity=[info.st_dev,info.st_ino],terminal=agent['terminal_id'],

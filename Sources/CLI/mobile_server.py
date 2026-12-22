@@ -29,7 +29,7 @@ STATIC = {
     '/apple-touch-icon.png': ('apple-touch-icon.png', 'image/png'),
 }
 POST_FIELDS = {
-    '/api/start': {'project', 'kind', 'permission'},
+    '/api/start': {'project', 'kind', 'permission', 'predictions'},
     '/api/memory': {'project', 'action'},
     '/api/prompt': {'project', 'agent', 'text'},
     '/api/suggest': {'project', 'agent', 'previous', 'reply', 'draft'},
@@ -86,7 +86,7 @@ def _projects(snapshot):
     for row in snapshot['projects']:
         if row['group'] != 'personal':
             continue
-        project = {k: row[k] for k in ('id', 'name', 'group', 'space', 'running', 'working', 'permission')}
+        project = {k: row[k] for k in ('id', 'name', 'group', 'space', 'running', 'working', 'permission', 'predictions')}
         project['agents'] = [{k: a[k] for k in ('id', 'name', 'kind', 'state')}
                              for a in row['agents'] if a['kind'] in KINDS]
         projects.append(project)
@@ -167,8 +167,9 @@ class _Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = _dispatch
 
     def _state(self, snapshot):
-        self._json({'projects': _projects(snapshot), 'csrf': self.server.csrf,
-                    'predictions': session_permissions.predictions_enabled()})
+        projects = _projects(snapshot)
+        self._json({'projects': projects, 'csrf': self.server.csrf,
+                    'predictions': projects[0]['predictions'] if projects else False})
 
     def _post(self):
         fields = POST_FIELDS.get(self.path)
@@ -188,7 +189,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self.send_error(400)
         data = json.loads(body.decode())
         if (not isinstance(data, dict) or data.keys() != fields
-                or not all(isinstance(v, str) for v in data.values())):
+                or not all(isinstance(v, bool if k=='predictions' else str) for k,v in data.items())):
             return self.send_error(400)
         project = data['project']
         if self.path == '/api/memory':
@@ -197,7 +198,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == '/api/start':
             if data['kind'] not in KINDS:
                 return self.send_error(400)
-            return self._state(herdr_spaces.start(project, data['kind'],data['permission']))
+            return self._state(herdr_spaces.start(project, data['kind'], data['permission'], data['predictions']))
         agent = data['agent']
         if self.path == '/api/suggest':
             projects = _projects(herdr_spaces.inventory())

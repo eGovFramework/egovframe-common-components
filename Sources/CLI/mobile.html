@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
-  <meta name="theme-color" content="#006655">
+  <meta name="theme-color" content="#25295c">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="MARU">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -19,7 +19,7 @@
 <body>
   <header>
     <div class="bar">
-      <h1><span class="mark" aria-hidden="true"></span>MARU</h1>
+      <h1><img class="mark" src="/icon-192.png" alt="" width="32" height="32">MARU</h1>
       <span class="scope">개인 프로젝트</span>
       <button id="memory" disabled>작업 기억</button>
       <button id="refresh" aria-label="상태 새로고침" title="상태 새로고침">
@@ -31,11 +31,11 @@
       <label>에이전트<select id="agent" disabled><option>선택 대기</option></select></label>
       <button id="start" disabled>+ 실행</button>
     </div>
-    <div id="status" role="status">연결 확인 중…</div>
+    <div id="status" role="status"><span id="activity">연결 확인 중…</span><span id="counts"></span></div>
   </header>
   <main id="conversation" aria-label="대화">
     <section id="welcome">
-      <span class="mark" aria-hidden="true"></span>
+      <img class="mark" src="/icon-192.png" alt="" width="56" height="56">
       <h2 id="title">프로젝트 대화</h2>
       <p id="guide">이 탭에서 주고받은 메시지만 표시합니다.</p>
       <div id="examples" hidden></div>
@@ -50,7 +50,7 @@
         <div id="choices" role="listbox" aria-label="자동 완성"></div>
       </div>
       <div id="suggestions" role="group" aria-label="다음 요청 추천" hidden></div>
-      <textarea id="text" rows="2" maxlength="4000" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="메시지" aria-autocomplete="list" aria-controls="choices" placeholder="메시지를 입력하세요" disabled></textarea>
+      <textarea id="text" rows="2" maxlength="4000" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="enter" aria-label="메시지" aria-autocomplete="list" aria-controls="choices" aria-describedby="notice" placeholder="메시지를 입력하세요" disabled></textarea>
       <div class="bar">
         <button id="file" disabled><b>@</b> 파일</button>
         <button id="snippet" disabled><b>/</b> 문구</button>
@@ -59,7 +59,7 @@
         </button>
       </div>
     </div>
-    <small>대화는 새로고침하면 사라집니다.</small>
+    <small>페이지를 다시 열면 대화와 작성 중인 내용이 사라집니다.</small>
   </footer>
   <dialog id="recall" aria-labelledby="recallTitle">
     <h2 id="recallTitle">프로젝트 작업 기억</h2>
@@ -78,6 +78,7 @@
       <option value="codex">Codex</option>
     </select></label>
     <p>Mac에서 새 세션을 시작합니다. 요청과 프로젝트 내용이 모델 제공자에게 전달될 수 있으며, 사용량이 차감될 수 있습니다. 메시지는 직접 전송하세요.</p>
+    <p id="predictionWarning" hidden>다음 요청 추천을 위해 답변마다 대화 전체를 모델에 한 번 더 전송합니다.</p>
     <div class="bar"><button id="cancel">취소</button><button id="confirm">실행하기</button></div>
   </dialog>
 </body>

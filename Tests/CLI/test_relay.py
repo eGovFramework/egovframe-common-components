@@ -151,6 +151,8 @@ class ManagedSession(unittest.TestCase):
                 path = relay.ROOT/sid/'session'
 
                 def omp(args,**options):
+                    overlay = json.loads(Path(args[args.index('--config')+1]).read_text())
+                    self.assertEqual(overlay['composer'],dict(predictions=False,predictionAlternatives=False))
                     if mode=='read':
                         self.assertIn('--no-session',args)
                         self.assertFalse(path.exists())
@@ -264,7 +266,18 @@ class ManagedSession(unittest.TestCase):
         self.start(automatic=False)
         self.assertIn('blocked',self.send('failure',ASTRA,kind='limit'))
 
+    def test_default_no_prediction_and_stale_plan_after_opt_in(self):
+        request = dict(project=self.project,terminal='terminal')
+        plan = relay.main('plan',request)
+        self.assertNotIn('대화 전체',plan['message'])
+        relay.permissions.command(['predictions','on'])
+        with self.assertRaises(ValueError):
+            relay.main('launch',dict(request,token=plan['token']))
+        self.assertIn('대화 전체',relay.main('plan',request)['message'])
+        self.assertEqual(self.db.sessions(),[])
+
     def test_prediction_consent_must_match_the_launch_plan(self):
+        relay.permissions.command(['predictions','on'])
         self.start()
         relay.permissions.command(['predictions','off'])
         with patch.object(relay.subprocess,'call') as run, self.assertRaises(ValueError):
@@ -272,6 +285,7 @@ class ManagedSession(unittest.TestCase):
         run.assert_not_called()
 
     def test_local_mode_never_probes_cloud_or_resets(self):
+        relay.permissions.command(['predictions','on'])
         with patch.object(relay_usage,'snapshot',return_value=self.snapshot) as probe:
             self.assertEqual(self.start(mode='local'),LOCAL)
             self.assertIn('blocked',self.send('failure',LOCAL,kind='limit'))

@@ -129,7 +129,7 @@ class HerdrSpaces(unittest.TestCase):
                 self.assertEqual(h.permissions.effective(self.folder),'read')
                 self.assertEqual(h.permissions.load()['default'],'develop')
                 with h._lock():
-                    _,flags = h._arguments('omp','read')
+                    _,flags = h._arguments('omp','read',h.permissions.predictions_enabled())
                 path = Path(flags[flags.index('--config')+1])
                 paths.append(path)
                 self.assertEqual(h.relay.read(path)['composer'],dict(predictions=value=='on',predictionAlternatives=value=='on'))
@@ -156,12 +156,39 @@ class HerdrSpaces(unittest.TestCase):
         result = h.start(self.projects[0],'codex')
         return self.projects[0],result['projects'][0]['agents'][0]['id']
 
+    def test_desktop_launch_requires_current_consent_in_both_directions(self):
+        import agent_hub, spaces
+        row = h.inventory()['projects'][0]
+        args = ['start',row['id'],'omp',row['permission']]
+        with patch.object(agent_hub,'projects',return_value=({},'')):
+            for new,old in [('on','off'),('off','on')]:
+                h.permissions.command(['predictions',new])
+                with self.assertRaisesRegex(ValueError,'추천 설정'):
+                    spaces.command([*args,old])
+            with self.assertRaises(ValueError):
+                spaces.command(args)
+        self.assertEqual(len(self.snapshot['workspaces']),1)
+        result = spaces.command(['start',row['id'],'codex',row['permission'],'off'])
+        self.assertEqual(result['projects'][0]['agents'][0]['kind'],'codex')
+
+    def test_consent_changed_during_workspace_creation_stops_dispatch(self):
+        import agent_hub
+        create = h._create
+        def change(row):
+            pane = create(row)
+            h.permissions.command(['predictions','on'])
+            return pane
+        with patch.object(agent_hub,'projects',return_value=({},'')), patch.object(h,'_create',change):
+            with self.assertRaisesRegex(ValueError,'추천 설정'):
+                h.start(self.projects[0],'codex','직접 승인',False)
+        self.assertFalse(self.snapshot['agents'])
+
     def test_changed_permission_rejects_old_start_and_old_prompt(self):
         import agent_hub
         with patch.object(agent_hub,'projects',return_value=({str(self.folder):'project'},'')):
             cfg=h.permissions.command(['set','default','full'])
             with self.assertRaises(ValueError):
-                h.start(self.projects[0],'codex','직접 승인')
+                h.start(self.projects[0],'codex','직접 승인',False)
             project,name=self.launch()
             key=cfg['projects'][0]['id']
             h.permissions.command(['set',key,'read'])

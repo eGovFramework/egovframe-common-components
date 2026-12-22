@@ -61,6 +61,17 @@ class AgentHub(unittest.TestCase):
                          'PATH='+os.environ['PATH'],str(self.binary),'--offline','--model','provider/test',
                          '--approval-mode','always-ask-cached'])
 
+    def test_predictions_require_explicit_opt_in_even_with_existing_project_permissions(self):
+        import session_permissions as prefs
+        self.assertIs(prefs.command(['status'])['predictions'],False)
+        key = prefs.command(['set','default','develop'])['projects'][0]['id']
+        self.assertIs(prefs.command(['set',key,'read'])['predictions'],False)
+        self.assertIs(prefs.command(['predictions','on'])['predictions'],True)
+        self.assertIs(prefs.command(['set','default','full'])['predictions'],True)
+        self.assertEqual(prefs.effective(self.project),'read')
+        self.assertIs(prefs.command(['predictions','off'])['predictions'],False)
+        self.assertEqual(prefs.effective(self.project),'read')
+
     def test_changed_target_cannot_reuse_approval(self):
         approval = hub.main(['plan',*self.args])['token']
         def rejected(*args):

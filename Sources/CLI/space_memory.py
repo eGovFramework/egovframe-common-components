@@ -60,7 +60,10 @@ def _record(path,enable=False):
 
 
 def _view(data):
-    return dict(enabled=data is not None,items=sorted((data or {}).get('items',{}).values(),key=lambda v:-v['at']))
+    items = (data or {}).get('items',{}).values()
+    if items and not permissions.predictions_enabled():
+        items = (item for item in items if item['state']=='pending')
+    return dict(enabled=data is not None,items=sorted(items,key=lambda v:-v['at']))
 
 
 def status(path, action='status'):
@@ -83,7 +86,7 @@ def begin(path,agent,text):
         # This agent's own offer describes the context best, then the newest one.
         source = next((v for v in sorted(items.values(),key=lambda v:(v['agent']!=agent,-v['at']))
                        if v['state']=='next' and (v['text']==text or text in v.get('choices',()))),None)
-        if source:
+        if source and permissions.predictions_enabled():
             # Learn only a recommendation the user actually submitted, never a model's own output alone.
             data['history'][source['topic']] = text
         token = secrets.token_hex(12)
@@ -126,6 +129,8 @@ def predict(path,agent,previous,reply,draft):
         item = data and data['items'].get(agent)
         version = item and item['id']
     choices = next_task.suggest(previous,reply,draft)
+    if not permissions.predictions_enabled():
+        return []
     if learned and learned.startswith(draft) and learned not in (previous,draft):
         choices = next_task.top([learned,*choices])
     offered = [choice for choice in choices if _safe(choice)]

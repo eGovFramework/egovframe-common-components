@@ -39,7 +39,7 @@ class MobileTests(unittest.TestCase):
         self.addCleanup(backend.stop)
         agent = dict(id='agent', name='assistant', kind='omp', state='idle', history='hidden')
         row = dict(id=PROJECT, name='app', group='personal', path='/hidden', space='space',permission='개발 권한',
-                   running=1, working=0, agents=[agent])
+                   predictions=True, running=1, working=0, agents=[agent])
         self.snapshot = dict(message='hidden', online=True, projects=[row, dict(row, id='si', group='si'),
                                                                     dict(row, id='public', group='public')])
         self.spaces.inventory.return_value = self.snapshot
@@ -95,11 +95,15 @@ class MobileTests(unittest.TestCase):
         self.assertEqual([p['id'] for p in state['projects']], [PROJECT])
         self.assertNotIn('hidden', json.dumps(state))
         self.assertNotIn('path', state['projects'][0])
-        self.assertEqual(self.request('/api/start', dict(project=PROJECT, kind='omp'))[0],400)
-        self.assertEqual(self.request('/api/start', dict(project=PROJECT, kind='omp',permission='개발 권한'),
-                                      {'X-Maru-CSRF': state['csrf']}), (200, state))
-        self.assertEqual(self.request('/api/start', dict(project=PROJECT, kind='shell',permission='개발 권한'))[0], 400)
-        self.spaces.start.assert_called_once_with(PROJECT, 'omp','개발 권한')
+        project = state['projects'][0]
+        body = dict(project=PROJECT, kind='omp', permission=project['permission'])
+        self.assertEqual(self.request('/api/start', body)[0],400)
+        for invalid in (None, 'false', 0, 1):
+            self.assertEqual(self.request('/api/start', dict(body,predictions=invalid))[0],400)
+        body['predictions'] = project['predictions']
+        self.assertEqual(self.request('/api/start', body, {'X-Maru-CSRF': state['csrf']}), (200, state))
+        self.assertEqual(self.request('/api/start', dict(body,kind='shell'))[0], 400)
+        self.spaces.start.assert_called_once_with(PROJECT, 'omp','개발 권한',True)
 
     def test_rejected_writes_never_dispatch(self):
         body = dict(project=PROJECT, agent='agent', text='설명해 주세요')
@@ -132,6 +136,7 @@ class MobileTests(unittest.TestCase):
 
     def test_disabled_predictions_are_reported_and_never_computed(self):
         self.predictions.return_value = False
+        self.snapshot['projects'][0]['predictions'] = False
         data = dict(project=PROJECT, agent='agent', previous='처음', reply='응답', draft='')
         self.assertIs(self.request('/api/state')[1]['predictions'], False)
         with patch.object(mobile.space_memory, 'predict') as suggest:
