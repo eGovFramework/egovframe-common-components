@@ -58,6 +58,6 @@ if [[ -n "${MARU_SIGN_IDENTITY:-}" ]]; then
 else
     codesign --force --sign - "$app"
 fi
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 if [[ -e "$output" ]]; then mv "$output" "$stage/previous.app"; fi
 mv "$app" "$output"

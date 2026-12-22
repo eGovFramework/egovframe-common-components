@@ -4,21 +4,21 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)
 base="MARU-WorkBench-$ver-arm64"
-(cd build && shasum -a 256 -c "$base.zip.sha256")
+(cd build && shasum -a 256 "$base.zip" | cmp - "$base.zip.sha256")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ditto -x -k "build/$base.zip" "$tmp"
+scripts/package.sh --verify-extracted "$tmp/$base"
 cd "$tmp/$base"
 mkdir "$tmp/home"
-export HOME=$(cd "$tmp/home" && pwd -P)
-export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+HOME=$(cd "$tmp/home" && pwd -P)
+export HOME GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 ./install.command --offline
 if ./install.command --offline >/dev/null; then exit 1; fi
 app="$HOME/Applications/MARU WorkBench.app"
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$ver"
 cli="$HOME/.local/bin/maru"
-codesign --verify --strict "$app/Contents/Helpers/MaruLabRunner"
 "$cli" studio tokens status --tab repair | /usr/bin/python3 -I -c 'import sys,json; p=json.load(sys.stdin); assert not any(row["buttons"] for row in p["rows"])'
 /usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0,sys.argv[1]); import lab_runner; assert lab_runner.run("function solve(x){return x+1}",41)=={"value":42}' "$app/Contents/Resources"
 "$cli" studio tokens status --tab lab | /usr/bin/python3 -I -c 'import sys,json;data=json.load(sys.stdin);assert not data["models"] and any("OMP" in row["title"] for row in data["rows"])'
