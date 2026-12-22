@@ -6,13 +6,14 @@ from pathlib import Path
 import re
 import subprocess
 import unicodedata
+import container_tools as ct
 import runtime
 import workbench as w
 
 MARKERS = {"pom.xml":"Maven","build.gradle":"Gradle","build.gradle.kts":"Gradle",
            "package.json":"Node","pyproject.toml":"Python","Package.swift":"Swift",
            "go.mod":"Go","Cargo.toml":"Rust","Dockerfile":"Docker",
-           "compose.yaml":"Compose","docker-compose.yml":"Compose"}
+           **dict.fromkeys(ct.COMPOSE,"Compose"),**dict.fromkeys(ct.MANIFESTS,"Kubernetes")}
 GROUPS = {"personal":"개인","si":"SI","public":"공공기관"}
 
 

@@ -10,7 +10,7 @@ struct StudioPage {
     static let items: [StudioPage] = [
         StudioPage(key:"java",title:"eGovFrame · Spring",icon:"cup.and.saucer",hint:"프로젝트의 선언과 Wrapper를 읽습니다. 빌드 스크립트는 실행하지 않습니다.",folder:true),
         StudioPage(key:"database",title:"데이터베이스",icon:"cylinder.split.1x2",hint:"기본 포트와 사용자 서비스를 확인합니다. 설치와 실행은 별도이며 데이터는 삭제하지 않습니다."),
-        StudioPage(key:"containers",title:"컨테이너",icon:"shippingbox.fill",hint:"OrbStack과 Docker Desktop의 로컬 소켓만 사용합니다. 원격 컨텍스트와 Compose 파일은 실행하지 않습니다.",folder:true),
+        StudioPage(key:"containers",title:"컨테이너",icon:"shippingbox.fill",hint:"로컬 엔진만 사용합니다. 실행 중인 컨테이너는 중지한 뒤 삭제하세요. Compose와 Dockerfile은 신뢰하는 프로젝트에서만 실행하세요.",folder:true),
         StudioPage(key:"projects",title:"프로젝트",icon:"folder.badge.plus",hint:"새 프로젝트 이름을 입력하고 업무 영역과 언어를 선택하세요. 선택한 기존 폴더는 조회만 합니다.",folder:true,input:true),
         StudioPage(key:"terminal",title:"터미널과 테마",icon:"terminal",hint:"Ghostty에서 선택한 폴더를 엽니다. 색상 변경 전 기존 설정을 자동 백업합니다.",folder:true),
         StudioPage(key:"access",title:"SSH 및 연결 도구",icon:"key",hint:"공개키 지문을 대조하고 대체 키 인증 후 기존 키를 회수합니다. VPN·DNS·방화벽 권한과 규칙은 각 앱에서 관리합니다."),
@@ -46,18 +46,37 @@ private struct StudioResult: Decodable {
     @Published var message = ""
     @Published var preview = ""
     @Published var confirming = false
+    @Published var section = "docker"
+    @Published var service = ""
+    @Published var tag = ""
+    @Published var namespace = "default"
+    @Published var search = ""
+    @Published var editing: String?
+    var deleting: Bool { pending.count > 2 && Self.removesContainer(pending[2]) }
+    static func removesContainer(_ id:String) -> Bool {
+        id.hasPrefix("OrbStack-rm-") || id.hasPrefix("Docker-rm-")
+    }
     private var draft = ""
     private var pending:[String] = []
     private var page = ""
     private var generation = 0
     var options:[String] {
-        (page == "access" ? ["--compact"] : []) + (folder.map{["--folder",$0]} ?? []) + (name.isEmpty ? [] : ["--stdin"])
+        if page == "containers" {
+            var flags = ["--section",section]
+            if let folder { flags += ["--folder",folder] }
+            if section == "files" { flags += ["--service="+service,"--tag="+tag] }
+            if section == "kube" { flags += ["--namespace="+namespace] }
+            return flags
+        }
+        return (page == "access" ? ["--compact"] : []) + (folder.map{["--folder",$0]} ?? []) + (name.isEmpty ? [] : ["--stdin"])
     }
     func select(_ key:String,_ initial:String? = nil) {
         if key != page || folder != initial {
             generation += 1
             preview = ""
             page = key
+            section = key == "containers" && initial != nil ? "files" : "docker"
+            service = ""; tag = ""; search = ""; namespace = "default"; editing = nil
             folder = initial
             name = ""
             draft = ""
@@ -73,7 +92,9 @@ private struct StudioResult: Decodable {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         if panel.runModal() == .OK {
-            folder = panel.url?.path
+            folder = panel.url?.resolvingSymlinksInPath().path
+            service = ""; tag = ""; search = ""
+            if page == "containers" && section == "docker" { section = "files" }
             load()
         }
     }
@@ -144,15 +165,25 @@ struct StudioPanel: View {
         if page.key == "fleet" { LocalAISection(studio:model).disabled(model.busy) }
         Section {
             DisclosureGroup("사용 안내") {Text(page.hint).foregroundStyle(.secondary)}
-            if page.folder {
+            if page.key == "containers" {
+                Picker("관리 대상",selection:Binding(get:{model.section},set:{ section in
+                    model.section = section; model.search = ""; model.load()
+                })) {
+                    Text("Docker").tag("docker")
+                    Text("프로젝트 파일").tag("files")
+                    Text("Kubernetes").tag("kube")
+                }.pickerStyle(.segmented)
+            }
+            if page.folder && (page.key != "containers" || model.section != "docker") {
                 HStack {
                     Button(page.key=="fleet" ? "기록 또는 프로젝트 선택…" : "프로젝트 선택…") { model.pick() }
                     if let path = model.folder {
                         Text(path).lineLimit(1).truncationMode(.middle).help(path)
-                        Button("해제") { model.folder = nil; model.load() }
+                        Button("해제") { model.folder = nil; model.service = ""; model.tag = ""; model.load() }
                     }
                 }
             }
+            if page.key == "containers" { ContainerOptions(model:model) }
             if page.input && page.key != "fleet" {
                 TextField(page.placeholder,text:$model.name).textFieldStyle(.roundedBorder)
             }
@@ -163,20 +194,21 @@ struct StudioPanel: View {
         .onChange(of:page.key) { _,key in model.select(key) }
         .onChange(of:refresh) { _,_ in model.load() }
         .confirmationDialog("작업 확인",isPresented:$model.confirming,titleVisibility:.visible) {
-            Button("계속") { model.apply() }
+            Button(model.deleting ? "컨테이너 삭제" : "계속",role:model.deleting ? .destructive : nil) { model.apply() }
             Button("취소",role:.cancel) {}
         } message: { Text(model.preview) }
         Section {
             ForEach(model.rows.indices,id:\.self) { index in
                 let row = model.rows[index]
-                if page.key != "delivery" || !row.buttons.contains(where:{$0.id.hasSuffix("-egov") || $0.id.hasSuffix("-spring")}) {
+                if (page.key != "containers" || model.search.isEmpty || (row.title+" "+row.detail).localizedCaseInsensitiveContains(model.search)) &&
+                    (page.key != "delivery" || !row.buttons.contains(where:{$0.id.hasSuffix("-egov") || $0.id.hasSuffix("-spring")})) {
                 VStack(alignment:.leading,spacing:6) {
                     Text(row.title).font(.headline)
                     Text(row.detail).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                     if !row.buttons.isEmpty {
                         LazyVGrid(columns:[GridItem(.adaptive(minimum:140),alignment:.leading)],alignment:.leading) {
                             ForEach(row.buttons.filter{page.key != "fleet" || $0.id != "ask"}) { button in
-                                Button(button.label) { model.plan(button.id) }
+                                Button(button.label,role:StudioModel.removesContainer(button.id) ? .destructive : nil) { model.plan(button.id) }
                             }
                         }.buttonStyle(.bordered)
                     }
@@ -360,5 +392,184 @@ struct AIEndpoint: Decodable {
                                  kSecAttrAccount as String:NSUserName(),kSecAttrService as String:target.service]
         let result = SecItemDelete(item as CFDictionary)
         guard result == errSecSuccess else {throw NSError(domain:NSOSStatusErrorDomain,code:Int(result))}
+    }
+}
+
+private struct ContainerOptions: View {
+    @ObservedObject var model: StudioModel
+    var body: some View {
+        if model.section == "docker" {
+            TextField("이름, 이미지, 상태 또는 포트 검색",text:$model.search)
+                .textFieldStyle(.roundedBorder)
+            if !model.search.isEmpty && !model.rows.contains(where:{($0.title+" "+$0.detail).localizedCaseInsensitiveContains(model.search)}) {
+                Text("검색 결과가 없습니다.").foregroundStyle(.secondary)
+            }
+        } else {
+            if model.section == "kube" {
+                HStack {
+                    TextField("네임스페이스",text:$model.namespace).textFieldStyle(.roundedBorder)
+                        .onSubmit { model.load() }
+                    Button("조회") { model.load() }
+                }.onChange(of:model.namespace) { _,_ in model.rows = [] }
+                Text("로컬 OrbStack과 Docker Desktop의 루프백 클러스터를 지원합니다. kube- 영역은 읽기 전용입니다.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if let folder = model.folder {
+                ContainerFileMenu(folder:folder,model:model)
+                if model.section == "files" {
+                    HStack {
+                        TextField("Compose 서비스 (비우면 전체)",text:$model.service)
+                        TextField("빌드 태그 (예시 maru/web:dev)",text:$model.tag)
+                        Button("옵션 반영") { model.load() }
+                    }.textFieldStyle(.roundedBorder).onSubmit { model.load() }
+                        .onChange(of:[model.service,model.tag]) { _,_ in model.rows = [] }
+                    Text("자동 .env 불러오기는 끕니다. 시작·적용은 로컬 이미지를 사용합니다.")
+                        .foregroundStyle(.secondary).font(.callout)
+                }
+            }
+        }
+    }
+}
+
+private struct ContainerFileMenu: View {
+    let folder:String
+    @ObservedObject var model:StudioModel
+    var body:some View {
+        let files = model.section == "kube" ? ["deployment.yaml","deployment.yml","k8s.yaml","k8s.yml","kubernetes.yaml","kubernetes.yml"] :
+            ["Dockerfile","compose.yaml","compose.yml","docker-compose.yaml","docker-compose.yml"]
+        HStack {
+            Text("프로젝트 설정")
+            Spacer()
+            Menu("파일 편집 또는 생성…") {
+                ForEach(files,id:\.self) { file in
+                    let exists = FileManager.default.fileExists(atPath:URL(fileURLWithPath:folder).appendingPathComponent(file).path)
+                    Button((exists ? "편집  " : "새로 만들기  ")+file) { model.editing = file }
+                }
+            }.fixedSize()
+        }.sheet(isPresented:Binding(get:{ model.editing != nil },set:{ if !$0 { model.editing = nil } })) {
+            if let file = model.editing {
+                ContainerEditor(folder:folder,file:file) { message in
+                    model.editing = nil
+                    if let message { model.load(); model.message = message }
+                }.id(file)
+            }
+        }
+    }
+}
+
+private struct ConfigReply:Decodable {
+    var text, revision, message, diff, token:String?
+    var exists:Bool?
+}
+
+@MainActor private final class FileDraft:ObservableObject {
+    @Published var text = ""
+    @Published var app = "web"
+    @Published var image = "nginx:alpine"
+    @Published var port = "80"
+    @Published var host = "8080"
+    @Published var replicas = "1"
+    @Published var busy = false
+    @Published var ready = false
+    @Published var notice = ""
+    @Published var comparison:String?
+    @Published var discard = false
+    @Published var replace = false
+    private var revision = ""
+    private var token = ""
+    private var original = ""
+    var changed:Bool { ready && original != text }
+
+    func run(_ verb:String,_ folder:String,_ file:String,done:@escaping (String)->Void = {_ in}) {
+        guard !busy else { return }
+        let data = ["folder":folder,"file":file,"revision":revision,"token":token,"text":text,
+                    "app":app,"image":image,"port":port,"host":host,"replicas":replicas]
+        guard let bytes = try? JSONEncoder().encode(data),bytes.count <= 1024*1024 else { notice="입력 크기를 확인하세요."; return }
+        let payload = String(decoding:bytes,as:UTF8.self)
+        busy = true
+        notice = ""
+        Task {
+            defer { busy = false }
+            do {
+                let result = try await Task.detached {
+                    let output = try query("studio",["container-file",verb],input:payload)
+                    return try JSONDecoder().decode(ConfigReply.self,from:Data(output.utf8))
+                }.value
+                switch verb {
+                case "read":
+                    text = result.text ?? ""
+                    original = result.exists == true ? text : ""
+                    revision = result.revision ?? ""
+                    ready = true
+                case "template": text = result.text ?? ""
+                case "check":
+                    comparison = result.diff
+                    token = result.token ?? ""
+                    notice = result.message ?? ""
+                case "save": done(result.message ?? "저장 완료")
+                default: break
+                }
+            } catch { notice = error.localizedDescription }
+        }
+    }
+}
+
+private struct ContainerEditor:View {
+    let folder,file:String
+    let close:(String?)->Void
+    @StateObject private var draft = FileDraft()
+    private func run(_ verb:String) { draft.run(verb,folder,file) { close($0) } }
+    var body:some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text(file).font(.title2.bold())
+            Text(folder).font(.callout).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+            if let difference = draft.comparison {
+                Text("변경 내용 · 기존 파일은 백업 후 저장합니다. 저장만으로 실행하거나 배포하지 않습니다.")
+                ScrollView([.horizontal,.vertical]) {
+                    Text(verbatim:difference).font(.body.monospaced()).textSelection(.enabled)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            } else {
+                DisclosureGroup("기본 템플릿으로 작성") {
+                    Grid(alignment:.leading) {
+                        if file != "Dockerfile" { GridRow { Text("이름"); TextField("web",text:$draft.app) } }
+                        GridRow { Text("이미지"); TextField("nginx:alpine",text:$draft.image) }
+                        GridRow { Text("컨테이너 포트"); TextField("80",text:$draft.port) }
+                        if file.contains("compose") {
+                            GridRow { Text("로컬 포트"); TextField("8080",text:$draft.host) }
+                        } else if file != "Dockerfile" {
+                            GridRow { Text("복제본"); TextField("1",text:$draft.replicas) }
+                        }
+                    }.textFieldStyle(.roundedBorder)
+                    Button("편집 내용 교체…") { draft.replace = true }.disabled(!draft.ready)
+                        .confirmationDialog("현재 편집 내용을 템플릿으로 교체할까요?",isPresented:$draft.replace,titleVisibility:.visible) {
+                            Button("교체",role:.destructive) { run("template") }
+                            Button("취소",role:.cancel) {}
+                        }
+                }
+                TextEditor(text:$draft.text).font(.body.monospaced()).autocorrectionDisabled()
+                    .disabled(!draft.ready).border(.quaternary)
+                Text("UTF-8 · 최대 128 KiB · 비밀번호와 키는 파일에 직접 넣지 마세요.").font(.caption).foregroundStyle(.secondary)
+            }
+            if !draft.notice.isEmpty { Text(draft.notice).textSelection(.enabled) }
+            Divider()
+            HStack {
+                if draft.busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("닫기") { if draft.changed { draft.discard = true } else { close(nil) } }
+                    .keyboardShortcut(.cancelAction)
+                    .confirmationDialog("저장하지 않은 내용을 버릴까요?",isPresented:$draft.discard,titleVisibility:.visible) {
+                        Button("버리기",role:.destructive) { close(nil) }
+                        Button("계속 편집",role:.cancel) {}
+                    }
+                if draft.comparison != nil {
+                    Button("편집으로 돌아가기") { draft.comparison = nil; draft.notice = "" }
+                    Button("저장") { run("save") }.buttonStyle(.borderedProminent)
+                } else {
+                    Button("검사 및 변경 비교") { run("check") }.buttonStyle(.borderedProminent).disabled(!draft.changed)
+                }
+            }
+        }.padding(20).frame(minWidth:610,idealWidth:720,minHeight:520,idealHeight:630)
+            .disabled(draft.busy).interactiveDismissDisabled(draft.changed || draft.busy)
+            .onAppear { if !draft.ready { run("read") } }
     }
 }

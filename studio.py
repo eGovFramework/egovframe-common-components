@@ -11,6 +11,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import container_tools as ct
 import network
 import ops
 import portfolio
@@ -302,7 +303,7 @@ def docker(sock,*args):
     require(cli,"Docker CLI를 찾지 못했습니다.")
     with tempfile.TemporaryDirectory() as empty:
         p = subprocess.run([cli,"--config",empty,"--host","unix://"+str(sock),*args],
-                           cwd=empty,env={"PATH":os.environ["PATH"],"HOME":empty},timeout=8,
+                           cwd=empty,env={"PATH":os.environ["PATH"],"HOME":empty},timeout=8 if args[0]=="ps" else 60,
                            capture_output=True,text=True,stdin=subprocess.DEVNULL)
     require(p.returncode==0,"로컬 Docker 엔진 응답을 확인하세요.")
     return p.stdout
@@ -310,39 +311,68 @@ def docker(sock,*args):
 
 def container_rows(page,sock,engine):
     output = docker(sock,"ps","-a","--no-trunc","--format","{{json .}}")
-    for line in output.splitlines()[:60]:
+    managed = 0
+    operations = {"running":["stop","restart","pause"],"paused":["unpause"],
+                  "exited":["start","rm"],"created":["start","rm"],"dead":["rm"]}
+    labels = {"stop":"중지","restart":"재시작","pause":"일시 정지","unpause":"재개","start":"시작","rm":"삭제"}
+    states = {"running":"실행 중","paused":"일시 정지","exited":"중지됨","created":"생성됨","dead":"오류","restarting":"재시작 중"}
+    for line in output.splitlines():
         row = json.loads(line)
         ident = row["ID"]
         require(re.fullmatch("[0-9a-f]{64}",ident),"컨테이너 ID 확인 필요")
-        page.row(row["Names"],engine+" · "+row["Image"]+" · "+row["State"])
-        op = {"running":"stop","exited":"start","created":"start"}.get(row["State"])
-        if op:
-            button = "중지" if op=="stop" else "시작"
+        if row["Names"].startswith("k8s_") or "io.kubernetes." in row.get("Labels",""):
+            managed += 1
+            continue
+        state = row["State"]
+        detail = [engine,states.get(state,state),row["Image"],ident[:12],row.get("Ports")]
+        page.row(row["Names"]," · ".join(filter(None,detail)))
+        for op in operations.get(state,[]):
+            button = labels[op]
+            effect = ("컨테이너의 쓰기 계층과 로그가 삭제됩니다. 이미지와 볼륨은 유지됩니다."
+                      if op=="rm" else "실행 상태와 포트 연결이 변경될 수 있습니다.")
             page.action(engine+"-"+op+"-"+ident,button,
-                        f"{engine} · {row['Names']} ({ident[:12]}) {button} · 포트와 연결 상태가 변경될 수 있습니다.",
+                        f"{engine} · {row['Names']} ({ident[:12]}) {button}\n{row['Image']}\n{effect}",
                         lambda cmd=op,cid=ident:docker(sock,cmd,cid).strip()[:12]+" 처리 완료",
-                        [str(sock),sock.stat().st_ino,row["State"],row["Image"]])
+                        [str(sock),sock.stat().st_ino,state,row["Image"]])
+    if managed:
+        page.row(engine+" · Kubernetes",f"관리 컨테이너 {managed}개 · Kubernetes 탭에서 워크로드를 확인하세요.")
 
 
 def containers(page):
-    for ident in policy().get("containers",[]):
-        app_control(page,ident)
-    if page.folder:
-        matches = [f for f in ("Dockerfile","compose.yml","compose.yaml","docker-compose.yaml","docker-compose.yml")
-                   if (page.folder/f).is_file()]
-        page.row("프로젝트 파일"," · ".join(matches) or "표준 이름의 파일 없음")
+    if page.section == "kube":
+        ct.kubernetes(page)
+        return
+    if page.section == "docker":
+        for ident in policy().get("containers",[]):
+            app_control(page,ident)
+    elif not page.folder:
+        page.row("프로젝트 선택","위에서 프로젝트 폴더를 먼저 선택하세요.")
+        return
+    else:
+        files = [name for name in ct.FILES if (page.folder/name).is_file()]
+        page.row("프로젝트 파일"," · ".join(files) or "편집기에서 파일을 새로 만들 수 있습니다.")
+    engines = 0
     for engine,rel in [("OrbStack",".orbstack/run/docker.sock"),("Docker",".docker/run/docker.sock")]:
         sock = w.HOME/rel
         if not sock.is_socket():
-            page.row(engine+" 엔진","로컬 소켓 미감지")
+            if page.section=="docker":
+                page.row(engine+" 엔진","로컬 소켓 미감지")
             continue
         try:
+            engines += 1
+            if page.section == "files":
+                page.row(engine+" 엔진","로컬 소켓 감지")
+                ct.project_actions(page,sock,engine)
+                continue
             count = len(page.rows)
             container_rows(page,sock,engine)
             if len(page.rows)==count:
                 page.row(engine,"컨테이너 없음")
         except (OSError,ValueError,subprocess.TimeoutExpired) as e:
             page.row(engine,str(e))
+
+    if not engines and page.section=="files":
+        page.row("엔진 꺼짐","파일 편집은 가능합니다. 빌드와 서비스 관리에는 로컬 엔진을 시작하세요.")
 
 PAGES["containers"] = containers
 
@@ -621,6 +651,10 @@ PAGES['control'] = ax_control.panel
 
 
 def main(args):
+    if len(args)==2 and args[0]=="container-file":
+        data = json.loads(sys.stdin.buffer.read(1024*1024))
+        require(isinstance(data,dict),"편집 요청 확인 필요")
+        return ct.editor(args[1],data)
     if args[:1]==["root"]:
         return portfolio.location(args[1:])
     if args==["inventory"]:
@@ -629,6 +663,10 @@ def main(args):
     parser.add_argument("page",choices=PAGES)
     parser.add_argument("verb",choices=["status","plan","apply"],nargs="?",default="status")
     parser.add_argument("params",nargs="*")
+    parser.add_argument("--section",choices=("docker","files","kube"),default="docker")
+    parser.add_argument("--service",default="")
+    parser.add_argument("--tag",default="")
+    parser.add_argument("--namespace",default="default")
     parser.add_argument("--compact",action="store_true")
     parser.add_argument("--folder",type=Path)
     parser.add_argument("--name",default="")
@@ -641,6 +679,7 @@ def main(args):
     folder = a.folder.expanduser().resolve(strict=True) if a.folder else None
     require(not folder or (folder.is_dir() and folder!=w.HOME and folder.parent!=folder),"프로젝트 폴더 확인 필요")
     page = Page(a.page,folder,a.name if a.verb!="status" else "")
+    page.section,page.service,page.tag,page.namespace = a.section,a.service,a.tag,a.namespace
     page.compact = a.compact
     page.request = a.params[0] if a.params else ""
     if a.page=="projects" and a.verb!="status":

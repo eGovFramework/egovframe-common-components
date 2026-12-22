@@ -213,6 +213,19 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         model.apply()
         try await wait(model)
         precondition(FileManager.default.fileExists(atPath:project+"/pom.xml"),model.message)
+        model.select("containers",project)
+        try await wait(model)
+        precondition(model.section == "files" && model.rows.contains{$0.title == "프로젝트 파일"},model.message)
+        precondition(StudioModel.removesContainer("Docker-rm-id") && !StudioModel.removesContainer("deploy-rm-0"))
+        let configDraft = FileDraft()
+        for verb in ["read","check","save"] {
+            configDraft.run(verb,project,"compose.yaml")
+            for _ in 0..<500 where configDraft.busy { try await Task.sleep(nanoseconds:10_000_000) }
+            precondition(!configDraft.busy && configDraft.ready,configDraft.notice)
+            if verb == "check" { precondition(configDraft.comparison?.contains("+services:") == true,configDraft.notice) }
+        }
+        precondition(FileManager.default.fileExists(atPath:project+"/compose.yaml"),configDraft.notice)
+        print("Container file preview, save and routing PASS")
         model.select("knowledge",project)
         try await wait(model)
         model.name = "Java"

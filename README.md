@@ -133,6 +133,27 @@ flowchart TD
 
 MARU는 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 후 설치 스크립트나 `chezmoi apply`를 실행하지 않습니다. 앱 업데이트와 두 저장소의 업데이트는 독립적입니다.
 
+## 개발 환경 → 컨테이너
+
+| 화면 | 주요 기능 |
+|---|---|
+| Docker | 이름·이미지·포트·상태 검색, 시작, 중지, 재시작, 일시 정지, 재개, 삭제 |
+| 프로젝트 파일 | Dockerfile 이미지 빌드, Compose 구성 검증, 이미지 받기, 서비스 빌드, 시작·적용, 중지와 재시작 |
+| Kubernetes | 네임스페이스별 Deployment·Pod 조회, 복제본 조절, 롤링 재시작, Deployment·Service 서버 검증 및 적용 |
+
+**프로젝트 선택 → 파일 편집 또는 생성**에서 루트의 `Dockerfile`, `compose.yaml`, `docker-compose.yaml`, `deployment.yaml`, `k8s.yaml`, `kubernetes.yaml`을 편집합니다. YAML 파일은 `.yml`도 지원합니다. 템플릿은 편집 내용을 교체하므로 기존 설정을 일부만 바꿀 때는 본문을 직접 편집하세요. **검사 및 변경 비교**로 차이를 확인하고 저장합니다. 저장은 실행과 분리되어 있습니다. 기존 파일은 `~/Library/Application Support/MARU WorkBench/backups/containers-…`에 백업합니다. 비밀 값이 포함된 파일은 백업에도 남습니다.
+
+- Docker는 OrbStack과 Docker Desktop의 로컬 소켓을 사용합니다. 삭제하려면 먼저 중지하세요. 쓰기 계층과 컨테이너 로그가 제거됩니다. 강제 삭제와 볼륨 삭제는 요청하지 않습니다. Kubernetes가 관리하는 컨테이너는 Docker에서 조작하지 않습니다.
+- Compose 서비스 이름을 비워 두면 전체 대상입니다. **옵션 반영** 후 구성 검증을 실행하세요. 자동 .env 로딩은 끕니다. 필요하면 먼저 이미지를 받거나 빌드한 뒤 **시작·적용**으로 변경을 반영합니다. 재시작은 기존 설정을 유지합니다. 호스트 경로, 권한, 포트, .dockerignore와 빌드 명령을 검토하세요. 레지스트리 로그인 설정은 전달하지 않습니다.
+- Dockerfile 편집기의 기본 검사는 FROM 유무를 확인합니다. YAML은 시스템 Ruby의 Psych로 구문과 최상위 키를 검사합니다. 실제 빌드, Compose 검증 및 Kubernetes 서버 검증은 각 도구를 사용합니다.
+- Kubernetes는 기본 kubeconfig의 현재 컨텍스트가 orbstack 또는 docker-desktop이고 서버가 HTTPS 루프백 주소일 때 사용합니다. 프록시와 외부 인증 실행을 제외합니다. 기본 네임스페이스는 default이며 kube- 접두사는 읽기 전용입니다. 적용 전 서버 모의 실행을 수행합니다. 복제본을 0으로 줄이면 서비스가 중단됩니다.
+
+```sh
+maru studio containers status
+maru studio containers status --section files --folder "$PWD" --service web
+maru studio containers status --section kube --namespace default
+```
+
 ## 터미널과 연결 정책
 
 **개발환경 → 패키지 관리**와 **에이전트 → Herdr OMP → agent-workbench**는 마지막에 선택한 실행 터미널을 공유합니다. Herdr와 OMP를 어느 화면에서 열든 이 선택을 따릅니다. **공통 테마 적용**은 현재 `~/.config/ghostty/themes/Maru`의 ANSI 16색과 배경, 글자, 선택 영역, 커서 색상을 읽어 Menlo 14pt로 저장합니다. 색상 변경 후 다시 적용하세요. 일반 창의 기본 프로필은 유지합니다. 터미널의 색상 지원과 글꼴 렌더링에 따라 표시가 달라질 수 있습니다. CLI에서도 `maru open herdr terminal` 또는 `maru open omp ghostty`로 엽니다.

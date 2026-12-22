@@ -165,7 +165,7 @@ private struct ProjectRow:View {
         Divider()
         Button("런타임"){navigate(11,item.path)}
         if item.stack.contains("Maven") || item.stack.contains("Gradle") {Button("Java 점검"){navigate(12,item.path)}}
-        if item.stack.contains("Docker") || item.stack.contains("Compose") {Button("컨테이너"){navigate(14,item.path)}}
+        if !Set(item.stack).isDisjoint(with:["Docker","Compose","Kubernetes"]) {Button("컨테이너"){navigate(14,item.path)}}
         if item.group=="personal" { Button("로컬 AI"){navigate(20,item.path)} }
         Button("에이전트 실행"){navigate(21,item.path)}
         Button("공급망 점검"){navigate(23,item.path)}
