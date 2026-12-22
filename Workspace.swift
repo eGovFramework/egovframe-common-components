@@ -1,8 +1,29 @@
 import SwiftUI
 
-struct ManagedTool: Decodable, Identifiable {
-    let id, status, version, path, target: String
-    let declared: Bool
+private struct ManagedTool: Decodable, Identifiable {
+    let id, status, version, path, target, source, state, kind, note, latest: String
+    let shared, actions: [String]
+    let required, outdated, declared: Bool
+    var stateLabel: String {
+        switch state {
+        case "installed": return "설치됨"
+        case "missing": return "미설치"
+        default: return "경로 미확인"
+        }
+    }
+    var sourceLabel: String {
+        ["brew":"Homebrew", "system":"macOS 기본", "external":"외부 관리"][source] ?? source
+    }
+    var versionLabel: String {
+        let current = state == "missing" ? "없음" : (version.isEmpty ? "미확인" : version)
+        return "현재 \(current) → 대상 \(latest.isEmpty ? "미확인" : latest)"
+    }
+    func matches(_ search: String, _ filter: String) -> Bool {
+        guard filter == "전체" || filter == stateLabel || (filter == "업데이트" && outdated) else { return false }
+        return search.isEmpty || [id, path, target, note, source, sourceLabel, kind, status, version].contains {
+            $0.localizedCaseInsensitiveContains(search)
+        }
+    }
 }
 struct WorkItem: Decodable, Identifiable {
     let id, status, type, updated: String
@@ -13,7 +34,6 @@ struct WorkItem: Decodable, Identifiable {
 struct WorkList: Decodable { let tasks: [WorkItem] }
 
 @MainActor final class Workspace: ObservableObject {
-    @Published var tools = [ManagedTool]()
     @Published var hubRefresh = 0
     @Published var items = [WorkItem]()
     @Published var busy = false
@@ -24,7 +44,6 @@ struct WorkList: Decodable { let tasks: [WorkItem] }
     func perform(_ command: String, _ args: [String] = [], then: @escaping () -> Void = {}) {
         guard !busy else { return }
         switch command {
-        case "packages": activity = args == ["list"] ? "설치 상태 확인 중…" : (args.last ?? "")+" 패키지 변경 중…"
         case "tasks": activity = "작업 목록 불러오는 중…"
         case "start": activity = "브랜치와 워크트리 만드는 중…"
         case "open": activity = (args.first ?? "")+" 실행 중…"
@@ -37,11 +56,7 @@ struct WorkList: Decodable { let tasks: [WorkItem] }
             defer { busy = false }
             do {
                 let output = try await Task.detached { try query(command, args) }.value
-                if command == "packages" {
-                    if args != ["list"] { note = output; then() }
-                    let json = args == ["list"] ? output : try await Task.detached { try query("packages", ["list"]) }.value
-                    tools = try JSONDecoder().decode([ManagedTool].self, from: Data(json.utf8))
-                } else if command == "tasks" || command == "start" {
+                if command == "tasks" || command == "start" {
                     if command == "start" { note = args[0] + " 작업을 시작했습니다."; then() }
                     let json = command == "tasks" ? output : try await Task.detached { try query("tasks", ["--all"]) }.value
                     items = try JSONDecoder().decode(WorkList.self, from: Data(json.utf8)).tasks.sorted {
@@ -67,12 +82,6 @@ struct Feedback: View {
     }
 }
 
-final class ToolPanelDraft: ObservableObject {
-    @Published var pending = false
-    @Published var name = ""
-    @Published var action = ""
-}
-
 enum LaunchTerminal: String, CaseIterable {
     case ghostty, terminal
     var label: String { self == .ghostty ? "Ghostty" : "macOS 터미널" }
@@ -89,61 +98,169 @@ struct TerminalChoice: View {
 }
 
 struct ToolPanel: View {
-    @AppStorage("workspaceTerminal") private var terminal = LaunchTerminal.ghostty
     @ObservedObject var w: Workspace
     @ObservedObject var m: Model
-    @StateObject private var draft = ToolPanelDraft()
-    var verb: String { ["install":"설치","update":"업데이트","remove":"제거","repair":"기록 복구"][draft.action] ?? "" }
-    func request(_ operation: String, _ id: String) {
-        draft.action = operation
-        draft.name = id
-        draft.pending = true
+    var profile: String = "personal"
+    var body: some View {
+        PackageView(profile: profile, w: w) { m.refresh() }.id(profile)
     }
+}
+
+struct PackageCatalog: View {
+    let profile: String
+    @StateObject private var workspace = Workspace()
+    var body: some View {
+        PackageView(profile: profile, w: workspace) {}.id(profile)
+    }
+}
+
+private struct CatalogResponse: Decodable {
+    let rows: [ManagedTool]
+    let warning: String
+}
+
+private struct PackagePlan: Decodable {
+    let message: String
+    let token: String?
+}
+
+private struct PackageView: View {
+    let profile: String
+    @ObservedObject var w: Workspace
+    let onChange: () -> Void
+    @AppStorage("workspaceTerminal") private var terminal = LaunchTerminal.ghostty
+    @ViewState private var report: CatalogResponse?
+    @ViewState private var search = ""
+    @ViewState private var filter = "전체"
+    @ViewState private var sort = "이름"
+    @ViewState private var checked = false
+    @ViewState private var approval: PackagePlan?
+    @ViewState private var action = ""
+    @ViewState private var name = ""
+    private let verbs = ["install":"설치","update":"업데이트","remove":"제거","repair":"기록 복구"]
+
+    private var matches: [ManagedTool] {
+        let rows = (report?.rows ?? []).filter { $0.matches(search, filter) }
+        switch sort {
+        case "출처": return rows.sorted { ($0.sourceLabel, $0.id) < ($1.sourceLabel, $1.id) }
+        case "상태": return rows.sorted { ($0.stateLabel, $0.id) < ($1.stateLabel, $1.id) }
+        case "필수 우선": return rows.sorted { $0.required == $1.required ? $0.id < $1.id : $0.required }
+        default: return rows.sorted { $0.id < $1.id }
+        }
+    }
+
+    private func run(_ op: String, _ args: [String] = []) {
+        guard !w.busy else { return }
+        let key = profile
+        w.busy = true
+        w.note = ""
+        w.failure = ""
+        w.activity = ["check":"제공 버전 확인 중…", "preview":"변경 영향 확인 중…", "apply":"패키지 변경 중…"][op] ?? "설치 상태 확인 중…"
+        Task {
+            defer { w.busy = false }
+            do {
+                if op == "preview" || op == "apply" {
+                    let plan = try await Task.detached {
+                        let json = try query("package-catalog", [op, key] + args)
+                        return try JSONDecoder().decode(PackagePlan.self, from: Data(json.utf8))
+                    }.value
+                    if op == "preview" {
+                        action = args[0]
+                        name = args[1]
+                        approval = plan
+                        return
+                    }
+                    w.note = plan.message
+                    onChange()
+                }
+                report = try await Task.detached {
+                    let json = try query("package-catalog", [op == "check" ? "check" : "list", key])
+                    return try JSONDecoder().decode(CatalogResponse.self, from: Data(json.utf8))
+                }.value
+                checked = op == "check"
+            } catch {
+                w.failure = error.localizedDescription
+                if op == "apply" { report = nil }
+            }
+        }
+    }
+
     var body: some View {
         Section("패키지 관리") {
-            Feedback(w:w)
-            TerminalChoice(selection:$terminal).disabled(w.busy)
-            ForEach(w.tools) { tool in
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(tool.id).font(.headline)
-                        Text(tool.path.isEmpty ? tool.target : tool.path)
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                        Text([tool.status, tool.version].filter{ !$0.isEmpty }.joined(separator: " · "))
-                            .foregroundStyle(.secondary).font(.callout)
-                    }
-                    Spacer()
-                    if ["gh","chezmoi","git"].contains(tool.id) { Label("필수",systemImage:"lock").foregroundStyle(.secondary) }
-                    if ["herdr","omp"].contains(tool.id) && ["MARU 관리","외부 관리"].contains(tool.status) {
-                        Button("실행",systemImage:"terminal"){w.perform("open",terminal.arguments(for:tool.id))}
-                            .help(terminal.label+"에서 "+tool.id+" 열기")
-                            .accessibilityLabel(terminal.label+"에서 "+tool.id+" 실행")
-                    }
-                    if tool.id=="omp" && tool.status=="설치 기록 확인 필요" {
-                        Button("기록 복구…"){request("repair",tool.id)}
-                    } else if tool.status == "설치 가능" {
-                        Button("설치…") { request("install", tool.id) }
-                    } else if tool.status == "Homebrew 관리" {
-                        if tool.declared { Button("업데이트…") { request("update", tool.id) } }
-                    } else if tool.status == "MARU 관리" {
-                        if tool.declared { Button("업데이트…") { request("update", tool.id) } }
-                        Button("제거…", role: .destructive) { request("remove", tool.id) }
-                    } else if tool.status == "Homebrew 필요" {
-                        Link("설치 안내", destination: URL(string: "https://brew.sh/ko/")!)
-                    }
-                }.disabled(w.busy)
+            HStack {
+                TextField("이름, 출처, 경로 검색", text: $search)
+                Picker("정렬", selection: $sort) {
+                    ForEach(["이름","필수 우선","상태","출처"], id: \.self) { Text($0) }
+                }.fixedSize()
             }
-            Text("chezmoi-dotfiles에 선언된 도구를 개별 설치합니다. 필수 도구는 Homebrew 설치와 업데이트만 지원합니다. macOS 기본 Git은 유지됩니다.")
+            Picker("상태", selection: $filter) {
+                ForEach(["전체","설치됨","미설치","업데이트","경로 미확인"], id: \.self) { Text($0) }
+            }.pickerStyle(.segmented)
+            HStack {
+                Button("새로고침", systemImage: "arrow.clockwise") { run("list") }
+                Button("업데이트 확인", systemImage: "network") { run("check") }
+                    .help("Homebrew와 mise에서 제공하는 버전 정보를 조회합니다. 설치하지 않습니다.")
+            }.disabled(w.busy)
+            Text("설치와 제거는 이 Mac의 모든 환경에 적용됩니다. 제공 버전은 ‘업데이트 확인’을 누를 때만 조회합니다.")
                 .font(.callout).foregroundStyle(.secondary)
-        }.confirmationDialog("\(draft.name) \(verb)", isPresented: $draft.pending, titleVisibility: .visible) {
-            Button(verb, role: draft.action == "remove" ? .destructive : nil) {
-                w.perform("packages", [draft.action, draft.name]) { m.refresh() }
+            if profile == "personal" { TerminalChoice(selection: $terminal).disabled(w.busy) }
+            Feedback(w: w)
+            if let report, !report.warning.isEmpty { Text(report.warning).foregroundStyle(.orange) }
+        }.onAppear { run("list") }
+        if let report {
+            let rows = matches
+            Section("패키지 \(rows.count) / \(report.rows.count)개") {
+                if filter == "업데이트" && !checked {
+                    Text("‘업데이트 확인’을 눌러 변경 가능한 버전을 확인하세요.")
+                } else if rows.isEmpty {
+                    Text("조건에 맞는 패키지가 없습니다.").foregroundStyle(.secondary)
+                }
+                ForEach(rows) { tool in
+                    packageRow(tool).disabled(w.busy)
+                }
+            }.confirmationDialog("\(name) \(verbs[action] ?? "")", isPresented: Binding(
+                get: { approval != nil }, set: { if !$0 { approval = nil } }
+            ), titleVisibility: .visible, presenting: approval) { plan in
+                if let token = plan.token {
+                    Button(verbs[action] ?? "", role: action == "remove" ? .destructive : nil) {
+                        run("apply", [action, name, token])
+                    }
+                }
+                Button("취소", role: .cancel) {}
+            } message: { plan in Text(plan.message) }
+        }
+    }
+
+    private func packageRow(_ tool: ManagedTool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(tool.id).font(.headline).textSelection(.enabled)
+                Text(tool.required ? "필수" : tool.id == "git-lfs" ? "조건부" : "선택")
+                    .foregroundStyle(.secondary)
+                if tool.outdated { Text("업데이트 가능").foregroundStyle(Color.accentColor) }
+                Spacer()
+                if ["herdr","omp"].contains(tool.id) && tool.state == "installed" {
+                    Button("실행", systemImage: "terminal") { w.perform("open", terminal.arguments(for: tool.id)) }
+                        .help(terminal.label + "에서 " + tool.id + " 열기")
+                }
+                ForEach(tool.actions, id: \.self) { operation in
+                    Button((verbs[operation] ?? operation) + "…", role: operation == "remove" ? .destructive : nil) {
+                        run("preview", [operation, tool.id])
+                    }
+                }
+                if tool.status == "Homebrew 필요" {
+                    Link("설치 안내", destination: URL(string: "https://brew.sh/ko/")!)
+                }
             }
-            Button("취소", role: .cancel) {}
-        } message: {
-            Text(draft.action == "repair" ? "기존 MARU 경로와 공식 GitHub의 최신 Apple Silicon 파일 해시가 일치할 때만 기록을 복구합니다." : draft.action == "remove" ? "선택한 도구만 제거합니다. 사용자 설정과 프로젝트는 보존됩니다." :
-                (draft.name == "omp" ? "mise로 oh-my-pi를 받아 ~/.local/bin/omp에 연결합니다." :
-                (w.tools.first{$0.id == draft.name}?.target ?? "") + "\nHomebrew가 선택한 패키지와 필요한 의존성을 변경할 수 있습니다."))
+            if !tool.note.isEmpty { Text(tool.note).font(.callout) }
+            Text([tool.stateLabel, tool.status, tool.sourceLabel, tool.kind].joined(separator: " · "))
+            Text(tool.versionLabel + " · " + tool.shared.joined(separator: " / "))
+                .font(.callout).foregroundStyle(.secondary)
+            if !tool.declared && tool.status != "선언 없음" {
+                Text("설치 선언 없음 · chezmoi-dotfiles 확인 필요").font(.caption).foregroundStyle(.orange)
+            }
+            Text(tool.path.isEmpty ? "대상: " + tool.target : tool.path)
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
         }
     }
 }

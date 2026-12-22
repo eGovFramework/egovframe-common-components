@@ -13,7 +13,7 @@ import workbench as w
 def selected(path):
     folder = Path(path)
     w.require(folder.is_absolute() and folder.resolve() == folder and folder.is_dir()
-              and folder.parent.parent == portfolio.project_root() and folder.parent.name in portfolio.GROUPS
+              and portfolio.project_group(folder) in portfolio.GROUPS
               and not folder.name.startswith('.') and not (folder/'.git').is_symlink(),
               '프로젝트 위치가 바뀌었습니다. 목록을 새로고침하세요.')
     return folder

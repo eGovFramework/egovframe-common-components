@@ -248,7 +248,7 @@ QUERY = '''query($owner:String!, $name:String!) {
 
 
 def github(folder, slug):
-    require(folder.parent.name == 'personal', '개인 프로젝트에서만 GitHub를 조회할 수 있습니다.')
+    require(portfolio.project_group(folder) == 'personal', '개인 프로젝트에서만 GitHub를 조회할 수 있습니다.')
     require(slug and origin(folder) == slug, 'GitHub origin이 변경되었습니다. 다시 불러오세요.')
     key, policy = network.read_profile()
     require(key == 'personal' and policy['github'], '네트워크 프로필에서 GitHub 조회를 허용하지 않습니다.')
@@ -282,7 +282,7 @@ def command(args):
     require(len(args) in (2, 3), 'project-tasks list 경로 | github 경로 소유자/저장소 | save 경로 --approve')
     action, path, *extra = args
     folder = Path(path)
-    group = folder.parent.name
+    group = portfolio.project_group(folder)
     require(group in portfolio.GROUPS and folder.is_dir() and folder.resolve()==folder
             and any(portfolio.path_key(p)==portfolio.path_key(folder) and p.samefile(folder)
                     for _,p in portfolio.candidates([group])), '프로젝트 목록의 폴더를 선택하세요.')

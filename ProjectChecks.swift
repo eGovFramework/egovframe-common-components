@@ -24,7 +24,7 @@ private struct ProjectInspection: Decodable {
         }
         var destination: String {
             switch route {
-            case 10: return "패키지 관리"
+            case 3,10: return "패키지 관리"
             case 11: return "런타임 관리"
             case 13: return "DB 관리"
             case 14: return "컨테이너 관리"
@@ -168,7 +168,7 @@ private struct ProjectInspectionPanel: View {
                         Spacer()
                         Text(row.status).foregroundStyle(row.color)
                         if !row.destination.isEmpty {
-                            Button(row.destination) { navigate(row.route,path) }.controlSize(.small)
+                            Button(row.destination) { navigate(row.route == 10 ? 3:row.route,path) }.controlSize(.small)
                         }
                     }
                 }
@@ -199,7 +199,7 @@ private struct ProjectInspectionPanel: View {
         }
         HStack {
             Button("런타임 관리") { navigate(11,path) }
-            Button("패키지 관리") { navigate(10,path) }
+            Button("패키지 관리") { navigate(3,path) }
             Button("개발 터미널") { navigate(16,path) }
         }.disabled(model.busy)
     }

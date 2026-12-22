@@ -1,4 +1,5 @@
 """Compare a local environment with a reviewed dotfiles profile."""
+from contextlib import ExitStack
 import json
 import os
 import re
@@ -32,6 +33,7 @@ ENVIRONMENTS = {
             "trend":"MARU Trend · 헤드라인 번역·요약","tailscale":"Tailscale · 사설 연결"}
 }
 EXTRA = "maru-environments-v3.json"
+PROFILE_NAMES = {"personal":"개발환경","si":"실행환경","public":"운영환경","llm":"로컬 LLM 환경"}
 
 
 def load(filename,root):
@@ -97,6 +99,10 @@ def local_report(key,root,scope=None):
     rows = []
     for name in names:
         state,detail = package_state(name,root)
+        shared = [PROFILE_NAMES[k] for k in ops.PROFILES if k!=key and name in install.get(k,())
+                  and not (k=="public" and name=="clamav")]
+        if shared:
+            detail += " · "+", ".join(shared)+" 공유"
         rows.append(dict(id=name,category="package",required=name in required,state=state,detail=detail))
     pins = {}
     active = None
@@ -196,64 +202,136 @@ def clean_report(data):
     return dict(schema=1,profile=key,revision=data["revision"],checks=rows)
 
 
-def delta(old,new):
-    require(old["profile"]==new["profile"] and old["schema"]==1,"이전 결과 형식 오류")
-    changes = []
-    allowed = {"environment/"+n for n in ENVIRONMENTS[new["profile"]]}
-    if new["profile"]!="llm":
+def describe(item):
+    if item is None:
+        return "없음"
+    state = {"ready":"확인","missing":"누락","different":"버전 차이","unknown":"미확인","unconfigured":"미구성"}[item["state"]]
+    if item.get("conditional"):
+        return "조건부 필수 "+state if item["required"] else "조건 미적용"
+    return ("필수 " if item["required"] else "선택 ")+state
+
+
+def validate_report(old,key):
+    require(isinstance(old,dict) and old.get("profile")==key and old.get("schema")==1
+            and re.fullmatch("[0-9a-f]{12}",old["revision"]),"이전 결과 형식 오류")
+    allowed = {"environment/"+n for n in ENVIRONMENTS[key]}
+    if key!="llm":
         allowed |= {"package/"+n for n in PACKAGES}|{"runtime/"+n for n in runtime.TOOLS}
-    left,right = old["checks"],new["checks"]
     retired={"personal":["ide"],"si":["tomcat"],"llm":["python3","launchd","brew","uv","mlx-lm","rtk","graphify","brain-live","brain-auto"]}
-    allowed.update("environment/"+name for name in retired.get(new["profile"],[]))
-    if new["profile"]=="personal" and isinstance(left,dict):
+    allowed.update("environment/"+name for name in retired.get(key,[]))
+    checks = old["checks"]
+    require(isinstance(checks,dict) and set(checks)<=allowed,"이전 점검 항목 오류")
+    for item in checks.values():
+        require(isinstance(item,dict) and item["state"] in STATES and type(item["required"]) is bool
+                and type(item.get("conditional",False)) is bool,"점검표 손상")
+
+
+def delta(old,new):
+    validate_report(old,new["profile"])
+    changes = []
+    left,right = old["checks"],new["checks"]
+    if new["profile"]=="personal" and "environment/ide" in left:
         left={name:item for name,item in left.items() if name!="environment/ide"}
-    require(isinstance(left,dict) and set(left)<=allowed,"이전 점검 항목 오류")
     for name in sorted(set(left)|set(right)):
         a,b = left.get(name),right.get(name)
         if a==b:
             continue
-        def describe(item):
-            if item is None:
-                return "없음"
-            require(item["state"] in STATES and type(item["required"]) is bool,"점검표 손상")
-            state = {"ready":"확인","missing":"누락","different":"버전 차이","unknown":"미확인","unconfigured":"미구성"}[item["state"]]
-            if item.get("conditional"):
-                return "조건부 필수 "+state if item["required"] else "조건 미적용"
-            return ("필수 " if item["required"] else "선택 ")+state
         changes.append(name+" · "+describe(a)+" → "+describe(b))
     if old["revision"]!=new["revision"]:
         changes.insert(0,"기준이 변경되었습니다.")
     return changes
 
 
+def snapshots(key):
+    require(key in ENVIRONMENTS,"환경을 확인하세요.")
+    directory = EXPORTS/key
+    require(directory.resolve()==directory,"저장 경로 확인 필요")
+    return (p for p in directory.glob("*.json") if re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9]{6}\.json",p.name))
+
+
+def read_snapshot(path,key):
+    try:
+        data = json.loads(runtime.read(path))
+        validate_report(data,key)
+        return data
+    except (OSError,TypeError,KeyError,ValueError,RecursionError):
+        return None
+
+
+def compare(previous,old,current):
+    if not previous:
+        return []
+    if old is None:
+        return ["이전 점검표를 비교할 수 없습니다."]
+    return delta(old,current)
+
+
+def history(key):
+    # Compare adjacent snapshots locally, without probing even the LLM host.
+    entries = []
+    previous = old = None
+    for path in sorted(snapshots(key)):
+        current = read_snapshot(path,key)
+        entry = dict(id=path.stem,previous=previous,changes=[])
+        if current is not None:
+            required = [item for item in current["checks"].values() if item["required"]]
+            entry.update(revision=current["revision"],required=len(required),
+                         ready=sum(item["state"]=="ready" for item in required),
+                         changes=compare(previous,old,current),json=str(path))
+            md = path.with_suffix(".md")
+            if md.is_file() and not md.is_symlink():
+                entry["markdown"] = str(md)
+        entries.append(entry)
+        previous,old = path.stem,current
+    entries.reverse()
+    return entries
+
+
+def markdown(report,stamp):
+    lines = ["# "+PROFILE_NAMES[report["profile"]]+" 점검표","",stamp+" · 기준 `"+report["revision"]+"`",
+             "","| 항목 | 판정 |","| --- | --- |"]
+    for name,item in report["checks"].items():
+        lines.append("| `"+name+"` | "+describe(item)+" |")
+    lines.extend(["","## 이전 점검표와 비교",""])
+    if report.get("previous"):
+        lines.extend([report["previous"],""])
+        lines.extend("- "+change for change in report["changes"] or ["변경 없음"])
+    else:
+        lines.append("첫 점검표입니다.")
+    return "\n".join(lines)+"\n"
+
+
 def audit(data,token=None):
     key = data["profile"]
     cleaned = clean_report(data)
-    directory = EXPORTS/key
-    require(directory.resolve()==directory,"저장 경로 확인 필요")
-    previous = sorted(directory.glob("*.json"),reverse=True)
-    last = next((p for p in previous if re.fullmatch(r"\d{8}-\d{6}-\d{6}\.json",p.name)),None)
-    changes = []
-    if last:
-        try:
-            changes = delta(json.loads(runtime.read(last)),cleaned)
-        except (OSError,TypeError,KeyError,ValueError):
-            changes = ["이전 점검표를 비교할 수 없습니다."]
-    fingerprint = ops.digest([cleaned,str(last)])
+    last = max(snapshots(key),default=None)
+    previous = last.stem if last else None
+    old = read_snapshot(last,key) if last else None
+    changes = compare(previous,old,cleaned)
+    fingerprint = ops.digest([cleaned,previous,changes])
     saved = None
     if token is not None:
         require(token==fingerprint,"점검 결과가 바뀌었습니다. 다시 확인하세요.")
+        directory = EXPORTS/key
         directory.mkdir(parents=True,exist_ok=True)
         dest = directory/(ops.stamp()+".json")
-        with dest.open("x") as file:
-            json.dump(cleaned,file,indent=2,sort_keys=True)
-            file.write("\n")
+        report = dict(cleaned,previous=previous,changes=changes) if previous else cleaned
+        # Publish JSON last; a partial pair must not become the next comparison base.
+        with ExitStack() as rollback:
+            for path,text in ((dest.with_suffix(".md"),markdown(report,dest.stem)),
+                              (dest,json.dumps(report,indent=2,sort_keys=True,ensure_ascii=False)+"\n")):
+                with path.open("x",encoding="utf-8") as file:
+                    rollback.callback(path.unlink,missing_ok=True)
+                    file.write(text)
+            rollback.pop_all()
         saved = str(dest)
-        fingerprint = ops.digest([cleaned,saved])
-    return dict(**data,token=fingerprint,previous=last.stem if last else None,changes=changes,saved=saved)
+        fingerprint = ops.digest([cleaned,dest.stem,[]])
+    return dict(**data,token=fingerprint,previous=previous,changes=changes,saved=saved)
 
 
 def main(args):
+    if len(args)==2 and args[1]=="history":
+        return history(args[0])
     if args == ["si","jars"]:
         import egov_checks
         return egov_checks.jar_inventory()
@@ -267,7 +345,7 @@ def main(args):
     probe = args[:2]==["llm","probe"]
     if probe:
         args = args[:1]+args[2:]
-    require(len(args)==1 or (len(args)==3 and args[1]=="export"),"maru baseline personal|si|public|llm [probe] [export TOKEN]")
+    require(len(args)==1 or (len(args)==3 and args[1]=="export"),"maru baseline personal|si|public|llm history | [probe] [export TOKEN]")
     data = environment(args[0],probe)
     if len(args)==3 and args[0]=="llm":
         require(data["probed"],data.get("notice","로컬 LLM 연결을 확인하세요."))

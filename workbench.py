@@ -23,7 +23,9 @@ OMP = "github:can1357/oh-my-pi"
 LINK = HOME / ".local/bin/omp"
 PLUGINS = ("zsh-autosuggestions","zsh-syntax-highlighting")
 REQUIRED = ("gh", "chezmoi", "git")
-TOOLS = ("herdr", "mise", "omp", "starship", "clamav", "uv") + REQUIRED + PLUGINS
+GIT_TOOLS = ("glab", "git-lfs", "git-delta", "lazygit")
+TOOLS = ("herdr", "mise", "omp", "starship", "clamav", "uv") + REQUIRED + PLUGINS + GIT_TOOLS
+BINARIES = {"clamav":"clamscan", "git-delta":"delta"}
 os.umask(0o077)
 
 
@@ -77,7 +79,8 @@ def declared(root, name):
     if name == "omp":
         path, line = root / "dot_config/mise/config.toml", '"' + OMP + '" = "latest"'
     else:
-        path = root / ("Brewfile.desktop" if name == "herdr" else "Brewfile")
+        path = root / ("Brewfile.optional" if name in ("glab", "lazygit") else
+                       "Brewfile.desktop" if name == "herdr" else "Brewfile")
         line = 'brew "' + name + '"'
     return path.is_file() and not path.is_symlink() and line in path.read_text().splitlines()
 
@@ -96,7 +99,7 @@ def install_target(name):
         return LINK
     if name in PLUGINS:
         return BREW.parent.parent/"share"/name/(name+".zsh")
-    return BREW.parent/("clamscan" if name=="clamav" else name)
+    return BREW.parent/BINARIES.get(name, name)
 
 
 def inspect(root, name):
@@ -104,14 +107,17 @@ def inspect(root, name):
         plugin = BREW.parent.parent/"share"/name/(name+".zsh")
         path = str(plugin) if plugin.is_file() else None
     else:
-        path = shutil.which("clamscan" if name == "clamav" else name)
+        path = shutil.which(BINARIES.get(name, name))
     record = receipt(name)
     version = ""
     status = "설치 가능"
     if name in REQUIRED:
         binary = install_target(name)
-        path = str(binary) if binary.is_file() else None
-        if not BREW.is_file():
+        external = path if path != "/usr/bin/git" else None
+        path = str(binary) if binary.is_file() else external
+        if external and external != str(binary):
+            status, path = "외부 관리", external
+        elif not BREW.is_file():
             status = "Homebrew 필요"
         elif path or binary.is_symlink() or (CELLAR/name).exists():
             status = "외부 관리"
@@ -127,16 +133,17 @@ def inspect(root, name):
             status = "MARU 관리"
         else:
             status = "설치 기록 확인 필요"
-    elif path or (CELLAR / name).exists() or (name == "omp" and LINK.is_symlink()):
+    elif path or (CELLAR / name).exists() or os.path.lexists(install_target(name)):
         status = "외부 관리"
     elif name == "omp" and not shutil.which("mise"):
         status = "mise 필요"
     elif name != "omp" and not BREW.is_file():
         status = "Homebrew 필요"
-    if status == "설치 가능" and not declared(root, name):
+    listed = declared(root, name)
+    if status == "설치 가능" and not listed:
         status = "선언 없음"
     return dict(id=name, status=status, version=version, path=path or "", target=str(install_target(name)),
-                declared=declared(root, name))
+                declared=listed)
 
 
 def mise(*args):
@@ -173,6 +180,18 @@ def repair_omp():
     return version
 
 
+def removal_check(name):
+    if name == "clamav":
+        require(not (HOME / "Library/LaunchAgents/local.maru.workbench.antivirus.plist").exists(),
+                "백신 검사에서 정기 예약을 먼저 해제하세요.")
+    if name == "mise":
+        require(not any((STATE.parent/"runtimes").glob("*@*.json")), "관리 중인 런타임을 확인하세요.")
+        require(not receipt("omp").exists(), "MARU로 설치한 OMP를 먼저 제거하세요.")
+    users = run(BREW, "uses", "--installed", name,
+                env=dict(os.environ, HOMEBREW_NO_AUTO_UPDATE="1"))
+    require(not users, "다른 패키지가 사용 중입니다: " + users[:500])
+
+
 def change(root, action, name):
     require(name not in REQUIRED or action in ("install","update"), "필수 도구는 제거할 수 없습니다.")
     current = inspect(root, name)
@@ -205,15 +224,9 @@ def change(root, action, name):
                 temp.replace(LINK)
             version = folder.name
     else:
-        if action == "remove" and name == "clamav":
-            require(not (HOME / "Library/LaunchAgents/local.maru.workbench.antivirus.plist").exists(),
-                    "백신 검사에서 정기 예약을 먼저 해제하세요.")
-        if action == "remove" and name == "mise":
-            require(not any((STATE.parent/"runtimes").glob("*@*.json")),"관리 중인 런타임을 확인하세요.")
-            require(not receipt("omp").exists(), "MARU로 설치한 OMP를 먼저 제거하세요.")
         env = dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP="1", HOMEBREW_NO_AUTOREMOVE="1")
         if action == "remove":
-            require(not run(BREW, "uses", "--installed", name, env=env), "의존하는 패키지가 있습니다.")
+            removal_check(name)
         op = {"install": "install", "update": "upgrade", "remove": "uninstall"}[action]
         run(BREW, op, "--formula", name, env=env)
         if action != "remove":
@@ -245,17 +258,22 @@ def packages(args):
     action, name = args
     STATE.mkdir(parents=True, exist_ok=True)
     with package_change():
-        with (STATE / "history.jsonl").open("a") as log:
-            def event(result):
-                print(json.dumps([int(time.time()), action, name, result]), file=log, flush=True)
-            event("started")
-            try:
-                version = change(root, action, name)
-            except Exception:
-                event("failed")
-                raise
-            event(version)
-            print(name, version, {"install":"설치", "update":"업데이트", "remove":"제거","repair":"기록 복구"}[action], "완료")
+        version = logged_change(root, action, name)
+        print(name, version, {"install":"설치", "update":"업데이트", "remove":"제거","repair":"기록 복구"}[action], "완료")
+
+
+def logged_change(root, action, name, execute=change):
+    with (STATE / "history.jsonl").open("a") as log:
+        def event(result):
+            print(json.dumps([int(time.time()), action, name, result]), file=log, flush=True)
+        event("started")
+        try:
+            version = execute(root, action, name)
+        except Exception:
+            event("failed")
+            raise
+        event(version or "completed")
+        return version
 
 
 def list_tasks(root, include_closed):

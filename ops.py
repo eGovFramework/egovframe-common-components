@@ -21,7 +21,7 @@ ROOT = HOME / "Library/Application Support/MARU WorkBench"
 STATE = ROOT / "operations"
 CONFIG = HOME / ".config"
 FILES = ("ghostty/config.ghostty", "ghostty/themes/Maru", "starship.toml", "herdr/config.toml")
-CASKS = {"ghostty":"Ghostty", "bruno":"Bruno", "dbeaver-community":"DBeaver",
+CASKS = {"ghostty":"Ghostty", "bruno":"Bruno", "dbeaver-community":"DBeaver", "sourcetree":"Sourcetree",
          "proton-mail":"Proton Mail", "proton-pass":"Proton Pass", "proton-drive":"Proton Drive"}
 PROFILES = ("personal","si","public")
 REPOS = ("chezmoi-dotfiles","agent-workbench","maru-workbench")
@@ -72,7 +72,7 @@ def cask_change(root, action, name):
     record = cask_record(name)
     env = dict(os.environ,HOMEBREW_NO_INSTALL_CLEANUP="1",HOMEBREW_NO_AUTOREMOVE="1")
     if action=="install":
-        require(declared(root,name), "Brewfile.desktop 확인 필요")
+        require(declared(root,name), "앱 설치 선언 확인 필요")
         w.run(w.BREW,"install","--cask","--appdir="+str(path.parent),name,env=env)
         info = path/"Contents/Info.plist"
         require(info.is_file() and not path.is_symlink(), "설치 후 앱 경로 확인 필요")
@@ -86,7 +86,7 @@ def cask_change(root, action, name):
 def declared(root,name):
     if name not in CASKS:
         return w.declared(root,name)
-    src = root/"Brewfile.desktop"
+    src = root/("Brewfile.optional" if name=="sourcetree" else "Brewfile.desktop")
     return src.is_file() and not src.is_symlink() and f'cask "{name}"' in src.read_text().splitlines()
 
 
@@ -102,13 +102,19 @@ def plan(root,key):
     require(spec["version"]==1 and isinstance(names,list) and len(names)==len(set(names))
             and all(n in w.TOOLS or n in CASKS for n in names),"허용 목록과 설치 규격이 다릅니다.")
     rows = []
+    defaults = root/"docs/maru-standards-v1.json"
+    if not defaults.exists():
+        defaults = Path(__file__).resolve().parent/defaults.name
+    required = set()
+    if defaults.is_file() and not defaults.is_symlink() and defaults.stat().st_size < 8192:
+        required = set(json.loads(defaults.read_text())["profiles"][key]["required"])
     for name in names:
         status = cask_state(name) if name in CASKS else w.inspect(root,name)["status"]
         if not declared(root,name):
             status = "선언 없음"
         pending = status=="mise 필요" and any(r["id"]=="mise" and r["install"] for r in rows)
         target = cask_path(name) if name in CASKS else w.install_target(name)
-        rows.append(dict(id=name,target=str(target),kind="앱" if name in CASKS else "CLI",status=status,
+        rows.append(dict(id=name,target=str(target),kind="앱" if name in CASKS else "CLI",status=status,suggested=name in required,
                          install=status=="설치 가능" or pending,remove=status=="MARU 관리" and name not in w.REQUIRED))
     receipts = {r["id"]:receipt_id(r["id"]) for r in rows if r["remove"]}
     return dict(profile=key,token=digest([str(root),key,rows,receipts]),rows=rows,bundled=bundled)
@@ -261,10 +267,11 @@ def git(root,*args):
 
 def repository(name,fetch=False):
     require(name in REPOS,"저장소 이름 확인 필요")
-    root=HOME/"Developer/personal/maru-workbench" if name==REPOS[2] else w.repo("agents-workbench" if name==REPOS[1] else name)
+    root=w.repo("agents-workbench" if name==REPOS[1] else name)
     require(Path(git(root,"rev-parse","--show-toplevel")).resolve()==root.resolve(),"저장소 경로 확인 필요")
     origin=git(root,"remote","get-url","origin").rstrip("/").removesuffix(".git")
-    require(origin in [prefix+"leejongyoung/"+name for prefix in ("https://github.com/","git@github.com:","ssh://git@github.com/")],"origin 불일치")
+    names=(name,"agents-workbench") if name==REPOS[1] else (name,)
+    require(origin in [prefix+"leejongyoung/"+slug for prefix in ("https://github.com/","git@github.com:","ssh://git@github.com/") for slug in names],"origin 불일치")
     if fetch:
         git(root,"fetch","--no-tags","--no-recurse-submodules","origin","refs/heads/main:refs/remotes/origin/main")
     head=git(root,"rev-parse","HEAD")

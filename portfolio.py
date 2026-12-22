@@ -1,4 +1,5 @@
-"""Local inventory. Only direct children of approved workspace roots are inspected."""
+"""Local inventory: approved workspace children and individually connected repositories."""
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -78,7 +79,66 @@ def source_markers(folder):
     return result
 
 
+def clone_records():
+    return w.HOME/".config/maru/clones"
+
+
+def record_clone(folder,group,source):
+    # Register the exact directory identity, never grant access to its siblings.
+    base = clone_records()
+    w.require(base.resolve()==base and group in GROUPS,"복제 목록 경로 확인 필요")
+    info = source.stat()
+    key = hashlib.sha256(os.fsencode(folder)).hexdigest()+f"-{info.st_dev}-{info.st_ino}"
+    runtime.write(base/(key+".json"),json.dumps(dict(path=str(folder),group=group,
+                                                    device=info.st_dev,inode=info.st_ino)))
+
+
+def connected():
+    base = clone_records()
+    if base.is_dir() and base.resolve()==base:
+        for entry in sorted(base.glob("*.json")):
+            try:
+                row = json.loads(runtime.read(entry))
+                folder = Path(row["path"])
+                info = folder.stat()
+                if row["group"] in GROUPS and (info.st_dev,info.st_ino)==(row["device"],row["inode"]):
+                    yield row["group"],folder
+            except (OSError,ValueError,TypeError,KeyError):
+                continue
+
+
+    import essential
+    for role in essential.ROLES:
+        try:
+            folder = essential.connected(role)
+            if folder:
+                yield "personal",folder
+        except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired):
+            continue
+
+
+def additional(root):
+    for group,folder in connected():
+        try:
+            if (folder.parent.parent==root and folder.parent.name in GROUPS or
+                folder in (w.HOME,Path("/")) or folder.name.startswith(".") or
+                not folder.is_absolute() or folder.resolve()!=folder or
+                (folder/".git").is_symlink() or not (folder/".git").is_dir()):
+                continue
+            yield group,folder
+        except (OSError,RuntimeError):
+            continue
+
+
+def project_group(folder):
+    root = project_root()
+    if folder.parent.parent==root and folder.parent.name in GROUPS:
+        return folder.parent.name
+    return next((group for group,path in additional(root) if path==folder),"")
+
+
 def candidates(groups):
+    groups = tuple(groups)
     for group,base in roots(groups):
         for folder in sorted(base.iterdir(),key=lambda p:p.name.casefold()):
             if folder.name.startswith(".") or folder.is_symlink() or not folder.is_dir():
@@ -91,6 +151,15 @@ def candidates(groups):
                     yield group,folder
             except OSError:
                 continue
+
+
+    seen = set()
+    for group,folder in additional(project_root()):
+        key = path_key(folder)
+        if key not in seen:
+            seen.add(key)
+            if group in groups:
+                yield group,folder
 
 
 def branch(folder):
@@ -175,9 +244,10 @@ def grouped(projects):
     return [row for row in projects if row["path"] not in linked]
 
 
-def describe(pair,active):
+def describe(pair,active,root=None):
     group,folder = pair
-    item = dict(id=group+"/"+folder.name,group=group,name=folder.name,path=str(folder),
+    key = str(folder) if root and folder.parent!=root/group else group+"/"+folder.name
+    item = dict(id=key,group=group,name=folder.name,path=str(folder),
                 stack=[],branch="",notes=[],attention=False,worktrees=[],worktreeError=False)
     git = folder/".git"
     if git.is_dir() and not git.is_symlink():
@@ -211,7 +281,8 @@ def inventory(groups):
         active = runtime.current()
     except (ValueError,OSError):
         active = {}
+    root = project_root()
     folders = list(candidates(groups))
     with ThreadPoolExecutor(max_workers=4) as pool:
-        projects = list(pool.map(lambda p:describe(p,active),folders))
+        projects = list(pool.map(lambda p:describe(p,active,root),folders))
     return dict(projects=grouped(projects),active=active)

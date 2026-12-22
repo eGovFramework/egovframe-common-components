@@ -4,6 +4,7 @@ struct InstallPlan: Decodable {
     struct Row: Identifiable, Decodable {
         let id, kind, status, target: String
         let install, remove: Bool
+        let suggested: Bool?
     }
     struct Repository: Identifiable, Decodable {
         let id, head, remote, status: String
@@ -46,6 +47,13 @@ struct RestorePreview: Decodable {
     @Published var title = ""
     @Published var details = ""
     private var pending = [String]()
+    private var requested: Set<String>?
+    func prepare(_ key:String,_ items:[String]) {
+        profile=key
+        removing=false
+        selected.removeAll()
+        requested=Set(items)
+    }
     func ask(_ label: String, _ message: String, _ args: [String]) {
         title = label
         details = message
@@ -76,12 +84,20 @@ struct RestorePreview: Decodable {
         let update = try JSONDecoder().decode(InstallPlan.self,from:data)
         if plan?.profile != update.profile {selected.removeAll()}
         let available = update.rows.filter {removing ? $0.remove : $0.install}
+        if let requested, update.profile == profile {
+            selected=requested
+            self.requested=nil
+            let unavailable = requested.subtracting(available.map(\.id))
+            if !unavailable.isEmpty {
+                notice="설치 계획에서 제외 · "+unavailable.sorted().joined(separator:", ")+" · 상태와 설치 정책을 확인하세요."
+            }
+        }
         selected.formIntersection(available.map{$0.id})
         plan = update
     }
     func load(_ key: String? = nil) {
         guard !busy else { return }
-        if let key { profile = key }
+        if let key { profile = key; requested=nil }
         run(["plan",profile])
     }
     func run(_ args: [String]) {
@@ -103,6 +119,11 @@ struct RestorePreview: Decodable {
                 let output = try await Task.detached {
                     try query("ops",args,progress:args.first=="apply" ? update : nil)
                 }.value
+                if args.first == "rollback-plan" {
+                    let preview = try JSONDecoder().decode(RestorePreview.self,from:Data(output.utf8))
+                    ask("이전 앱으로 복원",preview.changes.joined(separator:"\n")+"\n설정과 프로젝트는 유지됩니다. 완료 후 앱을 다시 열어 주세요.",["rollback",args[1],preview.token])
+                    return
+                }
                 if args.first == "preview" {
                     let preview = try JSONDecoder().decode(RestorePreview.self,from:Data(output.utf8))
                     if preview.changes.isEmpty { notice = "현재 설정과 같습니다." }
@@ -136,9 +157,9 @@ struct OperationsPanel: View {
     var body: some View {
         Section("설치 프로필") {
             Picker("설치 프로필",selection:Binding(get:{ops.profile},set:{ops.load($0)})) {
-                Text("개인").tag("personal")
-                Text("SI 프로젝트").tag("si")
-                Text("공공기관").tag("public")
+                Text("개발환경").tag("personal")
+                Text("실행환경").tag("si")
+                Text("운영환경").tag("public")
             }.pickerStyle(.segmented).disabled(ops.busy)
             Text("설치 후보만 바뀝니다. 네트워크와 업무 프로필은 유지됩니다.").foregroundStyle(.secondary)
             if ops.plan?.changing == true && !ops.busy {
@@ -182,7 +203,6 @@ struct OperationsPanel: View {
                     }
                 }
                 packages(plan)
-                repositories(plan)
                 Section("터미널 설정") {
                     Button("현재 설정 백업",systemImage:"externaldrive.badge.plus") { ops.run(["backup"]) }
                     Text("Ghostty 설정과 Maru 테마, Herdr, Starship 설정을 이 Mac에 보관합니다. 복원 전에 바뀔 파일을 확인하세요.")
@@ -236,7 +256,9 @@ struct OperationsPanel: View {
                     .onChange(of:ops.removing) { _,_ in ops.selected.removeAll() }
                 Spacer()
                 if !ops.removing {
-                    Button("설치 가능 항목 선택") { ops.selected = Set(available.map(\.id)) }.disabled(available.isEmpty)
+                    Button("기본 항목 선택") {
+                        ops.selected = Set(available.filter { $0.suggested == true }.map(\.id))
+                    }.disabled(!available.contains { $0.suggested == true })
                 }
                 Button("선택 해제") { ops.selected.removeAll() }.disabled(chosen.isEmpty)
             }
@@ -246,6 +268,7 @@ struct OperationsPanel: View {
                         if on { ops.selected.insert(row.id) } else { ops.selected.remove(row.id) }
                     })).toggleStyle(.checkbox).disabled(ops.removing ? !row.remove : !row.install)
                     Text(row.kind).help(row.target).font(.caption).foregroundStyle(.secondary)
+                    if row.suggested == false { Text("선택").font(.caption).foregroundStyle(.secondary) }
                     Spacer()
                     Text(row.status).foregroundStyle(row.install ? Color.accentColor : .secondary)
                 }
@@ -263,11 +286,30 @@ struct OperationsPanel: View {
             }
         }
     }
-    @ViewBuilder func repositories(_ plan: InstallPlan) -> some View {
-        Section("저장소 및 MARU 업데이트") {
+}
+
+struct AppMaintenance:View {
+    @ObservedObject var ops:Operations
+    @ObservedObject var model:Model
+    @ViewState private var backups:[String]=[]
+    @ViewState private var failed=false
+    var body:some View {
+        Section("설치 버전") {
+            let info=Bundle.main.infoDictionary
+            LabeledContent("MARU WorkBench",value:(info?["CFBundleShortVersionString"] as? String ?? "—")+" · 빌드 "+(info?["CFBundleVersion"] as? String ?? "—"))
+            if ops.busy { ProgressView("처리 중…") }
+            if !ops.notice.isEmpty { Text(ops.notice).textSelection(.enabled) }
+            if !ops.error.isEmpty { Text(ops.error).foregroundStyle(.orange) }
+        }.confirmationDialog(ops.title,isPresented:$ops.confirm,titleVisibility:.visible) {
+            Button(ops.title){ops.proceed()}
+            Button("취소",role:.cancel){}
+        } message: {Text(ops.details)}
+        if let plan=ops.plan {
+            Section("소스 업데이트 · 필수 저장소") {
+                ForEach(plan.errors,id:\.self){ Text($0).foregroundStyle(.orange) }
             Button("GitHub 원격 확인",systemImage:"arrow.triangle.2.circlepath") { ops.run(["fetch",ops.profile]) }
             Text("원격 확인 전에는 마지막으로 가져온 기록입니다. 변경 파일이 없고 이력이 갈라지지 않은 main만 업데이트합니다.").foregroundStyle(.secondary)
-            ForEach(plan.repos) { repo in
+            ForEach(plan.repos.filter{$0.id=="maru-workbench"}) { repo in
                 HStack {
                     VStack(alignment:.leading,spacing:3) {
                         Text(repo.id).font(.headline)
@@ -287,6 +329,36 @@ struct OperationsPanel: View {
                         }
                     }
                 }
+            }
+            }.disabled(ops.busy || plan.changing == true)
+        }
+        Section("이전 버전 복원") {
+            if failed { Text("백업 목록을 확인하지 못했습니다.").foregroundStyle(.orange) }
+            else if backups.isEmpty { Text("보관한 이전 설치본이 없습니다.").foregroundStyle(.secondary) }
+            ForEach(backups,id:\.self) { id in
+                HStack {
+                    Text(id).monospacedDigit()
+                    Spacer()
+                    Button("서명·버전 확인…"){ops.run(["rollback-plan",id])}
+                }
+            }
+        }.disabled(ops.busy).task(id:ops.notice) {
+            do {
+                backups = try await Task.detached {
+                    try JSONDecoder().decode([String].self,from:Data(query("ops",["versions"]).utf8))
+                }.value
+                failed=false
+            } catch { failed=true }
+        }
+        Section("진단 및 로그") {
+            LabeledContent("이 Mac",value:model.summary)
+            HStack {
+                Button("다시 점검"){model.refresh()}.disabled(model.busy)
+                if let url=model.file { Button("최근 보고서 보기"){NSWorkspace.shared.activateFileViewerSelecting([url])} }
+                Button("콘솔 열기"){NSWorkspace.shared.open(URL(fileURLWithPath:"/System/Applications/Utilities/Console.app"))}
+            }
+            ForEach(ops.plan?.batches.prefix(5).map{$0} ?? []) { item in
+                LabeledContent(item.id,value:item.summary)
             }
         }
     }

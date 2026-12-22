@@ -1,6 +1,7 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
+source ./views.sh
 app="$PWD/MARU WorkBench.app"
 c="$app/Contents"
 mkdir -p "$c"/{Resources,MacOS}
@@ -9,6 +10,7 @@ cp prototypes/fleet.py "$c/Resources/prototypes/"
 cp Info.plist "$c/"
 cp ./{security-report,network-check,code_graph.py,graph_clients.py} "$c/Resources/"
 cp token_{tools,runtime,servers,agents,docs}.py "$c/Resources/"
+cp git_accounts.py git_clone.py remote_browser.py essential.py service_center.py package_catalog.py "$c/Resources/"
 cp project_{overview,trees,tasks,check}.py integrity.py deliverables.py doc_{export,evidence}.py agent_hub.py lab_history.py "$c/Resources/"
 cp assistants.py brain_inventory.py egov_checks.py internet_accounts.py account_counts.py "$c/Resources/"
 cp ops_{config,transport,worker}.py "$c/Resources/"
@@ -43,7 +45,7 @@ swiftc -D MARU_KEY_HELPER -Osize -parse-as-library -target arm64-apple-macosx14.
 codesign --force --options runtime --sign "${MARU_SIGN_IDENTITY:--}" "$c/Helpers/MaruKeyStore"
 swiftc -Osize -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" DocPDF.swift -o "$c/Helpers/MaruDocPDF"
 codesign --force --options runtime --sign "${MARU_SIGN_IDENTITY:--}" "$c/Helpers/MaruDocPDF"
-swiftc -Osize -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" Maru.swift Repos.swift Workspace.swift Antivirus.swift SecurityDashboard.swift Network.swift Office.swift Operations.swift OperationsSheet.swift Runtime.swift Studio.swift ModelKey.swift Access.swift Portfolio.swift Baseline.swift EnvironmentScope.swift ModelLibrarySheet.swift Assistants.swift Project{Settings,Detail,Trees,Tasks,Checks,Docs}.swift Integrity.swift DocExport.swift AgentHub.swift -o "$c/MacOS/MaruWorkbench"
+swiftc -Osize -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" Maru.swift Studio.swift "${views[@]}" -o "$c/MacOS/MaruWorkbench"
 if [[ -n "${MARU_SIGN_IDENTITY:-}" ]]; then
     codesign --force --options runtime --timestamp --sign "$MARU_SIGN_IDENTITY" "$app"
 else

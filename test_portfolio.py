@@ -15,6 +15,31 @@ class Inventory(unittest.TestCase):
         override = patch.object(p.w,"HOME",self.home)
         override.start()
         self.addCleanup(override.stop)
+        connected = patch("essential.connected",return_value=None)
+        self.connected = connected.start()
+        self.addCleanup(connected.stop)
+
+    def test_registered_paths_do_not_admit_siblings_or_replacements(self):
+        path = self.home/"외부"/"api"
+        (path/".git").mkdir(parents=True)
+        (path.parent/"private"/".git").mkdir(parents=True)
+        p.record_clone(path,"si",path)
+        self.connected.return_value = path
+        self.assertEqual(list(p.candidates(["si","personal"])),[("si",path)])
+        self.assertEqual(p.project_group(path),"si")
+        self.assertEqual(list(p.candidates(["personal"])),[])
+        self.connected.return_value = None
+        path.rename(path.parent/"moved")
+        (path/".git").mkdir(parents=True)
+        self.assertEqual(p.project_group(path),"")
+        self.assertEqual(list(p.candidates(["si"])),[])
+
+    def test_linked_essential_outside_workspace(self):
+        path = self.home/".local/share/chezmoi"
+        (path/".git").mkdir(parents=True)
+        self.connected.return_value = path
+        self.assertEqual(list(p.candidates(["personal"])),[("personal",path)])
+        self.assertEqual(p.project_group(path),"personal")
 
     def test_custom_location(self):
         import studio

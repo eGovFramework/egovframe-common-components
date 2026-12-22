@@ -115,7 +115,7 @@ def config(folder):
     return obj,version
 
 
-def snapshot(folder,paths,targets,cfg,version):
+def snapshot(folder,paths,targets,cfg,version,group):
     rows = []
     for key,rel in targets.items():
         path = folder/rel
@@ -131,7 +131,7 @@ def snapshot(folder,paths,targets,cfg,version):
             except (OSError,ValueError,RuntimeError):
                 state = '보호됨'
         rows.append(dict(id=key,title=CATALOG[key][0],path=rel,state=state,modified=modified,
-                         level=cfg['levels'].get(key,default_level(folder.parent.name,key))))
+                         level=cfg['levels'].get(key,default_level(group,key))))
     return dict(paths=paths,rows=rows,version=version)
 
 
@@ -176,7 +176,7 @@ def ai(folder,req,paths,targets):
     return dict(text=ax_fleet.infer(cfg,prompt))
 
 
-def execute(folder,action,req):
+def execute(folder,action,req,group):
     paths = [str(p.relative_to(folder)) for p in knowledge.markdown_files(folder)]
     targets = identify(paths)
     if action=='search':
@@ -195,7 +195,7 @@ def execute(folder,action,req):
         return dict(docs=[dict(path=rel,body=body,version=digest)])
     cfg,version = config(folder)
     if action=='list':
-        return snapshot(folder,paths,targets,cfg,version)
+        return snapshot(folder,paths,targets,cfg,version,group)
     if action in ('preview','export'):
         keys = req['keys']
         require(keys and all(k in CATALOG for k in keys),'산출물을 선택하세요.')
@@ -223,7 +223,7 @@ def execute(folder,action,req):
                 parent.mkdir(parents=True,exist_ok=True)
         if not req['settings'] or version!='missing':
             return dict(text='기존 파일을 유지했습니다.')
-        cfg['levels'] = {k:default_level(folder.parent.name,k) for k in CATALOG}
+        cfg['levels'] = {k:default_level(group,k) for k in CATALOG}
     elif action=='level':
         require(req['key'] in targets and req['level'] in LEVELS,'산출물 구분 확인 필요')
         cfg['levels'][req['key']] = req['level']
@@ -261,16 +261,17 @@ def execute(folder,action,req):
 
 
 def run(folder,action,req):
-    require(folder.parent.name in portfolio.GROUPS and folder.parent.parent==portfolio.project_root()
+    group = portfolio.project_group(folder)
+    require(group in portfolio.GROUPS
             and folder.resolve()==folder and folder.is_dir() and not folder.name.startswith('.')
             and not (folder/'.git').is_symlink() and all(ord(c)>=32 for c in str(folder)),
             '등록된 프로젝트만 지원합니다.')
     if action not in ('init','save','level','adr'):
-        return execute(folder,action,req)
+        return execute(folder,action,req,group)
     fd = os.open(folder,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        return execute(folder,action,req)
+        return execute(folder,action,req,group)
     finally:
         os.close(fd)
 

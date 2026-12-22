@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shutil
@@ -16,8 +17,11 @@ from workbench import require
 ROOT = w.STATE.parent / "runtimes"
 GLOBAL = w.HOME / ".config/mise/conf.d/90-maru.toml"
 INSTALLS = w.HOME / ".local/share/mise/installs"
+SYSTEM_JDK = Path("/Library/Java/JavaVirtualMachines")
 TOOLS = ("java","node","python","maven","pnpm")
 HEADER = "# Managed by MARU WorkBench"
+# No paths, backend selectors or ranges may be written to a mise config.
+PIN = r"[a-zA-Z0-9][a-zA-Z0-9._+-]{0,95}"
 os.umask(0o077)
 
 
@@ -49,7 +53,10 @@ def catalog():
 def mise(*args):
     env = dict(os.environ,MISE_NO_CONFIG="1",MISE_AUTO_INSTALL="false",MISE_YES="1",
                MISE_DATA_DIR=str(INSTALLS.parent),MISE_PYTHON_COMPILE="false")
-    return w.run(w.BREW.parent/"mise",*args,env=env)
+    try:
+        return w.run(w.BREW.parent/"mise",*args,env=env)
+    except ValueError:
+        raise ValueError("mise 작업 실패 · 네트워크와 설치 경로를 확인하세요.") from None
 
 
 def target(tool):
@@ -95,57 +102,167 @@ def read(path):
     return ""
 
 
+def matches(name, requested, version):
+    from project_check import compatible
+    if name == "java":
+        if requested == "1.8":
+            requested = "8"
+        vendor = re.match(r"^[a-zA-Z][\w-]*?-(?=\d)", requested)
+        if vendor and not version.startswith(vendor[0]):
+            return False
+        version = re.sub(r"^[a-zA-Z][\w-]*?-(?=\d)", "", version)
+        requested = requested.removeprefix(vendor[0]) if vendor else requested
+    if "+" in requested and requested != version:
+        return False
+    return compatible(version.split("+")[0],requested.split("+")[0])
+
+
 def compare(name, requested, active):
     version = active.get(name)
     if not version:
         return " · 홈 미설치"
-    line = re.fullmatch(r"(?:temurin-|zulu-|v)?(\d+(?:\.\d+)*)",requested.strip())
-    if not line:
-        return " · 홈 "+version
-    expected = line[1]
-    if name=="java" and expected=="1.8":
-        expected = "8"
-    actual = re.sub("^(temurin-|zulu-)","",version)
-    same = actual==expected or actual.startswith(expected+".")
+    same = matches(name,requested,version)
+    if same is None:
+        return " · 홈 비교 불가"
     return (" · 홈 일치 " if same else " · 홈과 다름 ")+version
 
 
-def inspect(folder,active):
+def inspect(folder,active,requirements=None):
+    """Collect only version literals. Do not run mise, shell hooks or wrappers here."""
+    from project_check import CONSTRAINT
     notes = []
-    for filename in (".nvmrc",".node-version",".java-version",".python-version",".tool-versions"):
-        lines = read(folder/filename).strip().splitlines()
-        for line in lines[:5]:
-            tool = {".nvmrc":"node",".node-version":"node",".java-version":"java",".python-version":"python"}.get(filename)
-            notes.append(filename+" · "+line[:90]+(compare(tool,line,active) if tool else ""))
-    for filename,pattern in (
-        ("pom.xml",r"<(?:java.version|maven.compiler.release|maven.compiler.source)>([^<]+)"),
-        ("build.gradle",r"(?:sourceCompatibility|JavaLanguageVersion.of)[^\n]*"),
-        ("build.gradle.kts",r"(?:jvmToolchain|JavaLanguageVersion.of)[^\n]*"),
-        ("pyproject.toml",r"requires-python\s*=.*"),
-        ("mise.toml",r"^(?:java|node|python|maven|pnpm)\s*=.*"),
-        (".mise.toml",r"^(?:java|node|python|maven|pnpm)\s*=.*"),
-        ("mise.local.toml",r"^(?:java|node|python|maven|pnpm)\s*=.*"),
-        (".mise.local.toml",r"^(?:java|node|python|maven|pnpm)\s*=.*")):
-        for line in re.findall(pattern,read(folder/filename),re.M)[:8]:
-            hint = ""
-            if filename=="pom.xml":
-                hint = compare("java",line,active)
-            elif filename.endswith("mise.toml") or filename.endswith("mise.local.toml"):
-                key,value = line.split("=",1)
-                hint = compare(key.strip(),value.strip().strip(chr(34)+chr(39)),active)
-            notes.append(filename+" · "+line[:100]+hint)
+    def add(filename, tool, value):
+        if tool not in TOOLS or not isinstance(value,str):
+            return
+        value = value.strip()
+        if len(value)>64 or not (re.fullmatch(CONSTRAINT,value) or
+                (tool=="java" and re.fullmatch(r"(?:temurin|zulu|corretto|openjdk|graalvm|liberica)-\d[\d.+]*(?:LTS)?",value))):
+            notes.append(f"{filename} · {tool} 버전 형식 확인 필요")
+            return
+        notes.append(f"{filename} · {tool} {value}"+compare(tool,value,active))
+        if requirements is not None:
+            requirements.setdefault(tool,{}).setdefault(value,[]).append(filename)
+
+    for filename,tool in ((".nvmrc","node"),(".node-version","node"),(".java-version","java"),
+                          (".python-version","python"),(".tool-versions",None)):
+        for line in read(folder/filename).splitlines()[:16]:
+            parts = line.partition("#")[0].split()
+            if not parts:
+                continue
+            name = tool or parts.pop(0)
+            for value in parts[:5]:
+                add(filename,"node" if name=="nodejs" else name,value)
+    for filename in ("mise.toml",".mise.toml","mise.local.toml",".mise.local.toml"):
+        tools = False
+        for line in read(folder/filename).splitlines():
+            if line.lstrip().startswith("["):
+                tools = line.partition("#")[0].strip()=="[tools]"
+            if tools:
+                pin = re.match(r'''^\s*(\w+)\s*=\s*["']([^"']+)["']''',line)
+                if pin:
+                    add(filename,pin[1],pin[2])
+    pom = re.sub(r"<!--.*?-->","",read(folder/"pom.xml"),flags=re.S)
+    for value in re.findall(r"<(?:java\.version|maven\.compiler\.(?:release|source|target))>\s*([\d.]+)\s*<",pom)[:8]:
+        add("pom.xml","java",value)
+    for filename in ("build.gradle","build.gradle.kts"):
+        gradle = re.sub(r"/\*.*?\*/|//[^\n]*","",read(folder/filename),flags=re.S)
+        for value in re.findall(r'''(?:JavaLanguageVersion\.of\(|jvmToolchain\(|(?:source|target)Compatibility\s*=?\s*(?:JavaVersion\.VERSION_)?["']?)\s*([\d._]+)''',gradle)[:8]:
+            add(filename,"java",value.replace("_","."))
+    for value in re.findall(r'''^\s*requires-python\s*=\s*["']([^"']+)["']''',read(folder/"pyproject.toml"),re.M)[:4]:
+        add("pyproject.toml","python",value)
     try:
         pkg = json.loads(read(folder/"package.json") or "{}")
-        for key,val in [("node",pkg.get("engines",{}).get("node")),("packageManager",pkg.get("packageManager"))]:
-            if val:
-                notes.append("package.json · "+key+" "+str(val)[:90])
+        add("package.json","node",pkg.get("engines",{}).get("node"))
+        manager = pkg.get("packageManager")
+        if isinstance(manager,str) and manager.startswith("pnpm@"):
+            add("package.json","pnpm",manager[5:].split("+")[0])
     except (ValueError,AttributeError,RecursionError):
         notes.append("package.json 형식 확인 필요")
     for script,props in (("gradlew","gradle/wrapper/gradle-wrapper.properties"),("mvnw",".mvn/wrapper/maven-wrapper.properties")):
         if (folder/script).is_file():
-            match = re.search(r"(?:gradle|apache-maven)-[0-9.]+",read(folder/props))
+            path = folder/props
+            match = re.search(r"(?:gradle|apache-maven)-[0-9.]+",read(path)) if path.parent.resolve()==path.parent else None
             notes.append("./"+script+" --version · "+(match[0] if match else "Wrapper 버전 미확인"))
-    return notes
+    return list(dict.fromkeys(notes))
+
+
+def project_usage(selected, active):
+    import portfolio
+    import studio
+    folders, warnings = {}, []
+    try:
+        for group,folder in portfolio.candidates(studio.policy()["projects"]):
+            if str(folder).isprintable():
+                folders[folder] = portfolio.GROUPS[group]+" · "+folder.name
+    except (OSError,ValueError,TypeError,KeyError):
+        warnings.append("프로젝트 목록을 모두 읽지 못했습니다. 프로젝트 경로와 정책을 확인하세요.")
+    if selected:
+        folders.setdefault(selected,selected.name)
+    projects,notes = [],[]
+    for folder,label in folders.items():
+        pins = {}
+        try:
+            lines = inspect(folder,active,pins)
+        except OSError:
+            warnings.append(label+" · 버전 선언 접근 불가")
+            continue
+        if folder==selected:
+            notes = lines
+        if pins:
+            projects.append(dict(path=str(folder),label=label,pins=pins))
+    return projects,notes,warnings
+
+
+def consumers(tool, projects):
+    name = tool["name"]
+    return [dict(path=p["path"],label=p["label"],version=v,sources=", ".join(dict.fromkeys(files)))
+            for p in projects for v,files in p["pins"].get(name,{}).items()
+            if matches(name,v,tool["version"])]
+
+
+def diagnostics():
+    # maru sets a fixed launch PATH. Never return arbitrary process environment values.
+    shell = Path(pwd.getpwuid(os.getuid()).pw_shell).name
+    shell = shell if shell in ("zsh","bash","sh","fish","tcsh","csh","dash","ksh") else "사용자 지정"
+    shims = INSTALLS.parent/"shims"
+    known = {Path(p) for p in ("/usr/bin","/bin","/usr/sbin","/sbin","/usr/local/bin")}
+    known.update((shims,w.BREW.parent,w.HOME/".local/bin",w.HOME/".bun/bin"))
+    seen,issues,paths = set(),[],[]
+    for i,part in enumerate(os.environ.get("PATH","").split(os.pathsep),1):
+        path = Path(part)
+        label = str(path) if path in known else f"{i}번째 경로"
+        if not path.is_absolute():
+            issues.append(label+" · 현재 폴더 또는 상대 경로")
+            continue
+        if path in seen:
+            issues.append(label+" · 중복")
+            continue
+        seen.add(path)
+        if not path.is_dir():
+            issues.append(label+" · 폴더 없음")
+        paths.append(label)
+    for path in (w.BREW.parent,shims):
+        if path not in seen:
+            issues.append(str(path)+" · PATH에 없음")
+    commands = {}
+    for cmd in ("mise","java","javac","node","npm","python3","mvn","pnpm","uv"):
+        binary = shutil.which(cmd)
+        if not binary:
+            commands[cmd] = "찾지 못함"
+            continue
+        parent = Path(binary).parent
+        commands[cmd] = binary if parent in known else "사용자 지정 경로"
+        if parent!=shims and (shims/cmd).is_file() and shims in seen:
+            issues.append(cmd+" · mise shim보다 앞선 실행 파일이 선택됩니다.")
+    variables = {}
+    for key in ("JAVA_HOME","MAVEN_HOME","VIRTUAL_ENV","NVM_DIR","PNPM_HOME","MISE_DATA_DIR"):
+        value = os.environ.get(key)
+        variables[key] = ("설정됨" if Path(value).is_absolute() and Path(value).is_dir() else "경로 확인 필요") if value else "미설정"
+    files = [".zshrc",".zprofile",".bash_profile",".bashrc",".config/fish/config.fish",
+             ".config/mise/config.toml",".config/starship.toml",".config/ghostty/config",
+             "Library/Application Support/com.mitchellh.ghostty/config","Library/Application Support/MARU WorkBench/terminal/Maru.conf"]
+    return dict(shell=shell,paths=paths,issues=issues,commands=commands,variables=variables,
+                files=[str(w.HOME/f) for f in files if (w.HOME/f).is_file()])
 
 
 def render(values):
@@ -157,7 +274,7 @@ def owned(path):
     if not path.exists():
         return {}
     text = read(path)
-    values = dict(re.findall(r'^([a-z]+) = "([a-z0-9.+-]+)"$',text,re.M))
+    values = dict(re.findall(r'^([a-z]+) = "('+PIN+r')"$',text,re.M))
     require(set(values)<=set(TOOLS) and text==render(values),"기존 설정 보호 · "+str(path))
     return values
 
@@ -165,19 +282,100 @@ def owned(path):
 def current():
     require((w.BREW.parent/"mise").is_file(),"개발 도구에서 mise를 먼저 설치하세요.")
     env = dict(os.environ,MISE_AUTO_INSTALL="false",MISE_OFFLINE="1")
-    data = json.loads(w.run(w.BREW.parent/"mise","ls","--current","--json",env=env))
+    try:
+        data = json.loads(w.run(w.BREW.parent/"mise","ls","--current","--json",env=env))
+    except ValueError:
+        raise ValueError("mise 홈 버전을 읽을 수 없습니다. 전역 설정을 확인하세요.") from None
     return {name:row["version"] for name,rows in data.items() if name in TOOLS
-            for row in rows if row.get("installed") and row.get("active")}
+            for row in reversed(rows) if row.get("installed") and row.get("active")
+            and re.fullmatch(PIN,row["version"])}
+
+
+def inventory():
+    try:
+        choices = catalog()
+        warning = ""
+    except (OSError,ValueError,KeyError,TypeError):
+        choices = {}
+        warning = "dotfiles 런타임 카탈로그를 확인하세요. 설치된 버전만 표시합니다."
+    pinned = {(t["name"],t["version"]) for t in choices.values()}
+    for name in TOOLS:
+        base = INSTALLS/name
+        if not base.is_dir():
+            continue
+        for path in sorted(base.iterdir(),key=lambda p:p.name):
+            # mise creates aliases like 17/latest alongside actual installations.
+            if (name,path.name) in pinned or not re.fullmatch(PIN,path.name) or not re.search(r"\d",path.name):
+                continue
+            if not path.is_dir() or (path.is_symlink() and path.resolve().parent==base.resolve()):
+                continue
+            ident = name+"@installed:"+path.name
+            choices[ident] = dict(id=ident,name=name,version=path.name,default=False)
+    return choices,warning
+
+
+def external_installs():
+    """Read installed keg names and JDK metadata; never execute a discovered binary."""
+    if w.CELLAR.is_dir():
+        for formula in sorted(w.CELLAR.iterdir()):
+            name = formula.name.partition("@")[0]
+            if name not in ("node","python","maven","pnpm","openjdk") or not formula.is_dir():
+                continue
+            for keg in sorted(formula.iterdir()):
+                version = keg.name.partition("_")[0]
+                if re.fullmatch(r"\d+(?:\.\d+)+",version) and keg.is_dir():
+                    yield "java" if name=="openjdk" else name,version,keg,"Homebrew"
+    for base in (SYSTEM_JDK,w.HOME/"Library/Java/JavaVirtualMachines"):
+        if not base.is_dir():
+            continue
+        for bundle in sorted(base.iterdir()):
+            if bundle.is_symlink() or not bundle.is_dir():
+                continue
+            home = bundle/"Contents/Home"
+            if home.resolve()!=home:
+                continue
+            release = re.search(r'^JAVA_VERSION="([\d._]+)"$',read(home/"release"),re.M)
+            if release:
+                version = release[1].replace("_",".").removeprefix("1.")
+                yield "java",version,home,"macOS JDK"
+
+
+def configured(path):
+    try:
+        return owned(path)
+    except (ValueError,OSError):
+        # Foreign files are not a MARU setting and cannot be replaced.
+        return {}
 
 
 def status(folder):
-    active = current()
+    choices,warning = inventory()
+    try:
+        active = current()
+        ready = True
+    except (ValueError,OSError):
+        active,ready = {},False
+    projects,notes,warnings = project_usage(folder,active)
+    if warning:
+        warnings.append(warning)
+    if not ready:
+        warnings.append("mise 홈 활성 버전을 읽을 수 없습니다. mise 설치 및 설정을 확인하세요.")
     rows = []
-    for t in catalog().values():
-        rows.append(dict(t,installed=target(t).is_dir(),managed=managed(t),
-                         active=active.get(t["name"])==t["version"],path=str(target(t))))
-    notes = inspect(folder,active) if folder else []
-    return dict(rows=rows,notes=notes,home=active,uv=bool(shutil.which("uv")))
+    for t in choices.values():
+        path = target(t)
+        rows.append(dict(t,installed=path.is_dir(),managed=managed(t),
+                         active=active.get(t["name"])==t["version"],path=str(path),
+                         source="mise",usage=consumers(t,projects)))
+    try:
+        for name,version,path,source in external_installs():
+            t = dict(id=str(path),name=name,version=version,default=False)
+            rows.append(dict(t,installed=True,managed=False,active=False,path=str(path),
+                             source=source,usage=consumers(t,projects)))
+    except OSError:
+        warnings.append("Homebrew 또는 macOS JDK 경로를 모두 읽지 못했습니다.")
+    return dict(rows=rows,notes=notes,home=active,uv=bool(shutil.which("uv")),
+                globalPins=configured(GLOBAL),projectPins=configured(folder/".mise.local.toml") if folder else {},
+                warnings=warnings,ready=ready,diagnostics=diagnostics(),projects=projects)
 
 
 def digest(obj):
@@ -185,7 +383,8 @@ def digest(obj):
 
 
 def change(action,ident,folder,token=None):
-    choices = catalog()
+    choices,warning = inventory()
+    require(action!="defaults" or not warning,warning)
     require(action in ("install","remove","default","project","restore","defaults"),"작업 확인 필요")
     require(action=="restore" or bool(folder)==(action=="project"),"프로젝트 경로 확인 필요")
     dest = folder/".mise.local.toml" if folder else GLOBAL
@@ -194,6 +393,7 @@ def change(action,ident,folder,token=None):
     active = current()
     batch = [t for t in choices.values() if t["default"]] if action=="defaults" else []
     if action not in ("defaults","restore"):
+        require(ident in choices,"버전 목록이 변경되었습니다. 새로고침하세요.")
         batch = [choices[ident]]
     else:
         require(ident=="all","all 지정 필요")
@@ -206,33 +406,45 @@ def change(action,ident,folder,token=None):
             record = json.loads(history.read_text())
             require(before==record["after"] and record["dest"]==str(dest),"변경된 설정 보호")
             after = record["before"]
-            require(set(after)<=set(TOOLS) and all(re.fullmatch("[a-z0-9.+-]+",v) for v in after.values()),"백업 오류")
+            require(set(after)<=set(TOOLS) and all(re.fullmatch(PIN,v) for v in after.values()),"백업 오류")
         else:
             if folder:
                 require(not (folder/"mise.local.toml").exists(),"기존 mise.local.toml 보호")
             after.update({t["name"]:t["version"] for t in batch})
-        require(before!=after,"이미 같은 설정입니다.")
-    missing = [t for t in batch if not target(t).exists()]
+    missing = [t for t in batch if not target(t).is_dir()]
+    require(not any("@installed:" in t["id"] or target(t).is_symlink() or target(t).exists() for t in missing),
+            "기존 설치 경로를 확인하세요.")
+    if before==after and after is not None:
+        require(missing,"이미 같은 설정입니다.")
+        after = None
     if action=="install":
         require(missing,"이미 설치되었습니다.")
-    if action in ("default","project"):
-        require(not missing,"먼저 설치하세요.")
     if action=="remove":
         t = batch[0]
         require(managed(t) and active.get(t["name"])!=t["version"],"활성 버전 또는 외부 설치 보호")
+        projects,_,warnings = project_usage(None,active)
+        require(not warnings,"프로젝트의 사용 여부를 모두 확인할 수 없어 제거할 수 없습니다.")
+        require(not consumers(t,projects),"프로젝트가 요구하는 버전이므로 제거할 수 없습니다.")
         for config in [GLOBAL,GLOBAL.with_name("20-maru.toml")]:
             require(t["version"] not in read(config),"전역 설정에서 사용 중입니다.")
         for file in ROOT.glob("*.backup"):
             rec = json.loads(file.read_text())
             require(t["version"] not in read(Path(rec["dest"])) and t["version"] not in rec["before"].values(),"설정 또는 백업에서 사용 중입니다.")
-    preview = [action+" · "+ident]
+    labels = dict(install="설치만",remove="제거",default="전역 지정",project="프로젝트 지정",
+                  defaults="전역 기준 적용",restore="프로젝트 복원" if folder else "전역 복원")
+    preview = [labels[action]+(" · "+str(folder) if folder else "")]
     preview += ["설치 · "+str(target(t)) for t in missing]
     if action=="remove":
         preview += [str(target(t)),"다른 프로젝트의 사용 여부를 확인하세요. 삭제 후 재설치가 필요합니다."]
     if after is not None:
         preview += [str(dest)]+[k+" · "+before.get(k,"상속")+" → "+after.get(k,"상속")
                                 for k in TOOLS if before.get(k)!=after.get(k)]
-    state = digest([preview,batch,before,after,active,str(dest)])
+    if missing:
+        preview.append("설치는 이 Mac에 공유됩니다. 설정 복원 시 설치 파일은 유지됩니다.")
+    if folder and after:
+        preview.append("팀 저장소에 커밋하지 말고 신뢰할 수 있는 설정만 승인하세요.")
+    installed = [w.fingerprint(target(t)) for t in batch if t not in missing]
+    state = digest([preview,batch,before,after,active,str(dest),installed])
     if token is None:
         return dict(token=state,message="\n".join(preview))
     require(token==state,"상태가 변경되었습니다. 다시 확인하세요.")
@@ -262,6 +474,9 @@ def change(action,ident,folder,token=None):
 
 def main(args):
     verb = args.pop(0)
+    if verb=="diagnostics":
+        require(not args,"runtime diagnostics")
+        return diagnostics()
     token = args.pop(0) if verb=="apply" else None
     require(verb in ("plan","apply","status"),"status | plan | apply")
     size = 0 if verb=="status" else 2

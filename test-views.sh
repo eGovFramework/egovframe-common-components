@@ -312,15 +312,21 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         precondition(github.repositories.first?.conflicts==2 && github.repositories.first?.initial==true)
         github.update("GitHub CLI\t인증 또는 연결 확인 필요")
         precondition(github.account.isEmpty && github.repositories.isEmpty)
-        for (term,leaf) in [("계정 및 인증",6),("저장소 연결",5)] {
+        for (term,leaf,section) in [("원격 저장소",WorkPage.remote.rawValue,"프로젝트"),("Git 계정",6,"프로젝트"),("필수 저장소",5,"관리")] {
             precondition(MenuGroup.matches(term)==[leaf])
             dashboard.navigate(leaf)
-            precondition(groups.first{$0.routes.contains(MenuGroup.parent(leaf))}?.title == "관리")
+            precondition(groups.first{$0.routes.contains(MenuGroup.parent(leaf))}?.title == section)
+        }
+        for area in ToolArea.tools + [ToolArea.llm] {
+            for route in area.routes {
+                if let tab=EnvironmentTab.at(route) { precondition(tab.profile==area.id) }
+                precondition(MenuGroup.matches(area.title).contains(route))
+            }
         }
         dashboard.travel(back:true)
         precondition(dashboard.tab==6)
         dashboard.travel(back:false)
-        precondition(dashboard.tab==5 && MenuGroup.parent(5)==MenuGroup.parent(6))
+        precondition(dashboard.tab==5)
         for term in ["eGovFrame JAR","mmproj","Splash API","MARU Trend"] {
             precondition(MenuGroup.matches(term).contains { EnvironmentTab.at($0) != nil })
         }
@@ -347,7 +353,9 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         }
         let manager = Operations()
         let activePlan = #"{"changing":true,"rows":[{"id":"proton-mail","kind":"앱","status":"설치 가능","target":"/Applications/Proton Mail.app","install":true,"remove":false}],"profile":"personal","token":"","selections":[],"repos":[],"batches":[],"backups":[],"errors":[]}"#
+        manager.prepare("personal",["proton-mail","not-in-policy"])
         try manager.display(Data(activePlan.utf8))
+        precondition(manager.selected == ["proton-mail"] && !manager.removing)
         manager.selected = ["proton-mail","unknown"]
         try manager.display(Data(activePlan.utf8))
         precondition(manager.plan?.changing == true && manager.selected == ["proton-mail"])
@@ -471,7 +479,8 @@ SWIFT
 for key in fleet agents delivery security knowledge control; do
     "$cli" studio "$key" status > "$temp/$key.json"
 done
-swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" Repos.swift Workspace.swift Antivirus.swift SecurityDashboard.swift Network.swift Office.swift Operations.swift OperationsSheet.swift Runtime.swift ModelKey.swift Access.swift Portfolio.swift Baseline.swift EnvironmentScope.swift ModelLibrarySheet.swift Assistants.swift Project{Settings,Detail,Trees,Tasks,Checks,Docs}.swift Integrity.swift DocExport.swift AgentHub.swift -o "$temp/routes"
+source ./views.sh
+swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" "${views[@]}" -o "$temp/routes"
 mkdir "$temp/home"
 export MARU_TEST_HOME="$(cd "$temp/home" && pwd -P)"
 export MARU_TEST_CLI="$cli"

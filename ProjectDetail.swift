@@ -123,6 +123,9 @@ private struct ProjectDetail:View {
                 Button("CodeGraph 및 문서 인덱스…"){ open(26) }
                 Button("산출물 기준 및 문서 관리…"){ open(24) }
                 Button("Finder에서 열기"){ NSWorkspace.shared.open(project.url) }
+                if !project.worktrees.isEmpty {
+                    Button("Sourcetree에서 열기"){openSourcetree(project.path)}
+                }
             }
         }
     }

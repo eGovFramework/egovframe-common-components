@@ -169,6 +169,7 @@ private struct ProjectRow:View {
         Divider()
         Button("개발 시작…"){navigate(16,item.path)}
         Button("Finder에서 열기"){NSWorkspace.shared.open(item.url)}
+        if !item.worktrees.isEmpty { Button("Sourcetree에서 열기"){openSourcetree(item.path)} }
         Button(favorite ? "즐겨찾기 해제":"즐겨찾기에 추가"){model.star(item.id)}
         Divider()
         Button("런타임"){navigate(11,item.path)}

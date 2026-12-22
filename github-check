@@ -6,11 +6,7 @@ project=maru-workbench
 repo="$owner/$project"
 base="$(cd "$(dirname "$0")" && pwd)"
 if [[ "${1:-}" == protect || "${1:-}" == email || "${1:-}" == inherit ]];then
- case "${2:-}" in
- maru-workbench) dest="$HOME/Developer/personal/$project";;
- chezmoi-dotfiles|agents-workbench) state=$("$base/repositories" show "$2"); [[ "$state" == 연결됨* ]] || exit 1; dest=$(echo "$state" | sed -n 2p);;
- *) exit 1;;
- esac
+ dest=$("$base/repositories" path "${2:-}")
  [[ -d "$dest/.git" || -f "$dest/.git" ]] || exit 1
  cd "$dest"
  if [[ "$1" == email ]];then
@@ -45,7 +41,8 @@ if [[ "${1:-}" == logout ]];then
  exit
 fi
 if [[ "${1:-check}" == publish-private || "${1:-}" == push-private ]]; then
- cd "$HOME/Developer/personal/$project"
+ dest=$("$base/repositories" publish-path "$project")
+ cd "$dest"
  [[ "$login" == "$owner" ]] || { echo 'GitHub 활성 계정 확인 필요';exit 1; }
  [[ "$(git rev-parse --show-toplevel)" == "$PWD" && "$(git branch --show-current)" == main && -z "$(git status --porcelain)" ]] || { echo 'main 브랜치와 미커밋 변경을 확인하세요.';exit 1; }
  git var GIT_AUTHOR_IDENT >/dev/null || exit 1
@@ -65,9 +62,9 @@ if [[ "${1:-check}" == publish-private || "${1:-}" == push-private ]]; then
 fi
 printf 'GitHub CLI\t%s\n' "${login:-인증 또는 연결 확인 필요}"
 for role in maru-workbench chezmoi-dotfiles agents-workbench; do
- if [[ "$role" == "$project" ]];then dir="$HOME/Developer/personal/$project";else
- dir=$("$base/repositories" show "$role" | awk 'NR==2{print}' || :)
- fi
+ mode=path
+ if [[ "$role" == "$project" ]];then mode=publish-path;fi
+ dir=$("$base/repositories" "$mode" "$role" 2>/dev/null) || continue
  [[ -d "$dir/.git" || -f "$dir/.git" ]] || continue
  (
  cd "$dir"

@@ -1,0 +1,143 @@
+import SwiftUI
+
+// App-only routes follow the CLI and project routes; keep existing saved project IDs stable.
+enum WorkPage: Int, CaseIterable {
+    case remote = 46, services, jars, developmentLog, execution, executionLog, operations, monitor, notify, backup, operationsLog, llm, llmLog, setup, app
+    var title: String {
+        switch self {
+        case .remote: return "원격 저장소"
+        case .services: return "서비스"
+        case .jars: return "eGovFrame JAR"
+        case .developmentLog,.executionLog,.operationsLog,.llmLog: return "점검 기록"
+        case .execution,.operations,.llm: return "환경 점검"
+        case .monitor: return "모니터링"
+        case .notify: return "운영 소통"
+        case .backup: return "백업 및 복구"
+        case .setup: return "초기 설정 마법사"
+        case .app: return "앱 관리"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .remote: return "cloud"
+        case .services: return "server.rack"
+        case .jars: return "doc.zipper"
+        case .developmentLog,.executionLog,.operationsLog,.llmLog: return "clock.arrow.circlepath"
+        case .monitor: return "waveform.path.ecg"
+        case .notify: return "bell"
+        case .backup: return "externaldrive"
+        case .setup: return "wand.and.stars"
+        case .app: return "app.badge"
+        default: return "checklist"
+        }
+    }
+}
+
+struct ToolArea: Identifiable {
+    let id, title: String
+    let routes: [Int]
+    var overview:Int { routes[0] }
+    static let development = ToolArea(id:"personal",title:"개발환경",routes:[19,3,11,WorkPage.services.rawValue,13,14,16,WorkPage.jars.rawValue,WorkPage.developmentLog.rawValue])
+    static let execution = ToolArea(id:"si",title:"실행환경",routes:[WorkPage.execution.rawValue,30,31,29,33,34,32,WorkPage.executionLog.rawValue])
+    static let operations = ToolArea(id:"public",title:"운영환경",routes:[WorkPage.operations.rawValue,36,37,35,38,39,WorkPage.monitor.rawValue,WorkPage.notify.rawValue,WorkPage.backup.rawValue,WorkPage.operationsLog.rawValue])
+    static let llm = ToolArea(id:"llm",title:"로컬 LLM 환경",routes:[WorkPage.llm.rawValue,40,41,42,WorkPage.llmLog.rawValue])
+    static let tools = [development,execution,operations]
+    static func containing(_ route:Int) -> ToolArea? { (tools + [llm]).first{$0.routes.contains(route)} }
+}
+
+extension Board {
+    func checks(_ area:ToolArea) -> Standards {
+        switch area.id {
+        case "si": return execution
+        case "public": return production
+        case "llm": return inference
+        default: return standards
+        }
+    }
+    func installSelection(_ profile:String,_ ids:[String]) {
+        guard !ops.busy else {jump(10); return}
+        ops.prepare(profile,ids)
+        jump(10)
+    }
+    @ViewBuilder func toolContent(_ area:ToolArea) -> some View {
+        let model = checks(area)
+        let profile = area.id
+        if selected == area.overview {
+            StandardsPanel(model:model,navigate:manage,install:installSelection)
+        } else if selected == area.routes.last {
+            StandardsHistory(model:model)
+        } else if let tab = EnvironmentTab.at(selected) {
+            EnvironmentPanel(tab:tab,model:model,refresh:m.studioRefresh,navigate:manage)
+            switch tab.kind {
+            case .packages: PackageCatalog(profile:profile)
+            case .services: ServiceCenter(profile:profile,category:"services")
+            case .database: ServiceCenter(profile:profile,category:"database")
+            case .containers: ServiceCenter(profile:profile,category:"containers")
+            default: EmptyView()
+            }
+        } else {
+            switch WorkPage(rawValue:selected) {
+            case .services: ServiceCenter(profile:profile,category:"services")
+            case .jars: JarPanel(refresh:m.studioRefresh)
+            case .monitor: OperationsCategory(model:model,id:"monitor",navigate:manage)
+            case .notify: OperationsCategory(model:model,id:"notify",navigate:manage)
+            case .backup:
+                OperationsCategory(model:model,id:"backup",navigate:manage)
+                ServiceCenter(profile:profile,category:"backup",navigate:manage)
+            default: EmptyView()
+            }
+        }
+    }
+    @ViewBuilder var header:some View {
+        if let area = ToolArea.containing(selected) {
+            if area.id != "llm" {
+                Picker("기준 환경",selection:Binding(get:{area.overview},set:jump)) {
+                    ForEach(ToolArea.tools) { item in Text(item.title).tag(item.overview) }
+                }.labelsHidden().pickerStyle(.segmented).padding(.bottom,4)
+            }
+            ViewThatFits(in:.horizontal) {
+                HStack(spacing:2) {
+                    ForEach(area.routes,id:\.self) { route in
+                        Button { jump(route) } label: {
+                            Text(pages[route]).font(.callout).fixedSize().padding(.horizontal,8).padding(.vertical,5)
+                                .background(selected == route ? Color.accentColor.opacity(0.18):.clear,in:RoundedRectangle(cornerRadius:6))
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(selected == route ? .isSelected:[])
+                    }
+                }.fixedSize()
+                Picker("도구",selection:Binding(get:{selected},set:jump)) {
+                    ForEach(area.routes,id:\.self) { route in Label(pages[route],systemImage:icons[route]).tag(route) }
+                }
+            }
+        } else {
+            Picker("세부 작업",selection:Binding(get:{MenuGroup.parent(selected)},set:jump)) {
+                ForEach(Array(zip(group.routes,group.labels)),id:\.0) { route,label in Text(label).tag(route) }
+            }.labelsHidden().pickerStyle(.segmented)
+            if MenuGroup.parent(selected) == 10 {
+                Picker("설치 및 복원",selection:Binding(get:{selected},set:jump)) {
+                    Text("이 Mac").tag(10)
+                    Text("서버 도구 복원").tag(28)
+                    Text(WorkPage.setup.title).tag(WorkPage.setup.rawValue)
+                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:440).padding(.top,4)
+            }
+        }
+    }
+    func leaveSetup(_ route:Int) {
+        m.setup = false
+        jump(route)
+    }
+    var essentials:some View {
+        EssentialPanel(openProject:{path in m.setup=false; openProject(0,path)},accounts:{leaveSetup(6)},ssh:{leaveSetup(17)},install:{leaveSetup(19)})
+    }
+    var recoverySheet:some View {
+        VStack(spacing:0) {
+            HStack {
+                Label("초기 설정 · 필수 저장소",systemImage:"externaldrive.connected.to.line.below").font(.title2.bold())
+                Spacer()
+                Button("나중에 설정"){m.setup=false}.keyboardShortcut(.cancelAction)
+            }.padding()
+            Divider()
+            Form { essentials }.formStyle(.grouped)
+        }.frame(minWidth:680,idealWidth:760,minHeight:460,idealHeight:590)
+    }
+}

@@ -1,0 +1,122 @@
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import package_catalog as catalog
+from package_catalog import w, ops
+
+
+class CatalogTests(unittest.TestCase):
+    def setUp(self):
+        sandbox = tempfile.TemporaryDirectory()
+        self.addCleanup(sandbox.cleanup)
+        self.root = root = Path(sandbox.name).resolve()
+        (root/'docs').mkdir()
+        (root/'bin').mkdir()
+        (root/'bin/brew').touch()
+        (root/'Brewfile').write_text('brew "gh"\nbrew "git-delta"\nbrew "git-lfs"\n')
+        (root/'Brewfile.optional').write_text('brew "glab"\ncask "git-credential-manager"\n')
+        names = ['gh', 'git-delta', 'git-lfs', 'glab']
+        self.profiles = dict(personal=names, si=names, public=['gh'])
+        self.save_profiles()
+        standards = {key:dict(required=['gh']) for key in self.profiles}
+        (root/'docs/maru-standards-v1.json').write_text(json.dumps(dict(version=1, profiles=standards)))
+        for ctx in [patch.multiple(w, HOME=root, STATE=root/'state', BREW=root/'bin/brew', CELLAR=root/'Cellar'),
+                    patch.object(w, 'repo', return_value=root), patch.object(catalog, 'GCM_BIN', root/'bin'/catalog.GCM),
+                    patch.dict(os.environ, PATH=str(root/'bin'))]:
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def save_profiles(self):
+        (self.root/'docs/maru-install-v1.json').write_text(json.dumps(dict(version=1, profiles=self.profiles)))
+
+    def rows(self, profile='personal', op='list'):
+        return {r['id']:r for r in catalog.command([op, profile])['rows']}
+
+    def delta(self):
+        binary = w.CELLAR/'git-delta/1.0/bin/delta'
+        binary.parent.mkdir(parents=True)
+        binary.touch(mode=0o755)
+        link = self.root/'bin/delta'
+        link.symlink_to(binary)
+        return link
+
+    def test_existing_delta_and_unlinked_lfs_are_not_installable(self):
+        self.delta()
+        (self.root/'bin/git-lfs').symlink_to('missing')
+        with patch.object(w, 'run', side_effect=AssertionError('unexpected network lookup')):
+            rows = self.rows()
+        self.assertEqual(rows['git-delta']['version'], '1.0')
+        self.assertEqual(rows['git-delta']['source'], 'brew')
+        self.assertEqual(rows['git-delta']['actions'], [])
+        self.assertEqual(rows['git-lfs']['state'], 'unknown')
+        self.assertFalse(rows['git-lfs']['actions'])
+        self.assertIn('install', rows['glab']['actions'])
+        self.assertTrue(rows['gh']['required'])
+        self.assertNotIn(catalog.GCM, self.rows('public'))
+
+    def test_required_external_install_is_not_overwritten(self):
+        external = self.root/'other'
+        external.mkdir()
+        (external/'gh').touch(mode=0o755)
+        with patch.dict(os.environ, PATH=str(external)):
+            row = self.rows()['gh']
+        self.assertEqual((row['source'], row['state']), ('external', 'installed'))
+        self.assertFalse(row['actions'])
+
+    def test_check_reports_revision_and_partial_failure(self):
+        self.delta()
+        data = dict(formulae=[dict(name='git-delta', versions=dict(stable='1.0'), revision=2, outdated=True)])
+        with patch.object(w, 'run', side_effect=[json.dumps(data), ValueError('offline')]):
+            result = catalog.command(['check', 'personal'])
+        delta = next(r for r in result['rows'] if r['id'] == 'git-delta')
+        self.assertTrue(delta['outdated'])
+        self.assertEqual(delta['latest'], '1.0_2')
+        self.assertIn('cask', result['warning'])
+
+    def test_impact_changes_invalidate_confirmation_and_dependency_blocks_removal(self):
+        link = self.delta()
+        w.STATE.mkdir()
+        w.receipt('git-delta').write_text(json.dumps(dict(version='1.0', file=w.fingerprint(link))))
+        args = ['personal', 'remove', 'git-delta']
+        with patch.object(w, 'run', return_value='') as run:
+            plan = catalog.command(['preview', *args])
+            self.assertIn('실행', plan['message'])
+            self.profiles['si'] = ['gh']
+            self.save_profiles()
+            with self.assertRaisesRegex(ValueError, '상태가 바뀌'):
+                catalog.command(['apply', *args, plan['token']])
+            run.return_value = 'other-tool'
+            with self.assertRaisesRegex(ValueError, 'other-tool'):
+                catalog.command(['preview', *args])
+        self.assertTrue(link.exists())
+
+    def test_gcm_is_cask_and_new_external_install_blocks_application(self):
+        args = ['si', 'install', catalog.GCM]
+        plan = catalog.command(['preview', *args])
+        self.assertIn('brew install --cask git-credential-manager', plan['message'])
+        catalog.GCM_BIN.touch(mode=0o755)
+        with patch.object(w, 'run') as run, self.assertRaises(ValueError):
+            catalog.command(['apply', *args, plan['token']])
+        run.assert_not_called()
+
+    def test_install_from_one_profile_prevents_duplicate_in_another(self):
+        def brew(*args, **kwargs):
+            self.assertEqual(args, (w.BREW, 'install', '--formula', 'git-delta'))
+            self.delta()
+        args = ['personal', 'install', 'git-delta']
+        token = catalog.command(['preview', *args])['token']
+        with patch.object(w, 'run', side_effect=brew):
+            catalog.command(['apply', *args, token])
+        row = self.rows('si')['git-delta']
+        self.assertEqual(row['state'], 'installed')
+        self.assertEqual(row['actions'], ['update', 'remove'])
+        with self.assertRaises(ValueError):
+            catalog.command(['apply', *args, token])
+
+
+if __name__ == '__main__':
+    unittest.main()

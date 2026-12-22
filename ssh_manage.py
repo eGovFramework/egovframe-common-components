@@ -13,6 +13,7 @@ import workbench as w
 from workbench import require
 import runtime
 import ops
+import git_accounts
 
 SSH=Path.home()/".ssh"
 STATE=ops.ROOT/"access"
@@ -59,10 +60,10 @@ def local():
     for f in sorted(SSH.glob("*.pub")):
         try:
             name=f.stem
-            fp,_=public(name)
+            fp,key=public(name)
             path=filename(name)
             pair=path.is_file() and not path.is_symlink() and (path.stat().st_mode & 0o077)==0
-            rows.append(dict(name=name,fp=fp,pair=pair,loaded=fp in loaded))
+            rows.append(dict(name=name,fp=fp,pair=pair,loaded=fp in loaded,algorithm=key.split()[0]))
         except (ValueError,OSError):
             continue
     return rows
@@ -78,10 +79,15 @@ def identity(req):
     return path,key
 
 
-def create(name):
+def new_path(name):
     path=filename(name)
-    require(name.startswith("maru_"),"새 키 이름은 maru_로 시작하세요.")
+    require(name.startswith("maru_") and len(name)>5,"새 키 이름은 maru_로 시작하세요.")
     require(not any(os.path.lexists(p) for p in (path,str(path)+".pub")),"기존 파일은 덮어쓰지 않습니다.")
+    return path
+
+
+def create(name):
+    path=new_path(name)
     require(sys.stdin.isatty(),"Mac 터미널에서 실행하세요.")
     SSH.mkdir(mode=0o700,exist_ok=True)
     print("새 키의 암호를 설정하세요. 암호를 비워 두지 마세요.")
@@ -107,6 +113,25 @@ def audit(action,fp,outcome,target):
     require(not log.is_symlink(),"기록 파일 확인 필요")
     with log.open("a") as f:
         print(json.dumps([datetime.datetime.now().isoformat(timespec="seconds"),action,fp,outcome,target]),file=f)
+
+
+def recent_events():
+    names={"create":"키 생성","load":"키체인·에이전트 추가","unload":"에이전트 해제","retire":"키 분리 보관",
+           "purge":"보관 키 삭제","git-bind":"기본 키 지정","git-unbind":"기본 키 해제","git-add":"공개키 등록",
+           "git-revoke":"공개키 회수","bind":"별칭 지정","unbind":"별칭 해제","server-add":"서버 키 추가",
+           "server-revoke":"서버 키 회수","login-on":"로그인 자동 연결","login-off":"로그인 자동 연결 해제",
+           "start":"터널 연결","stop":"터널 종료"}
+    targets={"local":"이 Mac","device":"서버","github":"GitHub","gitlab":"GitLab"}
+    rows=[]
+    for line in reversed(runtime.read(STATE/"events.jsonl").splitlines()[-10:]):
+        try:
+            date,action,fp,outcome,target=json.loads(line)
+            label=names.get(action.replace("gh-","git-"),action)
+            status="완료" if outcome=="ok" else "실패"
+            rows.append(f"{date.replace('T',' ')} · {targets.get(target,target)} · {label} · {status}\n{fp}")
+        except (TypeError,ValueError,AttributeError):
+            rows.append("기록 형식을 확인하세요.")
+    return rows
 
 
 def purge():
@@ -139,37 +164,51 @@ def terminal():
     require(action in ("1","2"),"작업 취소")
     print("기존 키",", ".join(x["name"] for x in local()))
     name=input("~/.ssh/ 아래 키 이름 (예: maru_brain) > ").strip()
-    if action=="1":
+    load_key(name,None if action=="1" else public(name)[0])
+
+
+def load_key(name,fp):
+    if fp is None:
+        print("새 Ed25519 키:",name,flush=True)
         create(name)
-        audit("create",public(name)[0],"ok","local")
-    fp=public(name)[0]
+        fp=public(name)[0]
+        audit("create",fp,"ok","local")
     path,_=identity(dict(name=name,fp=fp))
-    subprocess.run(["/usr/bin/ssh-add","--apple-use-keychain",path],check=True)
-    require(fp in agent(),"에이전트의 키 지문을 확인하세요.")
+    print("키체인 및 에이전트에 추가:",name,fp,flush=True)
+    try:
+        subprocess.run(["/usr/bin/ssh-add","--apple-use-keychain",path],check=True)
+        require(fp in agent(),"에이전트의 키 지문을 확인하세요.")
+    except (OSError,ValueError,subprocess.SubprocessError):
+        audit("load",fp,"failed","local")
+        raise
     audit("load",fp,"ok","local")
     print("키 연결 완료 · MARU에서 새로고침하세요.")
 
 
-def gh(route,method="GET",body=None):
-    args=["/opt/homebrew/bin/gh","api","--hostname","github.com","--method",method,route]
-    if body is not None:
-        args+=["--input","-"]
-    result=run(*args,data=json.dumps(body) if body else None)
-    require(result.returncode==0,"GitHub API 오류 · gh 로그인, SSH 키 관리 권한과 연결을 확인하세요.")
-    return json.loads(result.stdout) if result.stdout.strip() else None
-
-
-def github():
-    account=gh("user")["login"]
-    require(account=="leejongyoung","계정 불일치 · 기존 MARU 계정 설정을 확인하세요.")
-    keys=[]
+def git_inventory(host,secret=None):
+    require(host in git_accounts.hosts(),"프로젝트의 Git 계정에 등록된 호스트를 선택하세요.")
+    if secret is None:
+        secret=git_accounts.token(host)
+    github=host=="github.com"
+    user=git_accounts.request(host,secret,"user")
+    account=user["login" if github else "username"]
+    require(re.fullmatch(r"[\w.-]+",account),"Git 사용자 이름을 확인하세요.")
+    rows=[]
     for i in range(1,12):
-        page=gh(f"user/keys?per_page=100&page={i}")
+        page=git_accounts.request(host,secret,f"user/keys?per_page=100&page={i}")
         for entry in page:
-            keys.append(dict(id=int(entry["id"]),fp=fingerprint(entry["key"])[0]))
+            usage=entry.get("usage_type","auth")
+            title=" ".join((entry.get("title") or "").split())[:120] or "이름 없음"
+            rows.append(dict(id=int(entry["id"]),title=title,fp=fingerprint(entry["key"])[0],
+                             auth=usage in ("auth","auth_and_signing"),signing=usage in ("signing","auth_and_signing"),
+                             expires=entry.get("expires_at") or ""))
         if len(page)<100:
             break
-    return account,keys
+    else:
+        raise ValueError("전체 등록 키를 확인할 수 없습니다.")
+    _,previous,bound=git_config(host)
+    return dict(account=account,entries=rows,keys=[k["fp"] for k in rows if k["auth"]],bound=bound,
+                version=ops.digest([host,user["id"],account,rows,previous]))
 
 
 def ssh_options(path):
@@ -178,40 +217,67 @@ def ssh_options(path):
             "-oPreferredAuthentications=publickey","-oUseKeychain=yes","-i",str(path)]
 
 
-def github_test(path,account):
-    result=run(*ssh_options(path),"-T","git@github.com")
-    require(result.returncode==1 and ("Hi "+account+"! You've successfully authenticated") in result.stderr,
-            "선택한 키로 GitHub 계정을 확인하지 못했습니다. 키체인과 github.com 호스트 지문을 확인하세요.")
+def git_test(path,host,account,fp):
+    # Only the exact public key in the agent may sign, even for a mismatched file pair.
+    require(fp in agent(),"내 SSH 키에서 선택한 키를 에이전트에 추가하세요.")
+    result=run(*ssh_options(str(path)+".pub"),"-T","git@"+host)
+    if host=="github.com":
+        ok=result.returncode==1 and any(line.startswith(f"Hi {account}! You've successfully authenticated")
+                                        for line in result.stderr.splitlines())
+    else:
+        ok=result.returncode==0 and f"Welcome to GitLab, @{account}!" in (result.stdout+"\n"+result.stderr).splitlines()
+    require(ok,f"{host}에서 선택한 키로 {account} 인증 실패 · 호스트 지문과 키 사용 권한을 확인하세요.")
 
 
-def github_op(action,req,apply):
+def git_op(action,req,apply):
+    host=req["host"]
+    require(host in git_accounts.hosts(),"등록한 Git 호스트를 선택하세요.")
+    # Pin the same credential for every read and write, even if the active CLI login changes.
+    secret=git_accounts.token(host)
+    state=git_inventory(host,secret)
+    account=state["account"]
+    require(account==req["account"] and state["version"]==req["version"],"계정·등록 키 또는 기본 설정이 변경되었습니다. 다시 조회하세요.")
+    if action=="git-unbind":
+        message=git_binding(host,None,apply)
+        return dict(git_inventory(host,secret),message=message) if apply else message
     path,key=identity(req)
-    account,keys=github()
-    require(account==req["account"],"GitHub 계정 변경 감지")
     fp=req["fp"]
-    ids={row["fp"]:row["id"] for row in keys}
-    if action=="gh-test":
-        require(fp in ids,"이 계정에 등록되지 않은 키입니다.")
-        github_test(path,account)
-        return "GitHub SSH 인증 일치 · "+account
-    if action=="gh-add":
-        require(fp not in ids,"이미 등록된 공개키입니다.")
+    if action=="git-add":
+        require(not any(k["fp"]==fp for k in state["entries"]),"이미 등록된 공개키입니다.")
+        if not apply:
+            return f"{host} · @{account}에 인증용 공개키 등록\nMARU {path.name}\n{fp}"
+        body=dict(title="MARU "+path.name,key=key)
+        if host!="github.com":
+            body["usage_type"]="auth"
+        git_accounts.request(host,secret,"user/keys","POST",body)
+        result=git_inventory(host,secret)
+        require(result["account"]==account and fp in result["keys"],"등록 결과를 다시 확인하세요.")
+        return dict(result,message="등록 완료 · 새 키로 인증을 시험하세요. 기존 키는 유지됩니다.")
+    require(fp in state["keys"],"이 계정에 등록된 인증 키를 선택하세요.")
+    if action=="git-test":
+        git_test(path,host,account,fp)
+        return f"{host} · @{account} SSH 인증 성공"
+    if action=="git-bind":
         if apply:
-            gh("user/keys","POST",dict(title="MARU "+path.name,key=key))
-            require(fp in [k["fp"] for k in github()[1]],"등록 결과를 다시 확인하세요.")
-            return "등록 완료 · 새 키로 인증을 시험하세요."
-        return f"GitHub {account}에 공개키 등록\n{fp}"
+            git_test(path,host,account,fp)
+        message=git_binding(host,path,apply)
+        return dict(git_inventory(host,secret),message=message,verified=True) if apply else message
     target=req["target"]
-    require(action=="gh-revoke" and target in ids and fp in ids and target!=fp,
-            "회수할 키와 다른 등록 키를 선택하세요. 마지막 키 회수는 차단됩니다.")
-    if apply:
-        current=runtime.read(SSH/"maru.d/github.conf")
-        require(not current or "IdentityFile ~/.ssh/"+path.name in current,"GitHub 기본 키를 먼저 대체 키로 바꾸세요.")
-        github_test(path,account)
-        gh("user/keys/"+str(ids[target]),"DELETE")
-        require(target not in [k["fp"] for k in github()[1]],"회수 결과를 다시 확인하세요.")
-        return "GitHub 인증용 공개키 회수 완료 · 로컬 파일은 유지됩니다."
-    return f"GitHub {account}의 인증 키 #{ids[target]} 회수\n{target}\n대체 키 인증 후 모든 기기에서 해당 키의 GitHub SSH 접근이 종료됩니다."
+    matches=[k for k in state["entries"] if k["fp"]==target and k["auth"]]
+    require(action=="git-revoke" and len(matches)==1 and target!=fp,"다른 인증 키를 선택하세요. 마지막 키는 회수할 수 없습니다.")
+    require(state["bound"]==path.name,"먼저 대체 키를 기본 키로 지정하세요.")
+    row=matches[0]
+    if not apply:
+        warning=" 이 키를 사용한 서명에도 영향을 줍니다." if row["signing"] else ""
+        return (f'{host} · @{account}의 {row["title"]} (#{row["id"]}) 회수\n{target}\n'
+                f'대체 키 {path.name} · {fp}\n이 공개키를 쓰는 모든 기기의 접근이 중단됩니다.{warning} 로컬 파일은 유지됩니다.')
+    check_default(host,path)
+    git_test(path,host,account,fp)
+    require(git_inventory(host,secret)["version"]==req["version"],"인증 중 등록 상태가 변경되었습니다. 다시 조회하세요.")
+    git_accounts.request(host,secret,"user/keys/"+str(row["id"]),"DELETE")
+    result=git_inventory(host,secret)
+    require(account==result["account"] and target not in result["keys"] and fp in result["keys"],"회수 결과를 다시 확인하세요.")
+    return dict(result,message="원격 인증 키 회수 완료 · 로컬 키 파일은 유지됩니다.")
 
 
 def peers():
@@ -335,6 +401,9 @@ def remote(req,task):
     path,_=identity(req)
     code=Path(__file__).with_name("authorized_edit.py").read_text()
     code+="\nprint(json.dumps(edit(Path.home()/'.ssh',json.loads("+repr(json.dumps(task))+"))))\n"
+    if req.get("action")=="server-revoke":
+        require(req["fp"] in agent(),"에이전트에 대체 키를 먼저 추가하세요.")
+        path=str(path)+".pub"
     p=run(*ssh_options(path),"-T",*destination(req),"python3","-I","-",data=code)
     require(not p.returncode,"SSH 실패 · 호스트 지문, 사용자, 키 등록, 서버 Python 3 및 파일 권한을 확인하세요.")
     return json.loads(p.stdout)
@@ -356,6 +425,12 @@ def server_op(action,req,apply):
     else:
         require(action=="server-revoke" and target!=fp and state["keys"].count(target)==1,
                 "사용 중인 키 회수 금지 · 다른 키로 먼저 인증하세요.")
+        alias=SSH/"maru.d"/("maru-"+req["ip"].replace(".","-")+".conf")
+        require(not os.path.lexists(alias) or "    IdentityFile ~/.ssh/"+req["name"] in runtime.read(alias).splitlines(),
+                "이 기기의 SSH 별칭을 먼저 대체 키로 갱신하세요.")
+        active=json.loads(runtime.read(STATE/"brain.json") or "{}")
+        require(active.get("ip")!=req["ip"] or active.get("fp")!=target,
+                "먼저 대체 키로 Brain 터널을 다시 연결하세요.")
         task["op"]="remove"
         label="회수"
     if not apply:
@@ -382,18 +457,12 @@ def alias_op(action,req,apply):
     require(not directory.is_symlink() and not file.is_symlink(),"SSH 별칭 경로 확인 필요")
     previous=runtime.read(file)
     marker="# MARU "+req["node"]+"\n"
-    require(not file.exists() or previous.startswith(marker),"다른 기기의 기존 SSH 설정을 유지합니다.")
-    if action=="unbind":
-        require(previous.startswith(marker),"등록된 별칭이 없습니다.")
-        if apply:
-            file.unlink()
-            return "로컬 별칭 해제 완료 · 서버 키는 그대로 유지합니다."
-        return f"{alias} 로컬 별칭 해제\n"+ops.digest(previous)[:12]
-    text=marker+f"""Host {alias}
+    def config_text(user,port,name):
+        return marker+f"""Host {alias}
     HostName {req['ip']}
-    User {req['user']}
-    Port {dest[1]}
-    IdentityFile ~/.ssh/{path.name}
+    User {user}
+    Port {port}
+    IdentityFile ~/.ssh/{name}
     IdentitiesOnly yes
     AddKeysToAgent yes
     UseKeychain yes
@@ -401,6 +470,16 @@ def alias_op(action,req,apply):
     StrictHostKeyChecking yes
 Host *
 """
+    if file.exists():
+        old=re.search(r"    User ([\w.-]+)\n    Port ([0-9]+)\n    IdentityFile ~/\.ssh/([\w.-]+)\n",previous)
+        require(old and previous==config_text(*old.groups()),"다른 기기 또는 직접 수정한 SSH 설정은 유지합니다.")
+    if action=="unbind":
+        require(previous,"등록된 별칭이 없습니다.")
+        if apply:
+            file.unlink()
+            return "로컬 별칭 해제 완료 · 서버 키는 그대로 유지합니다."
+        return f"{alias} 로컬 별칭 해제\n"+ops.digest(previous)[:12]
+    text=config_text(req["user"],dest[1],path.name)
     if not apply:
         return f"{alias} 등록 및 교체 · 이전 설정 {ops.digest(previous)[:12]}\n{text}"
     remote(req,dict(op="list"))
@@ -476,9 +555,11 @@ def local_op(action,req,apply):
         return "현재 SSH 에이전트에서만 키를 해제합니다.\n"+fp
     require(action=="retire","지원하지 않는 작업")
     require(fp not in agent(),"에이전트에서 먼저 해제하세요.")
+    require(any(row["pair"] and row["fp"]!=fp for row in local()),"마지막 로컬 키는 분리할 수 없습니다.")
+    require(json.loads(runtime.read(STATE/"brain.json") or "{}").get("fp")!=fp,
+            "먼저 새로운 키로 Brain 터널을 연결하세요.")
     for alias in (SSH/"maru.d").glob("*.conf"):
-        require("IdentityFile ~/.ssh/"+path.name not in runtime.read(alias).splitlines() and
-                not any(line.strip()=="IdentityFile ~/.ssh/"+path.name for line in runtime.read(alias).splitlines()),
+        require(not any(line.strip()=="IdentityFile ~/.ssh/"+path.name for line in runtime.read(alias).splitlines()),
                 "먼저 이 키를 사용하는 MARU 별칭을 교체하거나 해제하세요.")
     target=SSH/"maru-retired"
     require(not target.is_symlink() and path.stat().st_nlink==1,"키 파일 또는 보관 위치 확인 필요")
@@ -499,28 +580,12 @@ def local_op(action,req,apply):
     return "로컬 키 분리 완료 · "+str(dest)
 
 
-def github_binding(action,req,apply):
-    path,_=identity(req)
-    account,keys=github()
-    require(req["account"]==account and req["fp"] in {k["fp"] for k in keys},"등록 계정을 확인하세요.")
-    directory=SSH/"maru.d"
-    file=directory/"github.conf"
-    previous=runtime.read(file)
-    marker="# MARU GitHub authentication\n"
-    require(not file.is_symlink() and not directory.is_symlink() and
-            (not file.exists() or previous.startswith(marker)),"기존 GitHub 사용자 설정 보호")
-    if action=="gh-unbind":
-        require(previous.startswith(marker),"MARU가 지정한 GitHub 키가 없습니다.")
-        if apply:
-            file.unlink()
-            return "GitHub 기본 키 지정 해제 · 원격 등록 유지"
-        return "MARU의 github.com 키 지정을 해제합니다.\n"+ops.digest(previous)[:12]
-    if not apply:
-        return "github.com 인증 시험 후 이 Mac의 기본 SSH 키로 설정합니다.\n"+req["fp"]+"\n기존 설정 "+ops.digest(previous)[:12]
-    github_test(path,account)
-    text=marker+f"""Host github.com
+def git_text(host,name):
+    label="GitHub" if host=="github.com" else "GitLab "+host
+    return f"""# MARU {label} authentication
+Host {host}
     User git
-    IdentityFile ~/.ssh/{path.name}
+    IdentityFile ~/.ssh/{name}
     IdentitiesOnly yes
     AddKeysToAgent yes
     UseKeychain yes
@@ -528,19 +593,61 @@ def github_binding(action,req,apply):
     StrictHostKeyChecking yes
 Host *
 """
-    runtime.write(file,text)
+
+
+def git_config(host):
+    directory=SSH/"maru.d"
+    file=directory/("github.conf" if host=="github.com" else "gitlab-"+ops.digest(host)[:20]+".conf")
+    require(not SSH.is_symlink() and not directory.is_symlink() and not file.is_symlink(),"SSH 설정 경로를 확인하세요.")
+    previous=runtime.read(file)
+    match=re.search(r"^    IdentityFile ~/.ssh/([a-zA-Z0-9_.-]+)$",previous,re.MULTILINE)
+    bound=match[1] if match and previous==git_text(host,match[1]) else ""
+    return file,previous,bound
+
+
+def check_default(host,path):
+    config=run("/usr/bin/ssh","-G",host)
+    lines=config.stdout.splitlines()
+    require(not config.returncode and "hostname "+host in lines and "user git" in lines and
+            "identitiesonly yes" in lines and "port 22" in lines and
+            [line for line in lines if line.startswith("identityfile ")]==["identityfile ~/.ssh/"+path.name],
+            "기존 SSH 설정과 충돌합니다. ~/.ssh/config 상단의 Include ~/.ssh/maru.d/*.conf 및 중복 키를 확인하세요.")
+
+
+def git_binding(host,path,apply):
+    file,previous,bound=git_config(host)
+    require(not file.exists() or bound,"직접 수정한 SSH 설정은 변경하지 않습니다.")
+    if path is None:
+        require(bound,"MARU가 지정한 기본 키가 없습니다.")
+        if apply:
+            file.unlink()
+            return host+" 기본 키 지정 해제 · 원격 등록 유지"
+        return f"{host}의 기본 키 {bound} 지정 해제 · 원격 등록 유지"
+    config=SSH/"config"
+    fresh=not os.path.lexists(config)
+    include="Include ~/.ssh/maru.d/*.conf\n"
+    if fresh:
+        require(not any(p!=file for p in file.parent.glob("*.conf")),"다른 SSH 설정이 있습니다. 직접 Include 설정을 확인하세요.")
+    if not apply:
+        detail="\n~/.ssh/config 새로 생성 · "+include if fresh else ""
+        return f"{host} 인증 시험 후 기본 키 지정\n{bound or '미지정'} → {path.name}\n{public(path.name)[0]}"+detail
+    runtime.write(file,git_text(host,path.name))
+    created=False
     try:
-        config=run("/usr/bin/ssh","-G","github.com").stdout.splitlines()
-        require("hostname github.com" in config and "user git" in config and "identitiesonly yes" in config and
-                [line for line in config if line.startswith("identityfile ")]==["identityfile ~/.ssh/"+path.name],
-                "다른 GitHub 키 설정과 충돌합니다. 기존 설정으로 복원합니다.")
+        if fresh:
+            with config.open("x") as f:
+                created=True
+                f.write(include)
+        check_default(host,path)
     except Exception:
         if previous:
             runtime.write(file,previous)
         else:
             file.unlink()
+        if created and runtime.read(config)==include:
+            config.unlink()
         raise
-    return "GitHub 기본 SSH 키 지정 완료"
+    return host+" 기본 SSH 키 지정 완료"
 
 
 def login_file():
@@ -569,14 +676,12 @@ def login_op(action,apply):
 
 
 def dispatch(action,req,apply):
-    if action in ("gh-bind","gh-unbind"):
-        return github_binding(action,req,apply)
+    if action in ("git-bind","git-unbind","git-test","git-add","git-revoke"):
+        return git_op(action,req,apply)
     if action in ("login-on","login-off"):
         return login_op(action,apply)
     if action in ("unload","retire"):
         return local_op(action,req,apply)
-    if action in ("gh-test","gh-add","gh-revoke"):
-        return github_op(action,req,apply)
     if action in ("server-list","server-add","server-revoke"):
         return server_op(action,req,apply)
     if action in ("start","stop"):
@@ -602,9 +707,18 @@ def interactive_command(req,action):
 
 def launch_session(req):
     import time
-    fields=("action","node","ip","user","port","name","fp")
+    fields=("action","node","ip","user","port","name","fp","host")
     ticket={k:req.get(k,"") for k in fields}
     require(all(isinstance(v,str) and len(v)<=256 for v in ticket.values()),"접속 정보 형식 오류")
+    action=ticket["action"]
+    if action=="create":
+        new_path(ticket["name"])
+    elif action=="load":
+        identity(ticket)
+    elif action=="git-trust":
+        require(ticket["host"] in git_accounts.hosts(),"Git 호스트를 확인하세요.")
+    else:
+        require(action in ("connect","password"),"터미널 작업을 확인하세요.")
     # One short-lived handoff to a fixed executable, without shell interpolation.
     path=STATE/"session.json"
     with w.package_change():
@@ -619,7 +733,7 @@ def launch_session(req):
         except Exception:
             path.unlink(missing_ok=True)
             raise
-    return dict(message="터미널에 접속을 요청했습니다. 인증 결과는 터미널에서 확인하세요.")
+    return dict(message="터미널에서 작업을 마친 뒤 새로고침하세요.")
 
 
 def take_session():
@@ -637,6 +751,16 @@ def take_session():
 def session():
     require(sys.stdin.isatty() and sys.stdout.isatty(),"터미널에서만 접속할 수 있습니다.")
     req=take_session()
+    if req["action"] in ("create","load"):
+        return load_key(req["name"],None if req["action"]=="create" else req["fp"])
+    if req["action"]=="git-trust":
+        host=req["host"]
+        require(host in git_accounts.hosts(),"Git 호스트를 확인하세요.")
+        print(host,"· 공식 문서 또는 관리자가 제공한 지문과 일치할 때만 yes를 입력하세요.")
+        print("호스트 등록만 시도하므로 마지막 인증 거부는 정상입니다.",flush=True)
+        subprocess.run(["/usr/bin/ssh","-F","/dev/null","-oStrictHostKeyChecking=ask","-oPreferredAuthentications=none",
+                        "-oConnectTimeout=6","-oForwardAgent=no","-T","git@"+host])
+        return
     print("접속 대상과 네트워크를 다시 확인합니다…",flush=True)
     cmd=interactive_command(req,req["action"])
     print(f'SSH · {cmd[-1]} · 포트 {int(req["port"])}')
@@ -667,11 +791,9 @@ def main(args):
         terminal()
         return
     if args==["list"]:
-        events=runtime.read(STATE/"events.jsonl").splitlines()[-10:]
-        return dict(local=local(),tunnel=control("check"),login=login_file().is_file(),events=events[::-1])
+        return dict(local=local(),hosts=git_accounts.hosts(),tunnel=control("check"),login=login_file().is_file(),events=recent_events())
     if args==["github"]:
-        account,keys=github()
-        return dict(account=account,keys=[k["fp"] for k in keys])
+        return git_inventory("github.com")
     if args==["discover"]:
         return discover()
     if args==["peers"]:
@@ -680,12 +802,16 @@ def main(args):
     req=json.loads(sys.stdin.read(8192))
     action=req["action"]
     if args==["read"]:
-        require(action in ("server-list","gh-test","copy"),"조회 작업만 지원합니다.")
+        require(action in ("server-list","git-list","git-test","copy"),"조회 작업만 지원합니다.")
+        if action=="git-list":
+            return git_inventory(req["host"])
         if action=="copy":
-            return dict(message=identity(req)[1])
+            fp,key=public(req["name"])
+            require(fp==req["fp"],"지문 변경 · 다시 조회하세요.")
+            return dict(message=key)
         data=dispatch(action,req,False)
         return data if isinstance(data,dict) else dict(message=data)
-    require(action not in ("server-list","gh-test"),"read로 실행하세요.")
+    require(action not in ("server-list","git-test"),"read로 실행하세요.")
     token=req.pop("token",None)
     with w.package_change():
         message=dispatch(action,req,False)
@@ -694,14 +820,23 @@ def main(args):
             return dict(message=message,token=expected)
         require(token==expected,"등록 상태가 변경되었습니다. 다시 확인하세요.")
         fp=req["target"] if action.endswith("revoke") else req.get("fp","")
-        target="github" if action.startswith("gh-") else "device" if action not in ("unload","retire") else "local"
+        if action.startswith("git-"):
+            target="github" if req["host"]=="github.com" else "gitlab"
+            if action=="git-unbind":
+                bound=git_config(req["host"])[2]
+                try:
+                    fp=public(bound)[0]
+                except (ValueError,OSError):
+                    fp=""
+        else:
+            target="local" if action in ("unload","retire") else "device"
         try:
             result=dispatch(action,req,True)
         except Exception:
             audit(action,fp,"failed",target)
             raise
         audit(action,fp,"ok",target)
-        return dict(message=result)
+        return result if isinstance(result,dict) else dict(message=result)
 
 
 if __name__=="__main__":

@@ -205,7 +205,7 @@ def main(args):
     verb,folder,*params = args
     root = Path(folder)
     require(root.is_absolute() and root.resolve()==root and not root.name.startswith('.') and
-            root.parent in [base for _,base in portfolio.roots(studio.policy()['projects'])] and
+            portfolio.project_group(root) in studio.policy()['projects'] and
             (root/'.git').is_dir() and not (root/'.git').is_symlink(),'등록한 프로젝트의 기본 Git 폴더를 선택하세요.')
     if verb=='apply':
         require(len(params)==3 and params[2],'승인을 다시 확인하세요.')

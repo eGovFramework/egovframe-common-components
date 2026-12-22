@@ -1,4 +1,4 @@
-import unittest, tempfile, subprocess, json
+import io, unittest, tempfile, subprocess, json
 from pathlib import Path
 from unittest.mock import patch
 import ssh_manage as s
@@ -8,9 +8,13 @@ class Keys(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.home=Path(tmp.name)
+        self.home=Path(tmp.name).resolve()
         for attr,value in [('SSH',self.home/'.ssh'),('STATE',self.home/'state')]:
             p=patch.object(s,attr,value)
+            p.start()
+            self.addCleanup(p.stop)
+        for obj,attr,value in [(s.w,'STATE',self.home/'lock'),(s.git_accounts,'STORE',self.home/'git-hosts.json')]:
+            p=patch.object(obj,attr,value)
             p.start()
             self.addCleanup(p.stop)
         s.SSH.mkdir(mode=0o700)
@@ -34,21 +38,134 @@ class Keys(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.identity({'name':'existing','fp':proof})
 
-    def test_github(self):
+    def test_create_requires_passphrase(self):
+        def generate(args,check):
+            # Simulate submitting a blank passphrase in Terminal.
+            path=args[args.index('-f')+1]
+            path.write_bytes((s.SSH/'new').read_bytes())
+            Path(str(path)+'.pub').write_bytes((s.SSH/'new.pub').read_bytes())
+        with patch.object(s.sys.stdin,'isatty',return_value=True),patch.object(s.subprocess,'run',side_effect=generate):
+            with self.assertRaisesRegex(ValueError,'암호'):
+                s.create('maru_gitlab')
+        self.assertFalse((s.SSH/'maru_gitlab').exists())
+        self.assertFalse((s.SSH/'maru_gitlab.pub').exists())
+        with self.assertRaises(ValueError):
+            s.launch_session(dict(action='create',name='../config'))
+
+    def test_git_rotation(self):
+        host='team.example.org'
+        s.git_accounts.STORE.write_text(json.dumps([host]))
+        fp,key=s.public('new')
+        old,previous=s.public('existing')
+        records=[dict(id=8,key=previous,title='other Mac',usage_type='auth_and_signing')]
+        writes=[]
+        def request(h,secret,route,method='GET',body=None):
+            self.assertEqual(h,host)
+            self.assertEqual(secret,'ticket')
+            if route=='user':
+                return dict(id=17,username='dev')
+            if method=='GET':
+                return list(records)
+            writes.append((route,method))
+            if method=='POST':
+                self.assertEqual(body,dict(key=key,title='MARU new',usage_type='auth'))
+                records.append(dict(id=9,**body))
+            else:
+                records.pop(0)
+
+        def call(command,**req):
+            with patch.object(s.sys,'stdin',io.StringIO(json.dumps(req))):
+                return s.main([command])
+
+        req=dict(name='new',fp=fp,host=host,target=old,account='dev')
+        with patch.object(s.git_accounts,'token',return_value='ticket'),patch.object(s.git_accounts,'request',side_effect=request),patch.object(s,'git_test') as test,patch.object(s,'check_default'):
+            snapshot=call('read',action='git-list',host=host)
+            self.assertEqual(snapshot['entries'][0]['title'],'other Mac')
+            self.assertEqual(snapshot['keys'],[old])
+            req.update(action='git-add',version=snapshot['version'])
+            plan=call('plan',**req)
+            self.assertFalse(writes)
+            with self.assertRaises(ValueError):
+                call('apply',token='stale',**req)
+            self.assertFalse(writes)
+            snapshot=call('apply',token=plan['token'],**req)
+            req.update(action='git-revoke',version=snapshot['version'])
+            with self.assertRaisesRegex(ValueError,'기본 키'):
+                call('plan',**req)
+            req.update(action='git-bind')
+            snapshot=call('apply',token=call('plan',**req)['token'],**req)
+            self.assertEqual(snapshot['bound'],'new')
+            req.update(action='git-revoke',version=snapshot['version'])
+            plan=call('plan',**req)
+            self.assertIn('서명',plan['message'])
+            test.side_effect=ValueError('인증 실패')
+            with self.assertRaisesRegex(ValueError,'인증 실패'):
+                call('apply',token=plan['token'],**req)
+            self.assertEqual(writes,[('user/keys','POST')])
+            test.side_effect=None
+            snapshot=call('apply',token=plan['token'],**req)
+            self.assertEqual(writes[-1],('user/keys/8','DELETE'))
+            self.assertEqual(snapshot['keys'],[fp])
+            self.assertTrue((s.SSH/'existing').is_file())
+            events=(s.STATE/'events.jsonl').read_text()
+            self.assertNotIn('ticket',events)
+            self.assertNotIn(host,events)
+            self.assertIn('failed',events)
+            req.update(version=snapshot['version'],target=fp)
+            with self.assertRaisesRegex(ValueError,'마지막'):
+                call('plan',**req)
+            records.append(dict(id=10,key=previous,title='signing',usage_type='signing'))
+            self.assertEqual(s.git_inventory(host)['keys'],[fp])
+            with self.assertRaisesRegex(ValueError,'변경'):
+                call('plan',**req)
+            with self.assertRaises(ValueError):
+                s.git_inventory('unregistered.example.org')
+
+    def test_git_greeting(self):
+        path=s.SSH/'new'
         fp=s.public('new')[0]
-        old=s.public('existing')[0]
-        req=dict(name='new',fp=fp,target=old,account='leejongyoung')
-        with patch.object(s,'github',return_value=('leejongyoung',[dict(fp=fp,id=9),dict(fp=old,id=8)])),patch.object(s,'github_test',side_effect=ValueError),patch.object(s,'gh') as api:
+        with patch.object(s,'agent',return_value={fp}),patch.object(s,'run') as run:
+            run.return_value=subprocess.CompletedProcess([],1,'',"Hi dev! You've successfully authenticated, but GitHub does not provide shell access.")
+            s.git_test(path,'github.com','dev',fp)
+            self.assertIn(str(path)+'.pub',run.call_args.args)
             with self.assertRaises(ValueError):
-                s.github_op('gh-revoke',req,True)
-            api.assert_not_called()
-        with patch.object(s,'github',return_value=('leejongyoung',[dict(fp=old,id=8)])),patch.object(s,'gh') as api:
+                s.git_test(path,'github.com','other',fp)
+            run.return_value=subprocess.CompletedProcess([],0,'Welcome to GitLab, @dev!\n','')
+            s.git_test(path,'team.example.org','dev',fp)
             with self.assertRaises(ValueError):
-                s.github_op('gh-revoke',req,True)
-            api.assert_not_called()
-        with patch.object(s,'github',side_effect=[('leejongyoung',[dict(fp=fp,id=9),dict(fp=old,id=8)]),('leejongyoung',[dict(fp=fp,id=9)])]),patch.object(s,'github_test'),patch.object(s,'gh') as api:
-            s.github_op('gh-revoke',req,True)
-            api.assert_called_once_with('user/keys/8','DELETE')
+                s.git_test(path,'team.example.org','other',fp)
+
+    def test_github_config_preserved(self):
+        host='github.com'
+        config=s.SSH/'config'
+        config.write_text('Host *\n    ServerAliveInterval 20\n')
+        file=s.git_config(host)[0]
+        file.parent.mkdir()
+        original=s.git_text(host,'existing')
+        file.write_text(original)
+        with patch.object(s,'check_default',side_effect=ValueError):
+            with self.assertRaises(ValueError):
+                s.git_binding(host,s.SSH/'new',True)
+        self.assertEqual(file.read_text(),original)
+        self.assertEqual(config.read_text(),'Host *\n    ServerAliveInterval 20\n')
+        file.write_text(original+'# manual\n')
+        with self.assertRaises(ValueError):
+            s.git_binding(host,None,True)
+        self.assertEqual(file.read_text(),original+'# manual\n')
+
+    def test_preserve_custom_alias(self):
+        req=dict(node='peer',ip='100.100.1.2',user='dev',name='new',fp=s.public('new')[0])
+        with patch.object(s,'destination',return_value=['-p','22','dev@100.100.1.2']):
+            text=s.alias_op('bind',req,False).split('\n',1)[1]
+            path=s.SSH/'maru.d/maru-100-100-1-2.conf'
+            path.parent.mkdir()
+            path.write_text(text+'    ServerAliveInterval 20\n')
+            with self.assertRaisesRegex(ValueError,'직접 수정'):
+                s.alias_op('unbind',req,True)
+            self.assertIn('ServerAliveInterval',path.read_text())
+            path.write_text(text)
+            s.alias_op('unbind',req,True)
+            self.assertFalse(path.exists())
 
     def test_existing_server_rotation(self):
         import authorized_edit as ae
@@ -94,6 +211,8 @@ class Keys(unittest.TestCase):
             self.assertEqual(len(list((s.SSH/'maru-retired').glob('*/existing.pub'))),1)
             self.assertFalse((s.SSH/'existing').exists())
             self.assertTrue((s.SSH/'new').is_file())
+            with self.assertRaisesRegex(ValueError,'마지막'):
+                s.local_op('retire',dict(name='new',fp=s.public('new')[0]),True)
 
     def test_managed_login(self):
         path=self.home/'agent.plist'
@@ -125,10 +244,10 @@ class Keys(unittest.TestCase):
             self.assertIn('-oStrictHostKeyChecking=yes',args)
             return subprocess.run(['/usr/bin/python3','-I','-'],env=dict(os.environ,HOME=str(remote_home)),
                                   input=kwargs['data'],capture_output=True,text=True)
-        with patch.object(s,'run',side_effect=run),patch.object(s,'destination',return_value=['example']):
+        with patch.object(s,'run',side_effect=run),patch.object(s,'destination',return_value=['example']),patch.object(s,'agent',return_value={fp,other}):
             req['version']=s.remote(req,dict(op='list'))['version']
             s.server_op('server-add',req,True)
-            req.update(name='new',fp=other,target=fp,version=s.remote(req,dict(op='list'))['version'])
+            req.update(action='server-revoke',name='new',fp=other,target=fp,version=s.remote(req,dict(op='list'))['version'])
             s.server_op('server-revoke',req,True)
             self.assertEqual(s.remote(req,dict(op='list'))['keys'],[other])
 

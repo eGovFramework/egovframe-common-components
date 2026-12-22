@@ -179,6 +179,10 @@ def inspect(folder, active=None):
         result = re.search(pattern,text,re.M|re.I)
         return result[1] if result else ''
 
+    attributes = read('.gitattributes')
+    if any(re.search(r'\sfilter=lfs(?:\s|$)',line) for line in attributes.splitlines()
+           if not line.lstrip().startswith('#')):
+        tool('git-lfs','.gitattributes','Git LFS',route=3)
     pom = read('pom.xml')
     gradle = first('build.gradle.kts','build.gradle')
     java_text = pom+'\n'+read(gradle)
@@ -480,8 +484,8 @@ def main(args):
     execute = len(args)==5 and args[0]=='run' and args[3]=='--approve'
     w.require(len(args)==1 or execute,'프로젝트를 지정하세요. 실행하려면 명령별 승인이 필요합니다.')
     folder = Path(args[1] if execute else args[0])
-    w.require(folder.is_absolute() and folder.parent.parent==portfolio.project_root() and folder.parent.name in studio.policy()['projects']
-              and folder.parent.name in portfolio.GROUPS and folder.is_dir() and folder.resolve()==folder and not folder.name.startswith('.')
+    w.require(folder.is_absolute() and portfolio.project_group(folder) in studio.policy()['projects']
+              and folder.is_dir() and folder.resolve()==folder and not folder.name.startswith('.')
               and not (folder/'.git').is_symlink() and not any(ord(c)<32 for c in str(folder)), '등록된 프로젝트 경로를 확인하세요.')
     return run(folder,args[2],args[4]) if execute else inspect(folder)
 

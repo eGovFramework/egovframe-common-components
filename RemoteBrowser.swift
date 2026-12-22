@@ -1,0 +1,481 @@
+import SwiftUI
+import AppKit
+
+private struct RemoteRow: Decodable, Identifiable {
+    let id: String
+    let detail, visibility, language, branch, date, sha, kind, author: String?
+    let group, fork, archived: Bool?
+    let parents: [String]?
+    var namespace: String { id.split(separator: "/").dropLast().joined(separator: "/") }
+    var changed: String { String((date ?? "").prefix(10)) }
+    var access: String {
+        switch visibility {
+        case "public": return "공개"
+        case "internal": return "내부"
+        default: return "비공개"
+        }
+    }
+}
+
+private struct RemoteResult: Decodable {
+    var hosts: [String]?
+    var rows: [RemoteRow]?
+    var more: Bool?
+    var error, notice, text, local, language: String?
+
+    static func fetch(_ action: String, _ fields: [String:String]) async -> Self {
+        await Task.detached {
+            do {
+                let data = try JSONEncoder().encode(fields)
+                let response = try query("remote-browser", [action], input: String(decoding:data, as:UTF8.self))
+                return try JSONDecoder().decode(RemoteResult.self, from:Data(response.utf8))
+            } catch {
+                return RemoteResult(error:"원격 조회에 실패했습니다. Git 연결을 확인하세요.")
+            }
+        }.value
+    }
+}
+
+private struct RemotePages {
+    var rows = [RemoteRow]()
+    var page = 1
+    var more = false
+    var busy = false
+    var error = ""
+    var notice = ""
+
+    mutating func accept(_ response: RemoteResult) {
+        busy = false
+        error = response.error ?? ""
+        guard error.isEmpty else { return }
+        notice = response.notice ?? ""
+        var known = Set(rows.map(\.id))
+        for row in response.rows ?? [] where known.insert(row.id).inserted { rows.append(row) }
+        more = response.more == true
+        page += 1
+    }
+
+    @ViewBuilder func footer(_ load: @escaping () -> Void) -> some View {
+        if busy { ProgressView().controlSize(.small) }
+        if !notice.isEmpty { Text(notice).foregroundStyle(.secondary) }
+        if !error.isEmpty {
+            HStack { Text(error).foregroundStyle(.orange); Button("다시 시도",action:load) }.disabled(busy)
+        } else if more {
+            Button("더 불러오기",action:load).disabled(busy)
+        } else if rows.isEmpty && !busy { Text("표시할 항목이 없습니다.").foregroundStyle(.secondary) }
+    }
+}
+
+private struct CloneRequest: Identifiable {
+    let url, branch: String
+    var id: String { url }
+}
+
+private func copyRemote(_ address: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(address, forType:.string)
+}
+
+private struct RemoteLinks: View {
+    let address: String
+    var body: some View {
+        if let url = URL(string:address), url.scheme == "https" {
+            Link("웹에서 보기",destination:url)
+            Button("URL 복사") { copyRemote(address) }
+        }
+    }
+}
+
+struct RemoteBrowser: View {
+    let initialHost: String
+    let accounts: () -> Void
+    let openProject: (String) -> Void
+    @ViewState private var hosts = [String]()
+    @ViewState private var host = "github.com"
+    @ViewState private var hostError = ""
+    @ViewState private var clone: CloneRequest?
+    @ViewState private var refresh = 0
+
+    var body: some View {
+        Section {
+            HStack {
+                if !hosts.isEmpty {
+                    Picker("호스트",selection:$host) {
+                        ForEach(hosts,id:\.self) { Text($0).tag($0) }
+                    }.frame(maxWidth:290)
+                }
+                Spacer()
+                Button("Git 계정 · 로그인", action:accounts)
+                Button("URL로 복제…") { clone = CloneRequest(url:"",branch:"") }
+                Button("새로고침",systemImage:"arrow.clockwise") { refresh += 1 }
+            }
+            if !hostError.isEmpty { Text(hostError).foregroundStyle(.orange) }
+        }
+        .task(id:refresh) {
+            let result = await RemoteResult.fetch("hosts",[:])
+            guard !Task.isCancelled else { return }
+            let options = result.hosts ?? []
+            let requested = hosts.isEmpty ? initialHost : host
+            host = options.contains(requested) ? requested : (options.contains("github.com") ? "github.com" : options.first ?? "github.com")
+            hosts = options
+            hostError = result.error ?? (options.isEmpty ? "Git 계정에서 호스트를 연결하세요." : "")
+        }
+        .sheet(item:$clone) { request in
+            ClonePanel(url:request.url,branch:request.branch,openProject:openProject)
+        }
+        if hosts.contains(host) {
+            RemoteCatalog(host:host,clone:$clone,openProject:openProject).id("\(host):\(refresh)")
+        }
+    }
+}
+
+private struct RemoteCatalog: View {
+    let host: String
+    @Binding var clone: CloneRequest?
+    let openProject: (String) -> Void
+    @ViewState private var pages = RemotePages()
+    @ViewState private var search = ""
+    @ViewState private var namespace = ""
+    @ViewState private var filter = "전체"
+    @ViewState private var byName = false
+    @ViewState private var selected: RemoteRow?
+    @ViewState private var languages = [String:String]()
+
+    private var matches: [RemoteRow] {
+        let found = pages.rows.filter { row in
+            guard namespace.isEmpty || row.namespace == namespace else { return false }
+            let language = languages[row.id] ?? row.language ?? ""
+            guard search.isEmpty || [row.id,row.detail ?? "",language].contains(where:{ $0.localizedCaseInsensitiveContains(search) }) else { return false }
+            switch filter {
+            case "개인": return row.group == false
+            case "조직·그룹": return row.group == true
+            case "Fork": return row.fork == true
+            case "보관": return row.archived == true
+            case "전체": return true
+            default: return row.access == filter
+            }
+        }
+        return byName ? found.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending } : found
+    }
+
+    var body: some View {
+        if let selected {
+            RemoteRepository(host:host,repo:selected,clone:$clone,openProject:openProject,
+                             back:{ self.selected = nil },language:{ languages[selected.id] = $0 })
+        } else {
+            Section("접근 가능한 저장소 · \(pages.rows.count)개 불러옴") {
+                TextField("불러온 저장소 이름 · 설명 · 언어 검색",text:$search).textFieldStyle(.roundedBorder)
+                HStack {
+                    Picker("소유자",selection:$namespace) {
+                        Text("전체").tag("")
+                        ForEach(Set(pages.rows.map(\.namespace)).sorted(),id:\.self) { Text($0).tag($0) }
+                    }
+                    Picker("필터",selection:$filter) {
+                        ForEach(["전체","개인","조직·그룹","공개","비공개","내부","Fork","보관"],id:\.self) { Text($0).tag($0) }
+                    }
+                    Picker("정렬",selection:$byName) { Text("최근 변경").tag(false); Text("이름").tag(true) }
+                }
+                if host != "github.com" { Text("GitLab 주요 언어는 저장소를 열 때 조회합니다.").foregroundStyle(.secondary) }
+            }
+            Section {
+                let rows = matches
+                if rows.isEmpty && !pages.rows.isEmpty { Text("불러온 목록에 일치하는 저장소가 없습니다.") }
+                ForEach(rows) { row in
+                    HStack {
+                        VStack(alignment:.leading,spacing:4) {
+                            Button(row.id) { selected = row }.buttonStyle(.link).font(.headline)
+                            if let detail = row.detail, !detail.isEmpty { Text(verbatim:detail).lineLimit(2) }
+                            Text([row.access,row.fork == true ? "Fork" : "",row.archived == true ? "보관" : "",
+                                  languages[row.id] ?? row.language ?? "",row.branch ?? "",row.changed].filter { !$0.isEmpty }.joined(separator:" · "))
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("탐색") { selected = row }
+                    }
+                }
+                pages.footer { Task { await load() } }
+            }.task { if pages.page == 1 && pages.error.isEmpty { await load() } }
+        }
+    }
+
+    private func load() async {
+        guard !pages.busy else { return }
+        pages.busy = true
+        let result = await RemoteResult.fetch("repos",["host":host,"page":String(pages.page)])
+        pages.accept(result)
+    }
+}
+
+private struct RemoteRepository: View {
+    let host: String
+    let repo: RemoteRow
+    @Binding var clone: CloneRequest?
+    let openProject: (String) -> Void
+    let back: () -> Void
+    let language: (String) -> Void
+    @ViewState private var info = RemoteResult()
+    @ViewState private var tab = "tree"
+    @ViewState private var ref: RemoteRow?
+    @ViewState private var path = [RemoteRow]()
+    @ViewState private var revision = 0
+    private var address: String { "https://\(host)/\(repo.id)" }
+    private var branch: String { ref?.id ?? repo.branch ?? "" }
+    private var gitlab: Bool { host != "github.com" }
+    private var fields: [String:String] {
+        ["host":host,"repo":repo.id,"ref":ref?.sha ?? branch,"path":path.map(\.id).joined(separator:"/"),
+         "sha":tab == "tree" ? path.last?.sha ?? ref?.sha ?? "" : ""]
+    }
+
+    var body: some View {
+        Section {
+            HStack {
+                Button("목록",systemImage:"chevron.left",action:back)
+                Text(verbatim:repo.id).font(.headline).textSelection(.enabled)
+                Spacer()
+                if let url = URL(string:address) { Link("웹에서 보기",destination:url) }
+                Menu("URL 복사") {
+                    Button("HTTPS") { copyRemote(address + ".git") }
+                    Button("SSH") { copyRemote("git@\(host):\(repo.id).git") }
+                }
+            }
+            Text([repo.access,info.language ?? repo.language ?? "","기본 브랜치: " + (repo.branch ?? ""),repo.changed].filter { !$0.isEmpty }.joined(separator:" · "))
+            if let notice = info.notice ?? info.error { Text(notice).foregroundStyle(.orange) }
+            HStack {
+                Label(branch.isEmpty ? "HEAD" : branch,systemImage:"arrow.triangle.branch").lineLimit(1)
+                if ref != nil { Button("기본으로") { ref = nil; path = []; tab = "tree" } }
+                Spacer()
+                if let local = info.local, !local.isEmpty {
+                    Button("프로젝트 열기") { openProject(local) }.help(local)
+                    Button("Sourcetree") { openSourcetree(local) }
+                }
+                Button("복제하기…") { clone = CloneRequest(url:address + ".git",branch:branch) }
+            }
+            Picker("내용",selection:$tab) {
+                Text("파일").tag("tree"); Text("브랜치").tag("branches"); Text("태그").tag("tags")
+                Text("커밋").tag("commits"); Text("이슈").tag("issues"); Text(gitlab ? "MR" : "PR").tag("pulls")
+            }.pickerStyle(.segmented).labelsHidden()
+            if tab == "tree" && !path.isEmpty {
+                HStack {
+                    Button("루트") { path = [] }
+                    Button("상위 폴더") { path.removeLast() }
+                    Text(verbatim:path.map(\.id).joined(separator:"/"))
+                }
+            }
+        }
+        .task(id:revision) {
+            let result = await RemoteResult.fetch("info",["host":host,"repo":repo.id])
+            guard !Task.isCancelled else { return }
+            info = result
+            if let name = info.language { language(name) }
+        }
+        .onChange(of:clone?.id) { _, next in if next == nil { revision += 1 } }
+        RemoteContent(tab:tab,fields:fields,address:address,gitlab:gitlab) { item in
+            if tab == "tree" { path.append(item) }
+            else { ref = item; path = []; tab = "tree" }
+        }.id([tab,branch,ref?.sha ?? ""] + path.map(\.id))
+    }
+}
+
+private struct RemoteContent: View {
+    let tab: String
+    let fields: [String:String]
+    let address: String
+    let gitlab: Bool
+    let select: (RemoteRow) -> Void
+    @ViewState private var pages = RemotePages()
+    @ViewState private var preview: RemoteRow?
+    @ViewState private var graph = [CommitLane]()
+    private var base: String { address + (gitlab ? "/-/" : "/") }
+
+    var body: some View {
+        Section {
+            if tab == "tree" {
+                if let readme = pages.rows.first(where:{ $0.kind == "blob" && ["readme.md","readme.markdown","readme"].contains($0.id.lowercased()) }) {
+                    Button("README 미리보기",systemImage:"book") { preview = readme }
+                }
+                ForEach(pages.rows) { row in
+                    if row.kind == "commit" {
+                        Label(row.id + " · 하위 모듈",systemImage:"shippingbox")
+                    } else {
+                        Button(row.id,systemImage:row.kind == "tree" ? "folder" : "doc.text") {
+                            if row.kind == "tree" { select(row) } else { preview = row }
+                        }.buttonStyle(.link)
+                    }
+                }
+            } else if tab == "commits" {
+                VStack(alignment:.leading,spacing:0) {
+                    ForEach(graph) { lane in
+                        HStack {
+                            lane.drawing
+                            VStack(alignment:.leading) {
+                                Text(verbatim:lane.row.detail ?? "").lineLimit(1)
+                                Text([String(lane.id.prefix(8)),lane.row.author ?? "",lane.row.changed].joined(separator:" · "))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("변경 내용") { preview = lane.row }
+                            RemoteLinks(address:base + "commit/" + lane.id)
+                        }.frame(height:52)
+                    }
+                }
+            } else if tab == "branches" || tab == "tags" {
+                ForEach(pages.rows) { row in
+                    HStack {
+                        Button(row.id) { select(row) }.buttonStyle(.link)
+                        Spacer()
+                        Text(String((row.sha ?? "").prefix(8))).font(.callout.monospaced())
+                    }
+                }
+            } else {
+                ForEach(pages.rows) { row in
+                    let route = tab == "issues" ? "issues/" : (gitlab ? "merge_requests/" : "pull/")
+                    HStack {
+                        VStack(alignment:.leading) {
+                            Text(verbatim:"#\(row.id)  \(row.detail ?? "")")
+                            Text((row.kind ?? "") + " · " + row.changed).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        RemoteLinks(address:base + route + row.id)
+                    }
+                }
+            }
+            pages.footer { Task { await load() } }
+        }
+        .task { if pages.page == 1 && pages.error.isEmpty { await load() } }
+        .sheet(item:$preview) { row in
+            RemotePreview(row:row,fields:fields,diff:tab == "commits")
+        }
+    }
+
+    private func load() async {
+        guard !pages.busy else { return }
+        pages.busy = true
+        var request = fields
+        request["page"] = String(pages.page)
+        let result = await RemoteResult.fetch(tab,request)
+        guard !Task.isCancelled else { pages.busy = false; return }
+        pages.accept(result)
+        if tab == "commits" { graph = CommitLane.layout(pages.rows) }
+    }
+}
+
+// Each column tracks a pending parent. Continue unrelated lines across merges.
+private struct CommitLane: Identifiable {
+    let row: RemoteRow
+    let column, width: Int
+    let connections: [(Int,Int)]
+    let parents: [Int]
+    let incoming: Bool
+    var id: String { row.id }
+
+    static func layout(_ rows: [RemoteRow]) -> [Self] {
+        var pending = [String]()
+        return rows.map { row in
+            let before = pending
+            let index = pending.firstIndex(of:row.id)
+            let column = index ?? pending.count
+            if let index { pending.remove(at:index) }
+            let parents = row.parents ?? []
+            for parent in parents.reversed() where !pending.contains(parent) {
+                pending.insert(parent,at:column)
+            }
+            let positions = Dictionary(uniqueKeysWithValues:pending.enumerated().map { ($1,$0) })
+            let lines = before.enumerated().compactMap { i, sha in positions[sha].map { (i,$0) } }
+            return Self(row:row,column:column,width:max(before.count,pending.count,column+1),
+                        connections:lines,parents:parents.compactMap { positions[$0] },incoming:index != nil)
+        }
+    }
+
+    var drawing: some View {
+        Canvas { context, size in
+            func point(_ lane: Int, _ fraction: CGFloat) -> CGPoint {
+                CGPoint(x:CGFloat(lane)*12+6,y:size.height*fraction)
+            }
+            var path = Path()
+            for (from,to) in connections {
+                path.move(to:point(from,0))
+                path.addLine(to:point(to,1))
+            }
+            let node = point(column,0.5)
+            if incoming { path.move(to:point(column,0)); path.addLine(to:node) }
+            for parent in parents { path.move(to:node); path.addLine(to:point(parent,1)) }
+            context.stroke(path,with:.color(.secondary),lineWidth:1.5)
+            context.fill(Path(ellipseIn:CGRect(x:node.x-4,y:node.y-4,width:8,height:8)),
+                         with:.color(parents.count > 1 ? .orange : .accentColor))
+        }.frame(width:CGFloat(width)*12)
+            .help("부모: " + (row.parents ?? []).map { String($0.prefix(8)) }.joined(separator:", "))
+    }
+}
+
+private struct RemotePreview: View {
+    let row: RemoteRow
+    let fields: [String:String]
+    let diff: Bool
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var page = 1
+    @ViewState private var result: RemoteResult?
+    @ViewState private var markdown: AttributedString?
+    @ViewState private var source = false
+
+    var body: some View {
+        VStack(alignment:.leading) {
+            HStack {
+                Text(verbatim:row.id).font(.headline).lineLimit(1)
+                Spacer()
+                if markdown != nil { Toggle("원문",isOn:$source) }
+                if page > 1 { Button("이전") { page -= 1 } }
+                if result?.more == true { Button("다음") { page += 1 } }
+                Button("닫기") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            if let result {
+                if let error = result.error { Text(error).foregroundStyle(.orange) }
+                if let notice = result.notice, !notice.isEmpty { Text(notice).foregroundStyle(.secondary) }
+                if let markdown, !source {
+                    ScrollView { Text(markdown).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled) }
+                        .environment(\.openURL,OpenURLAction { _ in .discarded })
+                } else if let text = result.text {
+                    ScrollView([.horizontal,.vertical]) {
+                        Text(verbatim:text.isEmpty ? "표시할 내용이 없습니다." : text)
+                            .font(.callout.monospaced()).textSelection(.enabled).fixedSize()
+                    }
+                }
+            } else { ProgressView() }
+            Spacer(minLength:0)
+        }.padding().frame(minWidth:650,idealWidth:820,minHeight:460,idealHeight:600)
+        .task(id:page) {
+            result = nil
+            markdown = nil
+            var request = fields
+            request["sha"] = diff ? row.id : row.sha
+            request["page"] = String(page)
+            let response = await RemoteResult.fetch(diff ? "diff" : "blob",request)
+            guard !Task.isCancelled else { return }
+            if !diff, let text = response.text, ["md","markdown"].contains((row.id as NSString).pathExtension.lowercased()) {
+                markdown = await Task.detached { Self.render(text) }.value
+            }
+            result = response
+        }
+    }
+
+    nonisolated private static func render(_ text: String) -> AttributedString? {
+        guard let value = try? AttributedString(markdown:text) else { return nil }
+        // Text renders inline attributes, but block boundaries need explicit spacing.
+        var rendered = AttributedString()
+        for (intent,range) in value.runs[\.presentationIntent] {
+            var block = AttributedString(value[range])
+            for item in intent?.components ?? [] {
+                switch item.kind {
+                case .header(let level): block.font = level == 1 ? .title : .headline
+                case .codeBlock: block.font = .body.monospaced()
+                case .listItem(let number):
+                    let ordered = intent?.components.contains { $0.kind == .orderedList } == true
+                    rendered.append(AttributedString(ordered ? "\(number). " : "• "))
+                default: break
+                }
+            }
+            rendered.append(block)
+            rendered.append(AttributedString("\n\n"))
+        }
+        return rendered
+    }
+}

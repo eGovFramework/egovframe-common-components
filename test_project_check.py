@@ -22,6 +22,15 @@ class ProjectCheckTests(unittest.TestCase):
         path.write_text(text)
         return path
 
+    def test_lfs_filters_require_tool_only_for_active_rules(self):
+        for rule,expected in [('# *.bin filter=lfs',False),('*.log filter=lfs-sample',False),
+                              ('*.gguf filter=lfs diff=lfs -text',True)]:
+            self.write('.gitattributes',rule)
+            with patch.object(pc.shutil,'which',return_value=None):
+                rows=pc.inspect(self.project,{})['rows']
+            self.assertEqual([(r['required'],r['state']) for r in rows if r['label']=='Git LFS'],
+                             [(True,'missing')] if expected else [])
+
     def test_node_and_private_configuration(self):
         self.write('package.json',json.dumps({'engines':{'node':'>=18 <21'},'packageManager':'pnpm@9.1.2',
             'dependencies':{'vue':'^3.2.0','pg':'9'},'scripts':{'test':'echo PRIVATE; touch unexpected','postinstall':'echo PRIVATE'}}))

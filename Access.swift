@@ -2,7 +2,12 @@ import SwiftUI
 import AppKit
 
 struct SSHResult:Decodable {
-    struct Key:Decodable {let name,fp:String; let pair,loaded:Bool}
+    struct Key:Decodable {let name,fp,algorithm:String; let pair,loaded:Bool}
+    struct Registration:Decodable,Identifiable {
+        let id:Int
+        let title,fp,expires:String
+        let auth,signing:Bool
+    }
     struct Peer:Decodable {
         let ip,host,node:String
         let online:Bool
@@ -12,9 +17,10 @@ struct SSHResult:Decodable {
     }
     let local:[Key]?
     let peers:[Peer]?
-    let tunnel,login:Bool?
-    let events,keys:[String]?
-    let message,token,account,version:String?
+    let tunnel,login,verified:Bool?
+    let events,keys,hosts:[String]?
+    let entries:[Registration]?
+    let message,token,account,version,bound:String?
 }
 
 @MainActor final class AccessModel:ObservableObject {
@@ -22,6 +28,27 @@ struct SSHResult:Decodable {
     @Published var peers:[SSHResult.Peer] = []
     @Published var remote:[String] = []
     @Published var events:[String] = []
+    @Published var tab = "내 SSH 키"
+    @Published var hosts = ["gitlab.com"]
+    @Published var gitlab = "gitlab.com"
+    @Published var entries:[SSHResult.Registration] = []
+    @Published var bound = ""
+    @Published var verified = false
+    @Published var purpose = "github"
+    @Published var proposed = ""
+    private var creating = ""
+    var host:String {tab=="GitHub" ? "github.com" : gitlab}
+    var isGit:Bool {tab=="GitHub" || tab=="GitLab"}
+    var suggestion:String {
+        let base = "maru_"+purpose
+        var candidate = base
+        var index = 2
+        while keys.contains(where:{$0.name==candidate}) {
+            candidate = base+"_"+String(index)
+            index += 1
+        }
+        return candidate
+    }
     @Published var name = ""
     @Published var node = ""
     @Published var user = NSUserName()
@@ -42,14 +69,16 @@ struct SSHResult:Decodable {
     var alternative:SSHResult.Key? { keys.first{$0.name==next} }
     func resetRemote() {
         version = ""; remote = []; target = ""; next = ""; account = ""
+        entries = []; bound = ""; verified = false
     }
     func run(_ action:String) {
         guard !busy else {return}
         var command = "plan"
-        if ["github","discover","list","apply"].contains(action) {command = action}
-        if ["connect","password"].contains(action) {command = "open"}
-        if ["server-list","gh-test","copy"].contains(action) {command = "read"}
-        let req = ["action":action,"name":name,"fp":key?.fp ?? "","account":account,"ip":peer?.ip ?? "",
+        if ["discover","list","apply"].contains(action) {command = action}
+        if ["connect","password","create","load","git-trust"].contains(action) {command = "open"}
+        if ["server-list","git-list","git-test","copy"].contains(action) {command = "read"}
+        let selected = action=="create" ? (proposed.isEmpty ? suggestion : proposed) : name
+        let req = ["action":action,"name":selected,"fp":key?.fp ?? "","account":account,"host":host,"ip":peer?.ip ?? "",
                    "node":node,"user":user,"port":port,"version":version,"new":next,
                    "target":action=="server-add" ? (alternative?.fp ?? "") : target]
         guard let data = try? JSONEncoder().encode(req) else {return}
@@ -75,15 +104,27 @@ struct SSHResult:Decodable {
                 if action=="copy",let text = result.message {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text,forType:.string)
-                    message = "공개키를 복사했습니다. 최초 등록은 승인된 서버 관리자에게 요청하세요."
+                    message = "공개키를 복사했습니다."
                     return
                 }
-                if let rows = result.local {
-                    keys = rows
-                    events = result.events ?? []
-                    tunnel = result.tunnel ?? false; login = result.login ?? false
-                    if key==nil {name = rows.first(where:{$0.pair})?.name ?? ""}
+                if action=="create" {creating = selected}
+                if action=="git-test" {verified = true}
+                if action=="apply" || result.local != nil {
                     resetRemote()
+                    let state:SSHResult
+                    if action=="apply" {
+                        state = try await Task.detached {
+                            try JSONDecoder().decode(SSHResult.self,from:Data(query("ssh",["list"]).utf8))
+                        }.value
+                    } else {state = result}
+                    keys = state.local ?? []; events = state.events ?? []
+                    tunnel = state.tunnel ?? false; login = state.login ?? false
+                    hosts = (state.hosts ?? []).filter{$0 != "github.com"}
+                    if !hosts.contains(gitlab) {gitlab = "gitlab.com"}
+                    if keys.contains(where:{$0.name==creating}) {
+                        name = creating; proposed = ""; creating = ""
+                    }
+                    if key==nil {name = keys.first(where:{$0.pair})?.name ?? keys.first?.name ?? ""}
                 }
                 if let rows = result.peers {
                     peers = rows
@@ -91,16 +132,11 @@ struct SSHResult:Decodable {
                     resetRemote()
                 }
                 if let rows = result.keys {
-                    remote = rows; account = result.account ?? ""; version = result.version ?? ""; target = ""
-                    message = "인증 키 \(rows.count)개 확인"
-                }
-                if action=="apply" {
                     resetRemote()
-                    let state = try await Task.detached {
-                        try JSONDecoder().decode(SSHResult.self,from:Data(query("ssh",["list"]).utf8))
-                    }.value
-                    keys = state.local ?? []; events = state.events ?? []; tunnel = state.tunnel ?? false; login = state.login ?? false
-                    if key==nil {name = ""}
+                    remote = rows; account = result.account ?? ""; version = result.version ?? ""
+                    entries = result.entries ?? []; bound = result.bound ?? ""
+                    verified = result.verified ?? false
+                    message = "인증 키 \(rows.count)개 확인"
                 }
                 if let output = result.message {message = output}
             } catch {
@@ -118,24 +154,19 @@ struct AccessSection:View {
     var body:some View {
         Section {
             if scope=="access" {
-                localKeys
+                Picker("SSH 설정",selection:$m.tab) {
+                    ForEach(["내 SSH 키","GitHub","GitLab","서버 연결","설정 및 기록"],id:\.self){Text($0)}
+                }.pickerStyle(.segmented).labelsHidden()
+                    .onChange(of:m.tab){_,_ in m.resetRemote(); m.message = ""}
+                status
+                if m.isGit {git}
+                else if m.tab=="서버 연결" {server}
+                else if m.tab=="설정 및 기록" {settings}
+                else {localKeys}
             } else {
-                DisclosureGroup(scope=="github" ? "GitHub SSH 인증 키" : "기기 연결 · Tailscale 및 Wi-Fi") {
-                    HStack {
-                        Button("키 생성·등록 도우미…") {
-                            if let url = Bundle.main.url(forResource:"ssh-tools",withExtension:"command") {
-                                NSWorkspace.shared.open(url)
-                            }
-                        }
-                        Button("새로고침",systemImage:"arrow.clockwise"){m.run("list")}
-                        if m.busy {ProgressView().controlSize(.small)}
-                    }
-                    keyPicker
-                    if let key=m.key {
-                        Text(key.fp).font(.caption.monospaced()).textSelection(.enabled)
-                    }
-                    if scope=="github" { github } else { devices }
-                    if !m.message.isEmpty {Text(m.message).textSelection(.enabled)}
+                DisclosureGroup("기기 연결 · Tailscale 및 Wi-Fi") {
+                    status
+                    server
                 }
             }
         }
@@ -147,81 +178,134 @@ struct AccessSection:View {
             Button("취소",role:.cancel){}
         } message: {Text(m.preview)}
     }
-    private var keyPicker:some View {
-        Picker(scope=="access" ? "공개키 선택" : "인증에 사용할 키",selection:$m.name) {
-            Text("키 선택").tag("")
-            ForEach(m.keys,id:\.name) {row in
-                Text(row.name+(row.pair ? row.loaded ? " · 에이전트 연결됨" : " · 파일 있음" : " · 파일·권한 확인")).tag(row.name)
-            }
-        }.onChange(of:m.name){_,_ in m.resetRemote()}
-    }
-    @ViewBuilder private var localKeys:some View {
+    @ViewBuilder private var status:some View {
         HStack {
-            Label("이 Mac의 SSH 키",systemImage:"key").font(.headline)
+            Label("이 Mac의 키 \(m.keys.count)개 · 에이전트 \(m.keys.filter(\.loaded).count)개",systemImage:"key")
             Spacer()
             if m.busy {ProgressView().controlSize(.small)}
-            Button("키 새로고침",systemImage:"arrow.clockwise"){m.run("list")}
+            Button("새로고침",systemImage:"arrow.clockwise"){m.run("list")}
         }
         if !m.message.isEmpty {Text(m.message).textSelection(.enabled)}
-        if !m.keys.isEmpty {
-            Text("공개키 \(m.keys.count)개 · 에이전트에서 확인된 키 \(m.keys.lazy.filter(\.loaded).count)개")
-                .foregroundStyle(.secondary)
-            keyPicker
-            if let key=m.key {
-                VStack(alignment:.leading,spacing:6) {
-                    Text("공개키 지문").font(.caption).foregroundStyle(.secondary)
-                    Text(key.fp).font(.body.monospaced()).textSelection(.enabled)
-                        .fixedSize(horizontal:false,vertical:true)
-                    Label(key.loaded ? "에이전트에 등록됨" : "에이전트에서 확인되지 않음",
-                          systemImage:key.loaded ? "checkmark.circle" : "minus.circle")
-                    if !key.pair {
-                        Label("같은 이름의 개인키 파일과 접근 권한을 확인하세요.",systemImage:"exclamationmark.triangle")
-                            .foregroundStyle(.orange)
-                    }
-                }
+    }
+    @ViewBuilder private var keyPicker:some View {
+        Picker("이 Mac의 키",selection:$m.name) {
+            Text("키 선택").tag("")
+            ForEach(m.keys,id:\.name) {row in
+                Text(row.name+" · "+row.algorithm+(row.pair ? row.loaded ? " · 에이전트 연결됨" : " · 파일 있음" : " · 파일·권한 확인")).tag(row.name)
+            }
+        }.onChange(of:m.name){_,_ in
+            if m.isGit {m.verified = false; m.target = ""; m.message = ""}
+            else {m.resetRemote()}
+        }
+        if let key=m.key {
+            Text(key.fp).font(.body.monospaced()).textSelection(.enabled)
+            HStack {
+                Button("공개키 복사",systemImage:"doc.on.doc"){m.run("copy")}
                 if key.pair {
-                    HStack {
-                        Button("공개키 복사",systemImage:"doc.on.doc"){m.run("copy")}
-                        if key.loaded {
-                            Button("에이전트에서 해제…"){m.run("unload")}
-                        } else {
-                            Button("키 분리 보관…"){m.run("retire")}
-                        }
+                    if !key.loaded || m.tab=="내 SSH 키" {
+                        Button("키체인·에이전트에 추가…"){m.run("load")}
                     }
-                    Text(key.loaded ? "해제해도 키 파일과 원격 등록은 유지됩니다." : "분리 보관 전에 다른 키로 로그인할 수 있는지 확인하세요.")
-                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Label("개인키 파일과 권한을 확인하세요.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
                 }
-            }
-        } else if !m.busy && m.message.isEmpty {
-            Text("확인할 수 있는 공개키가 없습니다. ~/.ssh에 .pub 파일이 있는지 확인하세요.")
-                .foregroundStyle(.secondary)
-        }
-        Text("키 생성과 원격 등록·회수는 관리 → Git → 계정 및 인증 또는 기기 및 로컬 AI에서 진행하세요.")
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        if !m.events.isEmpty {
-            DisclosureGroup("최근 작업 기록") {
-                ForEach(m.events.indices,id:\.self){Text(m.events[$0]).font(.caption.monospaced()).textSelection(.enabled)}
             }
         }
     }
-    @ViewBuilder private var github:some View {
-        Button("GitHub 계정과 등록 키 대조"){m.run("github")}
-        if !m.account.isEmpty {
-            let matches = m.remote.contains(m.key?.fp ?? "")
-            Text(m.account+(matches ? " · 선택한 키 등록됨" : " · 선택한 키 미등록"))
-            if matches {
+    @ViewBuilder private var localKeys:some View {
+        if !m.keys.isEmpty {
+            keyPicker
+            if let key=m.key,key.pair {
                 HStack {
-                    Button("SSH 인증 시험"){m.run("gh-test")}
-                    Button("기본 키 지정…"){m.run("gh-bind")}
-                    Button("지정 해제…"){m.run("gh-unbind")}
+                    if key.loaded {
+                        Button("에이전트에서 해제…"){m.run("unload")}
+                    } else {
+                        Button("키 분리 보관…"){m.run("retire")}
+                    }
+                    Text("원격 등록과 키체인 암호는 유지됩니다.").font(.caption).foregroundStyle(.secondary)
                 }
-                revoke
-            } else {
-                Button("GitHub에 공개키 등록…"){m.run("gh-add")}.disabled(m.key?.pair != true)
+            }
+        }
+        Label("새 SSH 키 생성 · Ed25519",systemImage:"plus.circle").font(.headline)
+        Picker("사용 목적",selection:$m.purpose) {
+            Text("GitHub").tag("github")
+            Text("GitLab").tag("gitlab")
+            Text("서버").tag("server")
+        }.pickerStyle(.segmented).onChange(of:m.purpose){_,_ in m.proposed = ""}
+        TextField("키 이름",text:$m.proposed,prompt:Text(m.suggestion))
+        Button("터미널에서 \(m.proposed.isEmpty ? m.suggestion : m.proposed) 생성…"){m.run("create")}
+            .buttonStyle(.borderedProminent)
+        Text("maru_로 시작하는 새 이름을 사용하세요. 키 암호는 터미널에서만 입력하며 빈 암호로는 저장할 수 없습니다. 키체인과 에이전트에 추가한 후 새로고침하고 대상 탭에서 등록하세요.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+    }
+    @ViewBuilder private var settings:some View {
+        Label("SSH 설정 관리",systemImage:"gearshape").font(.headline)
+        Text("MARU 기본 키와 서버 별칭은 ~/.ssh/maru.d/에 저장합니다. 기존 ~/.ssh/config는 덮어쓰지 않습니다. 직접 설정할 때는 파일 상단에 다음 줄을 추가하세요.")
+        Text("Include ~/.ssh/maru.d/*.conf").font(.body.monospaced()).textSelection(.enabled)
+        Button("터미널 도우미 · 호스트 지문 및 보관 키 관리…") {
+            if let url = Bundle.main.url(forResource:"ssh-tools",withExtension:"command") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        Label("최근 작업 기록",systemImage:"clock").font(.headline)
+        if m.events.isEmpty {Text("기록된 작업이 없습니다.").foregroundStyle(.secondary)}
+        ForEach(m.events.indices,id:\.self){Text(m.events[$0]).font(.caption.monospaced()).textSelection(.enabled)}
+    }
+    @ViewBuilder private var git:some View {
+        if m.tab=="GitLab" {
+            Picker("GitLab 호스트",selection:$m.gitlab) {
+                ForEach(m.hosts,id:\.self){Text($0)}
+            }.onChange(of:m.gitlab){_,_ in m.resetRemote(); m.message = ""}
+        }
+        HStack {
+            Button("\(m.host) 등록 키 조회",systemImage:"key"){m.run("git-list")}
+                .buttonStyle(.borderedProminent)
+            Button("호스트 지문 확인…"){m.run("git-trust")}
+        }
+        Text(m.tab=="GitHub"
+             ? "프로젝트의 Git 계정에서 GitHub 로그인과 SSH 관리 권한 승인을 진행하세요. CLI 로그인, SSH 인증과 커밋 작성자는 별개입니다."
+             : "프로젝트의 Git 계정에서 GitLab 로그인과 자체 호스팅 호스트 추가를 진행하세요. CLI 로그인, SSH 인증과 커밋 작성자는 별개입니다.")
+            .font(.caption).foregroundStyle(.secondary)
+        if !m.account.isEmpty {
+            LabeledContent("로그인 계정",value:"\(m.host) · @\(m.account)")
+            HStack {
+                LabeledContent("MARU 기본 키",value:m.bound.isEmpty ? "미지정" : m.bound)
+                if !m.bound.isEmpty {Button("지정 해제…"){m.run("git-unbind")}}
+            }
+            keyPicker
+            if let key=m.key,key.pair {
+                if m.remote.contains(key.fp) {
+                    HStack {
+                        Label(m.verified ? "인증 성공" : "등록됨",systemImage:"checkmark.circle")
+                        Button("SSH 인증 시험"){m.run("git-test")}
+                        if key.name != m.bound {Button("인증 후 기본 키 지정…"){m.run("git-bind")}}
+                    }.disabled(!key.loaded)
+                    if key.name==m.bound && m.verified {revoke}
+                    else {Text("교체할 새 키를 기본 키로 지정한 후 인증을 시험하면 기존 키를 회수할 수 있습니다.").font(.caption)}
+                } else if m.entries.contains(where:{$0.fp==key.fp}) {
+                    Text("서명용 키는 인증에 사용할 수 없습니다.")
+                } else {
+                    Button("\(m.host)에 공개키 등록…"){m.run("git-add")}
+                }
+            }
+            Label("원격 등록 키 \(m.entries.count)개",systemImage:"list.bullet").font(.headline)
+            ForEach(m.entries){row in
+                let match = m.keys.first{$0.fp==row.fp}
+                VStack(alignment:.leading,spacing:4) {
+                    HStack {
+                        Text(verbatim:row.title).bold()
+                        Text(row.auth ? row.signing ? "인증·서명" : "인증" : "서명")
+                        Spacer()
+                        if let match {Button(match.name){m.name = match.name}}
+                        else {Text("로컬 키 없음").foregroundStyle(.secondary)}
+                    }
+                    Text(row.fp).font(.caption.monospaced()).textSelection(.enabled)
+                    if !row.expires.isEmpty {Text("만료: "+row.expires).font(.caption)}
+                }
             }
         }
     }
-    @ViewBuilder private var devices:some View {
+    @ViewBuilder private var server:some View {
+        keyPicker
         HStack {
             Button("기기 찾기",systemImage:"wifi"){m.run("discover")}
             if m.tunnel {Button("Brain 터널 종료…"){m.run("stop")}}
@@ -269,6 +353,15 @@ struct AccessSection:View {
             }.disabled(m.key?.pair != true)
             if m.tunnel {Text("모델 주소 127.0.0.1:18765").textSelection(.enabled)}
             if !m.version.isEmpty {
+                DisclosureGroup("서버 등록 키 \(m.remote.count)개") {
+                    ForEach(m.remote.indices,id:\.self){index in
+                        let fp = m.remote[index]
+                        VStack(alignment:.leading) {
+                            Text(m.keys.first{$0.fp==fp}?.name ?? "로컬 키 없음")
+                            Text(fp).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                    }
+                }
                 HStack {
                     Button("SSH 별칭 저장…"){m.run("bind")}
                     Button("별칭 해제…"){m.run("unbind")}
@@ -286,10 +379,13 @@ struct AccessSection:View {
         if m.remote.contains(m.key?.fp ?? "") && m.remote.count>1 {
             Picker("회수할 기존 키",selection:$m.target) {
                 Text("지문 선택").tag("")
-                ForEach(Array(Set(m.remote)).sorted().filter{$0 != m.key?.fp},id:\.self){Text($0).tag($0)}
+                ForEach(Array(Set(m.remote)).sorted().filter{$0 != m.key?.fp},id:\.self){fp in
+                    let title = m.entries.first{$0.fp==fp}?.title ?? m.keys.first{$0.fp==fp}?.name
+                    Text((title.map{$0+" · "} ?? "")+fp).tag(fp)
+                }
             }
             if !m.target.isEmpty {Text(m.target).font(.caption.monospaced()).textSelection(.enabled)}
-            Button("기존 키 회수…",role:.destructive){m.run(scope=="github" ? "gh-revoke" : "server-revoke")}.disabled(m.target.isEmpty)
+            Button("기존 키 회수…",role:.destructive){m.run(m.isGit ? "git-revoke" : "server-revoke")}.disabled(m.target.isEmpty)
         } else {
             Text("교체하려면 새 키를 추가한 뒤 인증 키로 선택하고 다시 조회하세요.").font(.caption)
         }

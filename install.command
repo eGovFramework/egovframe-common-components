@@ -91,14 +91,14 @@ else
     fi
     if command -v gh >/dev/null; then
       gh auth status --hostname github.com >/dev/null 2>&1 || gh auth login --hostname github.com --web --skip-ssh-key
-      for repo in chezmoi-dotfiles agent-workbench maru-workbench; do
-        dir="$HOME/Developer/personal/$repo"
-        if [[ "$repo" == chezmoi-dotfiles ]]; then dir="$HOME/.local/share/chezmoi"; fi
-        if [[ -e "$dir" || -L "$dir" ]]; then echo "기존 경로 유지 · $dir"; continue; fi
-        read -r -p "leejongyoung/$repo 복제 → $dir [y/N] " answer || answer=n
+      for repo in chezmoi-dotfiles agents-workbench maru-workbench; do
+        if dir=$("$cli" repos path "$repo" 2>/dev/null); then echo "기존 경로 유지 · $dir"; continue; fi
+        plan=$("$cli" essential review "$repo" clone) || continue
+        /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)["summary"])' <<< "$plan"
+        read -r -p '이 경로에 복제할까요? [y/N] ' answer || answer=n
         if [[ "$answer" == y ]]; then
-          mkdir -p "$(dirname "$dir")"
-          gh repo clone "leejongyoung/$repo" "$dir"
+          token=$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)["token"])' <<< "$plan")
+          "$cli" essential apply "$repo" clone "$token"
         fi
       done
     fi
