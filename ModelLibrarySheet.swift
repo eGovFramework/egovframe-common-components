@@ -1,0 +1,258 @@
+import SwiftUI
+import AppKit
+
+private struct LibrarySnapshot: Decodable {
+    struct Model: Decodable, Identifiable {
+        let id, label, filename: String
+        let bytes: Int
+        let backedUp: Bool
+    }
+    struct Adapter: Decodable, Identifiable {
+        let id, repo, revision: String
+        let bytes: Int
+        var scale: Double
+        var enabled: Bool
+    }
+    let message, folder: String
+    let models: [Model]
+    let adapters: [Adapter]
+    let links: Bool
+    let preview, token: String?
+
+    var root: URL { URL(fileURLWithPath: folder, isDirectory: true) }
+}
+
+struct ModelLibrarySheet: View {
+    private struct Request: Encodable {
+        var id, repo, revision, token: String?
+        var scale: Double?
+        var enabled: Bool?
+    }
+    private struct Review {
+        let request: Request
+        let preview: String
+        var isBackup: Bool { request.id != nil }
+        var title: String { isBackup ? "Brain 파일 백업" : "LoRA 다운로드" }
+    }
+    private enum Action: String {
+        case status, plan, backup
+        case adapterPlan = "adapter-plan", download = "adapter-download", edit = "adapter-edit"
+
+        var progress: String {
+            switch self {
+            case .status: "이 Mac의 보관함을 읽는 중…"
+            case .plan: "SSH로 Brain 파일과 용량 확인 중…"
+            case .adapterPlan: "Hugging Face에서 파일 정보 확인 중…"
+            case .backup: "Brain 파일 백업 및 SHA-256 대조 중 · 수십 분이 걸릴 수 있습니다."
+            case .download: "LoRA 다운로드 및 검증 중…"
+            case .edit: "로컬 프리셋 저장 중…"
+            }
+        }
+    }
+
+    @MainActor private final class Library: ObservableObject {
+        @Published var data: LibrarySnapshot?
+        @Published var repo = ""
+        @Published var revision = "main"
+        @Published var action: Action?
+        @Published var review: Review?
+        @Published var confirm = false
+        @Published var draft: LibrarySnapshot.Adapter?
+        @Published var failure: String?
+
+        var busy: Bool { action != nil }
+        var editing: Bool { draft != nil || review != nil }
+
+        func back() {
+            review = nil
+            draft = nil
+            failure = nil
+        }
+
+        func run(_ verb: Action, _ request: Request? = nil) {
+            guard !busy else { return }
+            action = verb
+            failure = nil
+            review = nil
+            Task {
+                defer { action = nil }
+                do {
+                    let result = try await Task.detached {
+                        let input = try request.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+                        let text = try query("models", [verb.rawValue], input: input)
+                        return try JSONDecoder().decode(LibrarySnapshot.self, from: Data(text.utf8))
+                    }.value
+                    if verb == .plan || verb == .adapterPlan {
+                        guard var request, let preview = result.preview, !preview.isEmpty,
+                              let token = result.token, !token.isEmpty, result.links else {
+                            failure = "승인 가능한 계획이 없습니다. " + result.message
+                            return
+                        }
+                        request.token = token
+                        review = Review(request: request, preview: preview)
+                    } else {
+                        data = result
+                        if verb == .edit { draft = nil }
+                    }
+                } catch {
+                    failure = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var model = Library()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("모델 보관함").font(.title2.bold())
+                Spacer()
+                if !model.editing {
+                    Button("로컬 목록 새로고침", systemImage: "arrow.clockwise") { model.run(.status) }
+                }
+            }.padding(16).disabled(model.busy)
+            Divider()
+            if let review = model.review {
+                preview(review)
+            } else if let draft = Binding($model.draft) {
+                preset(draft).disabled(model.busy)
+            } else if let data = model.data {
+                library(data).disabled(model.busy)
+            } else { Spacer() }
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
+                if let action = model.action {
+                    HStack { ProgressView().controlSize(.small); Text(action.progress) }
+                } else if let message = model.failure ?? (model.editing ? nil : model.data?.message), !message.isEmpty {
+                    let notice = Text(message).textSelection(.enabled)
+                        .foregroundStyle(model.failure == nil ? Color.primary : .orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ViewThatFits(in: .vertical) {
+                        notice.fixedSize(horizontal: false, vertical: true)
+                        ScrollView { notice }
+                    }.frame(maxHeight: 72, alignment: .topLeading)
+                }
+                buttons.disabled(model.busy)
+            }.padding(16)
+        }
+        .frame(minWidth: 660, idealWidth: 730, maxWidth: 880, minHeight: 460, idealHeight: 600, maxHeight: 760)
+        .interactiveDismissDisabled(model.busy || model.editing)
+        .onAppear { if model.data == nil { model.run(.status) } }
+    }
+
+    private func library(_ data: LibrarySnapshot) -> some View {
+        Form {
+            if !data.links {
+                Text("현재 네트워크 정책에서는 백업과 다운로드를 사용할 수 없습니다. 로컬 파일과 프리셋은 관리할 수 있습니다.").foregroundStyle(.orange)
+            }
+            Section("Brain · GGUF 개별 백업") {
+                Text("백업 계획과 전송 시 Brain에 접속합니다. 다시 받으려면 Finder에서 백업과 .sha256 파일을 함께 옮기고 목록을 새로고침하세요.").foregroundStyle(.secondary)
+                ForEach(data.models) { item in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.label).font(.headline)
+                            Text(item.filename).font(.caption.monospaced()).textSelection(.enabled)
+                            if item.bytes > 0 || item.backedUp {
+                                Text((item.backedUp ? "백업 있음 · " : "체크섬 미확인 · ") + size(item.bytes)).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        if item.backedUp || item.bytes > 0 {
+                            Button("Finder에서 보기") {
+                                let file = data.root.appendingPathComponent(item.filename)
+                                NSWorkspace.shared.activateFileViewerSelecting(item.backedUp ? [file, file.appendingPathExtension("sha256")] : [file])
+                            }
+                        } else {
+                            Button("백업 계획…") { model.run(.plan, Request(id: item.id)) }.disabled(!data.links)
+                        }
+                    }
+                }
+            }
+            Section("Hugging Face · 공개 PEFT LoRA") {
+                Text("설정과 단일 safetensors 합계 512 MiB 이하 · 별도 LoRA는 Brain 서버 점검에서 확인합니다. 병합 여부나 모델 호환성은 판별하지 않습니다.").foregroundStyle(.secondary)
+                TextField("저장소", text: $model.repo, prompt: Text("owner/name"))
+                TextField("리비전", text: $model.revision, prompt: Text("main"))
+                Button("다운로드 계획…") {
+                    let ref = model.revision.trimmingCharacters(in: .whitespacesAndNewlines)
+                    model.run(.adapterPlan, Request(repo: model.repo.trimmingCharacters(in: .whitespacesAndNewlines), revision: ref.isEmpty ? "main" : ref))
+                }.disabled(!data.links || model.repo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            Section("이 Mac의 LoRA 프리셋") {
+                Text("적용 후보는 한 개만 선택할 수 있습니다. 배율과 선택은 로컬 프리셋에만 저장하며 서버나 가중치를 변경하지 않습니다.").foregroundStyle(.secondary)
+                if data.adapters.isEmpty { Text("저장된 LoRA가 없습니다.").foregroundStyle(.secondary) }
+                ForEach(data.adapters) { item in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.repo).font(.headline)
+                            Text(item.revision).font(.caption.monospaced()).textSelection(.enabled)
+                            Text((item.enabled ? "적용 후보 · " : "") + "배율 \(item.scale.formatted()) · " + size(item.bytes))
+                        }
+                        Spacer()
+                        Menu("Finder에서 보기") {
+                            let folder = data.root.appendingPathComponent("adapters").appendingPathComponent(item.id)
+                            ForEach(["adapter_model.safetensors", "adapter_config.json", "preset.json", "adapter_config.scaled.json"], id: \.self) { file in
+                                Button(file) { NSWorkspace.shared.activateFileViewerSelecting([folder.appendingPathComponent(file)]) }
+                                    .disabled(!FileManager.default.fileExists(atPath:folder.appendingPathComponent(file).path))
+                            }
+                        }.fixedSize()
+                        Button("수정…") { model.failure = nil; model.draft = item }
+                    }
+                }
+            }
+            LabeledContent("보관 위치", value: data.folder).textSelection(.enabled)
+        }.formStyle(.grouped)
+    }
+
+    private func size(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+
+    private func preset(_ item: Binding<LibrarySnapshot.Adapter>) -> some View {
+        Form {
+            Section("로컬 프리셋 수정") {
+                Text(item.wrappedValue.repo).font(.headline)
+                Text(item.wrappedValue.revision).font(.caption.monospaced()).textSelection(.enabled)
+                Slider(value: item.scale, in: 0...2, step: 0.01) {
+                    Text("배율 \(item.wrappedValue.scale.formatted())").monospacedDigit()
+                } minimumValueLabel: { Text("0") } maximumValueLabel: { Text("2") }
+                Toggle("이 Mac의 적용 후보로 선택", isOn: item.enabled)
+                Text("원본 alpha에 배율을 곱한 adapter_config.scaled.json을 별도로 저장합니다. 선택하면 기존 후보가 해제됩니다. 서버와 원본 가중치는 변경하지 않습니다.").foregroundStyle(.secondary)
+            }
+        }.formStyle(.grouped)
+    }
+
+    private func preview(_ review: Review) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(review.title + " 계획").font(.headline)
+                Text(review.isBackup ? "파일명과 용량을 확인하세요. 전송 후 Brain 원본과 백업의 SHA-256을 대조합니다." : "저장소와 리비전, 공식 해시 및 용량을 확인하세요. 다운로드만 하며 서버에 적용하지 않습니다.")
+                Text(review.preview).font(.body.monospaced()).textSelection(.enabled)
+                if let data = model.data { LabeledContent("보관 위치", value: data.folder).textSelection(.enabled) }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+        }
+    }
+
+    private var buttons: some View {
+        HStack {
+            if model.editing {
+                Button("취소") { model.back() }.keyboardShortcut(.cancelAction)
+            } else {
+                Button("닫기") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Spacer()
+            if let review = model.review {
+                Button(review.title + " 승인…") { model.confirm = true }
+                    .buttonStyle(.borderedProminent)
+                    .confirmationDialog(review.title + " 시작을 승인할까요?", isPresented: $model.confirm, titleVisibility: .visible) {
+                        Button("승인하고 시작") { model.run(review.isBackup ? .backup : .download, review.request) }
+                        Button("취소", role: .cancel) {}
+                    } message: { Text("계획에 표시된 파일을 이 Mac에 저장합니다. 전송 중에는 취소할 수 없습니다.") }
+            } else if let draft = model.draft {
+                Button("프리셋 저장") { model.run(.edit, Request(id: draft.id, scale: draft.scale, enabled: draft.enabled)) }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+    }
+}

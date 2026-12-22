@@ -1,0 +1,118 @@
+"""Per-Mac assessment scope, independent of installation and network policy."""
+import json
+import time
+
+import ops
+import ops_evidence
+import runtime
+import runtime_checks
+from workbench import require
+
+ROOT=ops.STATE/'environment'
+PERIOD=30*86400
+CONDITIONS={'was':'웹 서비스 실행','database':'데이터베이스 사용'}
+MANUAL={'monitor':'모니터링 화면에서 대상의 최신 상태를 확인했습니다.',
+        'notify':'시험 알림이 지정한 채널에 도착했습니다.',
+        'backup':'백업에서 파일을 복구해 확인했습니다.',
+        'security':'보안 검사와 보호 설정을 확인했습니다.',
+        'database':'외부 데이터베이스 연결을 확인했습니다.',
+        'was':'외부 WAS에서 웹 서비스 응답을 확인했습니다.'}
+
+
+def groups(profile):
+    if profile=='si':
+        return runtime_checks.PRODUCTS
+    require(profile=='public','환경 선택을 확인하세요.')
+    return {'monitor':(), 'notify':(), **ops_evidence.GROUPS}
+
+
+def defaults(profile):
+    return {key:('skip' if key=='database' else 'auto') for key in groups(profile)}
+
+
+def validate(profile,choices):
+    options=groups(profile)
+    require(isinstance(choices,dict) and choices.keys()==options.keys(),'점검 범위를 확인하세요.')
+    for key,value in choices.items():
+        require(value=='auto' or value in options[key] or (value=='skip' and key in CONDITIONS)
+                or (value=='external' and key in MANUAL),'지원하지 않는 점검 제품입니다.')
+
+
+def load(profile):
+    path=ROOT/(profile+'.json')
+    require(ROOT.resolve()==ROOT and not path.is_symlink(),'점검 설정 경로를 확인하세요.')
+    if not path.exists():
+        return defaults(profile),{}
+    data=json.loads(runtime.read(path))
+    validate(profile,data['choices'])
+    dates=data['confirmed']
+    require(isinstance(dates,dict) and all(type(v) is int and k in MANUAL and data['choices'].get(k)=='external'
+                                         for k,v in dates.items()),'수동 확인 기록 오류')
+    return data['choices'],dates
+
+
+def save(profile,body):
+    choices=body['choices']
+    validate(profile,choices)
+    old,dates=load(profile)
+    renew=body['confirm']
+    require(isinstance(renew,list) and all(choices.get(k)=='external' for k in renew),'사용자 확인 항목 오류')
+    now=int(time.time())
+    updated={}
+    for key,value in choices.items():
+        if value=='external':
+            if key in renew:
+                updated[key]=now
+            else:
+                require(old[key]=='external' and key in dates,'기능을 실제로 확인한 뒤 체크하세요.')
+                updated[key]=dates[key]
+    runtime.write(ROOT/(profile+'.json'),json.dumps(dict(choices=choices,confirmed=updated),sort_keys=True))
+
+
+def settings(profile,labels,choices,dates):
+    names={'tomcat':'Tomcat','jetty':'Jetty','embedded':'내장 WAS',**{p:v[0] for p,v in runtime_checks.SERVERS.items()},
+           **{p:v[0].split(' · ')[0] for p,v in ops_evidence.PRODUCTS.items()}}
+    result=[]
+    for key,products in groups(profile).items():
+        auto='구성한 장비 점검' if key in ('monitor','notify') else '자동 감지'
+        options={'auto':auto,**{p:names[p] for p in products}}
+        if key in MANUAL:
+            options['external']='직접 확인 · 외부 포함'
+        if key in CONDITIONS:
+            options['skip']='해당 없음'
+        result.append(dict(id=key,label=labels[key],condition=CONDITIONS.get(key),options=[dict(id=k,label=v) for k,v in options.items()],
+                           value=choices[key],confirmation=MANUAL.get(key),date=date(dates[key]) if key in dates else None))
+    return result
+
+
+def date(stamp):
+    return time.strftime('%Y-%m-%d',time.localtime(stamp))
+
+
+def assess(profile,ids,labels,active):
+    import egov_checks
+    import ops_config
+    choices,dates=load(profile)
+    products={k:v for k,v in choices.items() if v not in ('skip','external','auto')}
+    local=[key for key in ids if choices.get(key) not in ('skip','external')]
+    checks=egov_checks.inspect([k for k in local if k not in ops_evidence.GROUPS and k not in ops_config.GROUPS],active,choices=products)
+    revision=[choices,dates]
+    if profile=='public':
+        checks.update(ops_evidence.inspect([k for k in local if k in ops_evidence.GROUPS],products))
+        for key in ops_config.GROUPS:
+            if key not in local:
+                continue
+            state,detail,selected=ops_config.summary(key)
+            revision.append(selected)
+            if state=='ready':
+                state='unknown'
+                detail+='\n패키지 준비됨 · 실제 관제·수신은 별도 확인이 필요합니다.'
+            checks[key]=state,detail
+    for key,value in choices.items():
+        if value=='skip':
+            checks[key]='unconfigured',CONDITIONS[key]+' 안 함 · 필수 집계 제외'
+        elif value=='external':
+            when=dates.get(key,0)
+            valid=0<=time.time()-when<PERIOD
+            checks[key]=('ready' if valid else 'unknown',('사용자 확인 · '+date(when) if valid else '30일 경과 · 다시 확인 필요')+' · 자동 검증 아님')
+    return checks,settings(profile,labels,choices,dates),revision,{k for k,v in choices.items() if v=='skip'}

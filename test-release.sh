@@ -52,6 +52,9 @@ for group in monitor notify; do
 done
 printf '%s' '{"target":"home","ids":["grafana"]}' | "$cli" configure save monitor >/dev/null
 "$cli" baseline public | /usr/bin/python3 -I -c 'import sys,json;rows={r["id"]:r for r in json.load(sys.stdin)["rows"]};assert rows["monitor"]["state"]=="unknown" and rows["notify"]["state"]=="unconfigured"'
+"$cli" models status | /usr/bin/python3 -I -c 'import sys,json;d=json.load(sys.stdin);assert not d["links"] and not d["adapters"] and all(not m["backedUp"] for m in d["models"])'
+"$cli" baseline si | /usr/bin/python3 -I -c 'import sys,json;d=json.load(sys.stdin);assert {r["id"] for r in d["rows"] if r["required"]}=={"jdk17","rte","spring-mvc","was"} and not any(r["id"]=="java" for r in d["rows"])'
+printf '%s' '{"choices":{"was":"skip","database":"postgres","web-server":"auto","container":"auto"},"confirm":[]}' | "$cli" baseline si scope | /usr/bin/python3 -I -c 'import sys,json;d=json.load(sys.stdin);assert {r["id"] for r in d["rows"] if r.get("conditional") and r["required"]}=={"database"}'
 echo 'Baseline export PASS'
 test -s ax.md
 echo 'Offline operations'

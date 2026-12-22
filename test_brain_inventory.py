@@ -25,7 +25,30 @@ class BrainInventory(unittest.TestCase):
     def test_launchd_stopped_and_missing(self):
         table=b'PID Status Label\n- 0 local.brain-auto.server\n42 0 local.qwen4-korean\n7 0 local.brain-live.server.other\n'
         with patch.object(brain,'query',return_value=table):
-            self.assertEqual(brain.jobs(),{'brain-auto':'different','brain-live':'missing','launchd':'ready'})
+            self.assertEqual(brain.jobs(),{'brain-auto':'different','brain-live':'missing','launchd':'ready','trend':'missing'})
+
+    def test_workbench_rejects_unrelated_listener_and_missing_tuning(self):
+        args=[b'python3',bytes(brain.HOME/'.local/share/brain-auto/auto_server.py')]
+        with patch.object(Path,'is_file',return_value=True),patch.object(brain,'arguments',return_value=args),patch.object(brain,'owner',return_value=b'11'):
+            self.assertEqual(brain.service('brain-auto',b'10'),'different')
+            self.assertEqual(brain.service('brain-auto',b'11'),'ready')
+            self.assertEqual(brain.tuning(args),'different')
+        states=dict.fromkeys(brain.EVIDENCE,'ready')
+        for code in ('unknown','different','missing'):
+            result=brain.evidence(dict(states,**{'brain-live':code}))
+            self.assertEqual(result['brain-workbench'][0],code)
+            self.assertIn('Live',result['brain-workbench'][1])
+            self.assertNotIn('brain-auto',result)
+
+    def test_lora_flag_is_separate_from_model_or_projector(self):
+        def running(pids):
+            pids.update(engine=b'2', listener=b'1')
+            return dict(qwen4='ready',splash='ready',mmproj='ready')
+        for flag,expected in ((b'--lora=/private/path','별도 LoRA 실행'),(b'--mmproj','별도 LoRA 미감지')):
+            with patch.object(brain,'serving',side_effect=running),patch.object(brain,'arguments',return_value=[b'engine',flag]),patch.object(brain,'jobs',return_value=dict.fromkeys(brain.JOBS,'missing')),patch.object(brain,'query',return_value=None),patch.object(brain,'health',return_value='ready'):
+                rows=brain.evidence(brain.collect())
+                self.assertIn(expected,rows['qwen4'][1])
+                self.assertNotIn('/private',str(rows))
 
     def test_policy_denial_prevents_ssh(self):
         with patch.object(servers.local_ai,'allowed',side_effect=ValueError('offline')),patch.object(subprocess,'run') as run:

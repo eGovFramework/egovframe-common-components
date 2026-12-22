@@ -1,7 +1,9 @@
 """Read-only eGovFrame 5.0 inventory; never start a tool or probe a service."""
-import os
 from pathlib import Path
 import re
+from zipfile import BadZipFile, ZipFile
+
+import runtime_checks as runtime
 
 HOME = Path.home()
 BREW = Path('/opt/homebrew')
@@ -15,15 +17,41 @@ LIBRARIES = {
             ('org/egovframe/rte', 'org.egovframe.rte.*', (5, 0), (5, 0))),
     'spring-mvc': (('org/springframework', 'spring-webmvc', (6,), ()),),
     'mybatis': (('org/mybatis', 'mybatis', (3,), ()),),
-    'tomcat': (('org/apache/tomcat/embed', 'tomcat-embed-core', (10, 1), ()),
-               ('org/apache/tomcat', 'tomcat-catalina', (10, 1), ())),
+    'jpa': (('jakarta/persistence', 'jakarta.persistence-api', (3,), ()),
+            ('org/hibernate/orm', 'hibernate-core', (6,), ()),
+            ('org/springframework/data', 'spring-data-jpa', (3,), ())),
+    'jdbc': (('org/springframework', 'spring-jdbc', (6,), ()),
+             ('org/postgresql', 'postgresql', (), ()),
+             ('org/mariadb/jdbc', 'mariadb-java-client', (), ()),
+             ('com/mysql', 'mysql-connector-j', (), ()),
+             ('com/oracle/database/jdbc', 'ojdbc*', (), ())),
+    'embedded': (('org/apache/tomcat/embed', 'tomcat-embed-core', (10, 1), ()),
+                 ('org/eclipse/jetty', 'jetty-server', (12,), ()),
+                 ('io/undertow', 'undertow-servlet', (2, 3), ())),
+}
+CLASSES = {
+    'spring-webmvc': 'org/springframework/web/servlet/DispatcherServlet',
+    'mybatis': 'org/apache/ibatis/session/SqlSession',
+    'jakarta.persistence-api': 'jakarta/persistence/EntityManager',
+    'hibernate-core': 'org/hibernate/Session',
+    'spring-data-jpa': 'org/springframework/data/jpa/repository/JpaRepository',
+    'spring-jdbc': 'org/springframework/jdbc/core/JdbcTemplate',
+    'postgresql': 'org/postgresql/Driver',
+    'mariadb-java-client': 'org/mariadb/jdbc/Driver',
+    'mysql-connector-j': 'com/mysql/cj/jdbc/Driver',
+    'ojdbc': 'oracle/jdbc/OracleDriver',
+    'tomcat-embed-core': 'org/apache/catalina/startup/Tomcat',
+    'jetty-server': 'org/eclipse/jetty/server/Server',
+    'undertow-servlet': 'io/undertow/servlet/Servlets',
 }
 
 
 def _java(key, active):
+    version = (active or {}).get('java')
+    if key == 'jdk17' and not version:
+        return runtime.default_java()
     if active is None:
         return 'unknown', 'mise 활성 JDK 조회 불가'
-    version = active.get('java')
     if not version:
         return 'missing', 'mise 활성 JDK 없음'
     match = re.fullmatch(r'(?:[a-zA-Z][\w-]*?-)?(?:1\.)?(\d+)(?:\.\d+)*(?:\+[\w.]+)?', version)
@@ -34,42 +62,54 @@ def _java(key, active):
     return ('ready' if ok else 'different'), f'mise 활성 JDK {major}'
 
 
-def _executable(path):
-    return path.is_file() and os.access(path, os.X_OK)
+def _has_class(jar, name):
+    try:
+        with ZipFile(jar) as archive:
+            if name == 'rte':
+                return any(entry.startswith('org/egovframe/rte/') and entry.endswith('.class')
+                           for entry in archive.NameToInfo)
+            return CLASSES[name]+'.class' in archive.NameToInfo
+    except (BadZipFile, UnicodeError):
+        return False
 
 
 def _versions(key):
-    if key == 'tomcat':
-        for formula in ('tomcat', 'tomcat@10', 'tomcat@9'):
-            folder = BREW/'opt'/formula
-            if _executable(folder/'libexec/bin/catalina.sh'):
-                yield folder.resolve().name.split('_')[0], 'Homebrew Tomcat', (10, 1), ()
     repo = HOME/'.m2/repository'
     for group, pattern, minimum, prefix in LIBRARIES[key]:
         for artifact in (repo/group).glob(pattern):
+            name = artifact.name
+            if key == 'rte':
+                name = 'rte'
+            elif key == 'jdbc' and pattern == 'ojdbc*':
+                if not re.fullmatch(r'ojdbc[0-9]{1,2}', name):
+                    continue
+                name = 'ojdbc'
             for version in artifact.glob('[0-9]*'):
                 jar = version/f'{artifact.name}-{version.name}.jar'
                 if jar.is_file() and jar.stat().st_size:
-                    yield version.name, f'Maven 캐시 {artifact.name}', minimum, prefix
+                    label = {'rte': 'eGovFrame RTE', 'junit': 'JUnit'}.get(key, name)
+                    yield version.name, f'Maven 캐시 {label}', minimum, prefix, jar, name
 
 
 def _library(key):
     best = None
     unparsed = False
-    for label, source, minimum, prefix in _versions(key):
-        if not re.fullmatch(r'\d+(?:\.\d+)*', label):
+    for label, source, minimum, prefix, jar, name in _versions(key):
+        if not re.fullmatch(r'[0-9]{1,5}(?:\.[0-9]{1,5}){0,5}', label):
             unparsed = True
             continue
         version = tuple(map(int, label.split('.')))
         compatible = version >= minimum and version[:len(prefix)] == prefix
         if best is None or (compatible, version) > best[:2]:
+            if key != 'junit' and not _has_class(jar, name):
+                unparsed = True
+                continue
             best = compatible, version, f'{source} {label} · 구동 미확인'
     if best:
         return ('ready' if best[0] else 'different'), best[2]
     if unparsed:
-        return 'unknown', '로컬 패키지 정식 버전 미확인'
-    location = 'Homebrew·Maven 캐시' if key == 'tomcat' else 'Maven 캐시'
-    return 'missing', location+'에서 패키지 미확인'
+        return 'unknown', 'Maven 캐시 정식 버전·바이너리 확인 불가'
+    return 'missing', 'Maven 캐시에서 패키지 미확인'
 
 
 def _check(key, active):
@@ -78,17 +118,25 @@ def _check(key, active):
     if key in LIBRARIES:
         return _library(key)
     if key in SYSTEM:
-        if _executable(SYSTEM[key]):
+        if runtime.executable(SYSTEM[key]):
             return 'ready', f'macOS {key} 실행 파일 확인'
         return 'missing', f'macOS {key} 실행 파일 미확인'
     raise ValueError('지원하지 않는 전자정부 표준프레임워크 점검 항목')
 
 
-def inspect(ids, active):
+def inspect(ids, active, choices=None):
+    ids = tuple(ids)
+    choices = choices or {}
+    products = runtime.inspect(ids, choices, HOME, BREW)
     results = {}
     for key in ids:
         try:
-            results[key] = _check(key, active)
+            if key == 'was' and choices.get(key) in (None, 'embedded') and products[key][0] != 'ready':
+                state, detail = _library('embedded')
+                if state != 'missing':
+                    results[key] = 'unknown', '내장 WAS 후보 · '+detail+' · 배포 패키지 미확인'
+                    continue
+            results[key] = products[key] if key in products else _check(key, active)
         except OSError:
             results[key] = 'unknown', '로컬 설치 정보 조회 불가'
     return results

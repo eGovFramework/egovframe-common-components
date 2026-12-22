@@ -6,11 +6,15 @@ struct EnvironmentCheck: Decodable {
         let id, category, state, detail: String
         let label: String?
         let required: Bool
+        let conditional: Bool?
+        var section: String { conditional == true ? "조건부 필수" : (required ? "필수 항목" : "선택 항목") }
         var status: String {
-            ["ready":"확인","missing":"누락","different":"버전 차이","unknown":"미확인","unconfigured":"미구성"][state] ?? "미확인"
+            if conditional == true && !required { return "해당 없음" }
+            return ["ready":"확인","missing":"누락","different":"기준 차이","unknown":"미확인","unconfigured":"미구성"][state] ?? "미확인"
         }
     }
     let rows: [Item]
+    let settings: [ScopeSetting]?
     let source, profile, revision, token: String
     let saved, previous: String?
     let notice: String?
@@ -28,6 +32,8 @@ struct EnvironmentCheck: Decodable {
     @Published var confirm = false
     @Published var issuesOnly = false
     @Published var configuring: EnvironmentCheck.Item?
+    @Published var scope = false
+    @Published var library = false
     @Published var saved: URL?
     func load(_ key:String? = nil,export:Bool = false,probe:Bool = false) {
         guard !busy else { return }
@@ -68,14 +74,29 @@ struct StandardsPanel: View {
             if !model.error.isEmpty { Text(model.error).foregroundStyle(.orange).textSelection(.enabled) }
             if model.profile == "llm" {
                 Text("Brain 서버 기준입니다. 이 Mac의 설치 여부와 무관합니다. 개인 네트워크 프로필에서 기존 SSH 연결로 도구·모델과 서비스 상태만 읽습니다.").foregroundStyle(.secondary)
-                Button("Brain 서버 점검",systemImage:"server.rack") { model.load(probe:true) }
+                HStack {
+                    Button("Brain 서버 점검",systemImage:"server.rack") { model.load(probe:true) }
+                    Button("모델·LoRA 보관함…",systemImage:"externaldrive") { model.library = true }
+                }
             } else {
                 Text(["personal":"eGovFrame 5.0 개발 도구 · 구현, 단위 테스트와 빌드",
                       "si":"eGovFrame 5.0 웹 MVC 예제 기준 · 로컬 라이브러리는 실제 배포 상태와 다를 수 있습니다.",
-                      "public":"eGovFrame 운영 역할 참고 · 선택 항목에서 관제·소통 도구를 장비별로 구성합니다. 서버는 자동 조회하지 않습니다."][model.profile] ?? "")
-                Text("기존 도구와 홈 버전에 MARU 권장 점검을 추가합니다. 네트워크 정책은 유지됩니다.").foregroundStyle(.secondary)
+                      "public":"모니터링·소통·백업·보안 기능을 확인합니다. 서버는 자동 조회하지 않습니다."][model.profile] ?? "")
+                if let data = model.report, data.profile == model.profile, data.settings != nil {
+                    Button("적용 범위·제품 선택…",systemImage:"slider.horizontal.3") { model.scope = true }
+                }
             }
         }.disabled(model.busy)
+        .sheet(isPresented:$model.library) { ModelLibrarySheet() }
+        .sheet(isPresented:$model.scope) {
+            if let data = model.report, let settings = data.settings {
+                EnvironmentScope(profile:data.profile,settings:settings) { report in
+                    model.report = report
+                    model.saved = nil
+                    model.error = ""
+                }
+            }
+        }
         .sheet(item:$model.configuring) { row in
             OperationsSheet(category:row.id) { model.load() }
         }
@@ -115,13 +136,15 @@ struct StandardsPanel: View {
                 if data.previous != nil && data.changes.isEmpty { Text("변경 없음") }
                 ForEach(data.changes,id:\.self) { Text($0) }
             } }
-            ForEach([true,false],id:\.self) { required in
-                let rows = data.rows.filter{$0.required==required && (!model.issuesOnly || !["ready","unconfigured"].contains($0.state))}
+            ForEach(["필수 항목","조건부 필수","선택 항목"],id:\.self) { section in
+                let rows = data.rows.filter { row in
+                    row.section == section && (!model.issuesOnly || (row.state != "ready" && (row.required || row.state != "unconfigured")))
+                }
                 if !rows.isEmpty {
-                    Section(required ? "필수 항목":"선택 항목") {
+                    Section(section) {
                         ForEach(rows) { row in
                             HStack {
-                                if row.state=="unconfigured" {
+                                if row.state=="unconfigured" && !row.required {
                                     Image(systemName:"circle.dashed").foregroundStyle(.secondary)
                                 } else {
                                     Image(systemName:row.state=="ready" ? "checkmark.circle.fill":"exclamationmark.circle")
@@ -129,7 +152,7 @@ struct StandardsPanel: View {
                                 }
                                 VStack(alignment:.leading) {
                                     Text(row.label ?? row.id).font(.headline)
-                                    Text(row.detail).font(.caption).foregroundStyle(.secondary)
+                                    Text(row.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                                 }
                                 Spacer()
                                 Text(row.status)

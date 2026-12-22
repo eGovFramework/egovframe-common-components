@@ -6,7 +6,7 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
     p.arguments = [command]+extra
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-    let detail = ["ssh","ai","ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline","configure","assistants"].contains(command)
+    let detail = ["ssh","ai","ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline","models","configure","assistants"].contains(command)
     if detail { p.standardError = pipe }
     p.standardOutput = pipe
     let request = Pipe()
@@ -187,7 +187,7 @@ struct MenuGroup: Identifiable {
         .init("관리","slider.horizontal.3",[19,10,25],["환경 기준","설치 및 복원","조직 정책"])
     ]
     static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 서버 복구 문제 풀이 근거 검색 벤치마크 Brain 코딩 자동 수정 Qwen4 JavaScript", 3:"Homebrew brew", 8:"ClamAV", 9:"Outlook Proton Google",
-        28:"Muse Meta 뮤즈 ChatGPT dots Claude Duet 비서", 19:"개발환경 실행환경 운영환경 로컬 LLM 환경 Brain eGovFrame 모니터링 운영 소통 Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager Mattermost ntfy Slack Teams Telegram Discord Matrix Element",
+        28:"Muse Meta 뮤즈 ChatGPT dots Claude Duet 비서", 19:"개발환경 실행환경 운영환경 로컬 LLM 환경 Brain eGovFrame 모니터링 운영 소통 Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager Mattermost ntfy Slack Teams Telegram Discord Matrix Element WAS DB 백업 보안 최적화 작업대 모델 보관함 GGUF LoRA",
         11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 환경 진단", 10:"설치 제거 복원 업데이트", 6:"로그인 인증 GitHub", 7:"작업 시작", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM"]
     static func results(_ input:String)->[Int] {
         let term = input.trimmingCharacters(in:.whitespacesAndNewlines)

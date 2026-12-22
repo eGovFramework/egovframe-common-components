@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 import sys
 
@@ -19,17 +20,18 @@ ENVIRONMENTS = {
     "personal": {"jdk21":"개발 도구용 JDK 21", "junit":"JUnit · 단위 테스트",
                  **{key:spec["label"] for key,spec in assistants.APPS.items()}},
     "si": {"jdk17":"실행 JDK 17 이상", "rte":"eGovFrame RTE", "spring-mvc":"Spring MVC · 웹 처리",
-           "mybatis":"MyBatis · 데이터 처리", "tomcat":"Tomcat · 외부 WAS"},
+           "mybatis":"MyBatis · 데이터 처리","was":"WAS · 웹 실행","database":"데이터베이스",
+           "jpa":"JPA · 영속성","jdbc":"JDBC · DB 연결","web-server":"웹 서버",
+           "container":"컨테이너","gradle":"Gradle · 빌드"},
     "public": {"curl":"curl · HTTP 점검", "log":"log · 시스템 로그", "launchctl":"launchctl · 서비스 관리",
-               "monitor":"모니터링 도구", "notify":"운영 소통 도구"},
-    "llm": {"apple-silicon":"Apple Silicon · 추론 장비", "tailscale":"Tailscale · 사설 연결",
-            "python3":"Python 3 · 서버 관리", "splash":"Splash · 추론 엔진", "qwen4":"Qwen4 35B A3B · GGUF",
-            "launchd":"launchd · Qwen4 서비스", "health":"Splash API · 상태 응답",
-            "mmproj":"mmproj · 이미지 입력", "brew":"Homebrew · 패키지 관리", "uv":"uv · Python 도구 관리",
-            "mlx-lm":"MLX LM · 대체 추론", "rtk":"RTK · 출력 압축", "graphify":"Graphify · 지식 그래프",
-            "brain-live":"Brain Live", "brain-auto":"Brain Auto"}
+               "monitor":"모니터링 도구", "notify":"운영 소통 도구","backup":"백업·복원","security":"보안 점검",
+               "logs":"로그 통합","remote":"원격 접속","deploy":"배포 자동화","cert":"인증서 관리"},
+    "llm": {"apple-silicon":"Apple Silicon · 추론 장비","splash":"Splash · 추론 엔진",
+            "qwen4":"Qwen4 35B A3B · GGUF","health":"Splash API · 상태 응답",
+            "brain-workbench":"Brain 추론 최적화 작업대","mmproj":"mmproj · 이미지 입력",
+            "trend":"MARU Trend · 추론 추이","tailscale":"Tailscale · 사설 연결"}
 }
-EXTRA = "maru-environments-v2.json"
+EXTRA = "maru-environments-v3.json"
 
 
 def load(filename,root):
@@ -40,7 +42,7 @@ def load(filename,root):
             "기준 파일 확인 필요 · "+filename)
     obj = json.loads(file.read_text())
     expected = ENVIRONMENTS if filename==EXTRA else ops.PROFILES
-    version = 2 if filename==EXTRA else 1
+    version = 3 if filename==EXTRA else 1
     require(obj["version"]==version and set(obj["profiles"])==set(expected),"프로필 규격 확인 필요")
     return obj["profiles"],bundled
 
@@ -80,12 +82,18 @@ def report(key):
     return local_report(key,policy_root())[0]
 
 
-def local_report(key,root):
+def local_report(key,root,scope=None):
     profiles,a = load("maru-standards-v1.json",root)
     install,b = load("maru-install-v1.json",root)
     names = validate(install[key],PACKAGES)
     required = validate(profiles[key]["required"],names)
     runtimes = validate(profiles[key]["runtimes"],runtime.TOOLS)
+    # Keep the organization policy API independent of the interactive assessment.
+    if scope is not None:
+        required=[]
+        runtimes=validate(scope.get("optionalRuntimes",[]),runtime.TOOLS)
+        if key=="public":
+            names=[n for n in names if n!="clamav"]
     rows = []
     for name in names:
         state,detail = package_state(name,root)
@@ -96,7 +104,7 @@ def local_report(key,root):
         pins = {tool["name"]:tool["version"] for tool in runtime.catalog().values() if tool["default"]}
         try:
             active = runtime.current()
-        except (OSError,ValueError):
+        except (OSError,ValueError,subprocess.CalledProcessError):
             active = None
         for name in runtimes:
             expected = pins[name]
@@ -104,7 +112,7 @@ def local_report(key,root):
             state = "unknown" if active is None else ("missing" if not actual else
                     ("ready" if actual==expected else "different"))
             detail = (actual or "활성 버전 미확인")+" · 기준 "+expected
-            rows.append(dict(id=name,category="runtime",required=True,state=state,detail=detail))
+            rows.append(dict(id=name,category="runtime",required=scope is None,state=state,detail=detail))
     source = "bundled" if a or b or (runtimes and (not root or not (root/"docs/maru-runtimes-v1.json").exists())) else "dotfiles"
     revision = ops.digest([key,profiles[key],names,{n:pins[n] for n in runtimes}])[:12]
     return dict(profile=key,source=source,revision=revision,rows=rows),active
@@ -117,7 +125,16 @@ def environment(key,probe=False):
     policy = policies[key]
     labels = ENVIRONMENTS[key]
     required = validate(policy["required"],labels)
-    ids = required + validate(policy["optional"],labels)
+    conditional=validate(policy.get("conditional",[]),labels)
+    ids = required + conditional + validate(policy["optional"],labels)
+    skipped=set()
+    if key=="si":
+        require(set(conditional)=={"was","database"} and set(required)=={"jdk17","rte","spring-mvc"}
+                and set(policy["optionalRuntimes"])=={"maven","node","pnpm"},"실행환경 필수 기준 확인 필요")
+    elif key=="public":
+        require({"monitor","notify","backup","security","curl","log","launchctl"}<=set(required),"운영 기능 필수 기준 확인 필요")
+    elif key=="llm":
+        require("brain-workbench" in required,"최적화 작업대 필수 기준 확인 필요")
     require(required and len(ids)==len(set(ids)) and set(labels)-set(ids)<=assistants.APPS.keys()
             and not set(required).intersection(assistants.APPS),"환경 점검 항목 중복·누락 또는 비서 필수 지정")
     if key=="llm":
@@ -132,19 +149,17 @@ def environment(key,probe=False):
             except (ValueError,OSError) as error:
                 checks = {}
                 data["notice"] = str(error)
+    elif key in ("si","public"):
+        import environment_choices
+        data,active=local_report(key,root,policy)
+        checks,settings,revision,skipped=environment_choices.assess(key,ids,labels,active)
+        data["settings"]=settings
+        data["revision"]=ops.digest([data["revision"],revision])
+        require(set(checks)==set(ids),"환경 점검 결과 누락")
     else:
         import egov_checks
-        data,active = local_report(key,root)
-        import ops_config
-        checks = egov_checks.inspect([name for name in ids if name not in assistants.APPS and name not in ops_config.GROUPS],active)
-        if key=="public":
-            require(not set(required).intersection(ops_config.GROUPS),"운영 도구 구성은 선택 항목입니다.")
-            choices = {}
-            for category in ops_config.GROUPS:
-                state,detail,choices[category] = ops_config.summary(category)
-                checks[category] = state,detail
-            if any(choices.values()):
-                data["revision"] = ops.digest([data["revision"],choices])
+        data,active=local_report(key,root)
+        checks=egov_checks.inspect([name for name in ids if name not in assistants.APPS],active)
         for name in assistants.APPS.keys() & set(ids):
             checks[name] = ("ready","Mac 앱 확인 · 계정 상태 미확인") if assistants.installed(name) else ("missing","Mac 앱 미확인 · 공식 웹 이용 가능")
         require(set(checks)==set(ids),"환경 점검 결과 누락")
@@ -154,7 +169,8 @@ def environment(key,probe=False):
     for name in ids:
         state,detail = checks.get(name,("unknown","Brain 점검 전" if not probe else "연결 확인 필요"))
         data["rows"].append(dict(id=name,label=labels[name],category="environment",
-                                 required=name in required,state=state,detail=detail))
+                                 required=name in required or (name in conditional and name not in skipped),
+                                 conditional=name in conditional,state=state,detail=detail))
     return data
 
 
@@ -175,6 +191,8 @@ def clean_report(data):
         name = category+"/"+row["id"]
         require(name not in rows,"중복 점검 항목")
         rows[name] = {"state":row["state"],"required":row["required"]}
+        if row.get("conditional"):
+            rows[name]["conditional"]=True
     return dict(schema=1,profile=key,revision=data["revision"],checks=rows)
 
 
@@ -185,8 +203,10 @@ def delta(old,new):
     if new["profile"]!="llm":
         allowed |= {"package/"+n for n in PACKAGES}|{"runtime/"+n for n in runtime.TOOLS}
     left,right = old["checks"],new["checks"]
-    if new["profile"]=="personal" and isinstance(left,dict) and "environment/ide" in left:
-        left = {name:item for name,item in left.items() if name!="environment/ide"}
+    retired={"personal":["ide"],"si":["tomcat"],"llm":["python3","launchd","brew","uv","mlx-lm","rtk","graphify","brain-live","brain-auto"]}
+    allowed.update("environment/"+name for name in retired.get(new["profile"],[]))
+    if new["profile"]=="personal" and isinstance(left,dict):
+        left={name:item for name,item in left.items() if name!="environment/ide"}
     require(isinstance(left,dict) and set(left)<=allowed,"이전 점검 항목 오류")
     for name in sorted(set(left)|set(right)):
         a,b = left.get(name),right.get(name)
@@ -197,6 +217,8 @@ def delta(old,new):
                 return "없음"
             require(item["state"] in STATES and type(item["required"]) is bool,"점검표 손상")
             state = {"ready":"확인","missing":"누락","different":"버전 차이","unknown":"미확인","unconfigured":"미구성"}[item["state"]]
+            if item.get("conditional"):
+                return "조건부 필수 "+state if item["required"] else "조건 미적용"
             return ("필수 " if item["required"] else "선택 ")+state
         changes.append(name+" · "+describe(a)+" → "+describe(b))
     if old["revision"]!=new["revision"]:
@@ -232,6 +254,13 @@ def audit(data,token=None):
 
 
 def main(args):
+    if len(args)==2 and args[1]=="scope":
+        import environment_choices
+        require(args[0] in ("si","public"),"제품 설정 대상이 아닙니다.")
+        request=sys.stdin.buffer.read(8193)
+        require(len(request)<=8192,"설정 크기 확인 필요")
+        environment_choices.save(args[0],json.loads(request))
+        args=args[:1]
     probe = args[:2]==["llm","probe"]
     if probe:
         args = args[:1]+args[2:]
