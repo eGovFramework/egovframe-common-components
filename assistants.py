@@ -1,5 +1,6 @@
 """Explicit handoff only. Never put user text in URLs, arguments or reports."""
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -33,9 +34,14 @@ def installed(key):
                 continue
             with (path/'Contents/Info.plist').open('rb') as src:
                 info = plistlib.load(src)
-            exe = info.get('CFBundleExecutable') if isinstance(info,dict) else None
-            if (isinstance(exe,str) and '/' not in exe and info.get('CFBundleIdentifier') in spec['bundles']
-                    and (path/'Contents/MacOS'/exe).is_file()):
+            if not isinstance(info,dict) or info.get('CFBundleIdentifier') not in spec['bundles']:
+                continue
+            # macOS uses the bundle stem when CFBundleExecutable is absent.
+            exe = info.get('CFBundleExecutable',path.stem)
+            if not isinstance(exe,str) or '/' in exe:
+                continue
+            binary = path/'Contents/MacOS'/exe
+            if binary.is_file() and os.access(binary,os.X_OK):
                 return path
         except (OSError,ValueError,plistlib.InvalidFileException):
             continue
