@@ -17,6 +17,76 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         }
         throw NSError(domain:"MARUTest",code:1)
     }
+    @MainActor private static func checkModelSelection(_ model:StudioModel) async throws {
+        model.tokenTab = "lab"
+        model.load()
+        try await wait(model)
+        let available = model.models
+        precondition(model.rows.contains{$0.buttons.contains{$0.id=="lab-compare"}} == (available.count >= 2),model.message)
+        if available.count >= 2 {
+            let a = available[0].id, b = available[1].id
+            model.chooseModel(a,second:false)
+            model.chooseModel(b,second:true)
+            model.load()
+            try await wait(model)
+            precondition(model.modelA == a && model.modelB == b)
+            model.plan("lab-compare")
+            try await wait(model)
+            precondition(model.confirming && model.canApply && model.preview.contains("10~15"),model.message)
+            model.chooseModel(b,second:false)
+            precondition(!model.confirming && !model.canApply && model.preview.isEmpty)
+        } else {
+            model.plan("lab-compare")
+            precondition(!model.busy && !model.confirming)
+            model.plan("lab-sources")
+            try await wait(model)
+            precondition(model.confirming && model.canApply,model.message)
+            model.load()
+            precondition(!model.confirming && !model.canApply && model.preview.isEmpty)
+            try await wait(model)
+        }
+        model.tokenTab = "solve"
+        model.name = "sample\nERROR: example"
+        model.load()
+        try await wait(model)
+        precondition(!model.confirming && model.rows.contains{$0.buttons.contains{$0.id=="solve-ask"}} == !model.models.isEmpty,model.message)
+        if let first = model.models.first {
+            model.chooseModel(first.id,second:false)
+            model.plan("solve-ask")
+            try await wait(model)
+            precondition(model.reviewingQuestion && !model.confirming && model.canApply && model.preview.contains("sample"),model.message)
+            model.name = "changed"
+            precondition(!model.canApply)
+            model.updateModels([])
+            precondition(!model.reviewingQuestion && model.preview.isEmpty)
+        } else {
+            model.plan("solve-ask")
+            precondition(!model.busy && !model.reviewingQuestion)
+        }
+        // Exercise model changes even when the isolated home has no OMP accounts.
+        let data = Data(#"{"models":[{"id":"one/shared","label":"Shared · one"},{"id":"two/shared","label":"Shared · two"}]}"#.utf8)
+        let remote = try JSONDecoder().decode(StudioResult.self,from:data).models!
+        model.updateModels(remote)
+        precondition(!model.canPlan("solve-ask") && !model.options.contains("--model-a"))
+        model.chooseModel("two/shared",second:false)
+        precondition(model.canPlan("solve-ask"))
+        model.tokenTab = "lab"
+        model.chooseModel("two/shared",second:true)
+        precondition(!model.canPlan("lab-compare"))
+        model.chooseModel("one/shared",second:true)
+        model.updateModels(remote.reversed())
+        precondition(model.canPlan("lab-compare"))
+        precondition(model.options == ["--tab","lab","--model-a","two/shared","--model-b","one/shared"])
+        model.tokenTab = "solve"
+        precondition(model.options == ["--tab","solve","--model-a","two/shared","--stdin"])
+        model.updateModels([])
+        precondition(!model.canPlan("solve-ask") && model.modelA.isEmpty && model.modelB.isEmpty)
+        model.tokenTab = "lab"
+        precondition(!model.canPlan("lab-compare"))
+        model.updateModels(remote + [.init(id:"apple/on-device",label:"Apple"),.init(id:"local/brain-uncensored",label:"Brain")])
+        precondition(model.modelA == "local/brain-uncensored" && model.modelB == "apple/on-device")
+        print("OMP model selection, shared options and approval guards PASS ·",available.count,"available")
+    }
     @MainActor static func main() async throws {
         let homeURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:homeURL) }
@@ -204,20 +274,11 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         }
         model.select("tokens")
         try await wait(model)
-        model.tokenTab = "lab"
-        model.load()
-        try await wait(model)
-        model.plan("lab-apple")
-        try await wait(model)
-        precondition(model.confirming && model.preview.contains("10~15"),model.message)
+        try await checkModelSelection(model)
         model.tokenTab = "solve"
-        model.name = "sample\nERROR: example"
         let existing = custom+"/si/new-api"
         model.folder = existing
-        precondition(model.options.contains("--stdin") && model.options.contains(existing))
-        model.load()
-        try await wait(model)
-        precondition(!model.confirming && model.rows.contains{$0.buttons.contains{$0.id=="solve-apple"}},model.message)
+        precondition(model.options.contains("--stdin") && model.options.contains(existing) && !model.options.contains("--model-b"))
         model.select("delivery")
         try await wait(model)
         model.name = "sample"

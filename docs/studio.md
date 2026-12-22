@@ -9,16 +9,18 @@
 
 ### 내 문제와 풀이 비교
 
-- **내 문제**: 첫 줄에 질문이나 심볼(240자 이내), 이후 줄에 선택적으로 비민감 로그를 붙인다(전체 8 KiB). 신뢰하는 Git 프로젝트를 선택하면 기존 CodeGraph 심볼·QMD 문서, QMD 결과가 없으면 README·PROGRESS·docs에서 검색한다. 선택하지 않으면 이 Mac의 `PublicTools` 전용 공개 문서 색인을 사용한다. 긴 로그는 설치된 RTK 및 MARU 전용 Context Mode로 로컬에서 요약·검색한다. 질문과 검색 결과는 승인 전 확인한다. 비밀 탐지는 완전하지 않다. Apple 또는 등록한 Brain만 선택할 수 있고 Brain에는 개인 프로젝트만 사용할 수 있다. 근거가 없으면 전송하지 않는다.
-- **인용 확인**: `[번호] "원문"`의 번호와 인용 문구가 일치하는지 검사한다. 일치하지 않고 남은 근거가 있으면 추가 발췌를 포함해 한 번 더 요청한다. 인용 일치는 답이 맞다는 보장이 아니다. 답변 속 명령은 실행하지 않는다.
-- **풀이 비교**: 코딩·디버깅·SQL·알고리즘·서버 장애의 고정 문제 5개를 한 모델 또는 두 모델에서 비교한다. 질문 어휘로 내장 기술 노트를 검색한다. 문제만 제시한 경우와 근거 하나를 더한 경우를 독립 세션에서 채점하고, 근거를 줘도 틀리면 두 번째 근거를 추가한다. 모델당 10~15회 추론하며 외부 모델로 전환하지 않는다. CSV 파서·실행 인수·고정 SQL 결과·전수 탐색·IP 범위로 검증한다. 모델이 생성한 SQL이나 코드는 실행하지 않는다.
-- Apple은 macOS 26 이상에서 Apple Intelligence가 준비돼야 한다. Brain은 개인 프로필·Tailscale·기존 Brain 등록과 키체인 인증이 필요하다. 시간은 요청부터 응답까지이며 검색·앱 기동은 제외하고 Brain 통신은 포함한다. 입력 토큰은 각 모델 제공 값으로 서로 기준이 다를 수 있다. 한 번씩 측정하므로 일반 지능이나 비용 비교용이 아니다. 완료된 마지막 시험의 모델명·시각·판정·시간·토큰만 `~/Library/Application Support/MARU WorkBench/problem-lab/last.json`에 보관한다. 일부 실패 시 이전 결과를 유지한다.
+두 탭 모두 `omp models ls --no-extensions --json`의 대화 모델을 이름이나 제공자로 검색한다. Contributor 표시 모델은 제외한다. 목록에 있어도 로그인·사용 한도와 도구 지원은 별도다. 선택은 두 탭에서 공유하고 OMP 기본 설정은 바꾸지 않는다.
+
+- **내 문제**: 모델 하나를 고르고 첫 줄에 질문(240자 이내), 이후 줄에 선택적으로 비민감 로그를 붙인다(전체 8 KiB). Git 프로젝트를 고르면 CodeGraph와 QMD 또는 Markdown에서 찾고, 선택하지 않으면 공개 도구 문서 색인을 사용한다. 로그는 설치된 RTK·Context Mode로 처리한다. 질문과 발췌를 전송 전에 확인한다. 비밀 탐지는 완전하지 않다. 외부 제공자에 보낼 권한이 없는 자료는 넣지 않는다. `[번호] "원문"`이 일치하지 않고 남은 근거가 있으면 한 번 더 질문한다. 인용 일치는 정답을 보장하지 않는다.
+- **풀이 비교**: 서로 다른 두 모델로 CSV·디버깅·SQL·일정 최적화·서버 장애 5문제를 푼다. 문제만 → 근거 하나 → 근거 단계 실패 시 근거 두 개 순이다. 모델당 10~15번 풀이하며 도구 사용은 추가 요청이 발생한다. 과금과 한도는 각 제공자 기준이다. 생성된 명령이나 SQL은 실행하지 않는다. 근거 단계에서는 실제 근거 읽기 성공도 필요하다.
+- 각 풀이는 별도 임시 작업 공간에서 실행한다. 근거 도구는 제공한 발췌만 읽는다. OMP 기본 환경 메타데이터도 전달될 수 있다. 응답 모델이 다르거나 호출에 실패하면 기존 결과를 덮어쓰지 않는다. 앱에는 마지막 비교의 모델·시각·판정·측정값만 `~/Library/Application Support/MARU WorkBench/problem-lab/last.json`에 저장한다. 단계별 시간 중앙값에는 OMP 실행·통신·도구 사용이 포함된다. 모델별 토큰 기준은 다르다.
 
 ```sh
 maru studio tokens status --tab lab
-maru studio tokens plan lab-both --tab lab
-# 대상과 요청 횟수를 확인하고 위에서 받은 승인 토큰으로 실행
-maru studio tokens apply lab-both "$approval" --tab lab
+# models의 id 두 개를 A와 B에 지정하고 승인 내용을 확인한다.
+maru studio tokens plan lab-compare --tab lab --model-a "$A" --model-b "$B"
+maru studio tokens apply lab-compare "$approval" --tab lab --model-a "$A" --model-b "$B"
+printf '%s' 'Reciprocal Rank Fusion' | maru studio tokens plan solve-ask --tab solve --model-a "$A" --stdin
 ```
 
 ## 시작하기

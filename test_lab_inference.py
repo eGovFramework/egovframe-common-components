@@ -1,6 +1,4 @@
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -8,64 +6,43 @@ import lab_inference as lab
 
 
 class InferenceSafety(unittest.TestCase):
-    def setUp(self):
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.file = Path(directory.name) / "profile.json"
-        location = patch.object(lab.ai.splash_auth, "FILE", self.file)
-        location.start()
-        self.addCleanup(location.stop)
+    def test_catalog_exact_selectors_and_private_exclusions(self):
+        items = [dict(provider=p,id='shared') for p in ['one','two','one']]
+        items += [dict(provider='one',id='hidden',name='Muse (C)'),
+                  dict(provider='one',id='test-contributor'),dict(provider='one',id='audio',input=['audio']),
+                  dict(provider='one',id='embedding',kind='embedding'),
+                  dict(provider='one',id='weird',selector='other/weird'),
+                  dict(provider='maru-test',id='brain-uncensored'),
+                  dict(provider='maru-test',id='local/brain-uncensored')]
+        self.assertEqual([row['id'] for row in lab.choices(items)],['one/shared','two/shared','maru-test/brain-uncensored'])
 
-    def profile(self, **changes):
-        data = dict(node="registered-node", host="brain", ip="100.64.0.11", alias="192.168.5.11",
-                    name="brain", fp="client", hostfp="host", user="owner")
-        data.update(changes)
-        self.file.write_text(json.dumps(data))
-        self.file.chmod(0o600)
+    def test_registered_server_policy_still_required(self):
+        base = 'http://127.0.0.1:8080/v1'
+        provider = lab.ai.provider(base)
+        entry = lab.ai.entry(base,['demo'],False)
+        with patch.object(lab,'executable',return_value=__file__), patch.object(lab.ai,'catalog',return_value=('',{'providers':{provider:entry}})), patch.object(lab.ai.network,'read_profile',return_value=('public',{})):
+            with self.assertRaisesRegex(ValueError,'개인 프로필'):
+                lab.target(provider+'/demo')
+            with self.assertRaisesRegex(ValueError,'등록'):
+                lab.target(provider+'/other')
 
-    def test_approval_invalidated_by_address_or_peer_change_before_any_io(self):
-        self.profile()
-        with patch.object(lab.ai, "allowed", side_effect=AssertionError), \
-             patch.object(lab.ai, "key", side_effect=AssertionError), \
-             patch.object(lab.ai, "listing", side_effect=AssertionError):
-            approved = lab.target("brain")
-            self.assertNotIn("100.64.0.11", approved)
-            self.assertNotIn("registered-node", approved)
-            for changes in (dict(ip="100.64.0.22"), dict(node="other"), dict(host="other")):
-                self.profile(**changes)
-                with self.assertRaisesRegex(ValueError, "다시 승인"):
-                    with lab.open_model("brain", approved):
-                        self.fail("stale approval accepted")
+    def turn(self,provider='one',stop='stop'):
+        message = dict(role='assistant',provider=provider,model='shared',stopReason=stop,
+                       content=[dict(type='thinking',text='not public'),dict(type='text',text='answer')],
+                       usage=dict(input=5,cacheRead=2,cacheWrite=1))
+        return json.dumps(dict(type='message_end',message=message)).encode()+b'\n'
 
-    def test_unregistered_or_invalid_brain_never_selects_apple(self):
-        with patch.object(lab.subprocess, "Popen", side_effect=AssertionError):
-            for device in ("brain", "remote"):
-                with self.assertRaises(ValueError):
-                    with lab.open_model(device):
-                        self.fail("unexpected fallback")
-            self.profile(ip="private-profile-value")
-            with self.assertRaises(ValueError) as failure:
-                lab.target("brain")
-            self.assertNotIn("private-profile-value", str(failure.exception))
-            self.assertNotEqual(lab.target("apple"), "")
+    def test_tool_round_trip_and_usage(self):
+        result = b'{"type":"tool_execution_end","toolName":"read_evidence","isError":false}\n'
+        stream = self.turn(stop='toolUse')+result+self.turn()
+        self.assertEqual(lab.response(stream,'one/shared',True),('answer',16,True))
+        self.assertFalse(lab.response(self.turn(),'one/shared',True)[2])
+        with self.assertRaisesRegex(ValueError,'도구'):
+            lab.response(stream,'one/shared',False)
+        with self.assertRaisesRegex(ValueError,'도구'):
+            lab.response(stream.replace(b'read_evidence',b'bash'),'one/shared',True)
 
-    def test_public_profile_denied_before_keychain_or_connection(self):
-        self.profile()
-        with patch.object(lab.ai.network, "read_profile", return_value=("public", {"valid": True})), \
-             patch.object(lab.ai, "key", side_effect=AssertionError), \
-             patch.object(lab.ai, "listing", side_effect=AssertionError), \
-             self.assertRaisesRegex(ValueError, "개인 프로필"):
-            with lab.open_model("brain"):
-                self.fail("public profile accepted")
-
-    def test_missing_apple_helper_never_opens_brain(self):
-        with patch.object(lab, "HELPER", self.file), \
-             patch.object(lab.ai.splash_auth, "profile", side_effect=AssertionError), \
-             self.assertRaisesRegex(ValueError, "도우미"):
-            with lab.open_model("apple"):
-                self.fail("missing helper accepted")
-
-    def test_rejects_invalid_measurements(self):
-        for count, ms in ((True, 1), (-1, 1), (3.5, 1), (None, float("nan")), (None, -1)):
+    def test_fallback_and_partial_response_never_count(self):
+        for stream in (self.turn('two')+self.turn(), self.turn('two'), self.turn(stop='error'), self.turn(stop='toolUse')):
             with self.assertRaises(ValueError):
-                lab._result("text", count, ms)
+                lab.response(stream,'one/shared',True)

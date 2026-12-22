@@ -18,8 +18,7 @@ app="$HOME/Applications/MARU WorkBench.app"
 codesign --verify --strict "$app"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$ver"
 cli="$HOME/.local/bin/maru"
-codesign --verify --strict "$app/Contents/Helpers/MaruLabApple"
-"$cli" studio tokens plan lab-apple --tab lab | /usr/bin/python3 -I -c 'import sys,json;assert json.load(sys.stdin)["token"]'
+"$cli" studio tokens status --tab lab | /usr/bin/python3 -I -c 'import sys,json;data=json.load(sys.stdin);assert not data["models"] and any("OMP" in row["title"] for row in data["rows"])'
 for page in java database containers projects terminal access fleet agents delivery security knowledge control tokens; do
     "$cli" studio "$page" | /usr/bin/python3 -I -c 'import sys,json;assert json.load(sys.stdin)["rows"]'
 done

@@ -23,15 +23,39 @@ class Lab(unittest.TestCase):
             file = root/'README.md'
             def plan():
                 page = studio.Page('tokens',root,'Ledger')
-                page.request = 'solve-apple'
+                page.request = 'solve-ask'
+                page.model_a = 'one/demo'
+                page.models = [dict(id=page.model_a)]
                 lab.personal(page)
                 return page
             file.write_text('Ledger: Friday')
-            approval = plan().execute('solve-apple')
-            self.assertIn('Friday',approval['message'])
-            file.write_text('Ledger: Saturday')
+            with patch.object(lab.lab_inference,'executable',return_value=__file__):
+                approval = plan().execute('solve-ask')
+                self.assertIn('Friday',approval['message'])
+                file.write_text('Ledger: Saturday')
+                with self.assertRaisesRegex(ValueError,'상태 변경'):
+                    plan().execute('solve-ask',approval['token'])
+
+    def test_fresh_catalog_and_distinct_pair_required(self):
+        page = studio.Page('tokens')
+        page.models = [dict(id='a/one'),dict(id='b/one')]
+        page.model_a = 'a/one'
+        for b in ('', 'a/one', 'unlisted/one'):
+            page.model_b = b
+            with self.assertRaises(ValueError):
+                lab.selection(page,True)
+        page.request = 'lab-compare'
+        with patch.object(lab.lab_inference,'executable',return_value=__file__):
+            page.model_b = 'b/one'
+            lab.benchmark(page)
+            plan = page.execute(page.request)
+            self.assertIn('b/one',plan['message'])
+            other = studio.Page('tokens')
+            other.request,other.models = page.request,page.models
+            other.model_a,other.model_b = page.model_b,page.model_a
+            lab.benchmark(other)
             with self.assertRaisesRegex(ValueError,'상태 변경'):
-                plan().execute('solve-apple',approval['token'])
+                other.execute(other.request,plan['token'])
 
     def test_no_secret_or_unrelated_document(self):
         with patch.object(lab_search,'PUBLIC',Path('/nonexistent/maru-public-tools')):
@@ -54,8 +78,8 @@ class Lab(unittest.TestCase):
     def test_recovery_is_separate_from_first_pass(self):
         cases = lab.lab_cases.CASES
         sources = {k:lab.lab_cases.evidence(c,2) for k,c in cases.items()}
-        wrong = dict(ok=False,reason='invalid',ms=300,tokens=None)
-        right = dict(ok=True,reason='correct',ms=120,tokens=64)
+        wrong = dict(ok=False,reason='invalid',ms=300,tokens=None,read=False)
+        right = dict(ok=True,reason='correct',ms=120,tokens=64,read=True)
         scores = {key:dict(plain=wrong,guided=right) for key in cases}
         scores['debugging'] = dict(plain=right,guided=wrong,retry=right)
         report = dict(at='2026-01-01',suite=lab.suite_id(sources),rows={'apple':dict(model='local',scores=scores)})

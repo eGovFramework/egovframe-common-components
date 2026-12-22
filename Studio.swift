@@ -35,6 +35,10 @@ private struct StudioResult: Decodable {
         let title, detail: String
         let buttons: [Action]
     }
+    struct Model: Decodable, Identifiable {
+        let id, label: String
+    }
+    var models: [Model]?
     var rows: [Row]?
     var token, message: String?
 }
@@ -47,6 +51,10 @@ private struct StudioResult: Decodable {
     @Published var message = ""
     @Published var preview = ""
     @Published var confirming = false
+    @Published var reviewingQuestion = false
+    @Published private(set) var models:[StudioResult.Model] = []
+    @Published private(set) var modelA = ""
+    @Published private(set) var modelB = ""
     @Published var section = "docker"
     @Published var tokenTab = "tools"
     @Published var service = ""
@@ -62,9 +70,49 @@ private struct StudioResult: Decodable {
     private var pending:[String] = []
     private var page = ""
     private var generation = 0
+    func clearApproval() {
+        pending = []
+        preview = ""
+        confirming = false
+        reviewingQuestion = false
+    }
+    func updateModels(_ available:[StudioResult.Model]) {
+        clearApproval()
+        models = available
+        let brain = models.first { $0.id.hasSuffix("/brain-uncensored") }?.id
+        let apple = models.first { $0.id == "apple/on-device" }?.id
+        if !models.contains(where:{$0.id == modelB}) { modelB = "" }
+        if !models.contains(where:{$0.id == modelA}) {
+            modelA = [brain,apple].compactMap{$0}.first{$0 != modelB} ?? ""
+        }
+        if modelB.isEmpty {
+            modelB = [apple,brain].compactMap{$0}.first{$0 != modelA} ?? ""
+        }
+    }
+    func chooseModel(_ id:String,second:Bool) {
+        guard !busy, models.contains(where:{$0.id == id}) else { return }
+        clearApproval()
+        if second {
+            modelB = id == modelA ? "" : id
+        } else {
+            modelA = id
+            if modelA == modelB { modelB = "" }
+        }
+    }
+    func canPlan(_ id:String) -> Bool {
+        switch id {
+        case "lab-compare":
+            return tokenTab == "lab" && !modelA.isEmpty && !modelB.isEmpty && modelA != modelB
+        case "solve-ask":
+            return tokenTab == "solve" && !modelA.isEmpty && !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+        default: return true
+        }
+    }
     var options:[String] {
         if page == "tokens" {
             var flags = ["--tab",tokenTab]
+            if (tokenTab == "lab" || tokenTab == "solve") && !modelA.isEmpty { flags += ["--model-a",modelA] }
+            if tokenTab == "lab" && !modelB.isEmpty { flags += ["--model-b",modelB] }
             if let folder, ["agents","index","solve"].contains(tokenTab) { flags += ["--folder",folder] }
             if ["index","solve"].contains(tokenTab) && !name.isEmpty { flags.append("--stdin") }
             return flags
@@ -80,8 +128,6 @@ private struct StudioResult: Decodable {
     }
     func select(_ key:String,_ initial:String? = nil) {
         if key != page || folder != initial {
-            generation += 1
-            preview = ""
             page = key
             tokenTab = "tools"
             section = key == "containers" && initial != nil ? "files" : "docker"
@@ -89,10 +135,8 @@ private struct StudioResult: Decodable {
             folder = initial
             name = ""
             draft = ""
-            pending = []
             rows = []
             message = ""
-            confirming = false
         }
         load()
     }
@@ -108,21 +152,31 @@ private struct StudioResult: Decodable {
         }
     }
     func load() {
-        pending = []
-        confirming = false
+        clearApproval()
+        if busy { generation += 1; return }
         run([page,"status"] + options)
     }
     func plan(_ id:String) {
-        guard !busy else {return}
+        guard !busy, canPlan(id) else {return}
+        clearApproval()
         draft = name
         run([page,"plan",id] + options)
     }
+    var canApply:Bool {
+        !busy && pending.count >= 4 && pending.first == page && name == draft &&
+            canPlan(pending[2]) && pending.dropFirst(4).elementsEqual(options)
+    }
     func apply() {
-        guard !busy, pending.count >= 4, pending.first == page, name == draft,
-              Array(pending.dropFirst(4)) == options else { return }
+        guard canApply else { return }
         let accepted = pending
-        pending = []
+        clearApproval()
         run(accepted)
+    }
+    private func display(_ result:StudioResult) {
+        rows = result.rows ?? []
+        if page == "tokens" && (tokenTab == "lab" || tokenTab == "solve") {
+            updateModels(result.models ?? [])
+        }
     }
     func fetch(_ args:[String]) async throws -> StudioResult {
         let input = args.contains("--stdin") ? (args[1]=="status" ? "" : draft) : nil
@@ -149,13 +203,14 @@ private struct StudioResult: Decodable {
                 if let token = reply.token {
                     preview = reply.message ?? ""
                     pending = [page,"apply",args[2],token] + Array(args.dropFirst(3))
-                    confirming = true
-                } else if let result = reply.rows {
-                    rows = result
+                    if args[2] == "solve-ask" { reviewingQuestion = true }
+                    else { confirming = true }
+                } else if reply.rows != nil {
+                    display(reply)
                 } else {
                     message = reply.message ?? "완료"
                     let result = try await fetch([page,"status"]+options)
-                    if generation == ticket { rows = result.rows ?? [] }
+                    if generation == ticket { display(result) }
                 }
             } catch {
                 if generation == ticket { message = error.localizedDescription }
@@ -209,6 +264,19 @@ struct StudioPanel: View {
             if page.input && page.key != "fleet" && (page.key != "tokens" || model.tokenTab=="index") {
                 TextField(page.placeholder,text:$model.name).textFieldStyle(.roundedBorder)
             }
+            if page.key == "tokens" && (model.tokenTab == "solve" || model.tokenTab == "lab") {
+                if model.models.isEmpty {
+                    if !model.busy { Text("사용 가능한 OMP 모델이 없습니다. OMP 연결과 인증을 확인한 뒤 새로고침하세요.").foregroundStyle(.secondary) }
+                } else {
+                    OMPModelPicker(model:model,second:false)
+                    if model.tokenTab == "lab" {
+                        OMPModelPicker(model:model,second:true)
+                        if !model.canPlan("lab-compare") {
+                            Text("비교하려면 서로 다른 OMP 모델 두 개를 선택하세요.").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
             if page.key == "tokens" && model.tokenTab == "solve" {
                 TextField("첫 줄: 질문 또는 심볼 이름\n다음 줄: 비민감 로그 (선택)",text:$model.name,axis:.vertical)
                     .lineLimit(3...8).textFieldStyle(.roundedBorder)
@@ -228,6 +296,24 @@ struct StudioPanel: View {
             Button(model.deleting ? "컨테이너 삭제" : "계속",role:model.deleting ? .destructive : nil) { model.apply() }
             Button("취소",role:.cancel) {}
         } message: { Text(model.preview) }
+        .sheet(isPresented:Binding(get:{model.reviewingQuestion},set:{ if !$0 { model.clearApproval() } })) {
+            VStack(alignment:.leading,spacing:12) {
+                Text("질문과 전송할 근거 확인").font(.title2.bold())
+                Text(verbatim:model.modelA).textSelection(.enabled)
+                Divider()
+                ScrollView {
+                    Text(verbatim:model.preview).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                }
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("취소") { model.clearApproval() }.keyboardShortcut(.cancelAction)
+                    Button("전송") { model.apply() }.buttonStyle(.borderedProminent)
+                        .disabled(!model.canApply || model.preview.isEmpty)
+                }
+            }.padding(20).frame(minWidth:600,idealWidth:720,minHeight:460,idealHeight:600)
+        }
         Section {
             ForEach(model.rows.indices,id:\.self) { index in
                 let row = model.rows[index]
@@ -240,6 +326,7 @@ struct StudioPanel: View {
                         LazyVGrid(columns:[GridItem(.adaptive(minimum:140),alignment:.leading)],alignment:.leading) {
                             ForEach(row.buttons.filter{page.key != "fleet" || $0.id != "ask"}) { button in
                                 Button(button.label,role:StudioModel.removesContainer(button.id) ? .destructive : nil) { model.plan(button.id) }
+                                    .disabled(!model.canPlan(button.id))
                             }
                         }.buttonStyle(.bordered)
                     }
@@ -247,6 +334,59 @@ struct StudioPanel: View {
                 }
             }
         }.disabled(model.busy)
+    }
+}
+
+private struct OMPModelPicker:View {
+    @ObservedObject var model:StudioModel
+    let second:Bool
+    private final class Filter:ObservableObject {
+        @Published var showing = false
+        @Published var search = ""
+    }
+    @StateObject private var filter = Filter()
+    var body:some View {
+        let selected = second ? model.modelB : model.modelA
+        HStack {
+            Text(model.tokenTab == "solve" ? "OMP 모델" : (second ? "모델 B" : "모델 A"))
+            Spacer()
+            Button {
+                filter.search = ""
+                filter.showing = true
+            } label: {
+                HStack {
+                    Text(model.models.first{$0.id == selected}?.label ?? "모델 선택")
+                        .lineLimit(1).truncationMode(.middle)
+                    Image(systemName:"chevron.up.chevron.down")
+                }
+            }.help(selected).popover(isPresented:$filter.showing) {
+                VStack(alignment:.leading) {
+                    TextField("모델 이름 또는 제공자 검색",text:$filter.search).textFieldStyle(.roundedBorder)
+                    let search = filter.search
+                    let matches = model.models.filter {
+                        search.isEmpty || $0.label.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search)
+                    }
+                    if matches.isEmpty { Text("검색 결과가 없습니다.").foregroundStyle(.secondary) }
+                    ScrollView {
+                        LazyVStack(alignment:.leading,spacing:2) {
+                            ForEach(matches) { item in
+                                Button {
+                                    model.chooseModel(item.id,second:second)
+                                    filter.showing = false
+                                } label: {
+                                    HStack {
+                                        Text(verbatim:item.label).multilineTextAlignment(.leading)
+                                        Spacer()
+                                        if item.id == selected { Image(systemName:"checkmark") }
+                                    }.padding(5).contentShape(Rectangle())
+                                }.buttonStyle(.plain).help(item.id)
+                                    .disabled(second && item.id == model.modelA)
+                            }
+                        }
+                    }
+                }.padding().frame(width:420,height:360)
+            }
+        }
     }
 }
 

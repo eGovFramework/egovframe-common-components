@@ -623,6 +623,8 @@ def main(args):
     parser.add_argument("params",nargs="*")
     parser.add_argument("--section",choices=("docker","files","kube"),default="docker")
     parser.add_argument("--tab",choices=("tools","agents","index","servers","lab","solve"),default="tools")
+    parser.add_argument("--model-a",default="")
+    parser.add_argument("--model-b",default="")
     parser.add_argument("--service",default="")
     parser.add_argument("--tag",default="")
     parser.add_argument("--namespace",default="default")
@@ -641,12 +643,16 @@ def main(args):
     page.section,page.service,page.tag,page.namespace = a.section,a.service,a.tag,a.namespace
     page.compact = a.compact
     page.tab = a.tab
+    page.model_a,page.model_b = a.model_a,a.model_b
     page.request = a.params[0] if a.params else ""
     if a.page=="projects" and a.verb!="status":
         require(a.name,"새 프로젝트 이름을 입력하세요.")
     if a.verb=="status":
         PAGES[a.page](page)
-        return dict(rows=page.rows)
+        result = dict(rows=page.rows)
+        if hasattr(page,"models"):
+            result["models"] = page.models
+        return result
     w.STATE.mkdir(parents=True,exist_ok=True)
     ROOT.mkdir(parents=True,exist_ok=True)
     if a.verb=="plan":
