@@ -1,12 +1,16 @@
 import SwiftUI
 import AppKit
 
+// Command Line Tools ships the State wrapper but not Xcode's SwiftUIMacros plugin.
+typealias ViewState<Value> = SwiftUI.State<Value>
+
 func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@Sendable (Int)->Void)? = nil) throws -> String {
     let p = Process(), pipe = Pipe()
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
     p.arguments = [command]+extra
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-    let detail = ["ssh","ai","ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline","models","configure","assistants","security"].contains(command)
+    let detail = ["ssh","ai","ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline","models","configure","assistants","security",
+                  "agent-hub","project-overview","project-trees","project-tasks","project-check","integrity","deliverables","doc-export"].contains(command)
     if detail { p.standardError = pipe }
     p.standardOutput = pipe
     let request = Pipe()
@@ -56,32 +60,37 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
     func moveCursor(_ delta:Int) {
         cursor = max(0,min(cursor+delta,MenuGroup.results(command).count-1))
     }
-    @Published var previous:[Int] = []
-    @Published var upcoming:[Int] = []
-    private var restoring = false
-    @Published var tab:Int? = 18 {
-        didSet {
-            guard let oldValue, oldValue != tab, !restoring else { return }
-            previous = Array((previous + [oldValue]).suffix(50))
-            upcoming = []
-        }
+    struct Destination:Equatable {
+        let route:Int
+        let path:String?
+    }
+    @Published var previous:[Destination] = []
+    @Published var upcoming:[Destination] = []
+    @Published var tab:Int? = 18
+    private var current:Destination { Destination(route:tab ?? 18,path:projectPath) }
+    private func present(_ target:Destination) {
+        palette = false
+        projectPath = target.path
+        tab = target.route
     }
     func travel(back:Bool) {
-        guard let current=tab, let next = back ? previous.popLast() : upcoming.popLast() else {return}
+        guard let next = back ? previous.popLast() : upcoming.popLast() else {return}
         if back { upcoming.append(current) } else { previous.append(current) }
-        restoring = true
-        navigate(next)
-        restoring = false
+        present(next)
     }
-    func navigate(_ route:Int) {
-        palette = false
+    func navigate(_ route:Int, path:String? = nil) {
         if route == 15 {
-            tab = 18
+            navigate(18)
             creating = true
             return
         }
-        projectPath = nil
-        tab = route
+        let keepProject = ProjectSection.contains(route) && ProjectSection.contains(tab ?? 18)
+        let target = Destination(route:route,path:path ?? (keepProject ? projectPath:nil))
+        if target != current {
+            previous = Array((previous + [current]).suffix(50))
+            upcoming = []
+        }
+        present(target)
     }
     func showPalette() {
         command = ""
@@ -164,8 +173,20 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
         }
     }
 }
-let pages = ["개요","시스템 보호 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업","백신 검사","인터넷 계정","설치 및 운영","개발 런타임"] + StudioPage.items.prefix(6).map{$0.title} + ["프로젝트 모음","환경 기준 점검"] + StudioPage.items.dropFirst(6).map{$0.title} + ["AX 작업 공간","AI 비서 연동"] + EnvironmentTab.items.map(\.label)
-let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase","shippingbox","chevron.left.forwardslash.chevron.right"] + StudioPage.items.prefix(6).map{$0.icon} + ["square.grid.2x2","checklist"] + StudioPage.items.dropFirst(6).map{$0.icon} + ["rectangle.3.group","bubble.left.and.bubble.right"] + EnvironmentTab.items.map(\.icon)
+let pages:[String] = {
+    var result = ["프로젝트 개요","시스템 보호 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 실행","백신 검사","인터넷 계정","설치 및 운영","개발 런타임"]
+    result += StudioPage.items.prefix(6).map(\.title) + ["프로젝트 모음","환경 기준 점검"]
+    result += StudioPage.items.dropFirst(6).map(\.title) + ["벤치마크","서버 도구 복원"]
+    result[12] = "환경 점검"
+    return result + EnvironmentTab.items.map(\.label) + ["작업 및 TODO","빌드 및 테스트","프로젝트 설정"]
+}()
+let icons:[String] = {
+    var result = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase","shippingbox","chevron.left.forwardslash.chevron.right"]
+    result += StudioPage.items.prefix(6).map(\.icon) + ["square.grid.2x2","checklist"]
+    result += StudioPage.items.dropFirst(6).map(\.icon) + ["chart.bar","server.rack"]
+    result[12] = "checklist"
+    return result + EnvironmentTab.items.map(\.icon) + ["checkmark.square","hammer","gearshape"]
+}()
 struct MenuGroup: Identifiable {
     let title, symbol:String
     let routes:[Int]
@@ -188,28 +209,37 @@ struct MenuGroup: Identifiable {
         for (route,label) in zip(routes,labels) {
             if route == Self.git.id {
                 for (leaf,name) in zip(Self.git.routes,Self.git.labels) { result.append((leaf,label+" "+name)) }
-            } else { result.append((route,label)) }
+            } else {
+                result.append((route,label))
+                if route == 18 {
+                    result += ProjectSection.routes.map { ($0,pages[$0]) }
+                }
+                if route == 10 { result.append((28,pages[28])) }
+            }
         }
         return result
     }
     static func parent(_ route:Int) -> Int {
-        git.routes.contains(route) ? git.id : route
+        if ProjectSection.contains(route) {return 18}
+        if route == 28 {return 10}
+        return git.routes.contains(route) ? git.id : route
     }
     static let all:[MenuGroup] = [
-        .init("프로젝트","folder",[18,12,22,24],["목록","Java 점검","파일 반입","문서"]),
+        .init("프로젝트","folder",[18],["프로젝트 목록"]),
         .init("개발 환경","hammer",[3,11,16,13,14],["패키지","런타임","터미널","데이터베이스","컨테이너"]),
         environment("si","실행환경","play.rectangle"),
         environment("public","운영환경","server.rack"),
         environment("llm","로컬 LLM 환경","cpu"),
-        .init("에이전트","person.2",[7,21,20,26,28],["Herdr · OMP","워크트리","기기 및 로컬 AI","토큰 최적화","AI 비서 연동"]),
+        .init("에이전트","person.2",[7,20,26,27],["에이전트 실행","모델 관리","토큰 최적화","벤치마크"]),
         .init("연결","network",[2,17,9],["네트워크","SSH 설정","업무 계정"]),
         .init("보안","lock.shield",[8,23,4,1],["보안","공급망","보고서","시스템"]),
         .init("관리","slider.horizontal.3",[19,10,git.id,25],["환경 기준","설치 및 복원",git.title,"조직 정책"])
     ]
-    static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 서버 복구 문제 풀이 근거 검색 벤치마크 Brain 코딩 자동 수정 Qwen4 JavaScript", 3:"Homebrew brew", 8:"ClamAV 예약 정기 검사 격리 치료 알림 LuLu KnockKnock BlockBlock OverSight", 9:"iCloud Google Exchange 메일 캘린더 연락처 미리알림 메모",
+    static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 인덱스 절감 통계",27:"내 문제 풀이 비교 근거 검색 코딩 자동 수정 Qwen4 JavaScript 측정 이력", 3:"Homebrew brew", 8:"ClamAV 예약 정기 검사 격리 치료 알림 LuLu KnockKnock BlockBlock OverSight", 9:"iCloud Google Exchange 메일 캘린더 연락처 미리알림 메모",
         1:"방화벽 FileVault Gatekeeper SIP XProtect", 23:"Syft Gitleaks Trivy SBOM", 4:"날짜 기간 경고 Markdown 마크다운",
-        28:"Muse Meta 뮤즈 ChatGPT dots Claude Duet 비서", 19:"개발환경 실행환경 운영환경 로컬 LLM 환경 Brain eGovFrame 모니터링 운영 소통 Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager Mattermost ntfy Slack Teams Telegram Discord Matrix Element WAS DB 백업 보안 최적화 작업대 모델 보관함 GGUF LoRA",
-        11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 환경 진단", 10:"설치 제거 복원 업데이트", 6:"로그인 인증 GitHub", 7:"작업 시작", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM"]
+        28:"Home Brain 서버 복구", 19:"개발환경 실행환경 운영환경 로컬 LLM 환경 Brain eGovFrame 모니터링 운영 소통 Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager Mattermost ntfy Slack Teams Discord Telegram Matrix Element WAS DB 백업 보안 최적화 작업대 모델 보관함 GGUF LoRA",
+        11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 점검 환경 진단 체크리스트 eGovFrame Spring", 10:"설치 제거 복원 업데이트", 6:"로그인 인증 GitHub", 7:"Herdr OMP Muse Meta 뮤즈 ChatGPT dots Claude Duet AI 비서 연동 Codex Hermes", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM",
+        21:"브랜치 작업 시작 병합",22:"파일 반입 해시 SHA256SUMS",24:"문서 검색 ADR 인수인계 제출",ProjectSection.tasks:"작업 목록 이슈 PR"]
     static func results(_ input:String)->[Int] {
         let term = input.trimmingCharacters(in:.whitespacesAndNewlines)
         if term.isEmpty {return [18,15,11,20,7,10,1,4]}
@@ -248,7 +278,7 @@ struct Board:View {
  }
  func manage(_ index:Int,_ profile:String) {
     if index==10 { ops.profile=profile }
-    if index==28 { assistants.choice=profile }
+    if index==7 { assistants.choice=profile }
     if index==11 { runtimes.folder=nil }
     m.navigate(index)
  }
@@ -269,7 +299,8 @@ struct Board:View {
     case 1: SystemProtection(model:m)
     case 4: SecurityReports(model:m)
     case 2: NetworkPanel(model:m)
-    case 28: AssistantPanel(model:assistants)
+    case 27,28:
+        StudioPanel(page:StudioPage.at(26)!,refresh:m.studioRefresh,initialFolder:m.projectPath,mode:selected == 27 ? "bench":"servers")
     case 19:
         StandardsPanel(model:standards,navigate:manage)
     case EnvironmentTab.start...:
@@ -285,7 +316,7 @@ struct Board:View {
     case 9: OfficePanel(office:office)
     case 8:
         AntivirusPanel(av:av){jump(3)}
-    case 7: TaskPanel(w:agents).disabled(packages.busy)
+    case 7: AgentHub(w:agents,assistants:assistants,initialFolder:m.projectPath).disabled(packages.busy)
     case 3:
         ToolPanel(w:packages,m:m).disabled(agents.busy)
         if m.loadingReadiness { ProgressView("저장소 확인 중") }
@@ -354,7 +385,7 @@ struct Board:View {
                             if let index=MenuGroup.git.routes.firstIndex(of:route) {
                                 Text("관리 › Git › "+MenuGroup.git.labels[index]).foregroundStyle(.secondary)
                             } else {
-                                Text(MenuGroup.all.first{$0.routes.contains(route)}?.title ?? "").foregroundStyle(.secondary)
+                                Text(MenuGroup.all.first{$0.routes.contains(MenuGroup.parent(route))}?.title ?? "").foregroundStyle(.secondary)
                             }
                             if route == target { Image(systemName:"return").accessibilityHidden(true) }
                         }.padding(9).contentShape(Rectangle())
@@ -368,6 +399,12 @@ struct Board:View {
     }.padding(20).frame(width:500,height:420)
  }
  func reload(_ route:Int, manual:Bool = false, from oldRoute:Int? = nil) {
+    if ProjectSection.contains(route) {
+        if manual || portfolio.snapshot == nil || oldRoute == 21 || oldRoute.map({!ProjectSection.contains($0) && $0 != 18}) == true {
+            portfolio.refresh()
+        }
+        return
+    }
     switch route {
     case 3:
         m.loadReadiness()
@@ -375,12 +412,17 @@ struct Board:View {
         if manual { m.refresh() }
     case 5: repos.reload()
     case 6: gh.load()
-    case 7: break // Task listing runs repository code and needs an explicit action.
+    case 7:
+        assistants.run()
+        if manual { agents.hubRefresh += 1 }
     case 8: av.run()
     case 9: office.load()
     case 10: ops.load()
-    case 11: runtimes.load()
+    case 11:
+        if !manual { runtimes.folder=m.projectPath }
+        runtimes.load()
     case 18: portfolio.refresh()
+    case 27,28: if manual { m.studioRefresh += 1 }
     case 19: standards.load()
     case EnvironmentTab.start...:
         if let tab = EnvironmentTab.at(route) {
@@ -391,7 +433,6 @@ struct Board:View {
                 model.load(tab.profile)
             }
         }
-    case 28: assistants.run()
     case 12...17,20...26:
         if manual { m.studioRefresh += 1 }
     default:
@@ -409,6 +450,12 @@ struct Board:View {
                         Text(label).tag(route)
                     }
                 }.labelsHidden().pickerStyle(.segmented).padding(.horizontal,20).padding(.vertical,10)
+                if selected == 10 || selected == 28 {
+                    Picker("설치 및 복원",selection:Binding(get:{selected},set:jump)) {
+                        Text("이 Mac").tag(10)
+                        Text("서버 도구 복원").tag(28)
+                    }.pickerStyle(.segmented).labelsHidden().frame(width:300).padding(.bottom,10)
+                }
                 if MenuGroup.git.routes.contains(selected) {
                     HStack {
                         Label("Git",systemImage:MenuGroup.git.symbol).font(.headline)
@@ -422,13 +469,8 @@ struct Board:View {
                 }
                 Divider()
             }
-        if selected == 18 {
-            PortfolioPanel(model:portfolio,locations:locations,navigate:{index,path in
-                if let path {portfolio.record(path)}
-                if index == 11 {runtimes.folder=path}
-                else {m.projectPath=path}
-                m.tab=index
-            },create:{m.creating=true})
+        if selected == 18 || ProjectSection.contains(selected) {
+            projectContent
         } else {
         Form{
             if [1,2,4].contains(selected) && !m.error.isEmpty {Label(m.error,systemImage:"exclamationmark.triangle")}
@@ -436,7 +478,6 @@ struct Board:View {
         }.formStyle(.grouped).id(selected)
         }
         }.navigationTitle(group.title).onChange(of:selected){old,page in
-            if StudioPage.at(page) == nil { m.projectPath=nil }
             reload(page,from:old)
         }
         .toolbar {
@@ -445,7 +486,7 @@ struct Board:View {
                 Button("다음",systemImage:"chevron.right"){m.travel(back:false)}.disabled(m.upcoming.isEmpty).keyboardShortcut("]")
                 Button("작업 검색",systemImage:"magnifyingglass"){m.showPalette()}.keyboardShortcut("k").help("작업 검색 (⌘K)")
                 if m.busy {ProgressView("이 Mac 점검 중").labelsHidden().controlSize(.small)}
-                if selected != 7 {
+                if !ProjectSection.contains(selected) || selected == 0 || m.projectPath == nil {
                     Button("새로고침",systemImage:"arrow.clockwise"){reload(selected,manual:true)}
                         .keyboardShortcut("r").disabled(m.busy).help("현재 화면 새로고침 (⌘R)")
                 }
@@ -474,8 +515,13 @@ struct Board:View {
         if old != new {
             portfolio.search=""
             portfolio.scope="all"
-            portfolio.expanded=nil
-            if selected == 18 {portfolio.refresh()}
+            if let old, old != new {
+                m.previous.removeAll()
+                m.upcoming.removeAll()
+                if m.projectPath != nil { m.navigate(18); m.previous.removeAll() }
+                portfolio.snapshot=nil
+            }
+            if selected == 18 || ProjectSection.contains(selected) {portfolio.refresh()}
         }
     }
  }

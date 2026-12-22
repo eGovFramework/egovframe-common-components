@@ -13,6 +13,8 @@ import workbench as w
 MARKERS = {"pom.xml":"Maven","build.gradle":"Gradle","build.gradle.kts":"Gradle",
            "package.json":"Node","pyproject.toml":"Python","Package.swift":"Swift",
            "go.mod":"Go","Cargo.toml":"Rust","Dockerfile":"Docker",
+           "CMakeLists.txt":"CMake","requirements.txt":"Python","uv.lock":"Python",
+           "global.json":".NET","mise.toml":"mise",".mise.toml":"mise","Brewfile":"Homebrew",
            **dict.fromkeys(ct.COMPOSE,"Compose"),**dict.fromkeys(ct.MANIFESTS,"Kubernetes")}
 GROUPS = {"personal":"개인","si":"SI","public":"공공기관"}
 
@@ -64,6 +66,18 @@ def roots(groups):
             yield group,base
 
 
+def source_markers(folder):
+    # Only inspect direct children, including projects without a Git checkout.
+    result = set()
+    types = {".swift":"Swift",".csproj":".NET",".fsproj":".NET",".sln":".NET",
+             ".c":"C",".cc":"C++",".cpp":"C++",".xcodeproj":"Xcode",".xcworkspace":"Xcode"}
+    for entry in folder.iterdir():
+        label = types.get(entry.suffix)
+        if label and not entry.is_symlink() and (entry.is_dir() if label=="Xcode" else entry.is_file()):
+            result.add(label)
+    return result
+
+
 def candidates(groups):
     for group,base in roots(groups):
         for folder in sorted(base.iterdir(),key=lambda p:p.name.casefold()):
@@ -72,8 +86,11 @@ def candidates(groups):
             dotgit = folder/".git"
             if dotgit.is_symlink():
                 continue
-            if dotgit.exists() or any((folder/key).is_file() for key in MARKERS):
-                yield group,folder
+            try:
+                if dotgit.exists() or any((folder/key).is_file() for key in MARKERS) or source_markers(folder):
+                    yield group,folder
+            except OSError:
+                continue
 
 
 def branch(folder):
@@ -171,10 +188,7 @@ def describe(pair,active):
     try:
         item["branch"] = branch(folder)
         stack = {value for key,value in MARKERS.items() if (folder/key).is_file()}
-        if next(folder.glob("*.swift"),None):
-            stack.add("Swift")
-        if (folder/"Brewfile").is_file():
-            stack.add("Homebrew")
+        stack.update(source_markers(folder))
         manifest = runtime.read(folder/"pom.xml")
         if "egov" in manifest.lower():
             stack.add("eGovFrame")

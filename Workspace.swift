@@ -14,6 +14,7 @@ struct WorkList: Decodable { let tasks: [WorkItem] }
 
 @MainActor final class Workspace: ObservableObject {
     @Published var tools = [ManagedTool]()
+    @Published var hubRefresh = 0
     @Published var items = [WorkItem]()
     @Published var busy = false
     @Published var activity = ""
@@ -170,7 +171,6 @@ final class TaskPanelDraft: ObservableObject {
 struct TaskPanel: View {
     @ObservedObject var w: Workspace
     @StateObject private var draft = TaskPanelDraft()
-    @AppStorage("workspaceTerminal") private var terminal = LaunchTerminal.ghostty
     var matches: [WorkItem] {
         w.items.filter { item in
             (draft.filter == "전체" || draft.filter == item.label ||
@@ -180,25 +180,9 @@ struct TaskPanel: View {
     }
     var body: some View {
         Section("agent-workbench") {
-            HStack {
-                TerminalChoice(selection:$terminal)
-                Spacer()
-                Button("공통 테마 적용") {
-                    w.note = ""; w.failure = ""
-                    do {
-                        try MaruTheme.apply()
-                        w.note = "두 터미널의 새 창에 Maru 색상과 Menlo 14pt를 적용합니다."
-                    } catch { w.failure = error.localizedDescription }
-                }
-            }.disabled(w.busy)
-            HStack {
-                Button("Herdr 열기", systemImage: "rectangle.split.2x1") { w.perform("open", terminal.arguments(for:"herdr")) }
-                Button("OMP 열기", systemImage: "terminal") { w.perform("open", terminal.arguments(for:"omp")) }
-                Spacer()
-                Button(w.loaded ? "작업 새로고침" : "작업 불러오기", systemImage: "arrow.clockwise") { w.perform("tasks", ["--all"]) }.keyboardShortcut("r").help("연결한 저장소의 scripts/task를 실행합니다 (⌘R)")
-            }.disabled(w.busy)
-            Text("터미널 선택은 패키지 관리와 공유합니다. 테마는 MARU에서 새로 여는 두 터미널에 적용됩니다.")
-                .font(.callout).foregroundStyle(.secondary)
+            Button(w.loaded ? "작업 새로고침" : "작업 불러오기", systemImage: "arrow.clockwise") {
+                w.perform("tasks", ["--all"])
+            }.disabled(w.busy).help("연결한 저장소의 scripts/task를 실행합니다.")
             Feedback(w:w)
         }
         Section("새 작업") {
@@ -212,7 +196,7 @@ struct TaskPanel: View {
             if let error = draft.nameError {
                 Label(error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).font(.callout)
             } else {
-                Text("Herdr를 먼저 여세요. 새 작업은 연결한 저장소의 scripts/task로 만듭니다.")
+                Text("에이전트 실행에서 Herdr를 먼저 여세요. 새 작업은 연결한 저장소의 scripts/task로 만듭니다.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }.confirmationDialog("새 브랜치와 워크트리를 만들까요?", isPresented: $draft.confirm, titleVisibility: .visible) {

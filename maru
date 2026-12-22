@@ -13,6 +13,10 @@ if [[ -f "$base/../Info.plist" && "$base" == */Contents/Resources ]]; then
     fi
 fi
 case "${1:-status}" in
+ project-overview|project-trees|project-tasks|project-check|integrity|deliverables|doc-export|agent-hub)
+  script=${1//-/_}
+  shift
+  exec /usr/bin/python3 -I -B "$base/$script.py" "$@" ;;
  control) shift; exec /usr/bin/python3 -I "$base/ax_control.py" "$@" ;;
  security) shift; exec /usr/bin/python3 -I -B -c 'import sys;sys.path.insert(0,sys.argv[1]);import ax_security;ax_security.command(sys.argv[2:])' "$base" "$@" ;;
  baseline) shift; exec /usr/bin/python3 -I "$base/baseline.py" "$@" ;;
@@ -50,5 +54,5 @@ case "${1:-status}" in
   for tool in brew chezmoi git gh ssh herdr omp mise starship clamscan freshclam tailscale; do
    printf '%s\t%s\n' "$tool" "$(command -v "$tool" || echo '경로에서 찾지 못함')"
   done ;;
- *) echo 'maru status | report | security | tools | repos | github | readiness | packages | tasks | open | start | av | network | office | ops | runtime | ai | ssh | studio | baseline | models | configure | assistants | control' >&2; exit 2 ;;
+ *) echo 'maru status | report | security | tools | repos | github | readiness | packages | tasks | open | start | av | network | office | ops | runtime | ai | ssh | studio | baseline | models | configure | assistants | control | project-overview | project-trees | project-tasks | project-check | integrity | deliverables | doc-export | agent-hub' >&2; exit 2 ;;
 esac

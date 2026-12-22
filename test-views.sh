@@ -293,7 +293,19 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         let service=InternetAccounts.Service(id:"mail",label:"메일",unit:"건",note:"",active:true,count:0)
         precondition(service.amount=="0건")
         precondition(InternetAccounts.Service(id:"mail",label:"메일",unit:"건",note:"",active:true,count:nil).amount=="미확인")
-        precondition(groups.flatMap{$0.destinations.map(\.route)}.sorted() == pages.indices.filter{![0,15,27].contains($0)})
+        precondition(groups.flatMap{$0.destinations.map(\.route)}.sorted() == pages.indices.filter{$0 != 15})
+        let details=Model()
+        details.navigate(24,path:"/example/a")
+        details.navigate(21)
+        details.navigate(7,path:"/example/b")
+        details.travel(back:true)
+        precondition(details.tab==21 && details.projectPath=="/example/a")
+        details.travel(back:true)
+        precondition(details.tab==24 && details.projectPath=="/example/a")
+        details.travel(back:false)
+        details.navigate(18)
+        precondition(details.projectPath == nil && details.upcoming.isEmpty)
+        precondition(MenuGroup.parent(21)==18 && MenuGroup.parent(28)==10)
         let github = GitHubModel()
         github.update("GitHub CLI\ttest-user\n@agents-workbench\n브랜치\tfeature/ui\n미해결 충돌 파일\t2\nPush 대상\t미설정 또는 불일치")
         precondition(github.account=="test-user" && github.repositories.first?.name=="agent-workbench")
@@ -315,12 +327,12 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         precondition(groups.allSatisfy{$0.labels.count == $0.routes.count && $0.routes.first == $0.id})
         precondition(MenuGroup.matches("clamav") == [8] && MenuGroup.matches("SSH") == [17])
         precondition(MenuGroup.matches("자바없는메뉴").isEmpty)
-        for id in pages.indices where ![0,27].contains(id) {
+        for id in pages.indices {
             precondition(MenuGroup.matches(pages[id]).contains(id))
             precondition((StudioPage.at(id) != nil) == ((12...17).contains(id) || (20...26).contains(id)))
         }
         precondition(pages.count==icons.count && MenuGroup.matches("QMD")==[26])
-        for term in ["Muse","ChatGPT dots","Claude Duet"] { precondition(MenuGroup.matches(term)==[28]) }
+        for term in ["Muse","ChatGPT dots","Claude Duet"] { precondition(MenuGroup.matches(term)==[7]) }
         for (index,key) in routes.enumerated() {
             let route = StudioPage.at(20+index)!
             precondition(route.key == key && route.title == pages[20+index] && route.icon == icons[20+index])
@@ -459,7 +471,7 @@ SWIFT
 for key in fleet agents delivery security knowledge control; do
     "$cli" studio "$key" status > "$temp/$key.json"
 done
-swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" Repos.swift Workspace.swift Antivirus.swift SecurityDashboard.swift Network.swift Office.swift Operations.swift OperationsSheet.swift Runtime.swift ModelKey.swift Access.swift Portfolio.swift Baseline.swift EnvironmentScope.swift ModelLibrarySheet.swift Assistants.swift ProjectSettings.swift -o "$temp/routes"
+swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" Repos.swift Workspace.swift Antivirus.swift SecurityDashboard.swift Network.swift Office.swift Operations.swift OperationsSheet.swift Runtime.swift ModelKey.swift Access.swift Portfolio.swift Baseline.swift EnvironmentScope.swift ModelLibrarySheet.swift Assistants.swift Project{Settings,Detail,Trees,Tasks,Checks,Docs}.swift Integrity.swift DocExport.swift AgentHub.swift -o "$temp/routes"
 mkdir "$temp/home"
 export MARU_TEST_HOME="$(cd "$temp/home" && pwd -P)"
 export MARU_TEST_CLI="$cli"

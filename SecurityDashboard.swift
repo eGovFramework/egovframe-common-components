@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import CryptoKit
 
 struct SystemProtection: View {
     @ObservedObject var model: Model
@@ -44,45 +43,10 @@ struct SystemProtection: View {
     }
 }
 
-@MainActor private final class FileCheck: ObservableObject {
-    @Published var busy=false
-    @Published var result=""
-    @Published var failure=""
-    func choose() {
-        let picker=NSOpenPanel()
-        picker.canChooseDirectories=false
-        picker.prompt="SHA-256 계산"
-        guard picker.runModal() == .OK,let url=picker.url else { return }
-        busy=true; result=""; failure=""
-        Task {
-            defer { busy=false }
-            do {
-                result=try await Task.detached(priority:.utility) {
-                    guard try url.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile == true else {throw CocoaError(.fileReadUnsupportedScheme)}
-                    let input=try FileHandle(forReadingFrom:url)
-                    defer {try? input.close()}
-                    var hash=SHA256()
-                    while let chunk=try input.read(upToCount:1024*1024), !chunk.isEmpty { hash.update(data:chunk) }
-                    return url.lastPathComponent+"\n"+hash.finalize().map{String(format:"%02x",$0)}.joined()
-                }.value
-            } catch {failure="일반 파일을 선택하고 읽기 권한을 확인하세요."}
-        }
-    }
-}
-
 struct SecurityUtilities: View {
-    @StateObject private var check=FileCheck()
     private let tools=[("LuLu","앱의 외부 연결 제어"),("KnockKnock","자동 실행 항목 조사"),("BlockBlock","새 자동 실행 항목 감시"),("OverSight","카메라·마이크 사용 감지")]
     var body: some View {
-        Section("파일 무결성") {
-            HStack {
-                Button("파일 선택…",systemImage:"doc.badge.magnifyingglass"){check.choose()}.disabled(check.busy)
-                if check.busy { ProgressView().controlSize(.small) }
-                Text("SHA-256 · 배포처의 값과 비교하세요. 파일을 전송하지 않습니다.").font(.callout).foregroundStyle(.secondary)
-            }
-            if !check.result.isEmpty { Text(check.result).font(.callout.monospaced()).textSelection(.enabled) }
-            if !check.failure.isEmpty { Text(check.failure).foregroundStyle(.orange) }
-        }
+        IntegrityInspector()
         Section("추가 보안 도구 · 선택") {
             ForEach(tools,id:\.0) { name,description in
                 let folders=[URL(fileURLWithPath:"/Applications"),FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]

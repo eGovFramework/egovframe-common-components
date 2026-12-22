@@ -25,7 +25,7 @@ APPS = {
 ROOTS = (Path('/Applications'),Path.home()/'Applications')
 
 
-def installed(key):
+def app_info(key):
     spec = APPS[key]
     for root in ROOTS:
         path = root/(spec['app']+'.app')
@@ -42,10 +42,15 @@ def installed(key):
                 continue
             binary = path/'Contents/MacOS'/exe
             if binary.is_file() and os.access(binary,os.X_OK):
-                return path
+                version = info.get('CFBundleShortVersionString') or info.get('CFBundleVersion')
+                return path, info['CFBundleIdentifier'], version if isinstance(version,str) and version.isprintable() else ''
         except (OSError,ValueError,plistlib.InvalidFileException):
             continue
-    return None
+    return None, '', ''
+
+
+def installed(key):
+    return app_info(key)[0]
 
 
 def permission():
@@ -59,8 +64,12 @@ def status():
         permission()
     except (ValueError,OSError) as exc:
         restriction = str(exc)
-    return dict(restriction=restriction,services=[dict(id=key,label=spec['label'],guide=spec['guide'],
-                web=spec['web'],download=spec['download'],installed=bool(installed(key))) for key,spec in APPS.items()])
+    services = []
+    for key,spec in APPS.items():
+        path,bundle,version = app_info(key)
+        services.append(dict(id=key,label=spec['label'],guide=spec['guide'],web=spec['web'],
+                             download=spec['download'],installed=bool(path),bundle=bundle,version=version))
+    return dict(restriction=restriction,services=services)
 
 
 def launch(key,mode,text=None):

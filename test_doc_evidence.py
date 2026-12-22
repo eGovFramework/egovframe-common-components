@@ -1,0 +1,124 @@
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import doc_evidence as docs
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.folder = self.base/'demo'
+        self.folder.mkdir()
+        state = patch.object(docs.ops,'ROOT',self.base/'state')
+        state.start()
+        self.addCleanup(state.stop)
+
+    def put(self,name,value):
+        path = self.folder/name
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(value if isinstance(value,str) else json.dumps(value))
+        return path
+
+    def test_project(self):
+        self.put('README.md','# 게시판\n## 설치\n## 사용법\nREQ-12 게시물 조회\n')
+        self.put('AGENTS.md','# 개발 지침\n## 배포 절차')
+        self.put('docs/adr/001.md','# 데이터 저장소 선택')
+        self.put('App.java','@RestController\n@RequestMapping("/api")\nclass App {\n// REQ-12\n@GetMapping(path = "/posts/{id}")\n}')
+        self.put('src/test/FooTest.kt','// REQ-12')
+        self.put('db.sql','CREATE TABLE IF NOT EXISTS "public"."board"(id int)')
+        self.put('schema.ddl',"CREATE TABLE users (\n  name varchar(32) DEFAULT 'topSecret'\n);")
+        self.put('App.kt','@RequestMapping("/base")\nclass Sample {\n@RequestMapping(method=RequestMethod.PUT,\n value="item")\n}')
+        self.put('api.yaml','openapi: 3.0.0\npaths:\n  /posts:\n    post:\n      responses: {}')
+        self.put('swagger.json',{'swagger':'2.0','paths':{'/items':{'put':{},'parameters':[]}}})
+        self.put('docker-compose.yml','services:\n  board:\n    environment:\n      KEY: topSecret\n  db:\n    image: postgres')
+        self.put('pom.xml','<project xmlns="urn:test"><dependencies><dependency><groupId>x</groupId><artifactId>core</artifactId><version>1.0</version></dependency></dependencies></project>')
+        self.put('build.gradle.kts','implementation("org.demo:db:2")')
+        self.put('.github/issues.json',[{'number':12,'title':'게시물 조회','state':'OPEN'},{'number':13,'state':'closed','pull_request':{}}])
+        self.put('.git/HEAD','ref: refs/heads/main\n')
+        self.put('.git/logs/HEAD','0'*40+' '+'a'*40+' Dev <dev@example.com> 1700000000 +0900\tcommit: topSecret')
+        self.put('.git/refs/tags/v1','b'*40)
+        result = docs.collect(self.folder)
+        for key,values in {'readme':['게시판'],'install':['README.md:2','x:core:1.0','org.demo:db:2'],
+                           'requirements':['REQ-12 게시물 조회','GitHub Issue #12 open'],
+                           'trace':['README.md:4','App.java:4','FooTest.kt:1'],
+                           'architecture':['Spring RestController','서비스 board','서비스 db'],
+                           'programs':['Java','Kotlin'],'api':['GET /api/posts/{id}','App.java:5','POST /posts','PUT /items'],
+                           'tables':['public.board'],'operations':['AGENTS.md:2'],'user':['사용법'],
+                           'changes':['aaaaaaaaaaaa','v1','main'],'handover':['개발 지침'],'adr':['데이터 저장소 선택']}.items():
+            for value in values:
+                self.assertIn(value,'\n'.join(result[key]))
+        self.assertIn('users.name · varchar(32)',str(result['tables']))
+        self.assertIn('PUT /base/item',str(result['api']))
+        for value in ['topSecret','dev@example.com','Issue #13','서비스 environment']:
+            self.assertNotIn(value,str(result))
+
+    def test_generated_sections_do_not_feed_the_next_draft(self):
+        self.put('README.md','# 원본 안내\n<!-- maru:readme -->\n# 생성 제목\nREQ-88 생성 내용\n<!-- /maru:readme -->\nREQ-15 원본 요구사항')
+        self.put('docs/adr/index.md','# 결정 목록\nREQ-89 생성 내용')
+        result = docs.collect(self.folder)
+        self.assertIn('원본 안내',str(result['readme']))
+        self.assertIn('REQ-15 원본 요구사항 · README.md:6',result['requirements'])
+        self.assertEqual(result['adr'],['근거 미확인'])
+        for value in ('생성 제목','REQ-88','REQ-89','docs/adr/index.md'):
+            self.assertNotIn(value,str(result))
+
+    def test_legacy_timestamp_is_not_a_general_phone_exception(self):
+        stamp = '20261222-191805-123456'
+        self.put(f'docs/adr/{stamp}.md','# 저장 방식 결정\n## 연락처 010-1234-5678')
+        self.put('docs/adr/20261322-191805-123456.md','# 잘못된 날짜')
+        self.put(f'docs/{stamp}.md','REQ-42 다른 경로')
+        self.put(docs.ops.ROOT/'supply'/f'{stamp}.summary',dict(tool='gitleaks',date='2026-12-22',count=2,project=docs.ops.digest(str(self.folder))[:12]))
+        result = docs.collect(self.folder)
+        self.assertIn(f'저장 방식 결정 · docs/adr/{stamp}.md:1',result['adr'])
+        self.assertIn(f'{stamp}.summary',str(result['security']))
+        for value in ('010-1234-5678','20261322','REQ-42'):
+            self.assertNotIn(value,str(result))
+
+    def test_results_are_project_specific(self):
+        self.put('target/failsafe-reports/TEST-OrderIT.xml','<testsuite tests="4" failures="2" errors="0" skipped="1"/>')
+        self.put('build/test-results/test/TEST-Foo.xml','<testsuites><testsuite tests="12" failures="1"/></testsuites>')
+        self.put('pytest-report.json',{'summary':{'total':8,'passed':7,'failed':1}})
+        self.put('gitleaks.json',[{'RuleID':'abc','Secret':'neverprint'}])
+        self.put('trivy.json',{'Results':[{'Vulnerabilities':[{'Severity':'CRITICAL','Title':'neverprint'},{'Severity':'LOW'}]}]})
+        for name,project in [('ours',self.folder),('other',self.base)]:
+            self.put(docs.ops.ROOT/'supply'/(name+'.summary'),dict(tool='trivy',date='2026-12-20',count=7,warning=True,project=docs.ops.digest(str(project))[:12]))
+        result = docs.collect(self.folder)
+        self.assertIn('failures 2',str(result['integration']))
+        self.assertIn('tests 12',str(result['unit']))
+        self.assertIn('passed 7',str(result['unit']))
+        for value in ['Gitleaks 탐지 1건','Trivy 취약점 2건','HIGH 이상 1건','경고 있음','ours.summary']:
+            self.assertIn(value,str(result['security']))
+        self.assertNotIn('other.summary',str(result))
+        self.assertNotIn('neverprint',str(result))
+
+    def test_unsafe_and_missing_evidence(self):
+        outside = self.put(self.base/'outside'/'trivy.json',{'Results':[]})
+        (self.folder/'trivy.json').symlink_to(outside)
+        (self.folder/'links').symlink_to(outside.parent)
+        os.link(outside,self.folder/'trivy-hard.json')
+        os.mkfifo(self.folder/'fifo.md')
+        self.put('README.md','# password: neverprint\n# [bad](https://neverprint)\n# ghp_neverprint\n```\nREQ-10 neverprint\n```')
+        self.put('issues.json',[{'number':1,'title':'api_key neverprint','state':'open'}])
+        self.put('App.java','@GetMapping("/token/neverprint")')
+        self.put('trivy-report.json',{'Results':[{'Vulnerabilities':'invalid'}]})
+        self.put('TEST-x.xml','<!DOCTYPE testsuite [<!ENTITY x "1">]><testsuite tests="&x;"/>')
+        self.put('pytest-report.json','['*2000)
+        self.put('large.sql','create table neverprint(id int);'+' '*docs.MAX_FILE)
+        result = docs.collect(self.folder)
+        self.assertNotIn('neverprint',str(result))
+        for key in ('security','unit','integration','api','tables'):
+            self.assertIn('근거 미확인',result[key])
+        self.assertIn('수집 한도',str(result['tables']))
+        self.assertIn('근거 미확인',str(result['trace']))
+
+
+if __name__=='__main__':
+    unittest.main()

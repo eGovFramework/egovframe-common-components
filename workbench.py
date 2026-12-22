@@ -303,7 +303,12 @@ def open_tool(name, terminal, selector=None):
     require(name in ("herdr","omp") and terminal in ("ghostty","terminal"),"실행 옵션을 확인하세요.")
     binary = shutil.which(name)
     require(binary, "개발 도구에서 " + name + " 설치 상태를 확인하세요.")
-    root = repo("agents-workbench")
+    return launch_terminal(name, terminal, repo("agents-workbench"), binary, selector)
+
+
+def launch_terminal(name, terminal, root, binary, selector=None):
+    require(name in ("herdr", "omp", "claude", "codex", "hermes") and terminal in ("ghostty", "terminal")
+            and (not selector or name == "omp") and Path(binary).is_absolute(), "실행 옵션을 확인하세요.")
     folder = STATE.parent/"terminal"
     command = ["/usr/bin/env", "-C", str(root), "PATH="+os.environ["PATH"], binary]
     if selector:

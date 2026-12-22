@@ -233,17 +233,22 @@ def _button(page, config, name, tool, spec, extras, installed):
     if active:
         saved = config.owned[tool]['spec']
         detail = 'MARU 설정됨'
+        status = '연동됨'
         if spec != saved:
             detail += ' · 현재 도구 또는 선택한 인덱스와 다름'
+            status = '설정 다름'
         spec = saved
     elif tool in config.owned or config.conflict(tool, extras):
-        return page.row(title, PROTECTED)
+        page.row(title, PROTECTED)
+        return '기존 설정 보호'
     elif not installed:
-        return page.row(title, '에이전트 미설치')
+        page.row(title, '에이전트 미설치')
+        return '에이전트 없음'
     elif not spec:
-        return page.row(title, '도구 설치 및 프로젝트 문서 인덱스 필요' if tool == 'qmd' else '도구 설치 필요')
+        page.row(title, '도구 설치 및 프로젝트 문서 인덱스 필요' if tool == 'qmd' else '도구 설치 필요')
+        return '준비 필요'
     else:
-        detail = '미설정'
+        detail = status = '미설정'
     page.row(title, detail+' · '+str(config.path))
     label = '비활성화' if active else '활성화'
     note = 'MARU가 추가한 항목만 제거합니다.' if active else {
@@ -254,6 +259,7 @@ def _button(page, config, name, tool, spec, extras, installed):
     page.action('token-'+('off-' if active else 'on-')+config.agent+'-'+tool, label,
                 f'{title} {label}\n{config.path}\n{note}\n{spec["command"]}\n사용자 설정을 백업하고 새 세션부터 적용합니다.',
                 lambda: config.change(tool, spec), [config.token, spec])
+    return status
 
 
 def panel(page, bins):
@@ -274,7 +280,10 @@ def panel(page, bins):
                 specs['qmd'] = dict(command=bins['qmd'], args=args, env=env, type='stdio')
         except (ValueError, OSError):
             page.row('QMD 인덱스', '격리된 문서 인덱스를 확인하세요.')
+    page.matrix = []
     for agent, (name, instructions, settings, hooks) in CLIENTS.items():
+        states = dict.fromkeys(LABELS, '확인 필요')
+        page.matrix.append(dict(agent=name, states=states))
         if 'context-mode' in bins:
             host = 'claude-code' if agent == 'claude' else agent
             specs['context-mode'] = dict(command=bins['context-mode'], args=['server', '--agent', host], type='stdio')
@@ -291,7 +300,7 @@ def panel(page, bins):
             try:
                 config = _File(agent, w.HOME/path)
                 for tool in tools:
-                    _button(page, config, name, tool, specs.get(tool), extras, installed)
+                    states[tool] = _button(page, config, name, tool, specs.get(tool), extras, installed)
                 config.restore_button(page, specs, extras)
             except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
                 page.row(name+' · '+Path(path).name, '사용자 설정과 백업을 보호합니다. 경로·권한·형식을 확인하세요.')

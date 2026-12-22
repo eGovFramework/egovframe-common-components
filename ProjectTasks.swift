@@ -1,0 +1,193 @@
+import SwiftUI
+
+private struct ProjectTaskRow: Decodable, Identifiable {
+    let id, kind, source, title, status, detail: String
+    let closed: Bool
+
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || [source, title, status, detail].contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+}
+
+private struct ProjectTaskList: Decodable {
+    let rows: [ProjectTaskRow]
+    let notes: [String]
+    let revision, repo: String
+}
+
+private struct ProjectTaskEdit: Encodable {
+    var id = ""
+    var title = ""
+    var status = "대기"
+    var revision: String
+}
+
+struct ProjectTasks: View {
+    let project: Inventory.Project
+    let navigate: (Int, String?) -> Void
+
+    var body: some View {
+        Section("작업 및 TODO") {
+            ProjectTaskPanel(project: project).id(project.path)
+        }
+    }
+}
+
+private struct ProjectTaskPanel: View {
+    let project: Inventory.Project
+    @ViewState private var local: ProjectTaskList?
+    @ViewState private var remote: ProjectTaskList?
+    @ViewState private var draft = ProjectTaskEdit(revision: "")
+    @ViewState private var editing = false
+    @ViewState private var approve = false
+    @ViewState private var confirmGitHub = false
+    @ViewState private var busy = false
+    @ViewState private var error = ""
+    @ViewState private var kind = "전체"
+    @ViewState private var source = "모든 출처"
+    @ViewState private var state = "모든 상태"
+    @ViewState private var search = ""
+    @ViewState private var page = 0
+    private let pageSize = 12
+
+    var body: some View {
+        HStack {
+            Button(local == nil ? "로컬 작업 불러오기" : "로컬 새로고침") { request("list") }
+            if let local {
+                Button("작업 등록") {
+                    draft = ProjectTaskEdit(revision: local.revision)
+                    editing = true
+                }
+                if project.group == "personal" && !local.repo.isEmpty {
+                    Button("GitHub 조회…") { confirmGitHub = true }
+                        .confirmationDialog("github.com/\(local.repo) 조회", isPresented: $confirmGitHub, titleVisibility: .visible) {
+                            Button("Issue·PR 조회") { request("github", [local.repo]) }
+                        } message: {
+                            Text("gh 로그인 계정으로 최근 변경한 이슈와 PR을 각각 최대 50건 조회합니다. 소스·로컬 작업은 전송하지 않습니다.")
+                        }
+                }
+            }
+            if busy { ProgressView().controlSize(.small) }
+        }
+        .disabled(busy || editing)
+        .onAppear { if local == nil && !busy { request("list") } }
+        Text("원본과 GitHub는 읽기 전용입니다. 등록한 작업은 이 Mac의 MARU에만 저장됩니다.")
+            .font(.caption).foregroundStyle(.secondary)
+        if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+        if editing { editor }
+        if let local {
+            if project.group != "personal" || local.repo.isEmpty {
+                Text("GitHub 조회는 github.com origin이 있는 개인 프로젝트에서만 가능합니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !local.notes.isEmpty || remote != nil {
+                Text((local.notes + (remote?.notes ?? [])).joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            taskList(local.rows + (remote?.rows ?? []))
+        }
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("작업 제목 (1~300자)", text: $draft.title).textFieldStyle(.roundedBorder)
+            HStack {
+                Picker("작업 상태", selection: $draft.status) {
+                    ForEach(["대기", "진행 중", "보류", "완료"], id: \.self) { Text($0) }
+                }.fixedSize()
+                Spacer()
+                Button("취소") { editing = false }
+                Button("저장 검토…") { approve = true }
+                    .disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.title.unicodeScalars.count > 300)
+                    .confirmationDialog("\(project.name) · 로컬 작업 \(draft.id.isEmpty ? "등록" : "수정")", isPresented: $approve, titleVisibility: .visible) {
+                        Button("저장 승인") { request("save", ["--approve"], edit: draft) }
+                    } message: { Text("\(draft.title)\n상태: \(draft.status)\nMARU의 로컬 작업 기록만 변경합니다.") }
+            }
+        }.disabled(busy)
+    }
+
+    private func taskList(_ rows: [ProjectTaskRow]) -> some View {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let result = rows.filter { row in
+            (kind == "전체" || kind == row.kind)
+                && (source == "모든 출처" || source == row.source || (source == "GitHub" && ["Issue", "PR"].contains(row.source)))
+                && (state == "모든 상태" || row.closed == (state == "종료")) && row.matches(query)
+        }
+        let last = max(0, result.count - 1) / pageSize
+        let current = min(page, last)
+        return VStack(alignment: .leading, spacing: 10) {
+            Picker("구분", selection: $kind) {
+                ForEach(["전체", "작업", "TODO"], id: \.self) { Text($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            HStack {
+                Picker("출처", selection: $source) {
+                    ForEach(["모든 출처", "MARU", "agent-workbench", "체크리스트", "TODO", "FIXME", "HACK", "GitHub", "Issue", "PR"], id: \.self) { Text($0) }
+                }.labelsHidden().fixedSize()
+                Picker("상태", selection: $state) {
+                    ForEach(["모든 상태", "미종료", "종료"], id: \.self) { Text($0) }
+                }.labelsHidden().fixedSize()
+                TextField("제목·상태·경로 검색", text: $search).textFieldStyle(.roundedBorder)
+            }
+            HStack {
+                Text("\(result.count)건 / 전체 \(rows.count)건").foregroundStyle(.secondary)
+                Spacer()
+                if last > 0 {
+                    Button("이전") { page = current - 1 }.disabled(current == 0)
+                    Text("\(current + 1) / \(last + 1)").monospacedDigit()
+                    Button("다음") { page = current + 1 }.disabled(current == last)
+                }
+            }
+            ForEach(result.dropFirst(current * pageSize).prefix(pageSize)) { row in
+                Divider()
+                HStack {
+                    Image(systemName: row.closed ? "checkmark.circle" : "circle")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("\(row.kind) · \(row.source) · \(row.status)").font(.caption).foregroundStyle(.secondary)
+                        Text(row.title)
+                        if !row.detail.isEmpty { Text(row.detail).font(.caption).foregroundStyle(.secondary) }
+                    }.textSelection(.enabled)
+                    Spacer()
+                    if row.source == "MARU" {
+                        Button("수정") { begin(row, status: row.status) }
+                        if !row.closed { Button("완료…") { begin(row, status: "완료") } }
+                    }
+                }.disabled(busy || editing)
+            }
+        }
+        .onChange(of: [kind, source, state, search]) { page = 0 }
+    }
+
+    private func begin(_ row: ProjectTaskRow, status: String) {
+        draft = ProjectTaskEdit(id: row.id, title: row.title, status: status, revision: local?.revision ?? "")
+        editing = true
+    }
+
+    private func request(_ action: String, _ extra: [String] = [], edit: ProjectTaskEdit? = nil) {
+        let args = [action, project.path] + extra
+        busy = true
+        error = ""
+        if action != "save" { remote = nil }
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let response = try await Task.detached {
+                    let input = try edit.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+                    let json = try query("project-tasks", args, input: input)
+                    return try JSONDecoder().decode(ProjectTaskList.self, from: Data(json.utf8))
+                }.value
+                if action == "github" {
+                    remote = response
+                } else {
+                    local = response
+                    if remote?.repo != response.repo { remote = nil }
+                    editing = false
+                }
+                page = 0
+                kind = "전체"
+                source = action == "save" ? "MARU" : (action == "github" ? "GitHub" : "모든 출처")
+                state = "모든 상태"
+                search = ""
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+}

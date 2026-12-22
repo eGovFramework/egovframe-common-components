@@ -1,0 +1,139 @@
+"""Project-scoped terminal launches. Never send prompts or read process arguments."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lab_inference
+import local_ai
+import portfolio
+import studio
+import workbench as w
+from workbench import require
+
+TOOLS = {'herdr':'Herdr', 'omp':'OMP', 'claude':'Claude Code', 'codex':'Codex CLI', 'hermes':'Hermes'}
+TERMINALS = {'ghostty':'Ghostty', 'terminal':'macOS 터미널'}
+
+
+def projects():
+    rows = {}
+    issues = []
+    try:
+        for group, folder in portfolio.candidates(studio.policy()['projects']):
+            if str(folder).isprintable():
+                rows[str(folder)] = portfolio.GROUPS[group]+' · '+folder.name
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        issues.append('프로젝트 경로와 정책 확인 필요 · '+str(exc))
+    # The registered task repository can live outside the inventory root.
+    try:
+        root = w.repo('agents-workbench')
+    except (OSError, ValueError):
+        pass  # A connected task repository is optional.
+    else:
+        if root.is_absolute() and root.resolve()==root and str(root).isprintable():
+            rows[str(root)] = '연결됨 · '+root.name
+    return rows, '\n'.join(issues)
+
+
+def executable(name):
+    path = lab_inference.executable() if name=='omp' else shutil.which(name)
+    return path if path and Path(path).is_absolute() and Path(path).is_file() else ''
+
+
+def version(binary):
+    if not binary:
+        return ''
+    # Avoid project configuration, auto-installs and returning arbitrary CLI output.
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run([binary,'--version'],cwd=tmp,stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=4,check=True,
+                env=dict(os.environ,MISE_AUTO_INSTALL='false',DISABLE_TELEMETRY='1',DO_NOT_TRACK='1'))
+        match = re.search(rb'\b[vV]?(\d+\.\d+(?:\.\d+){0,2}(?:-[A-Za-z0-9.-]+)?)\b', result.stdout[:512])
+        return match[1].decode() if match else ''
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def processes():
+    try:
+        out = subprocess.run(['/bin/ps','-U',str(os.getuid()),'-o','comm='],timeout=3,
+            stdin=subprocess.DEVNULL,capture_output=True,check=True,text=True,errors='replace').stdout
+        return {Path(line.strip()).name for line in out.splitlines()}
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def status():
+    running = processes()
+    paths = {name:executable(name) for name in TOOLS}
+    models, model_issue, restriction = [], '', ''
+    with ThreadPoolExecutor(max_workers=len(TOOLS)) as pool:
+        versions = {name:pool.submit(version,path) for name,path in paths.items() if path}
+        rows, project_issue = projects()
+        try:
+            local_ai.allowed('http://127.0.0.1:8080/v1')
+        except (ValueError,OSError) as exc:
+            restriction = str(exc)
+        else:
+            if paths['omp']:
+                models, model_issue = lab_inference.catalog()
+    tools = [dict(id=name,label=TOOLS[name],path=path,version=versions[name].result() if path else '',
+                  running=None if running is None else name in running)
+             for name,path in paths.items()]
+    return dict(projects=[dict(path=path,label=label) for path,label in rows.items()],tools=tools,
+                models=models,modelIssue=model_issue,projectIssue=project_issue,restriction=restriction)
+
+
+def launch(args, token=None):
+    require(len(args) in (3,4), '도구, 터미널, 프로젝트와 OMP 모델을 확인하세요.')
+    name, terminal, path = args[:3]
+    require(name in TOOLS and terminal in TERMINALS and (name=='omp')==(len(args)==4), '실행 옵션을 확인하세요.')
+    root = Path(path)
+    require(root.is_dir() and root.resolve()==root and root not in (w.HOME,Path('/'))
+            and any(portfolio.path_key(p)==portfolio.path_key(root) and root.samefile(p) for p in projects()[0]),
+            '프로젝트가 변경됐습니다. 목록을 새로고침하세요.')
+    binary = executable(name)
+    require(binary, TOOLS[name]+' 설치 상태를 확인하세요.')
+    if name!='herdr':
+        local_ai.allowed('http://127.0.0.1:8080/v1')
+    selector = None
+    info = root.stat()
+    state = [info.st_dev, info.st_ino, w.fingerprint(Path(binary))]
+    message = f'{TOOLS[name]} · {TERMINALS[terminal]}\n{path}\n{binary}'
+    if name=='omp':
+        selector = args[3]
+        models, error = lab_inference.catalog()
+        require(any(model['id']==selector for model in models), error or '사용 가능한 OMP 모델을 다시 선택하세요.')
+        state.append(lab_inference.target(selector))
+        message += '\n모델 · '+selector
+    message += '\n신뢰하는 프로젝트만 여세요. 도구가 프로젝트 설정을 읽거나 외부 서비스에 연결할 수 있습니다. 질문은 자동으로 전달하지 않습니다.'
+    page = studio.Page('agent-hub',root)
+    page.row(TOOLS[name],path)
+    page.action(name,TOOLS[name],message,lambda:w.launch_terminal(name,terminal,root,binary,selector),state)
+    return page.execute(name,token)
+
+
+def main(args):
+    if args==['status']:
+        return status()
+    if args[:1]==['plan']:
+        return launch(args[1:])
+    if args[:1]==['apply'] and len(args)>=2:
+        with w.package_change():
+            return launch(args[2:],args[1])
+    raise ValueError('maru agent-hub status | plan <도구> <터미널> <프로젝트> [OMP 모델] | apply <승인값> <도구> <터미널> <프로젝트> [OMP 모델]')
+
+
+if __name__=='__main__':
+    try:
+        print(json.dumps(main(sys.argv[1:]),ensure_ascii=False))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+        sys.exit(str(error))

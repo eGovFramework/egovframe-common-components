@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Security
+import UniformTypeIdentifiers
 
 struct StudioPage {
     let key, title, icon, hint: String
@@ -14,13 +15,13 @@ struct StudioPage {
         StudioPage(key:"projects",title:"프로젝트",icon:"folder.badge.plus",hint:"새 프로젝트 이름을 입력하고 업무 영역과 언어를 선택하세요. 선택한 기존 폴더는 조회만 합니다.",folder:true,input:true),
         StudioPage(key:"terminal",title:"터미널",icon:"terminal",hint:"Ghostty에서 Herdr와 OMP를 실행합니다. Git 프로젝트를 선택하면 CodeGraph 인덱스를 만들거나 갱신할 수 있습니다.",folder:true),
         StudioPage(key:"access",title:"SSH 설정",icon:"key",hint:"~/.ssh/config에서 확인이 필요한 설정을 찾습니다. 추가 설정 파일은 읽지 않으며 서버에 연결하지 않습니다."),
-        StudioPage(key:"fleet",title:"기기 및 로컬 AI",icon:"desktopcomputer",hint:"연결 후 모델을 고르세요. 승인한 질문만 선택한 서버에 보냅니다.",folder:true,input:true,placeholder:"Brain에 보낼 질문"),
-        StudioPage(key:"agents",title:"에이전트 실행",icon:"person.2",hint:"신뢰하는 Git 프로젝트를 선택하세요. 작업별 워크트리를 만들고 단계마다 결과와 변경 사항을 검토합니다.",folder:true,input:true,placeholder:"작업 목표 또는 지시 사항"),
-        StudioPage(key:"delivery",title:"파일 반입",icon:"building.columns",hint:"반입할 파일은 전용 폴더에서만 선택하세요.",folder:true,input:true,placeholder:"승인된 SHA-256"),
+        StudioPage(key:"fleet",title:"모델 관리",icon:"desktopcomputer",hint:"연결 후 모델을 고르세요. 승인한 질문만 선택한 서버에 보냅니다.",folder:true,input:true,placeholder:"Brain에 보낼 질문"),
+        StudioPage(key:"agents",title:"워크트리",icon:"person.2",hint:"신뢰하는 Git 프로젝트에서 작업별 워크트리를 만들고 단계마다 결과와 변경 사항을 검토합니다.",folder:true,input:true,placeholder:"작업 목표 또는 지시 사항"),
+        StudioPage(key:"delivery",title:"파일 무결성",icon:"building.columns",hint:"반입할 파일은 전용 폴더에서만 선택하세요.",folder:true,input:true,placeholder:"승인된 SHA-256"),
         StudioPage(key:"security",title:"공급망",icon:"shield.checkered",hint:"홈이나 디스크 전체가 아닌 승인된 프로젝트 폴더를 선택하세요. 도구 설치와 검사는 각각 승인해야 합니다. 검사는 오프라인으로 실행됩니다.",folder:true),
-        StudioPage(key:"knowledge",title:"지식 및 산출물",icon:"books.vertical",hint:"README와 docs의 Markdown을 로컬에서 검색합니다. 산출물과 인수인계 자료는 별도 폴더에 저장합니다.",folder:true,input:true,placeholder:"검색어 또는 새 ADR 제목"),
+        StudioPage(key:"knowledge",title:"문서 및 산출물",icon:"books.vertical",hint:"README와 docs의 Markdown을 로컬에서 검색합니다. 산출물과 인수인계 자료는 별도 폴더에 저장합니다.",folder:true,input:true,placeholder:"검색어 또는 새 ADR 제목"),
         StudioPage(key:"control",title:"조직 정책 및 감사",icon:"person.badge.shield.checkmark",hint:"등록된 계정으로만 자체 호스팅 서버를 조회합니다. 정책은 다른 승인자가 검토한 뒤 배포합니다.",folder:false,input:true,placeholder:"정책 번호 또는 personal · si · public"),
-        StudioPage(key:"tokens",title:"토큰 최적화",icon:"text.magnifyingglass",hint:"도구를 설치한 뒤 에이전트별로 연결하세요. 문서 검색은 프로젝트를 선택하고 인덱스를 만든 뒤 사용합니다. 서버 설정은 별도 승인합니다.",folder:true,input:true,placeholder:"문서 검색어"),
+        StudioPage(key:"tokens",title:"토큰 최적화",icon:"text.magnifyingglass",hint:"도구를 설치한 뒤 에이전트별로 연결하세요. 문서 검색은 프로젝트를 선택하고 인덱스를 만든 뒤 사용합니다.",folder:true,input:true,placeholder:"문서 검색어"),
     ]
     static func at(_ index:Int) -> StudioPage? {
         guard (12...17).contains(index) || (20...26).contains(index) else { return nil }
@@ -40,6 +41,11 @@ private struct StudioResult: Decodable {
     struct Model: Decodable, Identifiable {
         let id, label: String
     }
+    struct Agent: Decodable {
+        let agent: String
+        let states: [String:String]
+    }
+    var matrix: [Agent]?
     var models: [Model]?
     var rows: [Row]?
     var token, message: String?
@@ -104,6 +110,38 @@ private struct RepairDraft {
     }
     @Published var section = "docker"
     @Published var tokenTab = "tools"
+    @Published var matrix:[StudioResult.Agent] = []
+    @Published var catalogRevision = 0
+    @Published private(set) var unlinkRevision = 0
+    private var inputs:[String:(name:String,folder:String?,a:String,b:String)] = [:]
+    private var initialFolder:String?
+    private var mode = ""
+
+    func switchTab(_ tab:String) {
+        guard !busy, tab != tokenTab else { return }
+        inputs[tokenTab] = (name,folder,modelA,modelB)
+        tokenTab = tab
+        let saved = inputs[tab]
+        name = saved?.name ?? ""
+        folder = saved == nil ? initialFolder : saved?.folder
+        modelA = saved?.a ?? ""
+        modelB = saved?.b ?? ""
+        models = []
+        matrix = []
+        load()
+    }
+
+    func exportReport() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = "MARU-측정-보고서.txt"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let report = rows.map { $0.title + "\n" + $0.detail }.joined(separator:"\n\n")
+        do {
+            try ("MARU 측정 보고서\n\n"+report+"\n").write(to:url,atomically:true,encoding:.utf8)
+            message = "보고서 저장 완료 · "+url.lastPathComponent
+        } catch { message = error.localizedDescription }
+    }
     @Published var service = ""
     @Published var tag = ""
     @Published var namespace = "default"
@@ -184,10 +222,15 @@ private struct RepairDraft {
         }
         return (page == "access" ? ["--compact"] : []) + (folder.map{["--folder",$0]} ?? []) + (name.isEmpty ? [] : ["--stdin"])
     }
-    func select(_ key:String,_ initial:String? = nil) {
-        if key != page || folder != initial {
+    func select(_ key:String,_ initial:String? = nil,mode:String = "") {
+        if key != page || initialFolder != initial || self.mode != mode {
             page = key
-            tokenTab = "tools"
+            self.mode = mode
+            initialFolder = initial
+            inputs.removeAll()
+            tokenTab = mode == "bench" ? "solve" : mode == "servers" ? "servers" : "tools"
+            models = []; matrix = []; modelA = ""; modelB = ""; fallbackID = ""
+            repair = RepairDraft()
             section = key == "containers" && initial != nil ? "files" : "docker"
             service = ""; tag = ""; search = ""; namespace = "default"; editing = nil
             folder = initial
@@ -246,6 +289,7 @@ private struct RepairDraft {
     }
     private func display(_ result:StudioResult) {
         rows = result.rows ?? []
+        matrix = result.matrix ?? []
         if page == "tokens" && ["lab","solve","repair"].contains(tokenTab) {
             updateModels(result.models ?? [])
         }
@@ -281,6 +325,10 @@ private struct RepairDraft {
                     display(reply)
                 } else {
                     message = reply.message ?? "완료"
+                    if page == "fleet" && args[1] == "apply" && args[2].hasPrefix("unlink-") {
+                        unlinkRevision += 1
+                        catalogRevision += 1
+                    }
                     let result = try await fetch([page,"status"]+options)
                     if generation == ticket { display(result) }
                 }
@@ -296,12 +344,16 @@ struct StudioPanel: View {
     let refresh: Int
     let initialFolder: String?
     var openReports: (() -> Void)? = nil
+    var mode:String = ""
     @StateObject private var model = StudioModel()
     var body: some View {
         if page.key == "access" || page.key == "fleet" {
             AccessSection(scope:page.key,refresh:page.key == "access" ? refresh : 0).id(page.key)
         }
-        if page.key == "fleet" { LocalAISection(studio:model).disabled(model.busy) }
+        if page.key == "fleet" {
+            LocalAISection(studio:model).disabled(model.busy)
+            OMPCatalog(refresh:refresh,revision:model.catalogRevision)
+        }
         Section {
             if page.key == "access" {
                 Label("SSH 설정 점검",systemImage:"checklist").font(.headline)
@@ -315,21 +367,14 @@ struct StudioPanel: View {
             } else if page.key == "security" {
                 Label("검사 대상",systemImage:"folder").font(.headline)
                 Text(page.hint).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            } else {
+            } else if page.key == "tokens" && mode == "servers" {
+                Label("서버 도구 복구",systemImage:"server.rack").font(.headline)
+                Text("기존 SSH 신뢰 설정으로 점검합니다. 도구 재설정은 서버 초기화나 서비스 복원이 아닙니다.").foregroundStyle(.secondary)
+            } else if page.key != "tokens" || mode != "bench" {
                 DisclosureGroup("사용 안내") {Text(page.hint).foregroundStyle(.secondary)}
             }
-            if page.key == "tokens" {
-                Picker("토큰 최적화",selection:Binding(get:{model.tokenTab},set:{ tab in
-                    model.tokenTab=tab; model.name=""; model.load()
-                })) {
-                    Text("도구·통계").tag("tools")
-                    Text("연결·복원").tag("agents")
-                    Text("인덱스").tag("index")
-                    Text("서버").tag("servers")
-                    Text("내 문제").tag("solve")
-                    Text("풀이 비교").tag("lab")
-                    Text("코딩").tag("repair")
-                }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
+            if page.key == "tokens" && mode != "servers" {
+                StudioTabs(model:model,bench:mode == "bench")
             }
             if page.key == "containers" {
                 Picker("관리 대상",selection:Binding(get:{model.section},set:{ section in
@@ -340,7 +385,9 @@ struct StudioPanel: View {
                     Text("Kubernetes").tag("kube")
                 }.pickerStyle(.segmented)
             }
-            if page.folder && (page.key != "containers" || model.section != "docker") &&
+            if page.key == "agents", let initialFolder {
+                LabeledContent("프로젝트",value:initialFolder).textSelection(.enabled)
+            } else if page.folder && (page.key != "containers" || model.section != "docker") &&
                 (page.key != "tokens" || ["agents","index","solve"].contains(model.tokenTab)) {
                 HStack {
                     if page.key == "security" {
@@ -357,7 +404,11 @@ struct StudioPanel: View {
                 }
             }
             if page.key == "containers" { ContainerOptions(model:model) }
-            if page.input && page.key != "fleet" && (page.key != "tokens" || model.tokenTab=="index") {
+            if page.key == "agents" {
+                TextField(page.placeholder,text:$model.name,axis:.vertical)
+                    .lineLimit(3...10).textFieldStyle(.roundedBorder)
+                Text("새 작업 목표는 500자 이내로 입력하세요.").font(.caption).foregroundStyle(.secondary)
+            } else if page.input && page.key != "fleet" && (page.key != "tokens" || model.tokenTab=="index") {
                 TextField(page.placeholder,text:$model.name).textFieldStyle(.roundedBorder)
             }
             if page.key == "tokens" && (model.tokenTab == "solve" || model.tokenTab == "lab") {
@@ -388,14 +439,13 @@ struct StudioPanel: View {
             }
             if !model.message.isEmpty { Text(model.message).textSelection(.enabled).fixedSize(horizontal:false,vertical:true) }
         }.disabled(model.busy)
-        .onAppear { model.select(page.key,initialFolder) }
-        .onChange(of:page.key) { _,key in model.select(key) }
+        .onChange(of:[page.key,initialFolder,mode],initial:true) { _,_ in model.select(page.key,initialFolder,mode:mode) }
         .onChange(of:refresh) { _,_ in model.load() }
         .confirmationDialog("작업 확인",isPresented:$model.confirming,titleVisibility:.visible) {
             if model.removingTool {
                 Button("도구 제거",role:.destructive) { model.apply() }
             } else {
-                Button(model.deleting ? "컨테이너 삭제" : "계속",role:model.deleting ? .destructive : nil) { model.apply() }
+                Button(model.deleting ? (model.tokenTab == "index" ? "인덱스 삭제" : "컨테이너 삭제") : "계속",role:model.deleting ? .destructive : nil) { model.apply() }
             }
             Button("취소",role:.cancel) {}
         } message: { Text(model.preview) }
@@ -457,6 +507,53 @@ struct StudioPanel: View {
                 }
             }
         }.disabled(model.busy)
+    }
+}
+
+private struct StudioTabs: View {
+    @ObservedObject var model:StudioModel
+    let bench:Bool
+
+    var body:some View {
+        Picker(bench ? "벤치마크" : "토큰 최적화",selection:Binding(get:{
+            let tabs = bench ? ["solve","lab","repair","history"] : ["tools","agents","index","stats"]
+            return tabs.contains(model.tokenTab) ? model.tokenTab : tabs[0]
+        },set:model.switchTab)) {
+            if bench {
+                Text("내 문제").tag("solve")
+                Text("풀이 비교").tag("lab")
+                Text("코딩 테스트").tag("repair")
+                Text("측정 이력·보고서").tag("history")
+            } else {
+                Text("도구 관리").tag("tools")
+                Text("에이전트 연동").tag("agents")
+                Text("인덱스 관리").tag("index")
+                Text("절감 통계").tag("stats")
+            }
+        }.pickerStyle(.segmented).labelsHidden()
+        if model.tokenTab == "history" {
+            Button("측정 보고서 내보내기…",systemImage:"square.and.arrow.up",action:model.exportReport)
+                .disabled(model.rows.isEmpty)
+        }
+        if model.tokenTab == "agents" && !model.matrix.isEmpty {
+            Grid(alignment:.leading,horizontalSpacing:18,verticalSpacing:8) {
+                GridRow {
+                    Text("에이전트")
+                    Text("RTK")
+                    Text("Context Mode")
+                    Text("QMD")
+                }.font(.headline)
+                ForEach(model.matrix,id:\.agent) { row in
+                    GridRow {
+                        Text(row.agent)
+                        ForEach(["rtk","context-mode","qmd"],id:\.self) { tool in
+                            let state = row.states[tool] ?? "미확인"
+                            Text(state).foregroundStyle(state == "연동됨" ? Color.green : Color.secondary)
+                        }
+                    }
+                }
+            }.font(.callout)
+        }
     }
 }
 
@@ -615,6 +712,64 @@ private struct OMPModelPicker:View {
     }
 }
 
+private struct OMPCatalog:View {
+    let refresh:Int
+    let revision:Int
+    @ViewState private var models:[StudioResult.Model] = []
+    @ViewState private var message = ""
+    @ViewState private var search = ""
+    @ViewState private var busy = false
+    @ViewState private var reload = 0
+
+    var body:some View {
+        Section("OMP 대화 모델") {
+            HStack {
+                Text("목록 \(models.count)개 · 제공자 인증 및 추론은 별도 확인이 필요합니다.")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                Button("목록 갱신",systemImage:"arrow.clockwise") { reload += 1 }.disabled(busy)
+            }
+            if !message.isEmpty { Text(message).textSelection(.enabled) }
+            if !models.isEmpty {
+                DisclosureGroup("모델 및 제공자 검색") {
+                    TextField("모델 이름, ID 또는 제공자",text:$search).textFieldStyle(.roundedBorder)
+                    let matches = search.isEmpty ? models : models.filter {
+                        $0.label.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search)
+                    }
+                    if matches.isEmpty { Text("검색 결과가 없습니다.").foregroundStyle(.secondary) }
+                    ScrollView {
+                        LazyVStack(alignment:.leading,spacing:8) {
+                            ForEach(matches) { item in
+                                VStack(alignment:.leading) {
+                                    Text(verbatim:item.label)
+                                    Text(verbatim:item.id).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                }.textSelection(.enabled)
+                            }
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                    }.frame(maxHeight:240)
+                }
+            }
+        }.task(id:[refresh,revision,reload]) {
+            busy = true
+            message = ""
+            do {
+                let result = try await Task.detached {
+                    try JSONDecoder().decode(StudioResult.self,from:Data(query("studio",["fleet","status","--catalog"]).utf8))
+                }.value
+                guard !Task.isCancelled else { return }
+                models = result.models ?? []
+                message = result.message ?? ""
+            } catch {
+                guard !Task.isCancelled else { return }
+                models = []
+                message = error.localizedDescription
+            }
+            busy = false
+        }
+    }
+}
+
 struct AIEndpoint: Decodable {
     let base,device:String
     let models:[String]
@@ -627,12 +782,13 @@ struct AIEndpoint: Decodable {
     @ObservedObject var studio:StudioModel
     @StateObject private var ai = AIRegistration()
     var body:some View {
-        Section("Brain 및 로컬 모델") {
+        Section("서버 연결 및 인증") {
             HStack {
                 TextField("Brain IP 또는 로컬 모델 주소",text:$ai.address)
                     .textFieldStyle(.roundedBorder)
                     .onChange(of:ai.address) { _,_ in
                         ai.answer = ""; ai.prompt = ""; ai.endpoint = nil; ai.model = ""; ai.message = ""; ai.key = ""; ai.showKey = false
+                        ai.connectionMS = nil; ai.inferenceMS = nil
                     }
                 Button("연결 확인") { ai.run("check",studio) }.disabled(ai.address.isEmpty)
                 if ai.busy {ProgressView().controlSize(.small)}
@@ -656,11 +812,23 @@ struct AIEndpoint: Decodable {
             }
             if let endpoint = ai.endpoint {
                 Label(endpoint.device+" · "+endpoint.base,systemImage:"checkmark.circle.fill").foregroundStyle(.green)
-                Picker("모델",selection:$ai.model) {
+                LabeledContent("인증",value:endpoint.auth ? (endpoint.source == "ssh" ? "SSH 확인 · 키체인" : "API 키 · 키체인") : "키 불필요")
+                LabeledContent("연결 확인 지연",value:ai.connectionMS.map { "\($0) ms" } ?? "미확인")
+            }
+            if !ai.message.isEmpty {Text(ai.message).textSelection(.enabled)}
+        }.disabled(ai.busy).onDisappear {ai.key = ""}
+        .onChange(of:studio.unlinkRevision) { _,_ in
+            ai.registered.removeAll()
+            ai.endpoint = nil
+            ai.message = "OMP 등록이 변경되었습니다. 서버 연결을 다시 확인하세요."
+        }
+        Section("모델 선택 및 추론") {
+            if let endpoint = ai.endpoint {
+                Picker("서버 모델 \(endpoint.models.count)개",selection:$ai.model) {
                     ForEach(endpoint.models,id:\.self) {Text($0).tag($0)}
                 }
-                .onChange(of:ai.model) { _,_ in ai.answer = "" }
-                TextField("Brain에 보낼 질문",text:$ai.prompt,axis:.vertical)
+                .onChange(of:ai.model) { _,_ in ai.answer = ""; ai.inferenceMS = nil }
+                TextField("선택한 모델에 보낼 질문",text:$ai.prompt,axis:.vertical)
                     .lineLimit(2...8).textFieldStyle(.roundedBorder)
                 HStack {
                     Button("질문 전송…",systemImage:"paperplane") {ai.confirmAsk = true}
@@ -674,19 +842,22 @@ struct AIEndpoint: Decodable {
                 }
                 if !ai.answer.isEmpty {
                     Text(ai.model+" 응답").font(.headline)
-                    Text(ai.answer).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                    LabeledContent("요청부터 응답 완료까지",value:ai.inferenceMS.map { "\($0) ms" } ?? "미확인")
+                    Text(verbatim:ai.answer).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                 }
                 if ai.registered.contains(ai.model) {
-                    Button("선택한 모델로 omp 열기",systemImage:"terminal"){ai.run("open",studio)}
+                    Label("OMP 등록됨",systemImage:"checkmark.circle")
+                    Button("선택한 모델로 OMP 열기",systemImage:"terminal"){ai.run("open",studio)}
                 } else {
-                    Button("omp에 추가") {ai.run("add",studio)}.disabled(ai.model.isEmpty)
+                    Button("OMP에 추가") {ai.run("add",studio)}.disabled(ai.model.isEmpty)
                 }
             } else if studio.rows.contains(where:{$0.buttons.contains(where:{$0.id=="ask"})}) {
                 TextField("기존 중계기 모델에 보낼 질문",text:$studio.name).textFieldStyle(.roundedBorder)
                 Button("기존 중계기로 전송…"){studio.plan("ask")}.disabled(studio.name.isEmpty)
+            } else {
+                Text("서버 연결을 확인하면 모델 선택과 추론을 사용할 수 있습니다.").foregroundStyle(.secondary)
             }
-            if !ai.message.isEmpty {Text(ai.message).textSelection(.enabled)}
-        }.disabled(ai.busy).onDisappear {ai.key = ""}
+        }.disabled(ai.busy)
     }
 
 }
@@ -701,6 +872,8 @@ struct AIEndpoint: Decodable {
     @Published var showKey = false
     @Published var prompt = ""
     @Published var answer = ""
+    @Published var connectionMS:Int?
+    @Published var inferenceMS:Int?
     @Published var confirmAsk = false
     private struct Reply:Decodable {let model,answer:String}
     @Published var registered = Set<String>()
@@ -729,15 +902,18 @@ struct AIEndpoint: Decodable {
         Task {
             defer {busy = false}
             do {
+                let start = ProcessInfo.processInfo.systemUptime
                 let text = try await Task.detached {try query("ai",[action],input:input)}.value
+                let ms = Int(((ProcessInfo.processInfo.systemUptime-start)*1000).rounded())
                 let out = Data(text.utf8)
                 switch action {
                 case "ask":
                     let result = try JSONDecoder().decode(Reply.self,from:out)
-                    if result.model == model {answer = result.answer}
+                    if result.model == model {answer = result.answer; inferenceMS = ms}
                 case "check":
                     let checked = try JSONDecoder().decode(AIEndpoint.self,from:out)
                     endpoint = checked
+                    connectionMS = ms
                     registered = Set(checked.registered ?? [])
                     if checked.source=="ssh" {message = "SSH 인증 완료 · 검증한 Splash 키를 키체인에 저장했습니다."}
                     else if checked.auth {message = "키체인으로 인증했습니다."}
@@ -762,6 +938,7 @@ struct AIEndpoint: Decodable {
                     try await Task.detached {try ModelKey.store(target,secret)}.value
                     let verified = try JSONDecoder().decode(AIEndpoint.self,from:out)
                     endpoint = verified
+                    connectionMS = ms
                     registered = Set(verified.registered ?? [])
                     model = verified.models.first ?? ""
                     message = "직접 입력한 키로 인증하고 저장했습니다."
@@ -774,6 +951,7 @@ struct AIEndpoint: Decodable {
                     }
                     registered.insert(model)
                     message = "등록 완료 · omp --model "+result.selector
+                    studio.catalogRevision += 1
                     studio.load()
                 }
             } catch {

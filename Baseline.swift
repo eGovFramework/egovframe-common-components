@@ -152,7 +152,7 @@ private struct CheckList: View {
                                 Button("구성…") { model.configuring = row }
                                     .accessibilityLabel((row.label ?? row.id)+" 구성")
                             } else if row.category == "environment" && ["muse","dots","duet"].contains(row.id) {
-                                Button("연동") { navigate(28,row.id) }
+                                Button("연동") { navigate(7,row.id) }
                             } else if row.state != "ready" && row.category != "environment" {
                                 Button("관리") { navigate(row.category=="runtime" ? 11:10,data.profile) }
                             }
@@ -338,6 +338,9 @@ struct StandardsPanel: View {
                 if let data = model.report, data.profile == model.profile, data.settings != nil {
                     Button("적용 범위·제품 선택…",systemImage:"slider.horizontal.3") { model.scope = true }
                 }
+            }
+            if model.profile == "llm" || model.profile == "personal" {
+                Button("Home · Brain 최적화 도구 점검 및 복원…",systemImage:"server.rack") { navigate(28,model.profile) }
             }
         }.disabled(model.busy)
         .sheet(isPresented:$model.scope) {

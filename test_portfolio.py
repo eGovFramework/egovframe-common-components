@@ -52,6 +52,24 @@ class Inventory(unittest.TestCase):
         self.assertTrue(item["attention"])
         self.assertIn("홈 일치",str(item["notes"]))
 
+    def test_non_git_project_and_local_overview(self):
+        import project_overview as overview
+        (self.project/"도구.csproj").write_text("<Project/>")
+        (self.project/"TODO.md").write_text("- [ ] 구현\n- [x] 설계\n")
+        (self.project/"app.swift").write_text("// FIXME: 수정\n")
+        with patch.object(p.runtime,"current",return_value={}):
+            item = p.inventory(["si"])["projects"][0]
+            self.assertTrue({".NET","Swift"} <= set(item["stack"]))
+            summary = overview.summary(overview.selected(str(self.project)))
+        self.assertEqual(summary["todos"],2)
+        self.assertEqual(summary["tasks"],0)
+        self.assertGreaterEqual(summary["required"],summary["ready"])
+        alias = self.project.parent/"다른 위치"
+        alias.symlink_to(self.project)
+        for path in [alias,self.project.parent,self.home]:
+            with self.assertRaises(ValueError):
+                overview.selected(str(path))
+
     def test_boundary(self):
         (self.project/"pom.xml").touch()
         (self.project.parent/"alias").symlink_to(self.project)

@@ -613,7 +613,8 @@ def main(args):
     parser.add_argument("verb",choices=["status","plan","apply"],nargs="?",default="status")
     parser.add_argument("params",nargs="*")
     parser.add_argument("--section",choices=("docker","files","kube"),default="docker")
-    parser.add_argument("--tab",choices=("tools","agents","index","servers","lab","solve","repair"),default="tools")
+    parser.add_argument("--tab",choices=("tools","agents","index","stats","servers","lab","solve","repair","history"),default="tools")
+    parser.add_argument("--catalog",action="store_true")
     parser.add_argument("--model-a",default="")
     parser.add_argument("--model-b",default="")
     parser.add_argument("--service",default="")
@@ -638,9 +639,16 @@ def main(args):
     page.request = a.params[0] if a.params else ""
     if a.page=="projects" and a.verb!="status":
         require(a.name,"새 프로젝트 이름을 입력하세요.")
+    if a.catalog:
+        require(a.page=="fleet" and a.verb=="status","모델 목록은 모델 관리에서만 조회할 수 있습니다.")
+        import lab_inference
+        models,error = lab_inference.catalog()
+        return dict(models=models,message=error)
     if a.verb=="status":
         PAGES[a.page](page)
         result = dict(rows=page.rows)
+        if hasattr(page,"matrix"):
+            result["matrix"] = page.matrix
         if hasattr(page,"models"):
             result["models"] = page.models
         return result

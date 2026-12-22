@@ -6,8 +6,11 @@ from datetime import datetime
 import json
 import re
 from statistics import median
+from time import perf_counter
+from uuid import uuid4
 
 import lab_cases
+import lab_history
 import lab_inference
 import lab_search
 import ops
@@ -49,7 +52,7 @@ def exercise(model, case, notes, reverse=False):
         passed,why = case.check(answer)
         if selected and not read:
             passed,why = False,'모델이 근거를 읽지 않았습니다.'
-        return dict(ok=passed,reason=why,tokens=tokens,ms=round(ms),read=read)
+        return dict(lab_history.trial(model,tokens,ms),ok=passed,reason=why,read=read)
 
     trials = {}
     for phase in (['guided','plain'] if reverse else ['plain','guided']):
@@ -60,17 +63,19 @@ def exercise(model, case, notes, reverse=False):
 
 
 def run_suite(targets, sources):
-    report = dict(at=datetime.now().isoformat(timespec='seconds'), rows={})
+    report = dict(at=datetime.now().isoformat(timespec='seconds'), run=uuid4().hex, rows={})
     for name,identity in targets.items():
         model = lab_inference.Model(name,identity)
         scores = {}
+        start = perf_counter()
         for i,(key,case) in enumerate(lab_cases.CASES.items()):
             scores[key] = exercise(model,case,sources[key],bool(i%2))
-        report['rows'][name] = dict(model=name,scores=scores)
+        report['rows'][name] = dict(model=name,scores=scores,elapsed=perf_counter()-start)
     report['suite'] = suite_id(sources)
     require(REPORT.parent.resolve()==REPORT.parent and not REPORT.is_symlink(),'결과 저장 경로 확인 필요')
     REPORT.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     runtime.write(REPORT,json.dumps(report,ensure_ascii=False))
+    lab_history.record(REPORT.parent,'풀이 비교',lab_history.comparison(report),report['run'])
     return '검증 완료 · 아래에 이번 결과를 저장했습니다. 모델이 만든 코드나 명령은 실행하지 않았습니다.'
 
 
@@ -138,7 +143,7 @@ def benchmark(page):
     if len(page.models)>=2:
         message = ('선택한 OMP 모델 두 개로 비교합니다.\n'+'\n'.join(targets)+
                    '\n모델당 10~15회 풀이합니다. 근거 읽기는 추가 요청이 발생하며 제공자별 과금·사용 한도가 적용됩니다. '
-                   '내장 문제와 기술 노트만 전송하고 완료 시 직전 결과를 교체합니다.')
+                   '내장 문제와 기술 노트만 전송하고 완료 시 직전 결과를 교체합니다. 모델별 측정 지표는 최근 100건을 보관합니다.')
         page.action('lab-compare','두 모델 비교',message,lambda:run_suite(targets,sources),
                     [targets,suite_id(sources),ops.digest(stored)])
     elif page.models:
@@ -166,15 +171,20 @@ def cited(answer, notes):
 def solve(model, question, notes):
     instruction = ('Answer the question briefly in Korean. Cite evidence using [1] "exact excerpt" with at least '
                    '6 consecutive characters from its text. Use only supplied evidence. If insufficient, say so.\n')
+    trials = []
+    start = perf_counter()
     for count in sorted({min(2,len(notes)),len(notes)}):
         selected = notes[:count]
-        answer,_,_,read = model.ask(instruction+question,prompt('',selected))
+        answer,tokens,ms,read = model.ask(instruction+question,prompt('',selected))
+        trials.append(lab_history.trial(model,tokens,ms))
         ok = read and cited(answer,selected)
         if ok:
             break
+    result = lab_history.summarize(model.name,trials,None,None,len(trials)-1,perf_counter()-start)
+    lab_history.record(REPORT.parent,'내 문제',[result],uuid4().hex)
     require(read,'모델이 근거를 읽지 않았습니다. 도구 호출을 지원하는 모델을 선택하세요.')
     state = '원문 인용 일치 · 정답 여부는 직접 확인하세요.' if ok else '인용 미확인 · 답변을 신뢰하기 전에 원문을 확인하세요.'
-    return f'{model.name} · {state}\n{answer}\n\n'+prompt('사용 근거',selected)
+    return f'{state}\n{answer}\n\n'+prompt('사용 근거',selected)+'\n\n'+lab_history.describe(result)
 
 
 def personal(page):
@@ -194,4 +204,4 @@ def personal(page):
                        +prompt(question,notes))
         page.action('solve-ask','근거 확인 후 질문',message,lambda:solve(model,question,notes),
                     [model.approval if model else None,notes])
-    page.row('검증 범위','인용한 문구가 실제 근거에 있는지만 대조합니다. 정답을 자동 판정하는 비교 시험과 다릅니다. 질문·답은 보고서에 저장하지 않습니다.')
+    page.row('검증 범위','인용한 문구가 실제 근거에 있는지만 대조합니다. 정답을 자동 판정하는 비교 시험과 다릅니다. 최근 100건의 측정 지표만 이력에 남기며 질문·답은 저장하지 않습니다.')

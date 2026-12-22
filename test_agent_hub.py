@@ -1,0 +1,89 @@
+import os
+from pathlib import Path
+import plistlib
+import shlex
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import agent_hub as hub
+import assistants
+
+
+class AgentHub(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name).resolve()
+        self.project = home/"Developer/personal/가 ' $(echo data)"
+        (self.project/'.git').mkdir(parents=True)
+        self.binary = home/'omp'
+        self.binary.write_text('#!/bin/sh\necho "omp v3.2.1"\n')
+        self.binary.chmod(0o700)
+        self.args = ['omp','terminal',str(self.project),'provider/test']
+        self.patch(patch.multiple(hub.w, HOME=home, STATE=home/'state/packages'))
+        self.patch(patch.dict(os.environ, PATH=str(home)))
+        self.patch(patch.object(hub.studio,'policy',return_value={'projects':['personal']}))
+        self.patch(patch.object(hub.w,'repo',side_effect=ValueError('unconnected')))
+        self.patch(patch.object(hub.lab_inference,'executable',return_value=str(self.binary)))
+        self.catalog = self.patch(patch.object(hub.lab_inference,'catalog',return_value=([dict(id='provider/test',label='Test')],'')))
+        self.allowed = self.patch(patch.object(hub.local_ai,'allowed'))
+        self.opened = self.patch(patch.object(hub.w,'run'))
+
+    def patch(self, obj):
+        self.addCleanup(obj.stop)
+        return obj.start()
+
+    def test_preview_then_quoted_terminal_command(self):
+        preview = hub.main(['plan',*self.args])
+        self.opened.assert_not_called()
+        self.assertIn(str(self.project),preview['message'])
+        self.assertIn('provider/test',preview['message'])
+        hub.main(['apply',preview['token'],*self.args])
+        command = self.opened.call_args.args[-1].read_text().splitlines()[1]
+        self.assertEqual(shlex.split(command),['exec','/usr/bin/env','-C',str(self.project),
+                         'PATH='+os.environ['PATH'],str(self.binary),'--offline','--model','provider/test'])
+
+    def test_changed_target_cannot_reuse_approval(self):
+        approval = hub.main(['plan',*self.args])['token']
+        def rejected(*args):
+            with self.assertRaises(ValueError):
+                hub.main(['apply',approval,*args])
+        rejected('omp','ghostty',*self.args[2:])
+        rejected(*self.args[:2],str(self.project.parent),self.args[3])
+        rejected(*self.args[:3],'provider/unavailable')
+        self.binary.write_text('updated')
+        rejected(*self.args)
+        approval = hub.main(['plan',*self.args])['token']
+        old = self.project.rename(self.project.with_name('other'))
+        self.project.symlink_to(old)
+        rejected(*self.args)
+        self.project.unlink()
+        (self.project/'.git').mkdir(parents=True)
+        rejected(*self.args)
+        self.opened.assert_not_called()
+
+    def test_restricted_profile_does_not_list_models_or_launch_ai(self):
+        self.allowed.side_effect = ValueError('restricted')
+        with patch.object(hub,'processes',return_value={'omp','codex-helper'}):
+            report = hub.status()
+        tools = {item['id']:item for item in report['tools']}
+        self.assertEqual(tools['omp']['version'],'3.2.1')
+        self.assertTrue(tools['omp']['running'])
+        self.assertFalse(tools['codex']['running'])
+        self.assertEqual(report['restriction'],'restricted')
+        with self.assertRaises(ValueError):
+            hub.main(['plan',*self.args])
+        self.catalog.assert_not_called()
+        self.opened.assert_not_called()
+
+    def test_only_valid_assistant_app_has_version(self):
+        contents = self.project/'Muse.app/Contents'
+        (contents/'MacOS').mkdir(parents=True)
+        (contents/'MacOS/Muse').touch(mode=0o700)
+        with patch.object(assistants,'ROOTS',(self.project,)):
+            for bundle in ('other','com.meta.endo'):
+                (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=bundle,CFBundleShortVersionString='2.1')))
+                app = next(row for row in assistants.status()['services'] if row['id']=='muse')
+                self.assertEqual(app['version'],'2.1' if bundle=='com.meta.endo' else '')
+                self.assertEqual(app['bundle'],bundle if bundle=='com.meta.endo' else '')

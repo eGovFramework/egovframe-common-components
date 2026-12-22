@@ -3,7 +3,10 @@ import json
 import math
 import re
 from datetime import datetime
+from time import perf_counter
+from uuid import uuid4
 
+import lab_history
 import lab_inference as inference
 import lab_runner
 import lab_search
@@ -100,15 +103,18 @@ def prompt(data,previous):
 
 
 def submit(model,data,report,label):
+    start = perf_counter()
     request = prompt(data,report)
     answer,tokens,ms,_ = model.ask(request,limit=LIMIT,thinking='medium' if label!='위임' else None)
     blocks = re.findall(r'^```(?:javascript|js)?[ \t]*\n(.*?)^```[ \t]*$',answer,re.I|re.M|re.S)
     code = (blocks[0] if len(blocks)==1 else answer).strip()
     require(code and len(code.encode())<=32768,'코드가 비어 있거나 32 KiB를 넘었습니다.')
     failure = first_failure(code,data['tests'])
-    step = dict(label=label,model=model.name,seconds=round(ms/1000,2),tokens=tokens,
+    step = dict(lab_history.trial(model,tokens,ms),label=label,model=model.name,
+                seconds=round(ms/1000,2),elapsed=perf_counter()-start,
                 failed=failure['index'] if failure else None)
     return dict(at=datetime.now().isoformat(timespec='seconds'),task=ops.digest(data),
+                run=report['run'] if report and 'run' in report else uuid4().hex,
                 source=code,failure=failure,total=len(data['tests']),
                 steps=(report['steps'] if report else [])+[step])
 
@@ -122,6 +128,7 @@ def execute(model,data,previous=None):
         previous = submit(model,data,previous,label)
         # Keep the last tested code if a later OMP call or the helper fails.
         runtime.write(REPORT,encode(previous))
+        lab_history.record(REPORT.parent,'코딩 테스트',lab_history.coding(previous),previous['run'])
         if not previous['failure']:
             return f"{label} · 제공한 테스트 {previous['total']}개 모두 통과했습니다."
     if labels[-1]=='위임':
@@ -171,7 +178,7 @@ def panel(page):
             if page.models:
                 action(page,'repair-delegate','위임 내용 확인',page.model_b,state,report)
         page.row('이 Mac의 최근 결과','마지막 코드와 실행 이력, 실패 사례를 보관합니다. 새 실행의 첫 채점 후 이전 결과를 교체합니다.')
-        page.action('repair-clear','결과 삭제','저장한 코드와 실행 이력, 실패 사례를 삭제합니다.',lambda:REPORT.unlink(),state)
+        page.action('repair-clear','결과 삭제','저장한 코드와 실행 단계, 실패 사례를 삭제합니다. 측정 이력의 모델별 지표는 유지됩니다.',lambda:REPORT.unlink(),state)
 
 
 def action(page,key,label,name,state,previous=None):

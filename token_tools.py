@@ -110,15 +110,22 @@ def overview(page,bins):
         if source=='MARU' and tools.upgradeable(key,version):
             page.action('token-update-'+key,'검증판으로 업데이트',f'{key} {version} → {expected} · 이전 폴더를 유지하고 실행 링크만 전환합니다.',
                         lambda k=key:install(k),[version,w.fingerprint(Path(path))])
-        if key=='rtk':
-            page.row('RTK 누적 통계',measurements(path))
-            page.action('token-sample','압축 예시 측정','임시 폴더에서 합성 로그를 요약합니다. 사용 기록에는 합산하지 않습니다.',lambda:sample(bins['rtk']))
         if key=='context-mode':
             page.action('token-context-check','MCP 응답 확인','로컬 서버의 도구 목록만 확인합니다.',lambda:context_probe(bins['context-mode']))
     page.row('자료 보호','에이전트 연결은 선택 사항입니다. 전체 로그·비밀·개인 자료는 넣지 마세요. 로컬 검색 결과도 대화에 포함되면 모델에 전송됩니다.')
 
 
 def panel(page):
+    if page.tab=='history':
+        import lab_history
+        return lab_history.panel(page)
+    if page.tab=='stats':
+        path=tools.executable('rtk')
+        page.row('RTK 누적 통계',measurements(str(path)) if path else '도구 관리에서 RTK를 설치하세요.')
+        if path:
+            page.action('token-sample','압축 예시 측정','임시 폴더에서 합성 로그를 요약합니다. 사용 기록에는 합산하지 않습니다.',lambda:sample(str(path)))
+        page.row('통계 범위','RTK가 집계한 명령만 포함합니다. Context Mode와 QMD의 실제 토큰 절감량은 미확인입니다.')
+        return
     if page.tab=='repair':
         import lab_repair
         return lab_repair.panel(page)

@@ -46,7 +46,15 @@ struct Inventory: Decodable {
     }
     @Published var search = ""
     @Published var scope = "all"
-    @Published var expanded:String?
+    @Published var landing = UserDefaults.standard.dictionary(forKey:"projectLanding") as? [String:Int] ?? [:]
+    func startPage(_ project:Inventory.Project) -> Int {
+        guard let page=landing[project.path], ProjectSection.contains(page) else { return 0 }
+        return page
+    }
+    func setStart(_ project:Inventory.Project,_ route:Int) {
+        landing[project.path] = route == 0 ? nil : route
+        UserDefaults.standard.set(landing,forKey:"projectLanding")
+    }
     private var refreshPending = false
     @Published var favorites = Set(UserDefaults.standard.stringArray(forKey:"favoriteProjects") ?? [])
     @Published var busy = false
@@ -153,30 +161,28 @@ private struct ProjectRow:View {
     let item:Inventory.Project
     @ObservedObject var model:Portfolio
     let navigate:(Int,String?)->Void
-    var expanded:Bool {model.expanded == item.path}
     var favorite:Bool {model.favorites.contains(item.id)}
     @ViewBuilder var actions:some View {
-        if !item.worktrees.isEmpty {
-            Button(expanded ? "상세 접기" : "워크트리 보기") { model.expanded = expanded ? nil : item.path }
+        ForEach(ProjectSection.routes,id:\.self) { route in
+            Button(pages[route],systemImage:icons[route]) {navigate(route,item.path)}
         }
+        Divider()
         Button("개발 시작…"){navigate(16,item.path)}
         Button("Finder에서 열기"){NSWorkspace.shared.open(item.url)}
         Button(favorite ? "즐겨찾기 해제":"즐겨찾기에 추가"){model.star(item.id)}
         Divider()
         Button("런타임"){navigate(11,item.path)}
-        if item.stack.contains("Maven") || item.stack.contains("Gradle") {Button("Java 점검"){navigate(12,item.path)}}
         if !Set(item.stack).isDisjoint(with:["Docker","Compose","Kubernetes"]) {Button("컨테이너"){navigate(14,item.path)}}
         if item.group=="personal" { Button("로컬 AI"){navigate(20,item.path)} }
-        Button("에이전트 실행"){navigate(21,item.path)}
+        Button("에이전트 실행"){navigate(7,item.path)}
         Button("공급망 점검"){navigate(23,item.path)}
-        Button("문서 검색"){navigate(24,item.path)}
     }
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
             HStack(spacing:12) {
-                Button {model.expanded = expanded ? nil : item.path} label:{
+                Button {navigate(model.startPage(item),item.path)} label:{
                     HStack(spacing:12) {
-                        Image(systemName:expanded ? "folder.fill":"folder")
+                        Image(systemName:"folder")
                             .font(.title2).foregroundStyle(Color.accentColor).frame(width:28)
                         VStack(alignment:.leading,spacing:4) {
                             HStack(spacing:6) {
@@ -195,7 +201,7 @@ private struct ProjectRow:View {
                         Spacer()
                         Label(item.branch,systemImage:"arrow.triangle.branch").font(.callout).foregroundStyle(.secondary)
                             .lineLimit(1).truncationMode(.middle).frame(maxWidth:170,alignment:.trailing)
-                        Image(systemName:expanded ? "chevron.down":"chevron.right")
+                        Image(systemName:"chevron.right")
                             .font(.caption).foregroundStyle(.tertiary)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).help(item.path)
@@ -203,24 +209,6 @@ private struct ProjectRow:View {
                     .labelStyle(.iconOnly).buttonStyle(.borderless).help("개발 환경 확인 후 시작")
                 Menu {actions} label:{Label("프로젝트 작업",systemImage:"ellipsis.circle")}
                     .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            }
-            if expanded {
-                VStack(alignment:.leading,spacing:6) {
-                    if item.worktrees.isEmpty {
-                        Text(item.path).textSelection(.enabled).foregroundStyle(.secondary)
-                        if item.worktreeError {
-                            Label("워크트리를 읽지 못했습니다. 저장소 권한을 확인하고 새로고침하세요.",systemImage:"exclamationmark.triangle")
-                                .foregroundStyle(.orange).font(.callout)
-                        }
-                    } else {
-                        Divider()
-                        Text("Git 워크트리 · \(item.worktrees.count)개").font(.subheadline.weight(.semibold))
-                        ForEach(item.worktrees) { tree in
-                            WorktreeRow(tree:tree)
-                        }
-                    }
-                    ForEach(Array(item.notes.enumerated()),id:\.offset){entry in Text(entry.element).font(.callout.monospaced())}
-                }.padding(.leading,40).padding(.bottom,6)
             }
         }.padding(.vertical,8).contextMenu {actions}
     }
@@ -230,7 +218,7 @@ private final class WorktreeFeedback: ObservableObject {
     @Published var failed = false
 }
 
-private struct WorktreeRow: View {
+struct WorktreeRow: View {
     let tree: Inventory.Worktree
     @StateObject private var feedback = WorktreeFeedback()
 

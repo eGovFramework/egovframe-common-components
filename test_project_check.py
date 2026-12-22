@@ -1,0 +1,103 @@
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import project_check as pc
+
+
+class ProjectCheckTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.project = self.root/'si'/'app'
+        self.project.mkdir(parents=True)
+
+    def write(self, name, text):
+        path = self.project/name
+        path.parent.mkdir(exist_ok=True,parents=True)
+        path.write_text(text)
+        return path
+
+    def test_node_and_private_configuration(self):
+        self.write('package.json',json.dumps({'engines':{'node':'>=18 <21'},'packageManager':'pnpm@9.1.2',
+            'dependencies':{'vue':'^3.2.0','pg':'9'},'scripts':{'test':'echo PRIVATE; touch unexpected','postinstall':'echo PRIVATE'}}))
+        self.write('node_modules/vue/package.json','{"version":"2.7.0"}')
+        self.write('.env.example','DATABASE_URL=PRIVATE\nexport MARU_KEY="PRIVATE"\n# PASSWORD=PRIVATE')
+        self.write('.env','NEVER_REVEAL=PRIVATE')
+        self.write('.mcp.json','{"mcpServers":{"server":{"command":"PRIVATE"}}}')
+        self.write('.github/workflows/test.yml','PRIVATE')
+        self.write('AGENTS.md','PRIVATE')
+        with patch.dict(os.environ,MARU_KEY='PRIVATE'), patch.object(pc.subprocess,'Popen',side_effect=AssertionError):
+            report = pc.inspect(self.project,{'node':'22.0.0','pnpm':'9.1.2'})
+        rendered = json.dumps(report)
+        self.assertNotIn('PRIVATE',rendered)
+        self.assertNotIn('NEVER_REVEAL',rendered)
+        self.assertNotIn('PASSWORD',rendered)
+        self.assertEqual([c['command'] for c in report['commands']],['pnpm run test'])
+        rows = {r['label']:r for r in report['rows']}
+        for label in ('Node.js','vue'):
+            self.assertEqual(rows[label]['state'],'different')
+        for label in ('MARU_KEY','pnpm','MCP','CI/CD','작업 지침'):
+            self.assertEqual(rows[label]['state'],'ready')
+        self.assertEqual(rows['PostgreSQL']['route'],13)
+        self.assertFalse(report['java'])
+
+    def test_wrapper_only_after_fresh_approval(self):
+        self.write('pom.xml','<java.version>17</java.version><groupId>org.egovframe</groupId>')
+        wrapper = self.write('mvnw','#!/bin/sh\necho "$1" > result\nexit 7\n')
+        wrapper.chmod(0o700)
+        report = pc.inspect(self.project,{'java':'temurin-17.0.8'})
+        self.assertTrue(report['java'])
+        self.assertIn('eGovFrame',report['stack'])
+        self.assertNotIn('Tomcat',report['stack'])
+        cmd = report['commands'][1]
+        with self.assertRaises(ValueError):
+            pc.run(self.project,cmd['id'],'')
+        with self.assertRaises(ValueError):
+            pc.run(self.project,'0',cmd['token'])
+        wrapper.write_text(wrapper.read_text()+'# changed\n')
+        with self.assertRaises(ValueError):
+            pc.run(self.project,cmd['id'],cmd['token'])
+        self.assertFalse((self.project/'result').exists())
+        updated = pc.inspect(self.project,{})['commands'][1]
+        result = pc.run(self.project,updated['id'],updated['token'])
+        self.assertEqual(result['code'],7)
+        self.assertEqual((self.project/'result').read_text(),'test\n')
+
+    def test_multiple_manifests_links_and_ranges(self):
+        self.write('pyproject.toml','[project]\nrequires-python = ">=3.10,<3.13"\ndependencies = ["pytest","ruff"]')
+        self.write('mise.toml','[tools]\nnode = "20"\n[env]\njava = "PRIVATE"')
+        self.write('Package.swift','// swift-tools-version: 5.9\n.testTarget()')
+        self.write('go.mod','module demo\ngo 1.22')
+        self.write('Cargo.toml','[package]')
+        self.write('Demo.csproj','<Project/>')
+        self.write('CMakeLists.txt','project(demo)\nenable_testing()')
+        self.write('compose.yml','services:\n  model:\n    image: ollama/ollama')
+        self.write('Brewfile','brew "libpq"\nsystem "touch unexpected"')
+        (self.project/'pom.xml').symlink_to(self.project/'go.mod')
+        report = pc.inspect(self.project,{'python':'3.11.0','node':'22.1.0'})
+        self.assertFalse(report['java'])
+        self.assertTrue({'Swift','Rust','Go','C/C++','Docker','.NET','로컬 LLM'} <= set(report['stack']))
+        rows = {r['label']:r for r in report['rows']}
+        self.assertEqual(rows['Python']['state'],'ready')
+        self.assertEqual(rows['Node.js']['state'],'different')
+        self.assertEqual(rows['libpq']['route'],10)
+        self.assertFalse((self.project/'unexpected').exists())
+
+    def test_reject_outside_and_unapproved_paths(self):
+        import studio
+        (self.root/'si/link').symlink_to(self.project)
+        with patch.object(studio,'policy',return_value={'projects':['si']}),patch.object(pc.portfolio,'project_root',return_value=self.root):
+            for path in (self.root,self.project.parent,self.root/'si/link',self.project/'..'):
+                with self.assertRaises(ValueError):
+                    pc.main([str(path)])
+            with self.assertRaises(ValueError):
+                pc.main(['run',str(self.project),'0'])
+
+
+if __name__=='__main__':
+    unittest.main()
