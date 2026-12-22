@@ -18,6 +18,31 @@ private struct AgentReply: Decodable {
     let token: String?
 }
 
+private enum AgentLaunch {
+    case regular([String])
+    case managed(project: String)
+
+    func submit(token: String?) throws -> AgentReply {
+        let text: String
+        switch self {
+        case .regular(let selection):
+            let args = (token.map { ["apply", $0] } ?? ["plan"]) + selection
+            text = try query("agent-hub",args)
+        case .managed(let project):
+            var payload = ["project":project]
+            payload["token"] = token
+            let input = try JSONEncoder().encode(payload)
+            text = try query("relay",[token == nil ? "plan" : "launch"],input:String(decoding:input,as:UTF8.self))
+        }
+        return try JSONDecoder().decode(AgentReply.self,from:Data(text.utf8))
+    }
+}
+
+private struct AgentApproval {
+    let launch: AgentLaunch
+    let message, token: String
+}
+
 @MainActor private final class AgentSession: ObservableObject {
     @Published var folder = ""
     @Published var model = ""
@@ -25,8 +50,7 @@ private struct AgentReply: Decodable {
     @Published var loading = false
     @Published var error = ""
     @Published var notice = ""
-    @Published var approval: AgentReply?
-    private var request = [String]()
+    @Published var approval: AgentApproval?
     private let defaults = UserDefaults.standard
     @Published private(set) var recentTool = UserDefaults.standard.string(forKey:"agentTool") ?? ""
 
@@ -63,16 +87,11 @@ private struct AgentReply: Decodable {
     }
 
     func plan(_ tool: String, terminal: LaunchTerminal, w: Workspace) {
-        run(terminal.arguments(for:tool) + [folder] + (tool == "omp" ? [model] : []), w:w)
+        run(.regular(terminal.arguments(for:tool) + [folder] + (tool == "omp" ? [model] : [])), w:w)
     }
 
-    func apply(_ token: String, w: Workspace) {
-        run(request,token:token,w:w)
-    }
-
-    private func run(_ selection: [String], token: String? = nil, w: Workspace) {
+    func run(_ launch: AgentLaunch, token: String? = nil, w: Workspace) {
         guard !w.busy else { return }
-        let args = (token.map { ["apply", $0] } ?? ["plan"]) + selection
         notice = ""
         error = ""
         w.busy = true
@@ -80,19 +99,26 @@ private struct AgentReply: Decodable {
         Task {
             defer { w.busy = false }
             do {
-                let reply = try await Task.detached {
-                    try JSONDecoder().decode(AgentReply.self,from:Data(query("agent-hub",args).utf8))
-                }.value
+                let reply = try await Task.detached { try launch.submit(token:token) }.value
                 if token == nil {
-                    request = selection
-                    approval = reply
-                } else {
-                    notice = reply.message
-                    recentTool = selection[0]
-                    defaults.set(recentTool,forKey:"agentTool")
-                    defaults.set(selection[2],forKey:"agentProject")
-                    w.hubRefresh += 1
+                    guard let key = reply.token, !key.isEmpty else {
+                        error = reply.message
+                        return
+                    }
+                    approval = AgentApproval(launch:launch,message:reply.message,token:key)
+                    return
                 }
+                notice = reply.message
+                switch launch {
+                case .regular(let selection):
+                    recentTool = selection[0]
+                    defaults.set(selection[2],forKey:"agentProject")
+                case .managed(let project):
+                    recentTool = "relay"
+                    defaults.set(project,forKey:"agentProject")
+                }
+                defaults.set(recentTool,forKey:"agentTool")
+                w.hubRefresh += 1
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -103,11 +129,12 @@ struct AgentHub: View {
     @ObservedObject var w: Workspace
     @ObservedObject var assistants: AssistantModel
     let initialFolder: String?
+    var relayPage: (Int) -> Void = { _ in }
     @AppStorage("workspaceTerminal") private var terminal = LaunchTerminal.ghostty
     @StateObject private var session = AgentSession()
 
     var body: some View {
-        Section("실행 설정") {
+        Section {
             if let inventory = session.inventory {
                 Picker("프로젝트",selection:Binding(get:{ session.folder },set:session.selectProject)) {
                     Text("프로젝트 선택").tag("")
@@ -119,26 +146,7 @@ struct AgentHub: View {
                     Text("프로젝트 모음에서 프로젝트를 추가하거나 agent-workbench 저장소를 연결하세요.")
                 }
                 if !inventory.projectIssue.isEmpty { Text(inventory.projectIssue).foregroundStyle(.orange) }
-                HStack {
-                    TerminalChoice(selection:$terminal)
-                    Spacer()
-                    Button("공통 테마 적용") {
-                        session.error = ""; session.notice = ""
-                        do {
-                            try MaruTheme.apply()
-                            session.notice = "두 터미널의 새 창에 Maru 색상과 Menlo 14pt를 적용합니다."
-                        } catch { session.error = error.localizedDescription }
-                    }
-                }
-                if !inventory.models.isEmpty {
-                    Picker("OMP 모델",selection:Binding(get:{ session.model },set:session.selectModel)) {
-                        Text("모델 선택").tag("")
-                        ForEach(inventory.models) { Text($0.label).tag($0.id) }
-                    }
-                }
-                if !inventory.modelIssue.isEmpty { Text(inventory.modelIssue).foregroundStyle(.orange) }
                 if !inventory.restriction.isEmpty { Text("AI 도구 · " + inventory.restriction).foregroundStyle(.orange) }
-                Text("최근 설정을 기억합니다. 터미널과 테마는 패키지 관리와 공유합니다.").font(.caption).foregroundStyle(.secondary)
             }
             if session.loading || w.busy { ProgressView(session.loading ? "도구와 모델 확인 중…" : w.activity).controlSize(.small) }
             if !session.error.isEmpty { Label(session.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled) }
@@ -150,36 +158,72 @@ struct AgentHub: View {
             if let path { session.folder = session.inventory?.projects.contains { $0.path == path } == true ? path : "" }
         }
         .confirmationDialog("프로젝트에서 실행할까요?",isPresented:Binding(get:{ session.approval != nil },set:{ if !$0 { session.approval = nil } }),titleVisibility:.visible,presenting:session.approval) { reply in
-            if let token = reply.token { Button("실행") { session.apply(token,w:w) } }
+            Button("실행") { session.run(reply.launch,token:reply.token,w:w) }
             Button("취소",role:.cancel) {}
         } message: { reply in Text(verbatim:reply.message) }
         if let inventory = session.inventory {
-            Section("개발 에이전트 및 작업 공간") {
-                LazyVGrid(columns:[GridItem(.adaptive(minimum:178),spacing:12)],spacing:12) {
-                    ForEach(inventory.tools) { tool in
-                        GroupBox {
-                            VStack(alignment:.leading,spacing:6) {
-                                HStack {
-                                    Text(tool.label).font(.headline)
-                                    Spacer()
-                                    if tool.id == session.recentTool { Text("최근").font(.caption).foregroundStyle(.secondary) }
-                                }
-                                Text(tool.path.isEmpty ? "미설치" : tool.version.isEmpty ? "설치됨 · 버전 미확인" : "설치됨 · "+tool.version)
-                                    .font(.caption).foregroundStyle(.secondary).help(tool.path)
-                                HStack {
-                                    Text(tool.running.map { $0 ? "실행 중" : "미감지" } ?? "상태 미확인").font(.callout)
-                                    Spacer()
-                                    Button("실행…") { session.plan(tool.id,terminal:terminal,w:w) }
-                                        .accessibilityLabel(tool.label+" 실행")
-                                        .disabled(session.folder.isEmpty || tool.path.isEmpty || (tool.id == "omp" && session.model.isEmpty) || (tool.id != "herdr" && !inventory.restriction.isEmpty))
-                                }
-                            }.padding(4)
-                        }
+            Section("관리형 OMP") {
+                HStack {
+                    VStack(alignment:.leading,spacing:4) {
+                        if session.recentTool == "relay" { Text("최근 실행").font(.caption).foregroundStyle(.secondary) }
+                        Text("사용량과 협업 설정에 따라 모델을 선택하고 macOS 터미널에서 실행합니다.")
+                            .foregroundStyle(.secondary)
                     }
-                }.disabled(session.loading || w.busy)
-                Text("현재 사용자 프로세스 이름 기준입니다. 스크립트로 실행한 도구는 감지되지 않을 수 있습니다.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("관리형 OMP 실행…") { session.run(.managed(project:session.folder),w:w) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(session.loading || w.busy || session.folder.isEmpty || !inventory.restriction.isEmpty || inventory.tools.first(where: { $0.id == "omp" })?.path.isEmpty != false)
+                }
+                HStack(spacing:16) {
+                    Button { relayPage(61) } label: { Label("사용량",systemImage:"chart.bar") }
+                    Button { relayPage(62) } label: { Label("협업 설정",systemImage:"slider.horizontal.3") }
+                }.buttonStyle(.link).disabled(w.busy)
             }
+            Section {
+                HStack {
+                    TerminalChoice(selection:$terminal)
+                    Spacer()
+                    Button("공통 테마 적용") {
+                        session.error = ""; session.notice = ""
+                        do {
+                            try MaruTheme.apply()
+                            session.notice = "두 터미널의 새 창에 Maru 색상과 Menlo 14pt를 적용합니다."
+                        } catch { session.error = error.localizedDescription }
+                    }.help("터미널 선택과 테마는 패키지 관리와 공유합니다.")
+                }
+                if !inventory.models.isEmpty {
+                    Picker("OMP 모델",selection:Binding(get:{ session.model },set:session.selectModel)) {
+                        Text("모델 선택").tag("")
+                        ForEach(inventory.models) { Text($0.label).tag($0.id) }
+                    }
+                }
+                if !inventory.modelIssue.isEmpty { Text(inventory.modelIssue).foregroundStyle(.orange) }
+                ForEach(inventory.tools) { tool in
+                    HStack {
+                        VStack(alignment:.leading,spacing:3) {
+                            HStack {
+                                Text(tool.label).font(.headline)
+                                if tool.id == session.recentTool { Text("최근").font(.caption).foregroundStyle(.secondary) }
+                            }
+                            Text(tool.path.isEmpty ? "미설치" : tool.version.isEmpty ? "설치됨 · 버전 미확인" : tool.version)
+                                .font(.caption).foregroundStyle(.secondary).help(tool.path)
+                        }
+                        Spacer()
+                        if !tool.path.isEmpty {
+                            Text(tool.running.map { $0 ? "실행 중" : "미감지" } ?? "상태 미확인")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        Button("실행…") { session.plan(tool.id,terminal:terminal,w:w) }
+                            .accessibilityLabel(tool.label+" 실행")
+                            .disabled(session.folder.isEmpty || tool.path.isEmpty || (tool.id == "omp" && session.model.isEmpty) || (tool.id != "herdr" && !inventory.restriction.isEmpty))
+                    }
+                }
+            } header: {
+                Text("일반 실행")
+            } footer: {
+                Text("현재 사용자 프로세스 이름으로 확인하므로 스크립트로 실행한 도구는 감지되지 않을 수 있습니다.")
+            }
+            .disabled(session.loading || w.busy)
         }
         AssistantPanel(model:assistants)
     }

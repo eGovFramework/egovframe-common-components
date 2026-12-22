@@ -6,7 +6,7 @@
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `10.18.0`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `10.19.0`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -17,9 +17,9 @@
 [비공개 정식 릴리스](https://github.com/leejongyoung/maru-workbench/releases/latest)에서 Apple Silicon용 ZIP과 SHA-256 파일을 같은 폴더에 내려받으세요. 로컬 서명 빌드이며 Apple 공증은 받지 않았습니다. 파일명은 내려받은 버전에 맞추세요.
 
 ```bash
-shasum -a 256 -c MARU-WorkBench-10.18.0-arm64.zip.sha256
-ditto -x -k MARU-WorkBench-10.18.0-arm64.zip .
-cd MARU-WorkBench-10.18.0-arm64
+shasum -a 256 -c MARU-WorkBench-10.19.0-arm64.zip.sha256
+ditto -x -k MARU-WorkBench-10.19.0-arm64.zip .
+cd MARU-WorkBench-10.19.0-arm64
 # 처음 설치하는 경우
 ./install.command --offline
 # 기존 정식판이 있다면 앱을 종료하고 위 설치 명령 대신 아래 명령 사용
@@ -102,6 +102,7 @@ maru studio root
 | 벤치마크 | 내 문제, 풀이 비교, 코드 생성·격리 테스트·자체 수정과 승인 후 위임, 측정 이력과 보고서 |
 | SSH 설정 | OpenSSH 설정과 키·에이전트 상태 확인 |
 | 에이전트 실행 | 프로젝트와 터미널을 선택해 Herdr·OMP·Claude Code·Codex·Hermes 실행, AI 비서 요청 미리보기와 전달 |
+| [구독 및 사용량 · 협업 및 자동 전환](docs/studio.md) | 구독 한도, 역할별 모델, 예비 잔여율, 로컬 모델과 관리형 OMP 작업 인계 |
 | Git 계정 | GitHub·GitLab 인증 및 Git 작성자 관리 |
 | 원격 저장소 | 소스·브랜치·커밋·이슈 탐색과 프로젝트 복제 |
 | 필수 저장소 | 기존 폴더 연결, 누락 경로 복구, 브랜치와 변경 항목, 동기화 |

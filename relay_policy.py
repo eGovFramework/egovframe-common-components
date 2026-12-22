@@ -1,0 +1,140 @@
+"""Rank only live, approved OMP selectors. Launch and handoff consent belong to relay."""
+import re
+
+from relay_usage import provider_id
+
+
+PROVIDERS = ('codex', 'claude', 'copilot', 'local')
+MODES = ('balanced', 'economy', 'performance', 'subscription', 'local', 'custom')
+FLAGS = ('enabled', 'automatic', 'localHelp', 'resetPriority', 'checkpoint', 'review', 'quiet')
+FIELDS = frozenset((*FLAGS, 'mode', 'reserve', 'concurrency', 'providers', 'roles', 'fees'))
+# Role is the complexity signal; no prompt or project content is needed for routing.
+ROLES = {
+    'lead': ('설계·통합', 'codex', 2),
+    'worker': ('구현·테스트', 'copilot', 1),
+    'scout': ('탐색·요약', 'local', 0),
+    'review': ('교차 검토', 'claude', 2),
+}
+
+
+def defaults():
+    return dict(mode='balanced', enabled=False, automatic=True, localHelp=True,
+                resetPriority=True, checkpoint=True, review=True, quiet=True,
+                reserve=10, concurrency=4, providers=['local'],
+                roles=dict.fromkeys(ROLES, 'auto'), fees=dict.fromkeys(PROVIDERS, 0))
+
+
+def validate(settings):
+    if not isinstance(settings, dict) or settings.keys() != FIELDS:
+        raise ValueError('협업 설정 항목을 확인하세요.')
+    if settings['mode'] not in MODES or any(type(settings[k]) is not bool for k in FLAGS):
+        raise ValueError('협업 모드와 켜기·끄기 설정을 확인하세요.')
+    for key, low, high, label in (('reserve', 5, 50, '예비 한도(%)'), ('concurrency', 1, 4, '동시 작업 수')):
+        value = settings[key]
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f'{label}: {low}~{high} 사이의 정수를 입력하세요.')
+    providers = settings['providers']
+    if (not isinstance(providers, list) or any(p not in PROVIDERS for p in providers)
+            or len(set(providers)) != len(providers)):
+        raise ValueError('허용할 제공자를 중복 없이 선택하세요.')
+    if settings['enabled']:
+        if settings['mode'] == 'local' and 'local' not in providers:
+            raise ValueError('로컬 전용 모드에서는 Qwen4를 허용하세요.')
+        if not providers or (providers == ['local'] and not settings['localHelp'] and settings['mode'] != 'local'):
+            raise ValueError('이 모드에서 사용할 제공자를 하나 이상 허용하세요.')
+    roles = settings['roles']
+    if (not isinstance(roles, dict) or roles.keys() != ROLES.keys()
+            or any(p != 'auto' and p not in PROVIDERS for p in roles.values())):
+        raise ValueError('역할별 우선 제공자를 확인하세요.')
+    fees = settings['fees']
+    if (not isinstance(fees, dict) or any(p not in PROVIDERS or type(v) is not int or v < 0
+                                         for p, v in fees.items())):
+        raise ValueError('제공자별 월 구독료는 0원 이상의 정수로 입력하세요.')
+    return dict(settings, providers=providers.copy(), roles=roles.copy(), fees={**dict.fromkeys(PROVIDERS, 0), **fees})
+
+
+def _tier(model):
+    if re.search(r'\b(mini|nano|haiku|flash|lite|spark)\b', model, re.I):
+        return 0
+    if 'sonnet' in model.lower() or 'luna' in model.lower():
+        return 1
+    return 2
+
+
+def _model(account, target):
+    # Within a tier prefer newer numeric versions, not lexicographic 5.9 over 5.10.
+    def rank(selector):
+        tier = _tier(selector)
+        version = tuple(map(int, re.findall(r'\d+', selector.split('/', 1)[1])))
+        return -abs(target - tier), tier, version, selector
+
+    candidates = (m for m in account['models'] if provider_id(m) == account['id'])
+    return max(candidates, key=rank, default=None)
+
+
+def _rank(settings, account, role, now):
+    mode = settings['mode']
+    provider = account['id']
+    local = provider == 'local'
+    label, preferred, complexity = ROLES[role]
+    target = 0 if mode == 'economy' else 2 if mode == 'performance' else complexity
+    reasons = [label]
+    if local:
+        if mode != 'local' and not settings['localHelp']:
+            return None
+        reasons.append('로컬 · 구독량 미사용')
+        remaining, reset = 0, None
+    else:
+        if mode == 'local':
+            return None
+        remaining, reset = account['remaining'], account['reset']
+        # A passed reset timestamp is not evidence that a quota was replenished.
+        if type(remaining) not in (int, float) or not settings['reserve'] < remaining <= 100:
+            return None
+        reasons.append(f'잔여 {remaining:g}%')
+
+    model = _model(account, target)
+    if not model:
+        return None
+    tier = 0 if local else _tier(model)
+    if not local:
+        reasons.append(('경량', '일반', '고성능')[tier])
+    # Balanced: up to 25 points for headroom, 20 for specialization, 20 for
+    # model fit and 20 for a reset within one day. Never pool unlike quotas.
+    score = remaining / 4 + 20 * (provider == preferred) - 10 * abs(target - tier)
+    until = None
+    if settings['resetPriority'] and reset is not None and reset > now:
+        until = reset - now
+        if until < 86400:
+            score += 20 * (1 - until / 86400)
+            reasons.append('24시간 내 초기화')
+        elif mode == 'subscription':
+            reasons.append('초기화 순서 반영')
+    if mode == 'economy':
+        priority = (local, -tier)
+    elif mode == 'performance':
+        priority = (not local, tier)
+    elif mode == 'subscription':
+        priority = (not local, until is not None, -(until or 0), remaining)
+    else:
+        assigned = mode == 'custom' and settings['roles'][role] == provider
+        if assigned:
+            reasons.append('직접 지정')
+        priority = (assigned, local and role == 'scout')
+    return (*priority, score, provider), dict(id=provider, model=model, reason=' · '.join(reasons))
+
+
+def select(settings, snapshot, role, exclude=()):
+    """Return each provider's best exact selector in handoff order, also for previews."""
+    if not isinstance(role, str) or role not in ROLES:
+        raise ValueError('지원하지 않는 협업 역할입니다.')
+    ranked = []
+    for account in snapshot['accounts']:
+        provider = account['id']
+        if provider not in settings['providers'] or provider in exclude or account['ready'] is not True:
+            continue
+        choice = _rank(settings, account, role, snapshot['at'])
+        if choice:
+            ranked.append(choice)
+    ranked.sort(key=lambda pair: pair[0], reverse=True)
+    return [choice for _, choice in ranked]

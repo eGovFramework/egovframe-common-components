@@ -1,0 +1,216 @@
+"""Read-only subscription limits and registered Brain availability; never run inference."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+
+import lab_inference
+import local_ai
+import splash_auth
+
+
+_CLOUD = {
+    'codex': ('openai-codex', 'Codex', 'planType', ('OPENAI_API_KEY', 'CODEX_API_KEY')),
+    'claude': ('anthropic', 'Claude', 'subscriptionPlan', ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')),
+    'copilot': ('github-copilot', 'GitHub Copilot', 'plan', ('COPILOT_GITHUB_TOKEN',)),
+}
+_PLANS = {'prolite': 'Pro Lite', 'plus': 'Plus', 'pro': 'Pro', 'go': 'Go', 'free': 'Free',
+          'team': 'Team', 'business': 'Business', 'enterprise': 'Enterprise', 'edu': 'Edu',
+          'max': 'Max', 'max5x': 'Max 5x', 'max20x': 'Max 20x', 'individual': 'Individual',
+          'individualpro': 'Individual Pro', 'individualproplus': 'Individual Pro+', 'pro+': 'Pro+'}
+_METERS = {'copilot:premium': 'AI Credits', 'copilot:chat': 'Chat AI Credits',
+           'copilot:completions': 'Completion AI Credits'}
+
+
+def provider_id(selector):
+    if not isinstance(selector, str) or 'contributor' in selector.lower():
+        return None
+    if re.fullmatch(r'maru-(?:[0-9]{1,3}-){4}8080/brain-uncensored', selector):
+        return 'local'
+    provider, _, model = selector.partition('/')
+    if re.fullmatch(r'gpt-[0-9][a-z0-9.-]{0,63}', model):
+        return {'openai-codex': 'codex', 'github-copilot': 'copilot'}.get(provider)
+    if re.fullmatch(r'claude-(?:opus|sonnet|haiku|fable|mythos)-[0-9][0-9.-]{0,31}', model):
+        return {'anthropic': 'claude', 'github-copilot': 'copilot'}.get(provider)
+    return None
+
+
+def _usage(cli, accounts=False):
+    # accounts lists OAuth registrations only. It cannot be combined with --redact;
+    # discard identity fields here, including partial IDs from redacted reports.
+    args = ['accounts', '--json'] if accounts else ['--json', '--redact']
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run([cli, 'usage', *args, '--no-extensions'], cwd=tmp, check=True,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=12)
+        rows = json.loads(result.stdout)['accounts' if accounts else 'reports']
+        if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+            return [row.get('provider') for row in rows] if accounts else rows
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        pass
+    return []
+
+
+def _number(value):
+    if type(value) in (float, int) and 0 <= value <= 2**53:
+        return value
+    return None
+
+
+def _epoch(value):
+    if isinstance(value, str):
+        try:
+            date = datetime.fromisoformat(value.replace('Z', '+00:00'))
+            value = (date if date.tzinfo else date.replace(tzinfo=timezone.utc)).timestamp()
+        except (ValueError, OverflowError, OSError):
+            return None
+    if _number(value) is not None:
+        if value >= 10**12:
+            value /= 1000
+        if 0 < value < 10**10:
+            return int(value)
+    return None
+
+
+def _obj(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _window(item, fallback):
+    amount, window = _obj(item.get('amount')), _obj(item.get('window'))
+    used, limit, left = (_number(amount.get(key)) for key in ('used', 'limit', 'remaining'))
+    unit = amount.get('unit')
+    if unit not in ('percent', 'credits', 'requests', 'tokens', 'messages'):
+        unit = ''
+    if unit == 'percent' and 'limit' not in amount:
+        limit = 100
+    if limit is not None and used is not None and 'remaining' not in amount:
+        left = max(0, limit - used)
+    if limit is not None and left is not None and 'used' not in amount:
+        used = max(0, limit - left)
+    label = _METERS.get(str(item.get('id')))
+    if not label:
+        duration = re.fullmatch(r'([0-9]{1,3})(h|d)', str(window.get('id', '')))
+        label = duration[1] + ('시간' if duration[2] == 'h' else '일') if duration else '사용 한도'
+        for family in ('Opus', 'Sonnet', 'Haiku', 'Spark'):
+            if family.lower() in str(item.get('label', '')).lower():
+                label = family + ' · ' + label
+    reset = _epoch(window.get('resetsAt', fallback))
+    row = dict(label=label, used=used, limit=limit, unit=unit, remaining=left, reset=reset)
+    percent = None
+    if (item.get('status') in ('ok', 'warning', 'exhausted') and unit and limit and left is not None
+            and left <= limit and used is not None and used <= limit and abs(used + left - limit) < 0.000001):
+        percent = 0 if item['status'] == 'exhausted' else left * 100 / limit
+    return row, percent
+
+
+def _account(key, name, models):
+    return dict(id=key, name=name, plan='확인 불가', ready=False, reason='사용량 확인 필요',
+                windows=[], remaining=None, reset=None, models=models)
+
+
+def _cloud(key, reports, auth, models, now):
+    provider, name, plan_field, overrides = _CLOUD[key]
+    row = _account(key, name, models)
+    matches = [item for item in reports if item.get('provider') == provider]
+    if len(matches) > 1 or auth.count(provider) > 1:
+        row['reason'] = '계정이 여러 개여서 적용 한도를 확인할 수 없습니다.'
+        return row
+    if not matches:
+        if provider not in auth:
+            row['reason'] = 'OMP 구독 로그인 확인 필요'
+        return row
+    report = matches[0]
+    meta = _obj(report.get('metadata'))
+    plan = re.sub(r'[ _-]', '', str(meta.get(plan_field, '')).lower())
+    if plan in _PLANS:
+        row['plan'] = _PLANS[plan]
+    limits = report.get('limits')
+    if not isinstance(limits, list) or not all(isinstance(item, dict) for item in limits):
+        return row
+    relevant = []
+    for item in limits:
+        window, percent = _window(item, meta.get('quotaResetDate') if key == 'copilot' else None)
+        row['windows'].append(window)
+        # Completions and premium credits cannot fund a Copilot chat turn.
+        if key != 'copilot' or item.get('id') == 'copilot:chat':
+            relevant.append((percent, window['reset']))
+    fetched = _epoch(report.get('fetchedAt'))
+    meter = _obj(_obj(meta.get('meterStates')).get('chat'))
+    if provider not in auth or any(os.environ.get(var) for var in overrides):
+        row['reason'] = 'OMP 구독 로그인과 API 키 설정 확인 필요'
+    elif plan not in _PLANS:
+        row['reason'] = '구독 유형 확인 필요'
+    elif not fetched or not -60 <= now - fetched <= 600 or any(t and t <= now for _, t in relevant):
+        row['reason'] = '최신 사용량 확인 필요'
+    elif not relevant or any(p is None for p, _ in relevant):
+        row['reason'] = '대화 잔여량 확인 필요' if key == 'copilot' else '잔여량 확인 필요'
+    else:
+        row['remaining'], row['reset'] = min(relevant, key=lambda entry: entry[0])
+        if not row['remaining'] or meta.get('allowed', True) is not True or meter.get('allowed', True) is not True:
+            row['reason'] = '구독 한도 도달 또는 대화 제한'
+        elif not models:
+            row['reason'] = 'OMP 대화 모델 확인 필요'
+        else:
+            row.update(ready=True, reason='구독 잔여량 확인')
+    return row
+
+
+def _local(cli, models):
+    row = _account('local', 'Qwen4', [])
+    row.update(plan='로컬', reason='Brain 연결과 OMP 모델 등록 확인 필요')
+    try:
+        profile = splash_auth.profile()
+        if not cli or not profile:
+            return row
+        base = splash_auth.base_of(profile)
+        selector = local_ai.provider(base) + '/brain-uncensored'
+        # The registered models.yml is the offline catalog. Never run cloud
+        # discovery in a local session, even with OMP's advisory --offline.
+        if models is not None and selector not in models:
+            return row
+        provider = local_ai.provider(base)
+        item = local_ai.catalog()[1]['providers'].get(provider)
+        if not local_ai.owned(provider, item) or not any(m['id'] == 'brain-uncensored' for m in item['models']):
+            return row
+        result = local_ai.check(base)
+        if result['auth'] == (item['apiKey'] != 'maru-local') and 'brain-uncensored' in result['models']:
+            row.update(models=[selector], ready=True, reason='Brain 연결 확인')
+    except (OSError, ValueError, subprocess.SubprocessError, KeyError, TypeError):
+        row['reason'] = 'Brain 연결과 인증 확인 필요'
+    return row
+
+
+def unavailable():
+    accounts = [_account(key, fields[1], []) for key,fields in _CLOUD.items()]
+    accounts.append(_account('local','Qwen4',[]))
+    for row in accounts:
+        row['reason'] = '유효한 개인 네트워크 프로필 필요 · 외부 조회 안 함'
+    return dict(accounts=accounts,at=int(time.time()))
+
+
+def snapshot(local_only=False):
+    cli = lab_inference.executable()
+    groups = {key: [] for key in (*_CLOUD, 'local')}
+    reports, auth = [], []
+    if cli and not local_only:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            usage = pool.submit(_usage, cli)
+            logins = pool.submit(_usage, cli, True)
+            for model in lab_inference.catalog()[0]:
+                key = provider_id(model['id'])
+                if key:
+                    groups[key].append(model['id'])
+            reports, auth = usage.result(), logins.result()
+    local = _local(cli, None if local_only else groups['local'])
+    now = int(time.time())
+    accounts = [_cloud(key, reports, auth, groups[key], now) for key in _CLOUD]
+    if local_only:
+        for row in accounts:
+            row['reason'] = '로컬 전용 · 조회 안 함'
+    return dict(accounts=accounts + [local], at=now)

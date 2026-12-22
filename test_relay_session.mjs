@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import session from './relay_session.ts';
+
+// Exercise the real subprocess boundary, without invoking OMP, account discovery or a provider.
+async function open(t) {
+	const project = mkdtempSync(join(tmpdir(), 'relay test '));
+	const cli = join(project, 'maru');
+	const primary = { provider: 'openai-codex', id: 'gpt-5' };
+	const fallback = { provider: 'anthropic', id: 'claude-sonnet-4' };
+	const allowed = [primary, fallback].map(m => `${m.provider}/${m.id}`);
+	const decision = { ok: true, allowed, priority: allowed, model: allowed[0], concurrency: 2, automatic: true, review: true, quiet: true };
+	writeFileSync(cli, `#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = relay ] && [ "$2" = event ] || exit 1
+request=$(cat)
+printf '%s\\n' "$request" >> events
+case "$request" in
+  *'"event":"failure"'*) echo '${JSON.stringify({ ...decision, model: allowed[1] })}' ;;
+  *) echo '${JSON.stringify(decision)}' ;;
+esac
+`, { mode: 0o700 });
+	const handlers = new Map();
+	const messages = [], timers = [];
+	const ctx = {
+		cwd: project, agent: { kind: 'main' }, model: primary, hasUI: true,
+		models: { current: () => ctx.model, list: () => [primary, fallback] },
+		abort() { ctx.aborted = true; }, shutdown() { ctx.closed = true; },
+		ui: { notify(text) { ctx.notice = text; } }, hasPendingMessages: () => false,
+		getAsyncJobSnapshot: () => ({ running: [] }), isIdle: () => true,
+		setTimeout: callback => timers.push(callback),
+	};
+	const environment = { MARU_RELAY_PROJECT: project, MARU_RELAY_CLI: cli, MARU_RELAY_ID: 'a'.repeat(32) };
+	const saved = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
+	try {
+		Object.assign(process.env, environment);
+		session({ on: (name, callback) => handlers.set(name, callback), setModel: model => { ctx.model = model; },
+			registerCommand: (name, command) => handlers.set(name, command.handler),
+			getActiveTools: () => ['task'], sendUserMessage: message => messages.push(message) });
+	} finally {
+		for (const key of Object.keys(environment)) {
+			if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
+		}
+	}
+	t.after(() => rmSync(project, { recursive: true, force: true }));
+	const emit = (name, data = {}) => handlers.get(name)(data, ctx);
+	const events = () => readFileSync(join(project, 'events'), 'utf8').trim().split('\n').map(JSON.parse);
+	await emit('session_start');
+	await emit('before_agent_start', { prompt: 'fix SENSITIVE' });
+	const fail = async () => {
+		await emit('message_end', { message: { role: 'assistant', provider: ctx.model.provider, model: ctx.model.id,
+			stopReason: 'error', errorMessage: '429 SENSITIVE', content: [{ type: 'thinking', thinking: 'SENSITIVE' }] } });
+		await emit('agent_end');
+	};
+	return { emit, ctx, events, fail, messages, timers };
+}
+
+test('only explicit, bounded interactive notes cross the handoff boundary', async t => {
+	const { emit, events, ctx } = await open(t);
+	for (const args of ['작업 검증 필요', 'password=never', '가'.repeat(321), '']) {
+		assert.equal(await emit('input', { source: 'interactive', text: `/maru-note ${args}` }), undefined);
+		await emit('maru-note', args);
+	}
+	assert.equal((await emit('input', { source: 'rpc', text: '/maru-note 외부 요청' })).handled, true);
+	assert.deepEqual(events().filter(e => e.event === 'memo').map(e => e.goal), ['작업 검증 필요', '']);
+	assert.equal(ctx.aborted, undefined);
+});
+
+test('rejects a model override even when it is another approved model', async t => {
+	const { emit, ctx } = await open(t);
+	ctx.model = ctx.models.list()[1];
+	assert.deepEqual(await emit('before_provider_request', { payload: { private: true } }), {});
+	assert.equal(ctx.aborted, true);
+});
+
+test('never replays after a write or passes prompt, path escape, tool contents or errors to the journal', async t => {
+	const { emit, events, fail, timers } = await open(t);
+	await emit('tool_call', { toolName: 'write', toolCallId: 'w', input: { path: '../SENSITIVE.py', content: 'SENSITIVE' } });
+	await emit('tool_result', { toolCallId: 'w', isError: false });
+	await fail();
+	const rows = events();
+	assert.doesNotMatch(JSON.stringify(rows), /SENSITIVE/);
+	assert.deepEqual(rows.filter(r => r.event === 'tool').map(r => [r.phase, r.unsafe]), [['before', true], ['after', true]]);
+	assert.equal(rows.some(r => r.event === 'failure'), false);
+	assert.equal(timers.length, 0);
+});
+
+test('one bounded continuation switches providers without replaying the original request', async t => {
+	const { emit, ctx, fail, messages, timers } = await open(t);
+	await emit('tool_call', { toolName: 'read', toolCallId: 'r', input: { path: 'src/app.ts' } });
+	await emit('tool_result', { toolCallId: 'r', isError: false, content: 'SENSITIVE' });
+	await fail();
+	await timers.shift()();
+	assert.equal(ctx.model.provider, 'anthropic');
+	assert.equal(messages.length, 1);
+	assert.doesNotMatch(messages[0], /SENSITIVE/);
+	await emit('before_agent_start', { prompt: messages[0] });
+	await fail();
+	assert.equal(timers.length, 0);
+});
+
+test('requests one review after edits and routes the reviewer without forwarding task content', async t => {
+	const { emit, ctx, events } = await open(t);
+	await emit('tool_call', { toolName: 'write', toolCallId: 'w', input: { path: 'src/app.ts', content: 'SENSITIVE' } });
+	await emit('tool_result', { toolCallId: 'w', isError: false });
+	await emit('message_end', { message: { role: 'assistant', provider: ctx.model.provider, model: ctx.model.id, stopReason: 'stop' } });
+	assert.equal((await emit('session_stop')).continue, true);
+	assert.equal(await emit('session_stop'), undefined);
+	const spawn = await emit('before_subagent_spawn', { agent: 'reviewer', parentToolCallId: 't' });
+	assert.deepEqual(spawn.model, ['openai-codex/gpt-5']);
+	assert.equal(events().at(-1).role, 'review');
+	assert.doesNotMatch(JSON.stringify(events()), /SENSITIVE/);
+});

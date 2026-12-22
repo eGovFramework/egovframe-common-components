@@ -3,6 +3,7 @@ import SwiftUI
 // App-only routes follow the CLI and project routes; keep existing saved project IDs stable.
 enum WorkPage: Int, CaseIterable {
     case remote = 46, services, jars, developmentLog, execution, executionLog, operations, monitor, notify, backup, operationsLog, llm, llmLog, setup, app
+    case usage, cooperation
     var title: String {
         switch self {
         case .remote: return "원격 저장소"
@@ -15,6 +16,8 @@ enum WorkPage: Int, CaseIterable {
         case .backup: return "백업 및 복구"
         case .setup: return "초기 설정 마법사"
         case .app: return "앱 관리"
+        case .usage: return "구독 및 사용량"
+        case .cooperation: return "협업 및 자동 전환"
         }
     }
     var icon: String {
@@ -28,6 +31,8 @@ enum WorkPage: Int, CaseIterable {
         case .backup: return "externaldrive"
         case .setup: return "wand.and.stars"
         case .app: return "app.badge"
+        case .usage: return "chart.bar"
+        case .cooperation: return "arrow.triangle.swap"
         default: return "checklist"
         }
     }
@@ -95,24 +100,9 @@ extension Board {
                     ForEach(ToolArea.tools) { item in Text(item.title).tag(item.overview) }
                 }.labelsHidden().pickerStyle(.segmented).padding(.bottom,4)
             }
-            ViewThatFits(in:.horizontal) {
-                HStack(spacing:2) {
-                    ForEach(area.routes,id:\.self) { route in
-                        Button { jump(route) } label: {
-                            Text(pages[route]).font(.callout).fixedSize().padding(.horizontal,8).padding(.vertical,5)
-                                .background(selected == route ? Color.accentColor.opacity(0.18):.clear,in:RoundedRectangle(cornerRadius:6))
-                                .contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityAddTraits(selected == route ? .isSelected:[])
-                    }
-                }.fixedSize()
-                Picker("도구",selection:Binding(get:{selected},set:jump)) {
-                    ForEach(area.routes,id:\.self) { route in Label(pages[route],systemImage:icons[route]).tag(route) }
-                }
-            }
+            navigationPicker(area.routes,area.routes.map { pages[$0] },selected)
         } else {
-            Picker("세부 작업",selection:Binding(get:{MenuGroup.parent(selected)},set:jump)) {
-                ForEach(Array(zip(group.routes,group.labels)),id:\.0) { route,label in Text(label).tag(route) }
-            }.labelsHidden().pickerStyle(.segmented)
+            navigationPicker(group.routes,group.labels,MenuGroup.parent(selected))
             if MenuGroup.parent(selected) == 10 {
                 Picker("설치 및 복원",selection:Binding(get:{selected},set:jump)) {
                     Text("이 Mac").tag(10)
@@ -120,6 +110,17 @@ extension Board {
                     Text(WorkPage.setup.title).tag(WorkPage.setup.rawValue)
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:440).padding(.top,4)
             }
+        }
+    }
+    private func navigationPicker(_ routes:[Int],_ labels:[String],_ current:Int) -> some View {
+        let picker = Picker("세부 작업",selection:Binding(get:{current},set:jump)) {
+            ForEach(Array(zip(routes,labels)),id:\.0) { route,label in
+                Text(label).tag(route)
+            }
+        }
+        return ViewThatFits(in:.horizontal) {
+            picker.labelsHidden().pickerStyle(.segmented).fixedSize()
+            picker.pickerStyle(.menu)
         }
     }
     func leaveSetup(_ route:Int) {

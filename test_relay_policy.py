@@ -1,0 +1,105 @@
+import unittest
+
+import relay_policy as policy
+
+
+NOW = 1800000000
+LOCAL = 'maru-192-0-2-1-8080/brain-uncensored'
+ASTRA = 'openai-codex/gpt-6.3-astra'
+MINI = 'openai-codex/gpt-5.4-mini'
+SONNET = 'anthropic/claude-sonnet-5-6'
+OPUS = 'anthropic/claude-opus-4-6'
+LUNA = 'github-copilot/gpt-5.6-luna'
+
+
+def account(provider, *models, remaining=75, reset=None, ready=True):
+    return dict(id=provider, models=list(models), ready=ready, remaining=remaining, reset=reset)
+
+
+class RelayPolicy(unittest.TestCase):
+    def setUp(self):
+        self.settings = policy.defaults()
+        self.settings['providers'] = ['codex', 'claude', 'copilot', 'local']
+        self.codex = account('codex', MINI, ASTRA)
+        self.claude = account('claude', SONNET, OPUS)
+        self.copilot = account('copilot', LUNA)
+        self.local = account('local', LOCAL, remaining=None)
+        self.snapshot = dict(at=NOW, accounts=[self.local, self.copilot, self.claude, self.codex])
+
+    def routes(self, role='lead', exclude=(), **changes):
+        settings = policy.validate(dict(self.settings, **changes))
+        return policy.select(settings, self.snapshot, role, exclude)
+
+    def test_invalid_settings_never_expand_access(self):
+        for changes in [dict(mode='api'), dict(overage=True), dict(automatic=1), dict(enabled='false'),
+                        dict(concurrency=True), dict(concurrency=5), dict(reserve=4), dict(reserve=51),
+                        dict(reserve=10.0), dict(providers=['codex', 'codex']), dict(providers=[{}]),
+                        dict(providers=['openai']), dict(roles={'lead': 'auto'}),
+                        dict(roles=dict(self.settings['roles'], review='external')),
+                        dict(fees={'codex': -1}), dict(fees={'api': 0}), dict(fees={'claude': True}),
+                        dict(enabled=True, mode='local', providers=['codex'])]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                policy.validate(dict(self.settings, **changes))
+        with self.assertRaises(ValueError):
+            self.routes('unknown')
+
+    def test_preview_does_not_require_launch_consent_or_grant_cloud_access(self):
+        routes = policy.select(policy.validate(policy.defaults()), self.snapshot, 'lead')
+        self.assertEqual([r['model'] for r in routes], [LOCAL])
+        self.assertEqual(self.routes(mode='local', localHelp=False), routes)
+        self.local['ready'] = False
+        self.assertEqual(self.routes(mode='local'), [])
+
+    def test_role_fit_with_equal_headroom(self):
+        for role, model in [('lead', ASTRA), ('worker', LUNA), ('review', OPUS), ('scout', LOCAL)]:
+            with self.subTest(role=role):
+                self.assertEqual(self.routes(role)[0]['model'], model)
+        self.assertEqual(self.routes('scout', localHelp=False)[0]['model'], MINI)
+        self.assertEqual(self.routes('worker', providers=['claude'])[0]['model'], SONNET)
+
+    def test_economy_and_performance_choose_different_available_models(self):
+        self.assertEqual(self.routes(mode='economy')[0]['model'], LOCAL)
+        self.assertEqual(self.routes(mode='economy', localHelp=False)[0]['model'], MINI)
+        self.assertEqual(self.routes('scout', mode='performance', providers=['codex', 'local'])[0]['model'], ASTRA)
+        self.codex['models'] = [MINI]
+        self.assertEqual(self.routes(mode='performance')[0]['model'], OPUS)
+
+    def test_custom_prefers_assignment_without_bypassing_exclusions(self):
+        self.settings['roles']['lead'] = 'copilot'
+        self.assertEqual(self.routes(mode='custom')[0]['model'], LUNA)
+        choices = self.routes(mode='custom', exclude=['copilot', 'claude'])
+        self.assertEqual([r['model'] for r in choices], [ASTRA, LOCAL])
+        self.copilot['remaining'] = 10
+        self.assertEqual(self.routes(mode='custom')[0]['model'], ASTRA)
+
+    def test_subscription_uses_only_upcoming_resets_when_enabled(self):
+        self.codex.update(remaining=99, reset=NOW - 1)
+        self.claude.update(remaining=35, reset=NOW + 3600)
+        self.copilot.update(remaining=90, reset=NOW + 172800)
+        route = self.routes(mode='subscription')[0]
+        self.assertEqual(route['model'], OPUS)
+        self.assertIn('초기화', route['reason'])
+        self.assertEqual(self.routes(mode='subscription', resetPriority=False)[0]['model'], ASTRA)
+
+    def test_balanced_adjusts_for_headroom_and_reset(self):
+        self.codex['remaining'] = 15
+        self.claude['remaining'] = 99
+        self.assertEqual(self.routes()[0]['model'], OPUS)
+        self.codex['reset'] = NOW + 1800
+        self.assertEqual(self.routes()[0]['model'], ASTRA)
+        self.assertEqual(self.routes(resetPriority=False)[0]['model'], OPUS)
+
+    def test_unknown_or_reserved_quota_is_not_spendable(self):
+        self.codex.update(remaining=None, reset=NOW - 1)
+        self.claude.update(remaining=50, reset=NOW + 1)
+        self.copilot.update(remaining=50.1)
+        choices = self.routes(reserve=50, localHelp=False, mode='subscription')
+        self.assertEqual([r['model'] for r in choices], [LUNA])
+        self.copilot['ready'] = False
+        self.assertEqual(self.routes(reserve=50, localHelp=False), [])
+
+    def test_never_invents_or_crosses_model_selectors(self):
+        self.codex['models'] = [SONNET, 'openai/gpt-5', 'openai-codex/gpt-5-contributor']
+        self.claude['models'] = []
+        self.local['models'] = ['other/brain-uncensored']
+        self.assertEqual([r['model'] for r in self.routes()], [LUNA])
