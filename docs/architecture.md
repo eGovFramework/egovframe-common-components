@@ -30,7 +30,8 @@ SwiftUI 앱이 번들 안의 `maru` CLI를 호출하고, CLI는 명령에 맞는
 
 | 작업 | 진입 파일 | 점검할 동작 |
 | --- | --- | --- |
-| 창, 메뉴 막대, 탐색 | `Maru.swift`, `ToolNavigation.swift`, `Workspace.swift` | 화면 이동 기록, 단축키 |
+| 창, 메뉴 막대, 탐색 | `Maru.swift`, `ToolNavigation.swift`, `WorkbenchShell.swift` | 화면 이동 기록, 단축키, 화면 고정, 즐겨찾기 |
+| 공통 표시 | `WorkbenchUI.swift` | 상태와 주의 문구, 색상 외 표시, 좁은 창 배치 |
 | CLI 분기 | `maru` | Preview의 정식 앱 변경 차단 |
 | 프로젝트 목록과 상세 | `Portfolio.swift`, `portfolio.py`, `ProjectDetail.swift`, `project_overview.py` | 등록 폴더 경계, 워크트리 묶음 |
 | 프로젝트 진단과 실행 | `ProjectChecks.swift`, `project_check.py` | 선언만 읽기, 명령별 승인 토큰, 출력 미수집 |

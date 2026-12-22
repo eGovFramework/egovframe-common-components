@@ -89,6 +89,14 @@ node --test Tests/CLI/test_relay_session.mjs Tests/CLI/test_relay_commit.mjs
 
 수정한 버그는 고치기 전의 재현 순서를 다시 수행해 확인합니다.
 
+## 화면 검토와 배포 후보 관리
+
+[11.0 요구사항 추적표](requirements/trace.md)에서 인수 조건과 검증 경로를 확인합니다. `make ui-review`는 로그인된 Mac에서 예제 데이터로 프로젝트 목록·상세, 시스템 보호 설정, 작업 검색을 렌더링합니다. `build/ui-review/`의 PNG는 사람이 검토하는 자료입니다. 화면 캡처 생성 자체는 사용성 통과를 뜻하지 않습니다.
+
+`make candidate PREVIOUS=build/MARU-WorkBench-10.24.0-arm64.zip`은 **커밋된 HEAD**를 별도 로컬 복제본에서 검사합니다. 직전 정식판의 ZIP과 같은 이름의 `.zip.sha256`을 신뢰할 수 있는 출처에서 함께 받으세요. 작업 트리의 미커밋 변경은 포함되지 않습니다. Swift·세션·패키지·업그레이드 검사와 화면 출력을 거친 뒤에만 `build/candidates/버전-빌드-커밋/`을 만듭니다. 같은 후보는 덮어쓰지 않습니다.
+
+`manifest.json`에서 소스 커밋, 전후 버전과 빌드, 서명 방식, 실행한 검사와 파일 해시를 대조하세요. `ui-review/`와 명세는 내부 검토용이고, 배포 대상은 검토한 ZIP과 SHA-256 파일입니다. 실패 시에는 이전 후보를 보존하고 원인 수정 후 새 커밋에서 재검사합니다. 후보 검사는 업로드·설치 승인이나 Apple 공증을 대신하지 않습니다.
+
 ## 서명
 
 기본 빌드는 로컬 임시 서명(`codesign --sign -`)입니다. 번들 손상은 확인할 수 있지만 만든 사람은 증명하지 못하며 Apple 공증도 아닙니다.

@@ -35,10 +35,16 @@ test-session:
 	$(UNITTEST) test_agent_hub test_herdr_spaces test_mobile_server test_relay test_relay_policy test_relay_journal test_next_task test_space_memory test_essential
 	node --test Tests/CLI/test_relay_session.mjs Tests/CLI/test_relay_commit.mjs
 
-.PHONY: ci venv build test-cli test-build test package check upgrade-check
+.PHONY: ci venv build test-cli test-build test package check upgrade-check ui-review candidate
+ui-review:
+	MARU_UI_REVIEW=1 swift test --filter InterfaceReview
+
+export PREVIOUS
+candidate:
+	/usr/bin/python3 -I scripts/candidate.py
 ci:
 	bash scripts/check-tree.sh
-	$(UNITTEST) test_project_check test_project_tasks test_portfolio
+	$(UNITTEST) test_project_check test_project_tasks test_portfolio test_deliverables test_candidate
 
 venv:
 	@if test -e .venv || test -L .venv; then test -f .venv/pyvenv.cfg && test -x .venv/bin/python || { echo '기존 .venv 경로를 확인하세요.' >&2; exit 1; }; else uv venv --no-project --python /usr/bin/python3 .venv; fi
