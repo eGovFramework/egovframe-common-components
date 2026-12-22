@@ -3,7 +3,13 @@ import AppKit
 
 struct SSHResult:Decodable {
     struct Key:Decodable {let name,fp:String; let pair,loaded:Bool}
-    struct Peer:Decodable {let ip,host,node:String; let online:Bool}
+    struct Peer:Decodable {
+        let ip,host,node:String
+        let online:Bool
+        let port:Int?
+        var wireless:Bool {node.hasPrefix("wifi:")}
+        var label:String {host+" · "+ip+(online ? "" : " · 오프라인")}
+    }
     let local:[Key]?
     let peers:[Peer]?
     let tunnel,login:Bool?
@@ -40,7 +46,8 @@ struct SSHResult:Decodable {
     func run(_ action:String) {
         guard !busy else {return}
         var command = "plan"
-        if ["github","peers","list","apply"].contains(action) {command = action}
+        if ["github","discover","list","apply"].contains(action) {command = action}
+        if ["connect","password"].contains(action) {command = "open"}
         if ["server-list","gh-test","copy"].contains(action) {command = "read"}
         let req = ["action":action,"name":name,"fp":key?.fp ?? "","account":account,"ip":peer?.ip ?? "",
                    "node":node,"user":user,"port":port,"version":version,"new":next,
@@ -54,7 +61,7 @@ struct SSHResult:Decodable {
             defer {busy = false}
             do {
                 let result = try await Task.detached {
-                    let text = try query("ssh",[operation],input:["read","apply","plan"].contains(operation) ? body : nil)
+                    let text = try query("ssh",[operation],input:["read","apply","plan","open"].contains(operation) ? body : nil)
                     return try JSONDecoder().decode(SSHResult.self,from:Data(text.utf8))
                 }.value
                 if let token = result.token {
@@ -78,7 +85,11 @@ struct SSHResult:Decodable {
                     if key==nil {name = rows.first(where:{$0.pair})?.name ?? ""}
                     resetRemote()
                 }
-                if let rows = result.peers {peers = rows; resetRemote()}
+                if let rows = result.peers {
+                    peers = rows
+                    if peer == nil {node = ""}
+                    resetRemote()
+                }
                 if let rows = result.keys {
                     remote = rows; account = result.account ?? ""; version = result.version ?? ""; target = ""
                     message = "인증 키 \(rows.count)개 확인"
@@ -105,7 +116,7 @@ struct AccessSection:View {
     @StateObject private var m = AccessModel()
     var body:some View {
         Section {
-            DisclosureGroup(scope=="github" ? "GitHub SSH 인증 키" : scope=="fleet" ? "기기 SSH 및 Brain 터널" : "SSH 키 관리") {
+            DisclosureGroup(scope=="github" ? "GitHub SSH 인증 키" : scope=="fleet" ? "기기 연결 · Tailscale 및 Wi-Fi" : "SSH 키 관리") {
                 HStack {
                     Button("키 생성·등록 도우미…") {
                         if let url = Bundle.main.url(forResource:"ssh-tools",withExtension:"command") {
@@ -171,24 +182,48 @@ struct AccessSection:View {
     }
     @ViewBuilder private var devices:some View {
         HStack {
-            Button("Tailscale 기기 조회"){m.run("peers")}
+            Button("기기 찾기",systemImage:"wifi"){m.run("discover")}
             if m.tunnel {Button("Brain 터널 종료…"){m.run("stop")}}
         }
         if m.login || m.tunnel {
             Button(m.login ? "로그인 자동 연결 해제…" : "로그인 시 터널 연결…"){m.run(m.login ? "login-off" : "login-on")}
         }
+        Text("Tailscale 기기와 같은 Wi-Fi에서 Bonjour로 SSH를 공개한 기기를 찾습니다.").font(.caption).foregroundStyle(.secondary)
         if !m.peers.isEmpty {
-            Picker("기기",selection:$m.node) {
+            Picker("접속 경로",selection:$m.node) {
                 Text("기기 선택").tag("")
-                ForEach(m.peers,id:\.node){p in Text(p.host+" · "+p.ip+(p.online ? "" : " · 오프라인")).tag(p.node)}
-            }.onChange(of:m.node){_,_ in m.resetRemote()}
+                ForEach([false,true],id:\.self) { wifi in
+                    let rows = m.peers.filter{$0.wireless == wifi}
+                    if !rows.isEmpty {
+                        Section(wifi ? "Wi-Fi · Bonjour" : "Tailscale") {
+                            ForEach(rows,id:\.node){p in Text(p.label).tag(p.node).disabled(!p.online)}
+                        }
+                    }
+                }
+            }.onChange(of:m.node){_,_ in
+                m.port = String(m.peer?.port ?? 22)
+                m.resetRemote()
+            }
         }
-        if m.peer?.online == true {
-            TextField("원격 사용자",text:$m.user).onChange(of:m.user){_,_ in m.resetRemote()}
-            TextField("SSH 포트",text:$m.port).onChange(of:m.port){_,_ in m.resetRemote()}
-            Text("처음에는 도우미에서 서버 지문을 대조하고 승인된 계정에 공개키를 등록하세요.").font(.caption)
+        if let peer=m.peer, peer.online {
             HStack {
-                Button("SSH 인증 및 키 조회"){m.run("server-list")}
+                TextField("원격 사용자",text:$m.user).onChange(of:m.user){_,_ in m.resetRemote()}
+                TextField("SSH 포트",text:$m.port).frame(maxWidth:160).disabled(peer.wireless)
+                    .onChange(of:m.port){_,_ in m.resetRemote()}
+            }
+            HStack {
+                Button("터미널 접속",systemImage:"terminal"){m.run(m.key?.pair == true ? "connect" : "password")}
+                    .buttonStyle(.borderedProminent)
+                if m.key?.pair == true {
+                    Button("비밀번호로 접속"){m.run("password")}
+                }
+            }.disabled(m.user.isEmpty || !(1...65535).contains(Int(m.port) ?? 0))
+            Text(m.key?.pair == true ? "선택한 키를 먼저 사용합니다. 서버가 허용하면 터미널에서 원격 계정 비밀번호를 입력할 수 있습니다." : "터미널에서 원격 계정의 비밀번호를 입력하세요. 서버가 비밀번호 인증을 허용해야 합니다.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("처음 연결할 때는 호스트 지문을 대조하세요. 키 관리와 터널에는 등록된 SSH 키가 필요합니다.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("키 인증 및 등록 목록"){m.run("server-list")}
                 if !m.tunnel {Button("Brain 터널 연결…"){m.run("start")}}
             }.disabled(m.key?.pair != true)
             if m.tunnel {Text("모델 주소 127.0.0.1:18765").textSelection(.enabled)}

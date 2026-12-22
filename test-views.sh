@@ -18,6 +18,8 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         throw NSError(domain:"MARUTest",code:1)
     }
     @MainActor static func main() async throws {
+        let wifi = try JSONDecoder().decode(SSHResult.self,from:Data(#"{"peers":[{"node":"wifi:demo","ip":"192.168.1.2","host":"demo","online":true,"port":2222},{"node":"peer","ip":"100.100.1.2","host":"mini","online":true}]}"#.utf8))
+        precondition(wifi.peers?.first?.wireless == true && wifi.peers?.first?.port == 2222 && wifi.peers?.last?.wireless == false)
         let access = AccessModel()
         let snapshot = try JSONDecoder().decode(SSHResult.self,from:Data(query("ssh",["list"]).utf8))
         precondition(snapshot.local != nil && snapshot.tunnel != nil)

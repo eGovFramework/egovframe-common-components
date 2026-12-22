@@ -228,11 +228,94 @@ def peers():
             if re.fullmatch(r"100\.\d+\.\d+\.\d+",addr)]
 
 
+def wifi_network():
+    import ipaddress
+    import local_ai
+    local_ai.allowed("http://127.0.0.1:8080/v1")
+    ports=run("/usr/sbin/networksetup","-listallhardwareports").stdout
+    match=re.search(r"Hardware Port: (?:Wi-Fi|AirPort)\s+Device: (en[0-9]+)",ports)
+    require(match,"Wi-Fi 인터페이스가 없습니다.")
+    interface=match[1]
+    status=run("/sbin/ifconfig",interface).stdout
+    link=re.search(r"\binet ([0-9.]+) netmask (0x[0-9a-fA-F]+)",status)
+    require(link and "status: active" in status,"연결된 Wi-Fi의 IPv4 주소를 확인하세요.")
+    network=ipaddress.ip_interface(link[1]+"/"+str(ipaddress.IPv4Address(int(link[2],16))))
+    return interface,network
+
+
+def browse(interface,*args):
+    # dns-sd is a continuous browser. Read only a short, interface-scoped snapshot.
+    try:
+        result=subprocess.run(["/usr/bin/dns-sd","-i",interface,*args],capture_output=True,
+                              timeout=1.8 if args[0]=="-Z" else 1.1)
+        raw=result.stdout
+    except subprocess.TimeoutExpired as partial:
+        raw=partial.stdout or b""
+    require(len(raw)<1048576,"Bonjour 응답이 너무 큽니다.")
+    return raw.decode(errors="replace")
+
+
+def wifi():
+    import ipaddress
+    from concurrent.futures import ThreadPoolExecutor
+    interface,local=wifi_network()
+    zone=browse(interface,"-Z","_ssh._tcp","local.")
+    services=set()
+    for line in zone.splitlines():
+        fields=line.split()
+        if len(fields)<6 or not fields[0].endswith("._ssh._tcp") or fields[1]!="SRV":
+            continue
+        host=fields[5].lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}\.local\.",host):
+            continue
+        if re.fullmatch("[0-9]{1,5}",fields[4]) and 1<=int(fields[4])<=65535:
+            services.add((host,int(fields[4])))
+    require(len(services)<=48,"Bonjour 기기 수가 많습니다. 개인 Wi-Fi에서 확인하세요.")
+
+    def resolve(item):
+        host,port=item
+        found=set()
+        for line in browse(interface,"-G","v4",host).splitlines():
+            parts=line.split()
+            if len(parts)<7 or parts[4].lower()!=host:
+                continue
+            try:
+                ip=ipaddress.IPv4Address(parts[5])
+            except ValueError:
+                continue
+            if ip not in local.network or ip in (local.ip,local.network.network_address,local.network.broadcast_address):
+                continue
+            if parts[1]=="Add":
+                found.add(ip)
+            elif parts[1]=="Rmv":
+                found.discard(ip)
+        return [dict(host=host[:-7],ip=str(ip),node=f"wifi:{host}:{port}:{ip}",port=port,online=True)
+                for ip in sorted(found)]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return [row for group in pool.map(resolve,sorted(services)) for row in group]
+
+
+def discover():
+    rows=[]
+    notices=[]
+    for label,read in (("Tailscale",peers),("Wi-Fi",wifi)):
+        try:
+            results=read()
+            rows.extend(results)
+            notices.append(label+" "+str(len(results))+"대")
+        except (OSError,ValueError,KeyError,subprocess.TimeoutExpired) as error:
+            notices.append(label+" · "+str(error))
+    return dict(peers=rows,message="  ·  ".join(notices))
+
+
 def destination(req):
-    row=next((p for p in peers() if p["node"]==req["node"] and p["ip"]==req["ip"] and p["online"]),None)
+    wireless=req["node"].startswith("wifi:")
+    row=next((p for p in (wifi() if wireless else peers()) if p["node"]==req["node"] and p["ip"]==req["ip"] and p["online"]),None)
     require(row,"기기 주소 또는 온라인 상태 변경 · 다시 선택하세요.")
     require(re.fullmatch("[A-Za-z_][A-Za-z0-9_.-]{0,31}",req["user"]) and 1<=int(req["port"])<=65535,
             "원격 사용자 이름과 SSH 포트를 확인하세요.")
+    require(not wireless or row["port"]==int(req["port"]),"Wi-Fi 서비스 포트가 변경되었습니다. 다시 조회하세요.")
     return ["-p",str(int(req["port"])),req["user"]+"@"+row["ip"]]
 
 
@@ -502,7 +585,71 @@ def dispatch(action,req,apply):
     return alias_op(action,req,apply)
 
 
+def interactive_command(req,action):
+    require(action in ("connect","password"),"인증 방식을 확인하세요.")
+    dest=destination(req)
+    cmd=["/usr/bin/ssh","-F","/dev/null","-oStrictHostKeyChecking=ask","-oUpdateHostKeys=no",
+         "-oForwardAgent=no","-oClearAllForwardings=yes","-oConnectTimeout=8",
+         "-oNumberOfPasswordPrompts=1","-oPasswordAuthentication=yes","-oKbdInteractiveAuthentication=yes"]
+    if action=="connect":
+        path,_=identity(req)
+        cmd+=["-oIdentitiesOnly=yes","-oUseKeychain=yes","-i",str(path),
+              "-oPreferredAuthentications=publickey,keyboard-interactive,password"]
+    else:
+        cmd+=["-oPubkeyAuthentication=no","-oPreferredAuthentications=keyboard-interactive,password"]
+    return cmd+dest
+
+
+def launch_session(req):
+    import time
+    fields=("action","node","ip","user","port","name","fp")
+    ticket={k:req.get(k,"") for k in fields}
+    require(all(isinstance(v,str) and len(v)<=256 for v in ticket.values()),"접속 정보 형식 오류")
+    # One short-lived handoff to a fixed executable, without shell interpolation.
+    path=STATE/"session.json"
+    with w.package_change():
+        require(not STATE.is_symlink() and not path.is_symlink(),"터미널 요청 경로를 확인하세요.")
+        if path.exists():
+            require(time.time()-path.stat().st_mtime>=45 or json.loads(runtime.read(path))["expires"]<time.time(),
+                    "이미 접속 창을 열고 있습니다. 터미널을 확인하세요.")
+        runtime.write(path,json.dumps(dict(ticket,expires=time.time()+45)))
+        try:
+            result=run("/usr/bin/open","-a","Terminal",str(Path(__file__).with_name("ssh-connect.command")))
+            require(not result.returncode,"터미널을 열 수 없습니다.")
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+    return dict(message="터미널에 접속을 요청했습니다. 인증 결과는 터미널에서 확인하세요.")
+
+
+def take_session():
+    import time
+    with w.package_change():
+        path=STATE/"session.json"
+        require(path.is_file() and not path.is_symlink() and not path.stat().st_mode & 0o077,
+                "기기를 다시 선택해 주세요.")
+        ticket=json.loads(runtime.read(path))
+        path.unlink()
+    require(0<ticket["expires"]-time.time()<=45,"요청이 만료되었습니다. 기기를 다시 선택해 주세요.")
+    return ticket
+
+
+def session():
+    require(sys.stdin.isatty() and sys.stdout.isatty(),"터미널에서만 접속할 수 있습니다.")
+    req=take_session()
+    print("접속 대상과 네트워크를 다시 확인합니다…",flush=True)
+    cmd=interactive_command(req,req["action"])
+    print(f'SSH · {cmd[-1]} · 포트 {int(req["port"])}')
+    print("처음 연결할 때는 서버 관리자가 제공한 호스트 지문과 대조하세요.")
+    print("비밀번호를 요청하면 원격 계정의 비밀번호를 입력하세요. 글자가 표시되지 않습니다.",flush=True)
+    os.execv(cmd[0],cmd)
+
+
 def main(args):
+    if args==["session"]:
+        return session()
+    if args==["open"]:
+        return launch_session(json.loads(sys.stdin.read(8192)))
     if args==["resume"]:
         import time
         for delay in (0,10,30):
@@ -525,9 +672,11 @@ def main(args):
     if args==["github"]:
         account,keys=github()
         return dict(account=account,keys=[k["fp"] for k in keys])
+    if args==["discover"]:
+        return discover()
     if args==["peers"]:
         return dict(peers=peers())
-    require(args in (["plan"],["apply"],["read"]),"maru ssh list | terminal | github | peers | read | plan | apply")
+    require(args in (["plan"],["apply"],["read"]),"maru ssh list | terminal | github | peers | discover | open | read | plan | apply")
     req=json.loads(sys.stdin.read(8192))
     action=req["action"]
     if args==["read"]:

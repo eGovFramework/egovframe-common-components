@@ -204,3 +204,12 @@ Apple Silicon용 MARU에서 dotfiles 정책에 따라 Java 프로젝트, 로컬 
 
 - 검증 · 113개 단위 시험, Swift SSH 목록과 회수 대상 초기화, 격리된 authorized_keys 교체·복구, GitHub API 모의 회수, omp 인증 목록 조회, 정식 업그레이드·롤백, chezmoi 설정 시험 4개 통과. 설치본에서 GitHub SSH 인증 계정 일치와 Tailscale 조회를 확인했다.
 - 운영 제한 · 실제 등록과 회수는 진행하지 않았다. 서버 SSH 접속, 실기기 터널 재로그인, 키체인 교체 및 실제 추론은 별도 확인이 필요하다. API 키의 원격 발급과 폐기는 서비스 관리자가 담당한다.
+
+## 10.3.0 · 기기 선택과 대화형 SSH
+
+- [x] W1 Wi-Fi Bonjour SSH 목록 및 Tailscale 경로 통합
+- [x] W2 터미널에서 선택 키 우선 접속 및 대화형 비밀번호 인증
+- [x] W3 SwiftUI 기기 선택 및 경로별 안내
+- [x] W4 설치본 목록, 패키지 및 회귀 시험
+
+- 검증 · 117개 단위 시험, Swift 목록 디코딩, 정식 설치 및 업그레이드·복원 시험 통과. 설치본 CLI에서 Tailscale 기기 4대와 Wi-Fi Bonjour SSH 2개를 확인했다. 실제 OpenSSH 설정 해석으로 인증 순서와 호스트 지문 확인을 검증했다. 실제 사용자 암호 입력 및 원격 로그인은 수행하지 않았다.

@@ -10,7 +10,7 @@ cp Info.plist "$c/"
 cp ./{security-report,network-check} "$c/Resources/"
 rm -f "$c/Resources/AppIcon.icns"
 cp AppIcon.icns "$c/Resources/MaruMoon.icns"
-cp ssh-tools.command ssh_manage.py authorized_edit.py local_ai.py ax_agents.py ax_control.py ax_knowledge.py ax_security.py ax_delivery.py maru repositories github-check github-login.command readiness workbench.py antivirus.py network.py office.py ops.py runtime.py studio.py portfolio.py baseline.py ax_fleet.py "$c/Resources/"
+cp ssh-connect.command ssh-tools.command ssh_manage.py authorized_edit.py local_ai.py ax_agents.py ax_control.py ax_knowledge.py ax_security.py ax_delivery.py maru repositories github-check github-login.command readiness workbench.py antivirus.py network.py office.py ops.py runtime.py studio.py portfolio.py baseline.py ax_fleet.py "$c/Resources/"
 if [[ -n "${MARU_POLICY_DIR:-}" ]]; then
     cp "$MARU_POLICY_DIR/maru-install-v1.json" "$c/Resources/"
     cp "$MARU_POLICY_DIR/maru-runtimes-v1.json" "$c/Resources/"

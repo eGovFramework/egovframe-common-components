@@ -131,3 +131,69 @@ class Keys(unittest.TestCase):
             req.update(name='new',fp=other,target=fp,version=s.remote(req,dict(op='list'))['version'])
             s.server_op('server-revoke',req,True)
             self.assertEqual(s.remote(req,dict(op='list'))['keys'],[other])
+
+    def test_wifi(self):
+        import ipaddress
+        zone=r"""Test\032Mac._ssh._tcp SRV 0 0 2222 example.local. ; data
+Test\032Mac._ssh._tcp SRV 0 0 2222 example.local.
+Invalid._ssh._tcp SRV 0 0 22 external.example.org.
+Wrong._http._tcp SRV 0 0 22 fake.local.
+Evil._ssh._tcp SRV 0 0 22 -x.local.
+"""
+        lookup="""00:01 Add 1 4 example.local. 192.168.1.5 10
+00:01 Add 1 4 example.local. 192.168.1.7 10
+00:01 Add 1 4 example.local. 192.168.9.7 10
+00:01 Add 1 4 example.local. 192.168.1.8 10
+00:01 Rmv 1 4 example.local. 192.168.1.8 0"""
+        with patch.object(s,'wifi_network',return_value=('en0',ipaddress.ip_interface('192.168.1.5/24'))),patch.object(s,'browse',side_effect=[zone,lookup]) as browse:
+            devices=s.wifi()
+            self.assertEqual(browse.call_count,2)
+            self.assertEqual([(p['ip'],p['port']) for p in devices],[('192.168.1.7',2222)])
+        req=dict(devices[0],user='demo')
+        with patch.object(s,'wifi',return_value=devices):
+            self.assertEqual(s.destination(req),['-p','2222','demo@192.168.1.7'])
+            with self.assertRaises(ValueError):
+                s.destination(dict(req,ip='192.168.1.8'))
+            with self.assertRaises(ValueError):
+                s.destination(dict(req,port=22))
+
+    def test_discovery_partial(self):
+        with patch.object(s,'peers',side_effect=ValueError('offline')),patch.object(s,'wifi',return_value=[{'node':'local'}]):
+            result=s.discover()
+            self.assertEqual(len(result['peers']),1)
+            self.assertIn('Tailscale',result['message'])
+
+    def test_interactive(self):
+        req=dict(node="peer",user="demo",ip="100.100.1.2",port="22",name="existing",fp=s.public("existing")[0])
+        with patch.object(s,'peers',return_value=[dict(node=req['node'],ip=req['ip'],online=True)]):
+            cmd=s.interactive_command(req,"connect")
+            self.assertIn("-oPreferredAuthentications=publickey,keyboard-interactive,password",cmd)
+            self.assertIn("-oStrictHostKeyChecking=ask",cmd)
+            self.assertIn("-oNumberOfPasswordPrompts=1",cmd)
+            self.assertEqual(cmd[-1],"demo@100.100.1.2")
+            self.assertIn(str(s.SSH/'existing'),cmd)
+            pwd=s.interactive_command(dict(req,name=""),"password")
+            self.assertIn("-oPubkeyAuthentication=no",pwd)
+            self.assertNotIn("-i",pwd)
+            self.assertNotIn("-oBatchMode=yes",pwd)
+            with self.assertRaises(ValueError):
+                s.interactive_command(dict(req,user="-oProxyCommand=bad"),"password")
+            with self.assertRaises(ValueError):
+                s.interactive_command(dict(req,port="22 -L"),"connect")
+            with self.assertRaises(ValueError):
+                s.interactive_command(dict(req,fp="changed"),"connect")
+
+    def test_ticket(self):
+        req=dict(action='password',node='device',ip='100.100.1.2',user='tester',port='22',extra='do-not-save')
+        with patch.object(s,'run',return_value=subprocess.CompletedProcess([],0)),patch.object(s,'interactive_command',return_value=['ssh']):
+            s.launch_session(req)
+            self.assertNotIn("do-not-save",(s.STATE/'session.json').read_text())
+            with self.assertRaises(ValueError):
+                s.launch_session(req)
+            self.assertEqual(s.take_session()['user'],'tester')
+            with self.assertRaises(ValueError):
+                s.take_session()
+            with patch('time.time',return_value=1):
+                s.launch_session(req)
+            with self.assertRaises(ValueError):
+                s.take_session()

@@ -5,10 +5,12 @@
 <key>CFBundleIconFile</key><string>MaruMoon.icns</string>
 <key>CFBundleName</key><string>MARU WorkBench</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>39</string>
-<key>CFBundleShortVersionString</key><string>10.2.0</string>
+<key>CFBundleVersion</key><string>40</string>
+<key>CFBundleShortVersionString</key><string>10.3.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>CFBundleDevelopmentRegion</key><string>ko</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSDownloadsFolderUsageDescription</key><string>ClamAV로 다운로드 폴더의 파일을 로컬에서 검사하고 결과를 기록합니다. 파일을 삭제하거나 전송하지 않습니다.</string>
+<key>NSLocalNetworkUsageDescription</key><string>기기 찾기를 누르면 같은 Wi-Fi의 Bonjour SSH 서비스를 찾고 선택한 기기에 연결합니다.</string>
+<key>NSBonjourServices</key><array><string>_ssh._tcp</string></array>
 </dict></plist>
