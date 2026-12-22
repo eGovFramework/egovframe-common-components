@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "monitor": {
+    "title":"모니터링 도구", "target":"home",
+    "presets":[
+      {"id":"light","label":"경량형","detail":"장비 상태와 가동 시간 · 소규모 서버","ids":["beszel","uptime-kuma"],"recommendedTargets":["mac","brain"]},
+      {"id":"standard","label":"표준형","detail":"성능 지표·대시보드·서비스 장애 감시","ids":["grafana","prometheus","uptime-kuma"],"recommendedTargets":["home"]},
+      {"id":"full","label":"통합 관제형","detail":"표준형에 로그 수집과 알림 라우팅 추가","ids":["grafana","prometheus","uptime-kuma","loki","alloy","alertmanager"],"recommendedTargets":[]},
+      {"id":"enterprise","label":"기업형","detail":"다중 시스템 관제 · 별도 DB 필요","ids":["zabbix","grafana"],"recommendedTargets":[]}
+    ],
+    "tools":[
+      {"id":"grafana","package":"grafana","label":"Grafana","detail":"성능 지표와 로그 대시보드","license":"AGPL-3.0","url":"https://grafana.com/oss/grafana/","hint":"Prometheus 또는 Loki 등 데이터 소스를 연결하세요."},
+      {"id":"prometheus","package":"prometheus","label":"Prometheus","detail":"시계열 지표 수집과 경보 규칙","license":"Apache-2.0","url":"https://prometheus.io/","hint":"대상별 수집 주소가 필요합니다. 장비 지표는 Node Exporter를 참고하세요."},
+      {"id":"uptime-kuma","package":"louislam/uptime-kuma:2","label":"Uptime Kuma","detail":"HTTP·TCP 가동 시간과 장애 알림","license":"MIT","url":"https://uptime.kuma.pet/","hint":"Docker와 영속 데이터 볼륨이 필요합니다. 자기 서버 장애 감시는 외부에서도 구성하세요."},
+      {"id":"beszel","package":"beszel","label":"Beszel","detail":"경량 서버 관제 허브","license":"MIT","url":"https://beszel.dev/","hint":"감시 대상마다 Beszel Agent를 연결하세요."},
+      {"id":"loki","package":"loki","label":"Grafana Loki","detail":"서비스 로그 저장·검색","license":"AGPL-3.0","url":"https://grafana.com/oss/loki/","hint":"Alloy 등 로그 수집기와 보존 정책이 필요합니다."},
+      {"id":"alloy","package":"grafana-alloy","label":"Grafana Alloy","detail":"로그와 관측 데이터 전달","license":"Apache-2.0","url":"https://grafana.com/oss/alloy/","hint":"수집 범위와 Loki 등 전송 목적지를 지정하세요."},
+      {"id":"alertmanager","package":"prom/alertmanager:latest","label":"Alertmanager","detail":"경보 중복 제거와 수신처 분기","license":"Apache-2.0","url":"https://prometheus.io/docs/alerting/latest/alertmanager/","hint":"Docker, Prometheus 경보 규칙과 수신처 설정이 필요합니다."},
+      {"id":"zabbix","package":"zabbix/zabbix-server-pgsql:alpine-7.0-latest","label":"Zabbix Server","detail":"시스템 통합 관제 서버","license":"AGPL-3.0","url":"https://www.zabbix.com/","hint":"Docker와 PostgreSQL이 필요합니다. 웹 화면과 대상 에이전트는 별도입니다."},
+      {"id":"node-exporter","package":"node_exporter","label":"Node Exporter","detail":"호스트 CPU·메모리·디스크 지표","license":"Apache-2.0","url":"https://prometheus.io/docs/guides/node-exporter/","hint":"감시할 장비에 설치하고 Prometheus에서 수집하세요."},
+      {"id":"beszel-agent","package":"beszel-agent","label":"Beszel Agent","detail":"Beszel 허브로 장비 지표 제공","license":"MIT","url":"https://beszel.dev/guide/agent-installation","hint":"감시 대상에 설치하고 허브에서 발급한 키를 별도로 등록하세요."}
+    ]
+  },
+  "notify": {
+    "title":"운영 소통 도구", "target":"mac",
+    "presets":[
+      {"id":"personal","label":"개인형","detail":"개인 푸시와 모바일 메시지","ids":["ntfy","telegram"],"recommendedTargets":["mac"]},
+      {"id":"developer","label":"개발자형","detail":"개발 채널과 장애 푸시","ids":["discord","ntfy"],"recommendedTargets":[]},
+      {"id":"hosted","label":"자체 호스팅형","detail":"기존 Mattermost 서버와 ntfy에 연결","ids":["mattermost","ntfy"],"recommendedTargets":["home"]},
+      {"id":"slack","label":"기업형 · Slack","detail":"Slack 워크스페이스 이용","ids":["slack"],"recommendedTargets":[]},
+      {"id":"teams","label":"기업형 · Teams","detail":"Microsoft 365 조직 이용","ids":["teams"],"recommendedTargets":[]},
+      {"id":"matrix","label":"독립 운영형","detail":"Matrix 서버와 Element 클라이언트","ids":["matrix","element"],"recommendedTargets":[]},
+      {"id":"sender","label":"알림 전용","detail":"추론 서버에서 푸시만 전송","ids":["ntfy"],"recommendedTargets":["brain"]}
+    ],
+    "tools":[
+      {"id":"ntfy","package":"ntfy","label":"ntfy CLI","detail":"주제별 푸시 발행·구독","license":"Apache-2.0 또는 GPL-2.0","url":"https://ntfy.sh/","hint":"Mac용 CLI입니다. 비공개 토픽과 접속할 서버를 별도로 지정하세요."},
+      {"id":"telegram","package":"telegram","label":"Telegram","detail":"개인·그룹 메시지와 봇 알림","license":"GPL-2.0","url":"https://macos.telegram.org/","hint":"계정과 봇 설정이 필요합니다. 앱 설치만으로 알림이 발송되지 않습니다."},
+      {"id":"discord","package":"discord","label":"Discord","detail":"개발 커뮤니티 채널과 웹훅","license":"독점 소프트웨어","url":"https://discord.com/","hint":"채널과 웹훅 권한을 확인하세요."},
+      {"id":"mattermost","package":"mattermost","label":"Mattermost Desktop","detail":"자체 운영 서버용 대화 앱","license":"Apache-2.0","url":"https://mattermost.com/","hint":"별도 Mattermost 서버가 필요합니다. 데스크톱 앱만 설치합니다."},
+      {"id":"slack","package":"slack","label":"Slack","detail":"업무 채널과 워크플로","license":"독점 소프트웨어","url":"https://slack.com/","hint":"조직의 워크스페이스와 앱 연동 승인이 필요합니다."},
+      {"id":"teams","package":"microsoft-teams","label":"Microsoft Teams","detail":"조직 채팅·회의","license":"독점 소프트웨어","url":"https://www.microsoft.com/microsoft-teams/download-app","hint":"관리자 권한과 조직 정책을 확인한 뒤 공식 설치 프로그램을 사용하세요."},
+      {"id":"matrix","package":"matrixdotorg/synapse:latest","label":"Matrix · Synapse","detail":"독립 메시징 홈 서버","license":"AGPL-3.0 또는 상용","url":"https://element-hq.github.io/synapse/latest/","hint":"Docker와 도메인, TLS, 데이터 저장소가 필요합니다. Element로 접속하세요."},
+      {"id":"element","package":"element","label":"Element","detail":"Matrix용 대화 앱","license":"AGPL-3.0 또는 상용","url":"https://element.io/","hint":"사용할 Matrix 홈 서버 주소와 계정이 필요합니다."},
+      {"id":"ntfy-server","package":"binwiederhier/ntfy:latest","label":"ntfy Server","detail":"자체 운영 푸시 서버","license":"Apache-2.0 또는 GPL-2.0","url":"https://docs.ntfy.sh/install/","hint":"Docker와 영속 저장소가 필요합니다. 외부 연결 전에 접근 제어와 TLS를 설정하세요."}
+    ]
+  }
+}

@@ -9,6 +9,7 @@ mkdir -p "$repo/Sources" "$repo/Resources" "$work/bin"
 cp build.sh Makefile "$repo/"
 cp -R Sources/CLI Sources/App Sources/Helpers "$repo/Sources/"
 cp Resources/Info.plist Resources/AppIcon.icns "$repo/Resources/"
+cp -R Resources/Policies "$repo/Resources/"
 cat > "$work/bin/swiftc" <<'STUB'
 #!/bin/bash
 [[ -z "${STUB_COMPILE_FAIL:-}" ]] || exit 1
@@ -79,9 +80,10 @@ echo 'Concurrent build is refused PASS'
 connection() { printf '#!/bin/bash\n%s\n' "$1" > Sources/CLI/repositories; chmod +x Sources/CLI/repositories; }
 connection "printf '연결 대기\n/nonexistent\n'"
 STUB_LABEL=plain make build > "$work/log"
-grep -q '규격 없이' "$work/log"
 expect plain
-[[ ! -e "$app/Contents/Resources/maru-install-v1.json" ]]
+for policy in Resources/Policies/*.json; do
+    cmp "$policy" "$app/Contents/Resources/${policy##*/}"
+done
 connection "echo '저장된 경로에 폴더가 없습니다.' >&2; exit 1"
 if STUB_LABEL=broken make build > "$work/log" 2>&1; then exit 1; fi
 grep -q '저장된 경로에 폴더가 없습니다.' "$work/log"

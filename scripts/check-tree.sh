@@ -8,7 +8,7 @@ if [[ -n $bad ]]; then
     exit 1
 fi
 # 소스는 Sources, 검사는 Tests, 도구는 scripts에 둔다. 루트에는 아래 파일만 허용한다.
-stray=$(git ls-files | awk '!/\// && !/^(\.gitignore|AGENTS\.md|CHANGELOG\.md|CLAUDE\.md|Makefile|PROGRESS\.md|README\.md|SECURITY\.md|build\.sh)$/')
+stray=$(git ls-files | awk '!/\// && !/^(\.gitignore|AGENTS\.md|CHANGELOG\.md|CLAUDE\.md|Makefile|Package\.swift|PROGRESS\.md|README\.md|SECURITY\.md|build\.sh)$/')
 if [[ -n $stray ]]; then
     printf '루트에 둘 수 없는 파일(docs/architecture.md의 배치 규칙 참고):\n%s\n' "$stray" >&2
     exit 1

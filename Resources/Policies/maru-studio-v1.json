@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "java": [
+    "tomcat@9",
+    "tomcat@10",
+    "gradle@8",
+    "gradle"
+  ],
+  "database": [
+    "postgresql@17",
+    "mariadb@11.4",
+    "redis"
+  ],
+  "containers": [
+    "orbstack"
+  ],
+  "projects": [
+    "personal",
+    "si",
+    "public"
+  ],
+  "indigo": {
+    "#141f27": "#171e35",
+    "#101a21": "#11172c",
+    "#8ed8c4": "#abc9ff",
+    "#94bcf5": "#8cded2",
+    "#28474e": "#2e416a",
+    "#365861": "#42567c",
+    "#eac783": "#f4c5a3"
+  },
+  "access": [
+    "tailscale-app",
+    "protonvpn",
+    "adguard",
+    "lulu"
+  ],
+  "security": [
+    "syft",
+    "gitleaks",
+    "trivy"
+  ]
+}

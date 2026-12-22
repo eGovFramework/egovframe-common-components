@@ -1,0 +1,23 @@
+{
+  "version": 3,
+  "profiles": {
+    "personal": {
+      "required": ["jdk21"],
+      "optional": ["junit", "muse", "dots", "duet"]
+    },
+    "si": {
+      "required": ["jdk17", "rte", "spring-mvc"],
+      "conditional": ["was", "database"],
+      "optional": ["mybatis", "jpa", "jdbc", "web-server", "container", "gradle"],
+      "optionalRuntimes": ["maven", "node", "pnpm"]
+    },
+    "public": {
+      "required": ["curl", "log", "launchctl", "monitor", "notify", "backup", "security"],
+      "optional": ["logs", "remote", "deploy", "cert"]
+    },
+    "llm": {
+      "required": ["apple-silicon", "splash", "qwen4", "mmproj", "brain-workbench", "health"],
+      "optional": ["trend", "tailscale"]
+    }
+  }
+}

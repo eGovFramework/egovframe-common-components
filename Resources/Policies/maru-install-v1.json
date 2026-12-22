@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "profiles": {
+    "personal": ["gh", "chezmoi", "git", "mise", "uv", "zsh-autosuggestions", "zsh-syntax-highlighting", "starship", "herdr", "omp", "clamav", "ghostty", "proton-mail", "proton-pass", "proton-drive", "glab", "git-lfs", "sourcetree", "git-delta", "lazygit"],
+    "si": ["gh", "chezmoi", "git", "mise", "uv", "zsh-autosuggestions", "zsh-syntax-highlighting", "starship", "herdr", "clamav", "ghostty", "bruno", "dbeaver-community", "glab", "git-lfs", "sourcetree", "git-delta", "lazygit"],
+    "public": ["chezmoi", "git", "starship", "clamav", "ghostty"]
+  }
+}

@@ -37,7 +37,9 @@ for size in 180 192 512; do
 done
 if [[ -n "${MARU_POLICY_DIR:-}" ]]; then
     for policy in install-v1 runtimes-v1 studio-v1 standards-v1 environments-v3 operations-v1 delivery-v1; do
-        cp "$MARU_POLICY_DIR/maru-$policy.json" "$c/Resources/"
+        file="$MARU_POLICY_DIR/maru-$policy.json"
+        [[ -f "$file" && ! -L "$file" ]] || { echo "설치 규격 확인 필요: maru-$policy.json" >&2; exit 1; }
+        cp "$file" "$c/Resources/"
     done
 fi
 swift_build() {

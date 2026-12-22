@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "egov": "5.1.0",
+  "java": "17",
+  "spring": "3.5.7",
+  "mirrors": {},
+  "offline": true,
+  "approvedManifests": {
+    "public": [],
+    "si": []
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "profiles": {
+    "personal": {
+      "required": ["chezmoi", "git", "mise", "uv", "gh", "starship", "herdr", "omp", "ghostty", "clamav"],
+      "runtimes": ["java", "node", "python", "maven", "pnpm"]
+    },
+    "si": {
+      "required": ["chezmoi", "git", "mise", "uv", "ghostty", "clamav"],
+      "runtimes": ["java", "node", "maven", "pnpm"]
+    },
+    "public": {
+      "required": ["chezmoi", "git", "clamav"],
+      "runtimes": []
+    }
+  }
+}
