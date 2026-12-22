@@ -38,6 +38,7 @@ private struct ServiceSection: View {
     @ViewState private var notice = ""
     @ViewState private var issue = ""
     @ViewState private var checked: Date?
+    @ViewState private var needsReload = false
 
     private var backup: Bool { category == "backup" }
     private var title: String {
@@ -49,11 +50,17 @@ private struct ServiceSection: View {
         }
     }
 
-    private func request(_ extra: [String]) async throws -> Data {
+    private func request<T:Decodable & Sendable>(_ type:T.Type, _ extra:[String]) async throws -> T {
         let args = [profile,category]+extra
         return try await Task.detached {
-            Data(try query("service-center",args).utf8)
+            try JSONDecoder().decode(type,from:queryData("service-center",args))
         }.value
+    }
+
+    private func refresh() {
+        approval = nil
+        if busy { needsReload = true }
+        else { run() }
     }
 
     private func run(_ args: [String] = [], action: Item.Action? = nil) {
@@ -61,27 +68,39 @@ private struct ServiceSection: View {
         busy = true; issue = ""; notice = ""
         if backup { home = [] }
         Task {
-            defer { busy = false }
+            defer {
+                busy = false
+                if needsReload {
+                    needsReload = false
+                    let outcome = (notice,issue)
+                    run()
+                    if !args.isEmpty { (notice,issue) = outcome }
+                }
+            }
             do {
-                let decoder = JSONDecoder()
                 if let action {
-                    let plan = try decoder.decode(Plan.self,from:try await request(["plan",action.id]))
+                    let plan = try await request(Plan.self,["plan",action.id])
+                    guard !needsReload else { return }
                     approval = Approval(id:action.id,label:action.label,message:plan.message,args:["apply",action.id,plan.token])
                     return
                 }
                 if args == ["home"] {
-                    home = try decoder.decode(Report.self,from:try await request(args)).rows
+                    let result = try await request(Report.self,args)
+                    if !needsReload { home = result.rows }
                     return
                 }
                 if !args.isEmpty {
                     do {
-                        notice = try decoder.decode(ResultMessage.self,from:try await request(args)).message
+                        notice = try await request(ResultMessage.self,args).message
                     } catch {
                         issue = error.localizedDescription
                     }
                 }
+                needsReload = false
                 items = []; checked = nil
-                items = try decoder.decode(Report.self,from:try await request([])).rows
+                let result = try await request(Report.self,[])
+                guard !needsReload else { return }
+                items = result.rows
                 checked = Date()
             } catch { issue = error.localizedDescription }
         }
@@ -162,12 +181,13 @@ private struct ServiceSection: View {
         }
         .disabled(busy)
         .onAppear { if checked == nil { run() } }
-        .onWorkbenchRefresh { run() }
+        .onWorkbenchRefresh { refresh() }
+        .onDisappear { needsReload = false }
         .alert(item:$approval) { plan in
             Alert(title:Text(plan.label+" 확인"),message:Text(plan.message),primaryButton:.default(Text(plan.label)) { run(plan.args) },secondaryButton:.cancel(Text("취소")))
         }
         .sheet(item:$settings) { item in
-            OperationsSheet(category:item.rawValue) { run() }
+            OperationsSheet(category:item.rawValue) { refresh() }
         }
         if backup {
             Section("Home-Server · 읽기 전용") {

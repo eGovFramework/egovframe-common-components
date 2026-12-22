@@ -5,7 +5,8 @@ private struct ProjectTaskRow: Decodable, Identifiable {
     let closed: Bool
 
     func matches(_ query: String) -> Bool {
-        query.isEmpty || [source, title, status, detail].contains { $0.localizedCaseInsensitiveContains(query) }
+        query.isEmpty || source.localizedCaseInsensitiveContains(query) || title.localizedCaseInsensitiveContains(query)
+            || status.localizedCaseInsensitiveContains(query) || detail.localizedCaseInsensitiveContains(query)
     }
 }
 
@@ -89,7 +90,7 @@ private struct ProjectTaskPanel: View {
                 Text(notes.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            taskList(local.rows + (remote?.rows ?? []))
+            taskList(remote.map { local.rows + $0.rows } ?? local.rows)
         }
     }
 
@@ -116,7 +117,8 @@ private struct ProjectTaskPanel: View {
 
     private func taskList(_ rows: [ProjectTaskRow]) -> some View {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let result = rows.filter { row in
+        let unfiltered = kind == "전체" && source == "모든 출처" && state == "모든 상태" && query.isEmpty
+        let result = unfiltered ? rows : rows.filter { row in
             (kind == "전체" || kind == row.kind)
                 && (source == "모든 출처" || source == row.source || (source == "GitHub" && ["Issue", "PR"].contains(row.source)))
                 && (state == "모든 상태" || row.closed == (state == "종료")) && row.matches(query)
@@ -146,7 +148,7 @@ private struct ProjectTaskPanel: View {
                 }
             }
             if result.isEmpty && !busy {
-                if kind != "전체" || source != "모든 출처" || state != "모든 상태" || !query.isEmpty {
+                if !unfiltered {
                     HStack {
                         Text("조건에 맞는 작업이나 TODO가 없습니다.").foregroundStyle(.secondary)
                         Spacer()
@@ -201,8 +203,8 @@ private struct ProjectTaskPanel: View {
             do {
                 let response = try await Task.detached {
                     let input = try edit.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
-                    let json = try query("project-tasks", args, input: input)
-                    return try JSONDecoder().decode(ProjectTaskList.self, from: Data(json.utf8))
+                    let data = try queryData("project-tasks", args, input: input)
+                    return try JSONDecoder().decode(ProjectTaskList.self, from: data)
                 }.value
                 if action == "github" {
                     remote = response

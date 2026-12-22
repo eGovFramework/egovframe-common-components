@@ -200,7 +200,7 @@ private struct TreeManager: View {
         Task { @MainActor in
             do {
                 let result = try await Task.detached {
-                    try JSONDecoder().decode(T.self,from:Data(query("project-trees",args).utf8))
+                    try JSONDecoder().decode(T.self,from:queryData("project-trees",args))
                 }.value
                 busy = false
                 done(result)

@@ -28,6 +28,7 @@ struct EnvironmentCheck: Decodable {
     let notice: String?
     let probed: Bool?
     let changes: [String]
+    var scopeToken: String?
     // Keep each check in saved reports; the dashboard counts actionable groups.
     var dashboard: [Item] {
         guard profile == "llm" else { return rows }
@@ -68,44 +69,70 @@ struct EnvironmentCheck: Decodable {
     @Published var inference: EnvironmentCheck.Item?
     @Published var saved: URL?
     private var generation = 0
-    func load(_ key:String? = nil,export:Bool = false) {
+    private var needsReload = false
+    private var previousData: Data?
+    func load(_ key:String? = nil,export:Bool = false,force:Bool = false) {
         if let key, key != profile {
             profile = key
             report = nil
             saved = nil
             selected.removeAll()
             confirm = false
-        } else if busy { return }
+            previousData = nil
+        } else if busy {
+            if force { needsReload = true }
+            return
+        }
+        needsReload = false
         generation += 1
         let ticket = generation
         var args = [profile]
         if profile == "llm" { args.append("probe") }
         if export,let report { args += ["export",report.token] }
         let request = args
+        let previous = previousData
         busy = true
         error = ""
         Task {
-            defer { if generation == ticket { busy = false } }
+            defer {
+                if generation == ticket {
+                    busy = false
+                    if needsReload { load() }
+                }
+            }
             do {
-                let result = try await Self.read(request)
-                guard generation == ticket, result.profile == profile else { return }
+                guard let (result,data) = try await Self.read(request,previous:previous),
+                      generation == ticket, result.profile == profile else { return }
                 if let path = result.saved { saved = URL(fileURLWithPath:path) }
-                apply(result)
+                guard !needsReload else { return }
+                accept(result)
+                previousData = data
             } catch {
-                guard generation == ticket else { return }
+                guard generation == ticket, !needsReload else { return }
                 self.error = error.localizedDescription
                 report = nil
+                previousData = nil
             }
         }
     }
     func apply(_ result:EnvironmentCheck) {
         guard result.profile == profile else { return }
+        // The saved scope supersedes any read started before the write completed.
+        generation += 1
+        busy = false
+        needsReload = false
+        previousData = nil
+        accept(result)
+    }
+    private func accept(_ result:EnvironmentCheck) {
         report = result
         selected.formIntersection(result.rows.lazy.filter(\.installable).map(\.id))
         error = ""
     }
-    nonisolated static func read(_ args:[String]) async throws -> EnvironmentCheck {
-        try JSONDecoder().decode(EnvironmentCheck.self,from:Data(query("baseline",args).utf8))
+    nonisolated private static func read(_ args:[String],previous:Data?) async throws -> (EnvironmentCheck,Data)? {
+        let data = try queryData("baseline",args)
+        guard data != previous else { return nil }
+        return (try JSONDecoder().decode(EnvironmentCheck.self,from:data),data)
     }
 }
 
@@ -167,11 +194,11 @@ private struct ScopeButton: View {
     @ObservedObject var model: Standards
     let data: EnvironmentCheck
     var body: some View {
-        if let settings = data.settings, !settings.isEmpty {
+        if let settings = data.settings, !settings.isEmpty, let token = data.scopeToken {
             Button("적용 범위 및 제품…",systemImage:"slider.horizontal.3") { model.scope=true }
                 .disabled(model.busy)
                 .sheet(isPresented:$model.scope) {
-                    EnvironmentScope(profile:data.profile,settings:settings) { model.apply($0) }
+                    EnvironmentScope(profile:data.profile,settings:settings,token:token) { model.apply($0) }
                 }
         }
     }
@@ -365,7 +392,10 @@ struct JarPanel: View {
     }
     @StateObject private var inventory=Inventory()
     nonisolated private static func read() async throws -> [Jar] {
-        try JSONDecoder().decode([Jar].self,from:Data(query("baseline",["si","jars"]).utf8))
+        try Task.checkCancellation()
+        let data = try queryData("baseline",["si","jars"])
+        try Task.checkCancellation()
+        return try JSONDecoder().decode([Jar].self,from:data)
     }
     var body: some View {
         Section("이 Mac · Maven 로컬 저장소") {
@@ -577,7 +607,10 @@ struct StandardsHistory: View {
     @ViewState private var refresh = 0
 
     nonisolated private static func read(_ key:String) async throws -> [Entry] {
-        try JSONDecoder().decode([Entry].self,from:Data(query("baseline",[key,"history"]).utf8))
+        try Task.checkCancellation()
+        let data = try queryData("baseline",[key,"history"])
+        try Task.checkCancellation()
+        return try JSONDecoder().decode([Entry].self,from:data)
     }
 
     private func reveal(_ path:String) {
@@ -593,7 +626,6 @@ struct StandardsHistory: View {
             else if entries?.isEmpty == true { Text("환경 점검에서 점검표를 저장하면 여기에 표시됩니다.") }
         }
         .onWorkbenchRefresh {
-            guard entries != nil || !error.isEmpty else { return }
             refresh += 1
         }
         .task(id:model.profile+String(refresh)) {

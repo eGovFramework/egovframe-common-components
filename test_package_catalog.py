@@ -58,6 +58,13 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(rows['gh']['required'])
         self.assertNotIn(catalog.GCM, self.rows('public'))
 
+    def test_listing_does_not_authorize_after_declaration_removed(self):
+        self.assertIn('install', self.rows()['glab']['actions'])
+        (self.root/'Brewfile.optional').write_text('')
+        self.assertNotIn('install', self.rows()['glab']['actions'])
+        with self.assertRaises(ValueError):
+            catalog.command(['preview', 'personal', 'install', 'glab'])
+
     def test_required_external_install_is_not_overwritten(self):
         external = self.root/'other'
         external.mkdir()

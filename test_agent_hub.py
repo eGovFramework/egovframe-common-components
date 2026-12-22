@@ -34,6 +34,22 @@ class AgentHub(unittest.TestCase):
         self.addCleanup(obj.stop)
         return obj.start()
 
+    def test_inventory_omits_discovery_and_apply_requires_current_model(self):
+        with patch.object(hub,'processes',return_value=set()):
+            report = hub.main(['inventory'])
+            self.assertEqual(report['models'],[])
+            self.assertEqual(report['restriction'],'')
+            self.catalog.assert_not_called()
+            self.assertEqual(hub.main(['status'])['models'][0]['id'],self.args[3])
+            self.allowed.side_effect = ValueError('restricted')
+            self.assertEqual(hub.main(['inventory'])['restriction'],'restricted')
+        self.allowed.side_effect = None
+        approval = hub.main(['plan',*self.args])['token']
+        self.catalog.return_value = ([], '모델 제거됨')
+        with self.assertRaisesRegex(ValueError,'모델 제거됨'):
+            hub.main(['apply',approval,*self.args])
+        self.opened.assert_not_called()
+
     def test_preview_then_quoted_terminal_command(self):
         preview = hub.main(['plan',*self.args])
         self.opened.assert_not_called()

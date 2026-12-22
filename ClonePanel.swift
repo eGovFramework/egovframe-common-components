@@ -102,8 +102,10 @@ struct ClonePanel:View {
         .interactiveDismissDisabled(busy)
         .task {
             do {
-                let text = try await Task.detached { try query("git-clone",["options"]) }.value
-                let value = try JSONDecoder().decode(CloneOptions.self,from:Data(text.utf8))
+                let value = try await Task.detached {
+                    try JSONDecoder().decode(CloneOptions.self,from:queryData("git-clone",["options"]))
+                }.value
+                try Task.checkCancellation()
                 options = value
                 request.group = value.groups.first ?? "personal"
             } catch { self.error = error.localizedDescription }
@@ -180,8 +182,9 @@ struct ClonePanel:View {
             defer { busy = false; request.confirmed = "" }
             do {
                 let input = String(decoding:try JSONEncoder().encode(payload),as:UTF8.self)
-                let text = try await Task.detached { try query("git-clone",[confirmed ? "clone":"plan"],input:input) }.value
-                let info = try JSONDecoder().decode(CloneResult.self,from:Data(text.utf8))
+                let info = try await Task.detached {
+                    try JSONDecoder().decode(CloneResult.self,from:queryData("git-clone",[confirmed ? "clone":"plan"],input:input))
+                }.value
                 if confirmed { result = info } else { preview = info }
             } catch { self.error = error.localizedDescription }
         }

@@ -1,0 +1,124 @@
+"""Opt-in project checkpoints. Store no assistant transcript or file contents."""
+from contextlib import contextmanager
+import hashlib
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import time
+
+import next_task
+import relay
+import workbench as w
+
+_PRIVATE = re.compile(r'-----BEGIN|://|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|eyJ)|password|passwd|passphrase|bearer|authorization|cookie|secret|credential|private[ _-]?key|api[ _-]?key|비밀|암호|인증키|비밀번호|토큰\s*[:=]|[a-z0-9_+-]{32,}',re.I)
+
+
+def _safe(text):
+    return isinstance(text,str) and 0<len(text)<=4000 and text.isprintable() and not _PRIVATE.search(text)
+
+
+def _location(path):
+    root = Path(path)
+    info = root.stat()
+    w.require(root.is_absolute() and root.resolve()==root and root.is_dir(),'프로젝트 경로 확인 필요')
+    key = hashlib.sha256(os.fsencode(root)).hexdigest()
+    return w.STATE.parent/'space-memory'/(key+'.json'), [info.st_dev,info.st_ino]
+
+
+@contextmanager
+def _record(path,enable=False):
+    file,identity = _location(path)
+    directory = file.parent
+    if not enable and not directory.exists():
+        yield None
+        return
+    w.require(directory.resolve()==directory,'작업 기억 경로를 확인하세요.')
+    if enable:
+        directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+    info = directory.stat()
+    w.require(info.st_uid==os.getuid() and not stat.S_IMODE(info.st_mode)&0o077,'작업 기억 권한을 확인하세요.')
+    with relay.lock(directory/'update.lock',True):
+        data = None
+        if file.exists() and not file.is_symlink():
+            data = relay.read(file)
+            if data['identity']!=identity:
+                data = None
+        if enable and data is None:
+            data = dict(identity=identity,history={},items={})
+        if data is None:
+            yield None
+            return
+        before = repr(data)
+        yield data
+        if not data:
+            file.unlink(missing_ok=True)
+        elif enable or repr(data)!=before:
+            relay.store(file,data)
+
+
+def _view(data):
+    return dict(enabled=data is not None,items=sorted((data or {}).get('items',{}).values(),key=lambda v:-v['at']))
+
+
+def status(path, action='status'):
+    w.require(action in ('status','enable','disable'),'작업 기억 설정 확인 필요')
+    with _record(path,action=='enable') as data:
+        if action=='disable' and data is not None:
+            data.clear()
+            return _view(None)
+        return _view(data)
+
+
+def begin(path,agent,text):
+    with _record(path) as data:
+        if data is None:
+            return None
+        items = data['items']
+        source = next((v for v in sorted(items.values(),key=lambda v:-v['at']) if v['state']=='next' and v['text']==text),None)
+        if not _safe(text):
+            items.pop(agent,None)
+            return None
+        if source:
+            # Learn only a recommendation the user actually submitted, never a model's own output alone.
+            data['history'][source['topic']] = text
+        token = secrets.token_hex(12)
+        items[agent] = dict(id=token,agent=agent,text=text,state='pending',at=time.time())
+        if len(items)>12:
+            del items[min(items,key=lambda key:items[key]['at'])]
+        return token
+
+
+def _topic(reply):
+    return next((key for key,_ in next_task._STEPS if re.search(key,reply,re.I)),'.')
+
+
+def complete(path,agent,token,result):
+    if token is None or result['state']=='blocked':
+        return
+    with _record(path) as data:
+        item = data and data['items'].get(agent)
+        if not item or item['id']!=token:
+            return
+        topic = _topic(result['text'])
+        choice = data['history'].get(topic)
+        if not choice or choice==item['text']:
+            choice = next_task.template(item['text'],result['text'],'')
+        item.update(state='next',topic=topic,text=choice,at=time.time())
+
+
+def predict(path,agent,previous,reply,draft):
+    topic = _topic(reply)
+    with _record(path) as data:
+        choice = data and data['history'].get(topic)
+        item = data and data['items'].get(agent)
+        version = item and item['id']
+    if not choice or not choice.startswith(draft) or choice in (previous,draft):
+        choice = next_task.suggest(previous,reply,draft)
+    if version and not draft and _safe(choice):
+        with _record(path) as data:
+            item = data and data['items'].get(agent)
+            if item and item['id']==version and item['state']=='next' and item['topic']==topic:
+                item['text']=choice
+    return choice

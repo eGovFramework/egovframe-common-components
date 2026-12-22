@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#006655">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="MARU">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" sizes="192x192" href="/icon-192.png">
+  <link rel="icon" sizes="512x512" href="/icon-512.png">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <title>MARU · 개인 프로젝트</title>
+  <link rel="stylesheet" href="/mobile.css">
+  <script src="/mobile.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <h1><span class="mark" aria-hidden="true"></span>MARU</h1>
+      <span class="scope">개인 프로젝트</span>
+      <button id="memory" disabled>작업 기억</button>
+      <button id="refresh" aria-label="상태 새로고침" title="상태 새로고침">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>
+      </button>
+    </div>
+    <div class="targets">
+      <label>프로젝트<select id="project" disabled><option>불러오는 중…</option></select></label>
+      <label>에이전트<select id="agent" disabled><option>선택 대기</option></select></label>
+      <button id="start" disabled>+ 실행</button>
+    </div>
+    <div id="status" role="status">연결 확인 중…</div>
+  </header>
+  <main id="conversation" aria-label="대화">
+    <section id="welcome">
+      <span class="mark" aria-hidden="true"></span>
+      <h2 id="title">프로젝트 대화</h2>
+      <p id="guide">이 탭에서 주고받은 메시지만 표시합니다.</p>
+      <div id="examples" hidden></div>
+    </section>
+    <div id="messages" role="log" aria-label="메시지"></div>
+  </main>
+  <footer>
+    <div id="notice" role="alert"></div>
+    <div class="composer">
+      <div id="popup" hidden>
+        <div id="hint" role="status"></div>
+        <div id="choices" role="listbox" aria-label="자동 완성"></div>
+      </div>
+      <div class="editor">
+        <textarea id="text" rows="2" maxlength="4000" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="메시지" aria-autocomplete="list" aria-controls="choices" placeholder="메시지를 입력하세요" disabled></textarea>
+        <div id="ghost" aria-hidden="true" hidden><span id="prefix"></span><span id="tail"></span></div>
+      </div>
+      <div class="bar">
+        <button id="file" disabled><b>@</b> 파일</button>
+        <button id="snippet" disabled><b>/</b> 문구</button>
+        <button id="accept" hidden>로컬 제안 <kbd>Tab</kbd></button>
+        <button id="send" aria-label="전송" title="전송" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+        </button>
+      </div>
+    </div>
+    <small>대화는 새로고침하면 사라집니다.</small>
+  </footer>
+  <dialog id="recall" aria-labelledby="recallTitle">
+    <h2 id="recallTitle">프로젝트 작업 기억</h2>
+    <p id="memoryName"></p>
+    <p>켜면 최근 요청과 다음 추천을 Mac에 저장합니다. 직접 전송한 추천은 비슷한 상황에서 우선 제안합니다. 비밀이나 개인정보는 입력하지 마세요.</p>
+    <p id="memoryState" role="status"></p>
+    <div id="tasks"></div>
+    <div class="bar"><button id="closeRecall">닫기</button><button id="toggleMemory" disabled>켜기</button></div>
+  </dialog>
+  <dialog id="launch" aria-labelledby="launchTitle">
+    <h2 id="launchTitle">새 에이전트 실행</h2>
+    <p id="destination"></p>
+    <label>에이전트 종류<select id="kind">
+      <option value="omp">OMP</option>
+      <option value="claude">Claude</option>
+      <option value="codex">Codex</option>
+    </select></label>
+    <p>Mac에서 새 세션을 시작합니다. 요청과 프로젝트 내용이 모델 제공자에게 전달될 수 있으며, 사용량이 차감될 수 있습니다. 메시지는 직접 전송하세요.</p>
+    <div class="bar"><button id="cancel">취소</button><button id="confirm">실행하기</button></div>
+  </dialog>
+</body>
+</html>

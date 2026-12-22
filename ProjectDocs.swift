@@ -31,8 +31,8 @@ private struct DocsResponse: Decodable {
 private func docsQuery(_ project: String, _ command: String, _ args: [String:Any]) async throws -> DocsResponse {
     let data = try JSONSerialization.data(withJSONObject: args)
     return try await Task.detached(priority: .userInitiated) {
-        let raw = try query("deliverables", [project,command], input: String(decoding:data,as:UTF8.self))
-        return try JSONDecoder().decode(DocsResponse.self, from: Data(raw.utf8))
+        let raw = try queryData("deliverables", [project,command], input: String(decoding:data,as:UTF8.self))
+        return try JSONDecoder().decode(DocsResponse.self, from: raw)
     }.value
 }
 

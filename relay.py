@@ -22,6 +22,10 @@ from relay_journal import Journal
 ROOT = w.STATE.parent/'relay'
 DEFAULTS = w.HOME/'.config/maru-workbench/relay-defaults.json'
 ROLES = ('lead', 'worker', 'scout', 'review')
+TERMINALS = {
+    'ghostty': Path('/Applications/Ghostty.app/Contents/MacOS/ghostty'),
+    'terminal': Path('/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal'),
+}
 
 
 def read(path):
@@ -68,11 +72,12 @@ def snapshot(db, cfg, dashboard=False, refresh=False):
     cache = ROOT/('local.json' if local else 'usage.json')
     with lock(ROOT/'usage.lock', True):
         if not refresh and cache.exists() and 0 <= time.time()-cache.stat().st_mtime < 30:
-            return read(cache)
+            snap = read(cache)
+            return snap, db.metrics() if dashboard else None
         snap = relay_usage.snapshot(local_only=local)
+        metrics = db.metrics(snap)
         store(cache, snap)
-        db.metrics(snap)
-        return snap
+        return snap, metrics
 
 
 def routes(cfg, snap):
@@ -93,20 +98,29 @@ def scope_for(project, cfg, choices):
                 allowed=allowed, targets={model:lab_inference.target(model) for model in allowed})
 
 
-def launch(db, cfg, project, token=None, resume=None):
-    import studio
+def launch(db, cfg, project, terminal, token=None, resume=None):
+    import agent_hub, studio
+    require(isinstance(terminal,str) and terminal in TERMINALS,'실행 터미널을 선택하세요.')
+    binary = TERMINALS[terminal]
+    label = agent_hub.TERMINALS[terminal]
+    require(binary.is_file() and os.access(binary,os.X_OK),label+' 설치 상태를 확인하거나 다른 터미널을 선택하세요.')
+    omp = agent_hub.executable('omp')
+    require(omp and os.access(omp,os.X_OK),'OMP 설치 상태를 확인하세요.')
     personal()
-    choices = routes(cfg, snapshot(db,cfg))
+    choices = routes(cfg, snapshot(db,cfg)[0])
     scope = scope_for(project,cfg,choices)
+    scope['omp'] = omp
     lead = choices['lead'][0]
     if resume:
         old = read(ROOT/resume['id']/'scope.json')
         require(resume['checkpoint'] and old['identity']==scope['identity'] and old['policy']==scope['policy']
                 and all(old['targets'].get(k)==v for k,v in scope['targets'].items()),
                 '프로젝트 또는 허용 대상이 달라졌습니다. 기존 기록을 다른 대상에 넘기지 않고 새 세션으로 시작하세요.')
-        if not cfg['automatic']:
-            require(any(r['model']==resume['model'] for r in choices['lead']), '기존 모델을 사용할 수 없습니다.')
-    message = (f"관리형 OMP · macOS 터미널\n{project}\n시작 · {lead['model']}\n"
+        previous = next((r for r in choices['lead'] if r['model']==resume['model']),None)
+        require(previous or (cfg['automatic'] and not resume['unsafe']), '기존 모델을 사용할 수 없습니다.')
+        lead = previous or lead
+    message = (f"관리형 OMP · {label}\n{project}\n시작 · {lead['model']}\n"
+               + ('이전 대화 요약과 변경된 파일 경로가 허용 모델에 전달될 수 있습니다.\n' if resume else '')
                + '허용 모델 · '+', '.join(sorted(scope['allowed']))
                + '\n요청·코드·도구 결과가 허용 모델에 전달될 수 있습니다. 프로젝트와 모든 전송 대상을 확인하세요.'
                + ('\n목표·진행 요약과 파일 경로를 이 Mac에 저장합니다.' if cfg['checkpoint'] else '\n종료 후 인계 기록을 남기지 않습니다.'))
@@ -116,22 +130,45 @@ def launch(db, cfg, project, token=None, resume=None):
     def open_session():
         session = resume or db.new(project, lead['id'], lead['model'], cfg['checkpoint'])
         folder = ROOT/session['id']
-        folder.mkdir(exist_ok=True, mode=0o700)
-        require(folder.resolve()==folder, '세션 경로 확인 필요')
-        with lock(folder/'active'):
+        command = folder/'MARU.command'
+        ticket = folder/'ticket.json'
+        app = binary.parents[2]
+        opened = created = False
+        try:
             if not resume:
-                store(folder/'scope.json',scope)
-            db.record(session['id'],{'event':'approval'},approved=True)
-            command = folder/'MARU.command'
-            store(folder/'ticket.json', {'expires':time.time()+90})
-            with tempfile.NamedTemporaryFile(dir=folder,delete=False,mode='w') as f:
-                f.write('#!/bin/sh\nexec '+shlex.join([str(BASE/'maru'),'relay','attach',session['id']])+'\n')
-                os.fchmod(f.fileno(),0o700)
-            os.replace(f.name,command)
-        w.run('/usr/bin/open','-a','/System/Applications/Utilities/Terminal.app',command)
-        return '터미널에 관리형 OMP 실행을 요청했습니다.'
+                folder.mkdir(mode=0o700)
+                created = True
+            with lock(folder/'active'):
+                if resume:
+                    require(db.get(session['id'])==session,'체크포인트가 변경되었습니다. 다시 확인하세요.')
+                require(not ticket.exists() or read(ticket)['expires']<time.time(),'이미 터미널에서 시작을 기다리는 세션입니다.')
+                try:
+                    if not resume:
+                        store(folder/'scope.json',scope)
+                    store(ticket, dict(expires=time.time()+90,terminal=terminal,scope=scope))
+                    command.unlink(missing_ok=True)
+                    with command.open('x') as f:
+                        os.fchmod(f.fileno(),0o700)
+                        f.write('#!/bin/sh\nexec '+shlex.join([str(BASE/'maru'),'relay','attach',session['id']])+'\n')
+                    if terminal=='ghostty':
+                        w.run('/usr/bin/open','-na',app,'--args','-e','/bin/sh',command)
+                    else:
+                        w.run('/usr/bin/open','-a',app,command)
+                    db.record(session['id'],{'event':'approval'},approved=True)
+                    opened = True
+                finally:
+                    if not opened:
+                        ticket.unlink(missing_ok=True)
+                        command.unlink(missing_ok=True)
+        finally:
+            if not resume and not opened:
+                db.clear(session['id'])
+                if created:
+                    clear_files(folder)
+                    folder.rmdir()
+        return label+'에 관리형 OMP 실행을 요청했습니다.'
 
-    page.action('run','시작',message,open_session,scope)
+    page.action('run','시작',message,open_session,[scope,terminal,resume])
     return page.execute('run',token)
 
 
@@ -153,47 +190,59 @@ def overlay(cfg, choices, model, allowed):
                 providers=dict(cacheWarming='off'), autoResume=False, models=dict(noJudge=True,noSpotlight=True))
 
 
-def attach(db, cfg, sid):
-    import lab_inference
-    folder = ROOT/sid
-    with lock(folder/'active'):
-        ticket = folder/'ticket.json'
-        require(ticket.exists() and read(ticket)['expires']>=time.time(), '시작 승인이 만료되었습니다.')
-        ticket.unlink()
-        (folder/'MARU.command').unlink()
+@contextmanager
+def approved_session(db, folder, sid):
+    require(folder.resolve()==folder, '세션 경로 확인 필요')
+    ticket = folder/'ticket.json'
+    # A fast terminal may reach attach before open(1) has returned and released the lock.
+    require(ticket.exists(), '시작 승인이 만료되었습니다.')
+    with lock(folder/'active',True):
+        require(ticket.exists(), '시작 승인이 만료되었습니다.')
         session = db.get(sid)
+        try:
+            approval = read(ticket)
+            ticket.unlink()
+            (folder/'MARU.command').unlink(missing_ok=True)
+            require(approval['expires']>=time.time(), '시작 승인이 만료되었습니다.')
+            yield session, approval['scope']
+        finally:
+            if session['checkpoint']:
+                if db.get(sid)['state'] in ('new','running'):
+                    db.record(sid,dict(event='finish',state='interrupted'))
+            else:
+                db.discard(sid)
+                clear_files(folder)
+                folder.rmdir()
+
+
+def attach(db, cfg, sid):
+    import agent_hub
+    folder = ROOT/sid
+    with approved_session(db,folder,sid) as (session,scope):
         project = session['project']
-        scope = read(folder/'scope.json')
         personal()
-        choices = routes(cfg,snapshot(db,cfg))
+        choices = routes(cfg,snapshot(db,cfg)[0])
         actual = scope_for(project,cfg,choices)
         require(actual['identity']==scope['identity'] and actual['policy']==scope['policy']
                 and all(scope['targets'].get(k)==v for k,v in actual['targets'].items()), '실행 대상이 달라졌습니다. 다시 확인하세요.')
         model = session['model']
         if model not in [r['model'] for r in choices['lead']]:
-            require(cfg['automatic'], '시작 모델을 사용할 수 없습니다.')
+            require(cfg['automatic'] and not session['unsafe'], '시작 모델을 사용할 수 없습니다.')
             model = choices['lead'][0]['model']
+        binary = agent_hub.executable('omp')
+        require(binary==scope['omp'] and os.access(binary,os.X_OK),'OMP 설치 상태를 확인하세요.')
+        store(folder/'scope.json',scope)
         env = {k:v for k,v in os.environ.items() if k in ('HOME','PATH','USER','LOGNAME','SHELL','TERM','TERM_PROGRAM','COLORTERM','TMPDIR','LANG','SSH_AUTH_SOCK','LC_CTYPE')}
         env.update(MARU_RELAY_ID=sid,MARU_RELAY_CLI=str(BASE/'maru'),MARU_RELAY_PROJECT=project)
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             config = Path(tmp)/'session.yml'
             store(config,overlay(cfg,choices,model,actual['allowed']))
-            args = [lab_inference.executable(),'--no-session','--config',str(config),'--no-extensions',
+            args = [binary,'--no-session','--config',str(config),'--no-extensions',
                     '--trusted-extension',str(BASE/'relay_session.ts'),'--model',model,'--approval-mode','always-ask',
                     '--no-judge','--no-spotlight','--service-tier','none']
             if set(actual['allowed'].values())=={'local'}:
                 args += ['--offline','--no-skills','--only-mcp','maru-local-none']
-            try:
-                code = subprocess.call(args,cwd=project,env=env)
-            finally:
-                if session['checkpoint']:
-                    if db.get(sid)['state'] in ('new','running'):
-                        db.record(sid,dict(event='finish',state='interrupted'))
-                else:
-                    db.discard(sid)
-                    clear_files(folder)
-        if not session['checkpoint']:
-            folder.rmdir()
+            code = subprocess.call(args,cwd=project,env=env)
         require(code==0,'OMP가 중단되었습니다. 사용량과 인계 기록을 확인하세요.')
 
 
@@ -247,7 +296,7 @@ def event(db,cfg,sid,data):
         if action=='failure':
             excluded[provider]=now+(300 if data['kind']=='limit' else 60)
             store(cooldown,excluded)
-        snap = snapshot(db,cfg,refresh=action=='failure')
+        snap, _ = snapshot(db,cfg,refresh=action=='failure')
         candidates = [r for r in policy.select(cfg,snap,role,exclude=list(excluded)) if r['model'] in scope['allowed']]
         main = role=='lead' and action!='subagent'
         current = next((r for r in candidates if r['model']==session['model']),None)
@@ -272,34 +321,48 @@ def event(db,cfg,sid,data):
 def main(action,data):
     ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
     require(ROOT.resolve()==ROOT and ROOT.stat().st_uid==os.getuid(),'협업 기록 경로를 확인하세요.')
+    if action=='purge-cache':
+        with lock(ROOT/'usage.lock',True):
+            for name in ('local.json','usage.json'):
+                (ROOT/name).unlink(missing_ok=True)
+        return {'message':'협업 사용량 캐시를 비웠습니다.'}
     if action=='save':
         store(ROOT/'settings.json',policy.validate(data))
         return {'message':'저장했습니다. 실행 중인 관리형 세션은 설정 변경 시 다시 시작하세요.'}
     cfg = settings()
     db = Journal(ROOT/'sessions.sqlite3')
-    if action=='status':
+    if action in ('status','dashboard'):
         import relay_usage
         try:
             personal()
         except (ValueError,OSError):
-            snap = relay_usage.unavailable()
+            snap, metrics = relay_usage.unavailable(), db.metrics()
         else:
-            snap = snapshot(db,cfg,dashboard=True,refresh=True)
-        return dict(settings=cfg,snapshot=snap,routes=routes(cfg,snap),metrics=db.metrics(),sessions=db.sessions())
+            snap, metrics = snapshot(db,cfg,dashboard=True,refresh=action=='status')
+        return dict(settings=cfg,snapshot=snap,routes=routes(cfg,snap),metrics=metrics,sessions=db.sessions())
+    token = None
+    if action in ('launch','resume'):
+        token = data.get('token')
+        require(isinstance(token,str) and token,'실행 승인이 필요합니다.')
     if action in ('plan','launch'):
-        token = data['token'] if action=='launch' else None
-        require(action=='plan' or isinstance(token,str),'실행 승인이 필요합니다.')
-        return launch(db,cfg,data['project'],token)
+        return launch(db,cfg,data['project'],data.get('terminal'),token)
     sid = data['id']
     require(re.fullmatch('[a-f0-9]{32}',sid),'작업 기록을 확인하세요.')
     if action=='event':
         return event(db,cfg,sid,data)
     if action=='attach':
         return attach(db,cfg,sid)
-    session = db.get(sid)
-    if action=='resume':
-        return launch(db,cfg,session['project'],resume=session)
+    if action in ('resume-plan','resume'):
+        folder = ROOT/sid
+        require(folder.resolve()==folder and folder.is_dir(),'세션 경로 확인 필요')
+        with lock(folder/'active'):
+            ticket = folder/'ticket.json'
+            require(not ticket.exists() or read(ticket)['expires']<time.time(),'이미 터미널에서 시작을 기다리는 세션입니다.')
+            session = db.get(sid)
+            require(session['state'] in ('interrupted','completed'),'종료된 체크포인트만 이어서 할 수 있습니다.')
+        return launch(db,cfg,session['project'],data.get('terminal'),token,resume=session)
     require(action=='clear','협업 명령을 확인하세요.')
+    db.get(sid)
     folder = ROOT/sid
     if folder.exists():
         with lock(folder/'active'):
@@ -316,7 +379,7 @@ if __name__=='__main__':
         verb = sys.argv[1]
         if verb=='attach':
             body = {'id':sys.argv[2]}
-        elif verb=='status':
+        elif verb in ('status','dashboard','purge-cache'):
             body = {}
         else:
             body = json.loads(sys.stdin.buffer.read(65536))

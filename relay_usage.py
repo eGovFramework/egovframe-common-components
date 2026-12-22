@@ -164,17 +164,19 @@ def _cloud(key, reports, auth, models, now):
 def _local(cli, models):
     row = _account('local', 'Qwen4', [])
     row.update(plan='로컬', reason='Brain 연결과 OMP 모델 등록 확인 필요')
+    if not cli or models == []:
+        return row
     try:
         profile = splash_auth.profile()
-        if not cli or not profile:
+        if not profile:
             return row
         base = splash_auth.base_of(profile)
-        selector = local_ai.provider(base) + '/brain-uncensored'
+        provider = local_ai.provider(base)
+        selector = provider + '/brain-uncensored'
         # The registered models.yml is the offline catalog. Never run cloud
         # discovery in a local session, even with OMP's advisory --offline.
         if models is not None and selector not in models:
             return row
-        provider = local_ai.provider(base)
         item = local_ai.catalog()[1]['providers'].get(provider)
         if not local_ai.owned(provider, item) or not any(m['id'] == 'brain-uncensored' for m in item['models']):
             return row
@@ -202,12 +204,15 @@ def snapshot(local_only=False):
         with ThreadPoolExecutor(max_workers=2) as pool:
             usage = pool.submit(_usage, cli)
             logins = pool.submit(_usage, cli, True)
-            for model in lab_inference.catalog()[0]:
+            for model in lab_inference.catalog(cli)[0]:
                 key = provider_id(model['id'])
                 if key:
                     groups[key].append(model['id'])
+            # Probe only advertised local models while quota requests finish.
+            local = _local(cli, groups['local'])
             reports, auth = usage.result(), logins.result()
-    local = _local(cli, None if local_only else groups['local'])
+    else:
+        local = _local(cli, None)
     now = int(time.time())
     accounts = [_cloud(key, reports, auth, groups[key], now) for key in _CLOUD]
     if local_only:

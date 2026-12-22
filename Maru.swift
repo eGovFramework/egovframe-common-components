@@ -5,26 +5,59 @@ import AppKit
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@Sendable (Int)->Void)? = nil) throws -> String {
-    let p = Process(), pipe = Pipe()
+    let data = try queryData(command,extra,input:input,progress:progress)
+    return String(decoding:data, as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
+}
+
+func queryData(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@Sendable (Int)->Void)? = nil) throws -> Data {
+    try WorkbenchCache.shared.read(command,extra,eligible:input == nil && progress == nil) {
+        try runCommand(Process(),command,extra,input:input,progress:progress)
+    }
+}
+
+// Dedicated, unshared read processes only. Never terminate a write or another view's read.
+func remoteRead(_ action:String, input:String) async throws -> Data {
+    let process = Process()
+    return try await withTaskCancellationHandler {
+        try Task.checkCancellation()
+        let result = try await Task.detached {
+            try runCommand(process,"remote-browser",[action],input:input,progress:nil)
+        }.value
+        try Task.checkCancellation()
+        return result
+    } onCancel: {
+        if process.isRunning { process.terminate() }
+    }
+}
+
+private func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,progress:(@Sendable (Int)->Void)?) throws -> Data {
+    let monitor = PerformanceMonitor.shared
+    let start = ProcessInfo.processInfo.systemUptime
+    monitor.started(command)
+    defer { monitor.finished(command,seconds:ProcessInfo.processInfo.systemUptime-start) }
+    let pipe = Pipe()
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
     p.arguments = [command]+extra
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
     let detail = ["ssh","ai","ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline","models","configure","assistants","security",
                    "git-accounts","remote-browser","git-clone","essential","package-catalog","service-center","relay",
-                   "agent-hub","project-overview","project-trees","project-tasks","project-check","integrity","deliverables","doc-export"].contains(command)
+                   "spaces","agent-hub","project-overview","project-trees","project-tasks","project-check","integrity","deliverables","doc-export"].contains(command)
     if detail { p.standardError = pipe }
     p.standardOutput = pipe
-    let request = Pipe()
-    if input != nil { p.standardInput = request }
-    if progress != nil {
+    let inventory = command == "studio" && extra == ["inventory"] && input == nil
+    let payload = inventory ? PortfolioStackCache.shared.input : input
+    let request = payload == nil ? nil : Pipe()
+    if let request { p.standardInput = request }
+    if progress != nil || inventory {
         var env = ProcessInfo.processInfo.environment
-        env["MARU_BATCH_PROGRESS"] = "1"
+        if progress != nil { env["MARU_BATCH_PROGRESS"] = "1" }
+        if inventory && payload != nil { env["MARU_INVENTORY_CACHE"] = "1" }
         p.environment = env
     }
     try p.run()
-    if let value = input {
+    if let value = payload, let request {
+        defer { try? request.fileHandleForWriting.close() }
         try request.fileHandleForWriting.write(contentsOf:Data(value.utf8))
-        try request.fileHandleForWriting.close()
     }
     var data = Data()
     if let progress {
@@ -47,7 +80,7 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
     }
     p.waitUntilExit()
     guard p.terminationStatus == 0 else { throw NSError(domain:"MARU", code:Int(p.terminationStatus), userInfo:[NSLocalizedDescriptionKey:detail ? String(decoding:data,as:UTF8.self) : "명령 실행 실패"]) }
-    return String(decoding:data, as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
+    return data
 }
 
 @MainActor final class Model:ObservableObject {
@@ -116,38 +149,33 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
         }
         return routes
     }
-    @Published var fleet = "등록 상태 확인 중"
-    static func fleetLabel(_ raw:String) -> String {
-        guard let data = try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],
-              let rows = data["rows"] as? [[String:Any]] else { return "기기 정보 조회 불가" }
-        let titles = rows.compactMap { $0["title"] as? String }
-        return titles.first{$0.hasPrefix("Splash · ")}.map{$0+" 등록"} ?? titles.first{$0.hasPrefix("omp · ")}.map{$0+" 등록"} ?? "Brain 미등록"
+    @Published var report = "" {
+        didSet {
+            rows = report.split(separator:"\n").lazy.filter{$0.hasPrefix("| ")}.dropFirst(2).compactMap {
+                let parts = $0.split(separator:"|").map{$0.trimmingCharacters(in:.whitespaces)}
+                return parts.count == 2 ? parts : nil
+            }
+            attention = rows.filter { Self.issue($0[1]) != nil }
+        }
     }
-    @Published var report = ""
+    private(set) var rows:[[String]] = []
+    private(set) var attention:[[String]] = []
     @Published var tools = ""
     @Published var readiness = ""
     @Published var file:URL?
     @Published var busy = false
     @Published var error = ""
-    var rows:[[String]] {
-        report.components(separatedBy:"\n").filter{$0.hasPrefix("| ")}.dropFirst(2).map{
-            $0.split(separator:"|").map{$0.trimmingCharacters(in:.whitespaces)}
-        }.filter{$0.count == 2}
-    }
     static func issue(_ value:String)->String? {
         if value.contains("비활성") {return "비활성"}
         if value.contains("불가") {return "조회 불가"}
         if value.contains("업데이트 필요") {return "업데이트 필요"}
         return nil
     }
-    var attention:[[String]] {
-        rows.filter { Self.issue($0[1]) != nil }
-    }
     var summary:String {
         if busy {return "점검 중…"}
         if !error.isEmpty {return "점검 실패"}
         if rows.isEmpty {return "점검 대기"}
-        let issues = rows.compactMap { Self.issue($0[1]) }
+        let issues = attention.compactMap { Self.issue($0[1]) }
         if issues.isEmpty {return "\(rows.count)개 항목 확인 완료"}
         return ["비활성","조회 불가","업데이트 필요"].compactMap { key -> String? in
             let count = issues.filter { $0 == key }.count
@@ -166,20 +194,53 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
             loadingReadiness = false
         }
     }
+    private var loadingTools = false
+    func loadTools() {
+        guard !loadingTools else {return}
+        loadingTools = true
+        Task {
+            tools = await Task.detached(priority:.utility) { (try? query("tools")) ?? "" }.value
+            loadingTools = false
+        }
+    }
+
+    private var scheduled = false
+    func scheduleCheck() {
+        guard !scheduled, !busy, file == nil else {return}
+        scheduled = true
+        Task {
+            let prior = await Task.detached(priority:.utility) { () -> (URL,String)? in
+                guard let path = try? query("network",["latest"]), !path.isEmpty else {return nil}
+                let fd = Darwin.open(path,O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+                guard fd >= 0 else {return nil}
+                defer { Darwin.close(fd) }
+                var info = stat()
+                guard fstat(fd,&info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+                      info.st_size <= 1024*1024,
+                      let data = try? FileHandle(fileDescriptor:fd,closeOnDealloc:false).read(upToCount:1024*1024),
+                      let text = String(data:data,encoding:.utf8) else {return nil}
+                return (URL(fileURLWithPath:path),text)
+            }.value
+            guard !busy, file == nil else {return}
+            if let prior { file = prior.0; report = prior.1 }
+            // Keep the first project listing ahead of background system diagnostics.
+            if ![1,2,4,8].contains(tab ?? 18) {
+                try? await Task.sleep(nanoseconds:ProcessInfo.processInfo.isLowPowerModeEnabled ? 2_000_000_000 : 450_000_000)
+            }
+            if !busy && file == prior?.0 { refresh() }
+        }
+    }
+
     func refresh(using read:@escaping Read = {try query($0,$1)}) {
         guard !busy else{return}
         busy = true
         error = ""
         Task {
             defer { busy = false }
-            let inventory = Task.detached { try? read("tools",[]) }
-            let devices = Task.detached { try? read("studio",["fleet","status"]) }
-            let reportTask = Task.detached {
+            let reportTask = Task.detached(priority:.utility) {
                 let url = URL(fileURLWithPath:try read("report",[]))
                 return (url,try String(contentsOf:url,encoding:.utf8))
             }
-            tools = await inventory.value ?? ""
-            fleet = Self.fleetLabel(await devices.value ?? "")
             do {
                 let (url,text) = try await reportTask.value
                 file = url
@@ -236,7 +297,7 @@ struct MenuGroup: Identifiable {
             .init("프로젝트","folder",[18,WorkPage.remote.rawValue,6],["로컬 프로젝트","원격 저장소","Git 계정"]),
             .init("개발/운영도구","hammer",tools,labels),
             .init("로컬 LLM 환경","cpu",ToolArea.llm.routes,ToolArea.llm.routes.map { pages[$0] }),
-            .init("에이전트","person.2",[7,61,62,20,26,27],["실행","구독 및 사용량","협업 및 자동 전환","모델 관리","토큰 최적화","벤치마크"]),
+            .init("에이전트","person.2",[7,WorkPage.spaces.rawValue,61,62,20,26,27],["실행","Herdr 공간","구독 및 사용량","협업 및 자동 전환","모델 관리","토큰 최적화","벤치마크"]),
             .init("연결","network",[2,17,9],["네트워크","SSH 설정","업무 계정"]),
             .init("보안","lock.shield",[8,23,4,1],["보안","공급망","보고서","시스템"]),
             .init("관리","slider.horizontal.3",[10,5,25,WorkPage.app.rawValue],["설치 및 복원","필수 저장소","조직 정책","앱 관리"])
@@ -245,6 +306,7 @@ struct MenuGroup: Identifiable {
     static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 인덱스 절감 통계",27:"내 문제 풀이 비교 근거 검색 코딩 자동 수정 Qwen4 JavaScript 측정 이력", 3:"Homebrew brew", 8:"ClamAV 예약 정기 검사 격리 치료 알림 LuLu KnockKnock BlockBlock OverSight", 9:"iCloud Google Exchange 메일 캘린더 연락처 미리알림 메모",
         1:"방화벽 FileVault Gatekeeper SIP XProtect", 23:"Syft Gitleaks Trivy SBOM", 4:"날짜 기간 경고 Markdown 마크다운",
         61:"플랜 잔여량 한도 비용 요금 Claude Copilot",62:"라우팅 대체 모델 인계 체크포인트 예비량 복구",
+        WorkPage.spaces.rawValue:"모바일 채팅 Tailscale PWA 자동완성 에이전트 공간 동기화",
         28:"Home Brain 서버 복구",19:"환경 기준 개발 도구",WorkPage.execution.rawValue:"환경 기준 eGovFrame WAS DB",WorkPage.operations.rawValue:"환경 기준",WorkPage.llm.rawValue:"환경 기준 Brain",
         WorkPage.monitor.rawValue:"Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager",WorkPage.notify.rawValue:"Mattermost ntfy Slack Teams Discord Telegram Matrix Element",
         WorkPage.remote.rawValue:"GitHub GitLab Clone 복제 Sourcetree 브랜치 커밋",5:"저장소 연결 maru-workbench agent-workbench chezmoi-dotfiles",17:"SSH 인증키 공개키 키체인 GitHub GitLab",WorkPage.app.rawValue:"업데이트 이전 버전 복원",
@@ -318,6 +380,7 @@ struct Board:View {
     case WorkPage.setup.rawValue: essentials
     case WorkPage.app.rawValue: AppMaintenance(ops:ops,model:m)
     case 61,62: RelayPanel(route:selected,project:m.projectPath)
+    case WorkPage.spaces.rawValue: HerdrPanel(initialPath:m.projectPath)
     case 19,EnvironmentTab.start...:
         if let area = ToolArea.containing(selected) { toolContent(area) }
     case 12...17,20...26:
@@ -430,6 +493,7 @@ struct Board:View {
     }.padding(20).frame(width:500,height:420)
  }
  func reload(_ route:Int, manual:Bool = false, from oldRoute:Int? = nil) {
+    if manual { WorkbenchCache.shared.invalidate() }
     if ProjectSection.contains(route) {
         if manual || portfolio.snapshot == nil || oldRoute == 21 || oldRoute.map({!ProjectSection.contains($0) && $0 != 18}) == true {
             portfolio.refresh()
@@ -444,7 +508,7 @@ struct Board:View {
             [WorkPage.monitor,.notify,.backup].contains(where:{$0.rawValue==route}) {
             if manual || model.report == nil || oldRoute.flatMap(ToolArea.containing)?.id != area.id ||
                route == area.overview || oldRoute == area.routes.last {
-                model.load(area.id)
+                model.load(area.id,force:manual)
             }
             return
         }
@@ -452,7 +516,7 @@ struct Board:View {
     switch route {
     case 3:
         m.loadReadiness()
-        if manual { m.refresh() }
+        m.loadTools()
     case 5,6,WorkPage.remote.rawValue,WorkPage.setup.rawValue: break
     case 7:
         assistants.run()
@@ -462,8 +526,9 @@ struct Board:View {
     case 10,WorkPage.app.rawValue: ops.load()
     case 11:
         if !manual { runtimes.folder=m.projectPath }
-        runtimes.load()
+        runtimes.load(force:manual)
     case 18: portfolio.refresh()
+    case WorkPage.spaces.rawValue: if manual { HerdrModel.shared.update() }
     case 12...17,20...28,EnvironmentTab.start...: break
     default:
         if manual { m.refresh() }
@@ -500,6 +565,7 @@ struct Board:View {
         }.formStyle(.grouped).environment(\.workbenchRefresh,m.studioRefresh).id(selected)
         }
         }.navigationTitle(group.title).onChange(of:selected){old,page in
+            PerformanceMonitor.shared.beginScreen(pages[page])
             reload(page,from:old)
         }
         .toolbar {
@@ -538,7 +604,8 @@ struct Board:View {
     .onAppear {
         NSApp.applicationIconImage = Self.artwork
         locations.update()
-        if m.file==nil {m.refresh()}
+        PerformanceMonitor.shared.firstFrame()
+        m.scheduleCheck()
         if selected != 18 || locations.current != nil {reload(selected)}
         NSApp.activate(ignoringOtherApps:true)
     }.onChange(of:locations.error){_,error in
@@ -560,6 +627,7 @@ struct Board:View {
 }
 @main struct Maru:App {
  init() {
+    PerformanceMonitor.shared.start()
     if CommandLine.arguments.dropFirst().first == "--weekly-scan" {
         do { _ = try query("av", ["weekly"]); exit(0) }
         catch { exit(2) }

@@ -71,20 +71,22 @@ def processes():
         return None
 
 
-def status():
-    running = processes()
+def status(include_models=True):
     paths = {name:executable(name) for name in TOOLS}
     models, model_issue, restriction = [], '', ''
-    with ThreadPoolExecutor(max_workers=len(TOOLS)) as pool:
+    with ThreadPoolExecutor(max_workers=len(TOOLS)+2) as pool:
+        running_task = pool.submit(processes)
+        project_task = pool.submit(projects)
         versions = {name:pool.submit(version,path) for name,path in paths.items() if path}
-        rows, project_issue = projects()
         try:
             local_ai.allowed('http://127.0.0.1:8080/v1')
         except (ValueError,OSError) as exc:
-            restriction = str(exc)
+            restriction = str(exc) or '개인 네트워크 프로필을 확인하세요.'
         else:
-            if paths['omp']:
-                models, model_issue = lab_inference.catalog()
+            if include_models and paths['omp']:
+                models, model_issue = lab_inference.catalog(paths['omp'])
+        running = running_task.result()
+        rows, project_issue = project_task.result()
     tools = [dict(id=name,label=TOOLS[name],path=path,version=versions[name].result() if path else '',
                   running=None if running is None else name in running)
              for name,path in paths.items()]
@@ -110,7 +112,7 @@ def launch(args, token=None):
     message = f'{TOOLS[name]} · {TERMINALS[terminal]}\n{path}\n{binary}'
     if name=='omp':
         selector = args[3]
-        models, error = lab_inference.catalog()
+        models, error = lab_inference.catalog(binary)
         require(any(model['id']==selector for model in models), error or '사용 가능한 OMP 모델을 다시 선택하세요.')
         state.append(lab_inference.target(selector))
         message += '\n모델 · '+selector
@@ -122,6 +124,9 @@ def launch(args, token=None):
 
 
 def main(args):
+    if args==['inventory']:
+        # The app shares Studio's display catalog, never this live policy check.
+        return status(include_models=False)
     if args==['status']:
         return status()
     if args[:1]==['plan']:
@@ -129,7 +134,7 @@ def main(args):
     if args[:1]==['apply'] and len(args)>=2:
         with w.package_change():
             return launch(args[2:],args[1])
-    raise ValueError('maru agent-hub status | plan <도구> <터미널> <프로젝트> [OMP 모델] | apply <승인값> <도구> <터미널> <프로젝트> [OMP 모델]')
+    raise ValueError('maru agent-hub status | inventory | plan <도구> <터미널> <프로젝트> [OMP 모델] | apply <승인값> <도구> <터미널> <프로젝트> [OMP 모델]')
 
 
 if __name__=='__main__':

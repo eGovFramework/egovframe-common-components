@@ -1,3 +1,5 @@
+import io
+import json
 import tempfile
 from pathlib import Path
 import unittest
@@ -77,6 +79,60 @@ class Inventory(unittest.TestCase):
         self.assertTrue(item["attention"])
         self.assertIn("홈 일치",str(item["notes"]))
 
+    def cached_inventory(self,previous=None,active=None):
+        saved = {row["stackKey"]:dict(stack=row["stack"],notes=row["notes"])
+                 for row in previous["projects"] if "stackKey" in row} if previous else {}
+        with patch.dict(p.os.environ,{"MARU_INVENTORY_CACHE":"1"}), \
+             patch.object(p.sys,"stdin",buffer=io.BytesIO(json.dumps(saved).encode())), \
+             patch.object(p.runtime,"current",return_value=active or {}):
+            return p.inventory(["si"])
+
+    def test_cached_stack_rechecks_project_identity_and_runtime(self):
+        manifest = self.project/"package.json"
+        manifest.write_text('{"engines":{"node":"22"}}')
+        first = self.cached_inventory(active={"node":"22.0"})
+        self.assertFalse(first["projects"][0]["attention"])
+        (self.project/"build").mkdir()
+        with patch.object(p.runtime,"inspect",side_effect=AssertionError("unchanged marker")):
+            self.assertEqual(first,self.cached_inventory(first,{"node":"22.0"}))
+        second = self.cached_inventory(first,{"node":"24.0"})
+        self.assertTrue(second["projects"][0]["attention"])
+        replacement = self.home/"replacement"
+        replacement.write_text('{"engines":{"node":"24"}}')
+        replacement.replace(manifest)
+        third = self.cached_inventory(second,{"node":"24.0"})
+        self.assertFalse(third["projects"][0]["attention"])
+        (self.project/"main.swift").touch()
+        fourth = self.cached_inventory(third,{"node":"24.0"})
+        self.assertIn("Swift",fourth["projects"][0]["stack"])
+        self.project.rename(self.home/"removed")
+        self.project.symlink_to(self.home/"removed")
+        self.assertEqual(self.cached_inventory(fourth)["projects"],[])
+
+    def test_cached_wrapper_and_watch_scope(self):
+        (self.project/"build.gradle").touch()
+        (self.project/"gradlew").touch()
+        wrapper = self.project/"gradle/wrapper/gradle-wrapper.properties"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text("gradle-8.0")
+        outside = self.home/"other/app"
+        (outside/".git").mkdir(parents=True)
+        p.record_clone(outside,"si",outside)
+        self.connected.return_value = self.home/"private"
+        (self.connected.return_value/".git").mkdir(parents=True)
+        first = self.cached_inventory()
+        self.assertEqual(first["watch"]["groups"],[str(self.project.parent)])
+        self.assertEqual(first["watch"]["external"],[str(outside)])
+        self.assertIn("gradle-8.0",str(first["projects"][0]["notes"]))
+        wrapper.write_text("gradle-8.11")
+        second = self.cached_inventory(first)
+        self.assertIn("gradle-8.11",str(second["projects"][0]["notes"]))
+        outside.rename(outside.parent/"old")
+        (outside/".git").mkdir(parents=True)
+        third = self.cached_inventory(second)
+        self.assertEqual(third["watch"]["external"],[])
+        self.assertEqual([row["path"] for row in third["projects"]],[str(self.project)])
+
     def test_non_git_project_and_local_overview(self):
         import project_overview as overview
         (self.project/"도구.csproj").write_text("<Project/>")
@@ -105,6 +161,27 @@ class Inventory(unittest.TestCase):
     def test_branch(self):
         p.w.run("/usr/bin/git","init","-b","main",self.project)
         self.assertEqual(p.branch(self.project),"main")
+
+    def test_primary_commit_and_tracking_without_linked_worktrees(self):
+        def git(*args):
+            return p.w.run("/usr/bin/git","-C",self.project,"-c","user.name=Test",
+                           "-c","user.email=test@example.invalid",*args)
+        git("init","-b","main")
+        git("commit","--allow-empty","-m","base")
+        git("branch","origin")
+        git("branch","--set-upstream-to=origin","main")
+        git("commit","--allow-empty","-m","next")
+        commit = git("rev-parse","HEAD").strip()[:8]
+        with patch.object(p,"local_git",wraps=p.local_git) as probes:
+            row = p.describe(("si",self.project),{})
+            self.assertEqual(row["branch"],"main · 앞섬 1")
+            self.assertEqual(row["worktrees"],[dict(path=str(self.project),branch="main",commit=commit,
+                                                    primary=True,locked=False,prunable=False)])
+            self.assertEqual(probes.call_count,1)
+        git("checkout","--detach")
+        row = p.describe(("si",self.project),{})
+        self.assertEqual(row["branch"],"분리된 HEAD "+commit)
+        self.assertEqual(row["worktrees"][0]["commit"],commit)
 
     def test_project_worktrees(self):
         def git(*args):

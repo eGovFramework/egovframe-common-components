@@ -1,5 +1,6 @@
 """Local-only snapshots. Only the explicit github command contacts GitHub."""
 import collections
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import fcntl
 import ipaddress
@@ -8,8 +9,10 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import time
 
 BASE = Path(__file__).resolve().parent
 HOME = Path.home()
@@ -30,6 +33,75 @@ def run(*args, timeout=6):
         return p.returncode, p.stdout, p.stderr
     except (OSError, subprocess.TimeoutExpired):
         return -1, "", ""
+
+
+def _private_read(path, limit):
+    """Anchor every lookup at HOME; never follow redirects or open devices."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    directory = os.open(HOME, flags | os.O_DIRECTORY)
+    try:
+        device = os.fstat(directory).st_dev
+        for part in path.parent.relative_to(HOME).parts:
+            if part == "..":
+                raise ValueError()
+            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+            os.close(directory)
+            directory = child
+            if os.fstat(directory).st_dev != device:
+                raise ValueError()
+        info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+        if (not stat.S_ISREG(info.st_mode) or info.st_dev != device or info.st_nlink != 1
+                or info.st_uid != os.getuid() or info.st_mode & 0o077 or not 0 < info.st_size <= limit):
+            raise ValueError()
+        with os.fdopen(os.open(path.name, flags, dir_fd=directory), "rb") as stream:
+            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                raise ValueError()
+            data = stream.read(info.st_size)
+            if len(data) != info.st_size:
+                raise ValueError()
+            return data.decode("utf-8"), info.st_mtime
+    finally:
+        os.close(directory)
+
+
+def _active_key():
+    try:
+        return _private_read(STATE / "profile", 32)[0].strip()
+    except FileNotFoundError:
+        return "personal"
+
+
+def latest():
+    # Only an initial display hint. Never wait behind diagnostics or repair state.
+    try:
+        key = _active_key()
+        if key not in LABELS:
+            return None
+        data, updated = _private_read(STATE / (key + ".json"), 1 << 20)
+        entry = json.loads(data)[0]
+        path = Path(entry["path"])
+        if (path.parent != HOME / "Library/Logs/dotfiles-security" or str(path) != entry["path"]
+                or not re.fullmatch(r"[0-9]{8}-[0-9]{6}\.[A-Za-z0-9]{6}\.md", path.name)):
+            return None
+        text, modified = _private_read(path, 1 << 20)
+        now = time.time()
+        if not (0 <= now - updated <= 300 and 0 <= now - modified <= 300):
+            return None
+        # A copied or touched file must not turn an old observation into a fresh one.
+        started = time.mktime(time.strptime(path.name[:15], "%Y%m%d-%H%M%S"))
+        finished = time.mktime(time.strptime(entry["date"][:19], "%Y-%m-%d %H:%M:%S"))
+        observed = time.mktime(time.strptime(text.split("\n", 3)[2][:19], "%Y-%m-%d %H:%M:%S"))
+        if not now - 300 <= started <= observed <= finished <= now or type(entry["weekly"]) is not bool:
+            return None
+        heading = "## " + ("정기" if entry["weekly"] else "수동") + " 통합 점검 · " + LABELS[key]
+        if (not text.startswith("# Mac 보안 설정 점검\n\n")
+                or "\n" + heading + "\n" not in text
+                or not text.endswith("LuLu 차단 이력이나 전체 트래픽을 나타내지 않습니다.\n")
+                or key != _active_key()):
+            return None
+        return path
+    except (ValueError, OSError, KeyError, IndexError, TypeError, RecursionError, OverflowError):
+        return None
 
 
 def read_profile():
@@ -145,17 +217,23 @@ def sockets(names=False):
     return counts
 
 
-def snapshot(check):
-    ext = local("/usr/bin/systemextensionsctl", "list")
-    vpn = local("/usr/sbin/scutil", "--nc", "list")
-    running = local("/bin/ps", "-A", "-o", "comm=")
-    ts = tailscale()
+def _observations(pool):
+    ext = pool.submit(local, "/usr/bin/systemextensionsctl", "list")
+    vpn = pool.submit(local, "/usr/sbin/scutil", "--nc", "list")
+    running = pool.submit(local, "/bin/ps", "-A", "-o", "comm=")
+    ts = pool.submit(tailscale)
+    dns = pool.submit(local, "/usr/sbin/scutil", "--dns")
+    tcp = pool.submit(sockets)
+    return ext, vpn, running, ts, dns, tcp
+
+
+def snapshot(check, observations):
+    ext, vpn, running, ts, dns, counts = (job.result() for job in observations)
     values = {n:service(n, ext, vpn, running, ts) for n in APPS}
-    values["DNS 유형"] = dns_summary(local("/usr/sbin/scutil", "--dns"))
+    values["DNS 유형"] = dns_summary(dns)
     for key, label in [("default.inet", "IPv4"), ("default.inet6","IPv6"),
                        ("dns.fingerprint","DNS 지문"), ("nwi.fingerprint","네트워크 지문")]:
         values[label] = check.get(key, UNKNOWN).replace("unavailable", UNKNOWN)
-    counts = sockets()
     values["TCP 소켓"] = UNKNOWN if counts is None else str(sum(counts.values()))
     return values
 
@@ -191,28 +269,27 @@ def atomic(file, data):
 
 
 def collect(key, policy, history, weekly):
-    rc, out, _ = run(BASE / "security-report", timeout=35)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        report = pool.submit(run, BASE / "security-report", timeout=35)
+        antivirus = pool.submit(run, sys.executable, "-I", BASE / "antivirus.py", "network-health")
+        office = pool.submit(run, sys.executable, "-I", BASE / "office.py", "summary", key)
+        observations = _observations(pool)
+        rc, out, _ = report.result()
     if rc:
         raise ValueError("기본 보안 보고서 생성 실패")
     path = Path(out.strip())
-    text = path.read_text()
-    check = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
-    values = snapshot(check)
+    text, _ = _private_read(path, 1 << 20)
+    check = dict(re.findall(r"^(default\.inet6?|(?:dns|nwi)\.fingerprint)=(.*)$", text, re.M))
+    values = snapshot(check, observations)
     diff = changes(history[0]["values"] if history else {}, values)
     now = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
     entry = dict(date=now, values=values, changes=diff, notes=hints(values), path=str(path), weekly=weekly)
-    reports = sorted((ROOT / "antivirus/reports").glob("*.txt"))
-    av = "기록 없음"
-    if reports:
-        rows = reports[-1].read_text().splitlines()
-        av = " · ".join(rows[:2])
-        if len(rows) > 2:
-            av += " · " + ("서명 갱신 실패" if "실패" in rows[2] else rows[2].split(" · ")[0])
+    rc, health, _ = antivirus.result()
+    av, _, health = health.partition("\n") if not rc else ("확인 불가", "", "")
     extra = ["", "## " + ("정기" if weekly else "수동") + " 통합 점검 · " + LABELS[key],
              "", "최근 ClamAV 기록 · " + av, "", "### 네트워크 관측"]
-    rc, health, _ = run(sys.executable,"-I",BASE/"antivirus.py","health")
-    extra[-1:-1] = ["### ClamAV 추이", health.strip() if not rc else "검사 이력 집계 실패", ""]
-    rc, summary, _ = run(sys.executable, "-I", BASE / "office.py", "summary", key)
+    extra[-1:-1] = ["### ClamAV 추이", health.strip() or "검사 이력 집계 실패", ""]
+    rc, summary, _ = office.result()
     if not rc and re.fullmatch(r"[A-Za-z0-9 /·]+", summary.strip()):
         extra[-1:-1] = ["최근 업무 복구 직접 점검 · " + summary.strip(), ""]
     extra += [f"- {k} · {v}" for k,v in values.items()]
@@ -227,6 +304,11 @@ def collect(key, policy, history, weekly):
 
 
 def main(args):
+    if args == ["latest"]:
+        path = latest()
+        if path is not None:
+            print(path)
+        return
     STATE.mkdir(parents=True, exist_ok=True)
     with (STATE / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -235,7 +317,10 @@ def main(args):
             args = ["status"]
         key, policy = read_profile()
         path = STATE / (key + ".json")
-        history = json.loads(path.read_text()) if path.exists() else []
+        history = []
+        if args in (["collect"], ["weekly"], ["status"]) and path.exists():
+            with path.open() as stream:
+                history = json.load(stream)
         if args in (["collect"], ["weekly"]):
             collect(key,policy,history,args == ["weekly"])
         elif args == ["status"]:
@@ -246,7 +331,7 @@ def main(args):
             counts = sockets(names=True)
             print(UNKNOWN if counts is None else "\n".join(f"{k} · {n}" for k,n in counts.most_common(15)))
         else:
-            raise ValueError("프로필 제한 또는 잘못된 요청 · status | profile personal/si/public | github | processes")
+            raise ValueError("프로필 제한 또는 잘못된 요청 · status | latest | profile personal/si/public | github | processes")
 
 
 if __name__ == "__main__":

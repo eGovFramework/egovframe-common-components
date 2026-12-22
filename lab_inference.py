@@ -41,14 +41,16 @@ def choices(items):
     return list(result.values())
 
 
-def catalog():
-    cli = executable()
+def catalog(cli=None):
+    if cli is None:
+        cli = executable()
     if not cli:
         return [],'OMP를 먼저 설치하고 모델을 연결하세요.'
     try:
         with tempfile.TemporaryDirectory() as tmp:
             run = subprocess.run([cli,'models','ls','--no-extensions','--json'],cwd=tmp,
-                                 capture_output=True,timeout=15,check=True,stdin=subprocess.DEVNULL)
+                                 stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                                 timeout=15,check=True,stdin=subprocess.DEVNULL)
         models = choices(json.loads(run.stdout)['models'])
     except (OSError,subprocess.SubprocessError,KeyError,TypeError,AttributeError,ValueError):
         return [],'OMP 모델 조회 실패 · omp models ls --no-extensions --json과 로그인을 확인하세요.'

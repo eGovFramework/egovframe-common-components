@@ -27,8 +27,7 @@ private struct EssentialStatus: Decodable {
 
 private func essentialQuery<T: Decodable & Sendable>(_ type: T.Type, _ args: [String]) async throws -> T {
     try await Task.detached(priority:.utility) {
-        let output = try query("essential",args)
-        return try JSONDecoder().decode(type,from:Data(output.utf8))
+        try JSONDecoder().decode(type,from:queryData("essential",args))
     }.value
 }
 

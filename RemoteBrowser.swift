@@ -24,15 +24,15 @@ private struct RemoteResult: Decodable {
     var error, notice, text, local, language: String?
 
     static func fetch(_ action: String, _ fields: [String:String]) async -> Self {
-        await Task.detached {
-            do {
-                let data = try JSONEncoder().encode(fields)
-                let response = try query("remote-browser", [action], input: String(decoding:data, as:UTF8.self))
-                return try JSONDecoder().decode(RemoteResult.self, from:Data(response.utf8))
-            } catch {
-                return RemoteResult(error:"원격 조회에 실패했습니다. Git 연결을 확인하세요.")
-            }
-        }.value
+        do {
+            let data = try JSONEncoder().encode(fields)
+            let response = try await remoteRead(action,input:String(decoding:data,as:UTF8.self))
+            return try JSONDecoder().decode(RemoteResult.self, from:response)
+        } catch is CancellationError {
+            return RemoteResult()
+        } catch {
+            return RemoteResult(error:"원격 조회에 실패했습니다. Git 연결을 확인하세요.")
+        }
     }
 }
 

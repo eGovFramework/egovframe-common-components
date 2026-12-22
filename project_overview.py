@@ -30,10 +30,18 @@ def summary(folder):
     result = dict(warnings=[])
     try:
         tasks = project_tasks.local_tasks(folder)
-        opened = [item for item in tasks['rows'] if not item['closed']]
-        result.update(tasks=sum(t['kind'] == '작업' for t in opened),
-                      todos=sum(t['kind'] == 'TODO' for t in opened),
-                      pending=[t['title'][:120] for t in opened[:4]])
+        pending = []
+        task_count = todo_count = 0
+        for item in tasks['rows']:
+            if item['closed']:
+                continue
+            if item['kind'] == '작업':
+                task_count += 1
+            else:
+                todo_count += 1
+            if len(pending) < 4:
+                pending.append(item['title'][:120])
+        result.update(tasks=task_count, todos=todo_count, pending=pending)
         result['warnings'].extend(tasks['notes'])
     except (ValueError, OSError):
         result['warnings'].append('작업 목록을 읽지 못했습니다.')

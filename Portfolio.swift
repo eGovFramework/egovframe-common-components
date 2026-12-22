@@ -1,8 +1,9 @@
 import SwiftUI
 import AppKit
+import CoreServices
 
-struct Inventory: Decodable {
-    struct Worktree: Identifiable,Decodable {
+struct Inventory: Decodable,Equatable {
+    struct Worktree: Identifiable,Decodable,Equatable {
         let path, branch, commit: String
         let primary, locked, prunable: Bool
         var id: String { path }
@@ -12,7 +13,7 @@ struct Inventory: Decodable {
                 .filter { !$0.isEmpty }.joined(separator:" · ")
         }
     }
-    struct Project: Identifiable,Decodable {
+    struct Project: Identifiable,Decodable,Equatable {
         let worktrees: [Worktree]
         let worktreeError: Bool
         var linkedCount: Int { worktrees.lazy.filter { !$0.primary }.count }
@@ -26,26 +27,175 @@ struct Inventory: Decodable {
         }
         let id, group, name, path, branch: String
         let stack, notes: [String]
+        let stackKey: String?
         let attention: Bool
         var url: URL { URL(fileURLWithPath:path,isDirectory:true) }
         var scope: String { ["personal":"개인","si":"SI","public":"공공기관"][group] ?? group }
     }
     let projects:[Project]
     let active:[String:String]
+    let watch: InventoryWatch?
+}
+
+// Python is short-lived. Return only derived values through stdin; the next
+// scan must rediscover permitted paths and validate each key before reuse.
+final class PortfolioStackCache: @unchecked Sendable {
+    static let shared = PortfolioStackCache()
+    private struct Display: Encodable { let stack, notes: [String] }
+    private let lock = NSLock()
+    private var generation = 0
+    private var payload = "{}"
+    var input: String? { lock.withLock { payload } }
+
+    func clear() {
+        lock.withLock {
+            generation += 1
+            payload = "{}"
+        }
+    }
+
+    func load() throws -> Inventory {
+        let version = lock.withLock { generation }
+        let data = try queryData("studio",["inventory"])
+        let result = try JSONDecoder().decode(Inventory.self,from:data)
+        var entries = [String:Display]()
+        for item in result.projects {
+            if let key = item.stackKey { entries[key] = Display(stack:item.stack,notes:item.notes) }
+        }
+        let encoded = try JSONEncoder().encode(entries)
+        let next = encoded.count <= 2*1024*1024 ? String(decoding:encoded,as:UTF8.self) : "{}"
+        lock.withLock { if generation == version { payload = next } }
+        return result
+    }
+}
+
+struct InventoryWatch: Decodable, Equatable, Sendable {
+    let groups, external, markers, extensions: Set<String>
+    let home: String
+    private var config: String { home+"/.config/maru" }
+    private var essential: String { home+"/Library/Application Support/MARU WorkBench" }
+    var paths: [String] { Array(groups.union(external)) + [config,essential] }
+
+    func relevant(_ path:String, flags:FSEventStreamEventFlags) -> Bool {
+        if flags & UInt32(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged) != 0 { return true }
+        let structural = flags & UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed) != 0
+        let directoryChanged = structural || flags & UInt32(kFSEventStreamEventFlagItemChangeOwner | kFSEventStreamEventFlagItemInodeMetaMod) != 0
+        if groups.contains(path) || external.contains(path) { return directoryChanged }
+        for group in groups where path.hasPrefix(group+"/") {
+            let tail = path.dropFirst(group.count+1)
+            guard !tail.hasPrefix(".") else { break }
+            guard let separator = tail.firstIndex(of:"/") else {
+                return directoryChanged && flags & UInt32(kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemIsSymlink) != 0
+            }
+            if affectsProject(tail[tail.index(after:separator)...],structural) { return true }
+            break
+        }
+        if !external.isEmpty {
+            var prefix = path[...]
+            while let slash = prefix.lastIndex(of:"/") {
+                prefix = prefix[..<slash]
+                if external.contains(String(prefix)) { return affectsProject(path[path.index(after:slash)...],structural) }
+            }
+        }
+        if path.hasPrefix(config+"/") {
+            return path == config+"/projects.json" || path == config+"/clones" ||
+                (path.hasPrefix(config+"/clones/") && path.hasSuffix(".json"))
+        }
+        return path.hasPrefix(essential+"/") && path.hasSuffix(".path") && !path.dropFirst(essential.count+1).contains("/")
+    }
+
+    private func affectsProject(_ file:Substring,_ structural:Bool) -> Bool {
+        if file.hasPrefix(".git/") {
+            let relative = file.dropFirst(5)
+            if relative.hasSuffix(".lock") { return false }
+            switch relative {
+            case "HEAD","config","packed-refs","refs","worktrees","reftable": return true
+            default: break
+            }
+            if relative.hasPrefix("worktrees/") {
+                return !relative.dropFirst(10).contains("/") || relative.hasSuffix("/HEAD") ||
+                    relative.hasSuffix("/locked") || relative.hasSuffix("/gitdir")
+            }
+            return relative.hasPrefix("refs/heads/") || relative.hasPrefix("refs/remotes/") || relative.hasPrefix("reftable/")
+        }
+        if file == ".git" { return true }
+        if file.contains("/") {
+            guard file.hasPrefix("gradle/") || file.hasPrefix(".mvn/") else { return false }
+        }
+        if markers.contains(file.lowercased()) { return true }
+        if !structural { return false }
+        if file == "gradle" || file == "gradle/wrapper" || file == ".mvn" || file == ".mvn/wrapper" { return true }
+        guard !file.contains("/"), let dot = file.lastIndex(of:".") else { return false }
+        return extensions.contains(String(file[dot...]))
+    }
+}
+
+private final class InventoryObserver {
+    // Let the stream retain the callback context until queued events have finished.
+    private final class Sink {
+        let watch: InventoryWatch
+        let change: @Sendable () -> Void
+        init(_ watch:InventoryWatch,_ change:@escaping @Sendable () -> Void) {
+            self.watch = watch
+            self.change = change
+        }
+    }
+    let watch: InventoryWatch
+    private let stream: FSEventStreamRef
+
+    init?(_ watch:InventoryWatch, change:@escaping @Sendable () -> Void) {
+        self.watch = watch
+        let sink = Sink(watch,change)
+        var context = FSEventStreamContext(version:0,info:Unmanaged.passUnretained(sink).toOpaque(),
+            retain:{ UnsafeRawPointer(Unmanaged<Sink>.fromOpaque($0!).retain().toOpaque()) },
+            release:{ Unmanaged<Sink>.fromOpaque($0!).release() },copyDescription:nil)
+        let options = FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot)
+        let callback: FSEventStreamCallback = { _,info,count,paths,flags,_ in
+            guard let info else { return }
+            let sink = Unmanaged<Sink>.fromOpaque(info).takeUnretainedValue()
+            let list = paths.assumingMemoryBound(to:UnsafePointer<CChar>.self)
+            for index in 0..<count where sink.watch.relevant(String(cString:list[index]),flags:flags[index]) {
+                sink.change()
+                break
+            }
+        }
+        guard let stream = withExtendedLifetime(sink, {
+            FSEventStreamCreate(nil,callback,&context,watch.paths as CFArray,FSEventStreamEventId(kFSEventStreamEventIdSinceNow),0.4,options)
+        }) else { return nil }
+        self.stream = stream
+        FSEventStreamSetDispatchQueue(stream,DispatchQueue(label:"maru.inventory.events",qos:.utility))
+        guard FSEventStreamStart(stream) else { return nil }
+    }
+
+    deinit {
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+    }
 }
 
 @MainActor final class Portfolio: ObservableObject {
-    @Published var snapshot: Inventory?
-    @Published var recent = UserDefaults.standard.stringArray(forKey:"recentProjects") ?? []
+    @Published var snapshot: Inventory? { didSet {
+        invalidateOrder()
+        if let watch = snapshot?.watch, observer?.watch != watch {
+            observer = InventoryObserver(watch) { [weak self] in
+                Task { @MainActor in self?.inventoryChanged() }
+            }
+        }
+    } }
+    @Published var recent = UserDefaults.standard.stringArray(forKey:"recentProjects") ?? [] {
+        didSet { invalidateOrder() }
+    }
     static func updated(_ previous:[String],_ path:String)->[String] {
         Array(([path] + previous.filter{$0 != path}).prefix(3))
     }
     func record(_ path:String) {
+        guard recent.first != path else { return }
         recent = Self.updated(recent,path)
         UserDefaults.standard.set(recent,forKey:"recentProjects")
     }
-    @Published var search = ""
-    @Published var scope = "all"
+    @Published var search = "" { didSet { filteredRows = nil } }
+    @Published var scope = "all" { didSet { filteredRows = nil } }
     @Published var landing = UserDefaults.standard.dictionary(forKey:"projectLanding") as? [String:Int] ?? [:]
     func startPage(_ project:Inventory.Project) -> Int {
         guard let page=landing[project.path], ProjectSection.contains(page) else { return 0 }
@@ -56,29 +206,77 @@ struct Inventory: Decodable {
         UserDefaults.standard.set(landing,forKey:"projectLanding")
     }
     private var refreshPending = false
-    @Published var favorites = Set(UserDefaults.standard.stringArray(forKey:"favoriteProjects") ?? [])
+    @Published var favorites = Set(UserDefaults.standard.stringArray(forKey:"favoriteProjects") ?? []) {
+        didSet { invalidateOrder() }
+    }
+    private var orderedRows: [Inventory.Project]?
+    private var filteredRows: [Inventory.Project]?
+    private func invalidateOrder() {
+        orderedRows = nil
+        filteredRows = nil
+    }
     @Published var busy = false
     @Published var error = ""
-    var matches:[Inventory.Project] {
-        let query = search.trimmingCharacters(in:.whitespacesAndNewlines)
-        let rows = (snapshot?.projects ?? []).filter { item in
-            let filter = scope == "all" || scope == item.group ||
-                (scope == "star" && favorites.contains(item.id)) || (scope == "check" && item.attention)
-            return filter && item.matches(query)
-        }
-        return rows.sorted { a,b in
-            if favorites.contains(a.id) != favorites.contains(b.id) { return favorites.contains(a.id) }
+    private func ordered() -> [Inventory.Project] {
+        if let orderedRows { return orderedRows }
+        let rows = (snapshot?.projects ?? []).sorted { a,b in
+            let star = favorites.contains(a.id)
+            if star != favorites.contains(b.id) { return star }
             let left = recent.firstIndex(of:a.path) ?? Int.max
             let right = recent.firstIndex(of:b.path) ?? Int.max
             if left != right {return left < right}
             return a.id.localizedStandardCompare(b.id) == .orderedAscending
         }
+        orderedRows = rows
+        return rows
+    }
+    var matches:[Inventory.Project] {
+        if let filteredRows { return filteredRows }
+        let query = search.trimmingCharacters(in:.whitespacesAndNewlines)
+        if scope == "all" && query.isEmpty { return ordered() }
+        let rows = ordered().filter { item in
+            let filter = scope == "all" || scope == item.group ||
+                (scope == "star" && favorites.contains(item.id)) || (scope == "check" && item.attention)
+            return filter && item.matches(query)
+        }
+        filteredRows = rows
+        return rows
     }
     func star(_ id:String) {
         if !favorites.insert(id).inserted { favorites.remove(id) }
         UserDefaults.standard.set(Array(favorites).sorted(),forKey:"favoriteProjects")
     }
+    private var observer: InventoryObserver?
+    private var eventTask: Task<Void,Never>?
+    private var dirty = false
+    private var visible = false
+
+    private func inventoryChanged() {
+        WorkbenchCache.shared.invalidateInventory()
+        dirty = true
+        guard visible else { return }
+        eventTask?.cancel()
+        eventTask = Task { [weak self] in
+            let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+            do { try await Task.sleep(for:.milliseconds(lowPower ? 1800 : 350)) }
+            catch { return }
+            guard let self, self.visible, self.dirty else { return }
+            self.refresh()
+        }
+    }
+
+    func listingVisible(_ value:Bool) {
+        visible = value
+        if value {
+            if dirty { refresh() }
+        } else {
+            eventTask?.cancel()
+        }
+    }
+
     func refresh() {
+        dirty = false
+        eventTask?.cancel()
         guard !busy else { refreshPending = true; return }
         busy = true
         error = ""
@@ -88,9 +286,8 @@ struct Inventory: Decodable {
                 if refreshPending { refreshPending = false; refresh() }
             }
             do {
-                snapshot = try await Task.detached {
-                    try JSONDecoder().decode(Inventory.self,from:Data(query("studio",["inventory"]).utf8))
-                }.value
+                let result = try await Task.detached { try PortfolioStackCache.shared.load() }.value
+                if !refreshPending, snapshot != result { snapshot = result }
             } catch { self.error = error.localizedDescription; snapshot = nil }
         }
     }
@@ -125,22 +322,50 @@ struct ProjectSearchField: View {
     }
 }
 
+private struct PortfolioSearch:View {
+    @ObservedObject var model:Portfolio
+    let navigate:(Int,String?)->Void
+    @ViewState private var draft:String?
+
+    private func apply() {
+        if let draft, model.search != draft { model.search = draft }
+        draft = nil
+    }
+
+    var body:some View {
+        ProjectSearchField(prompt:"프로젝트, 경로, 브랜치 또는 기술 검색",
+                           text:Binding(get:{draft ?? model.search},set:{draft = $0}))
+            .task(id:draft) {
+                guard let draft else { return }
+                if !draft.isEmpty {
+                    do { try await Task.sleep(for:.milliseconds(65)) }
+                    catch { return }
+                }
+                apply()
+            }
+            .onChange(of:model.search) { _,_ in draft = nil }
+            .onSubmit {
+                apply()
+                if let item = model.matches.first { navigate(model.startPage(item),item.path) }
+            }
+            .onDisappear { apply() }
+    }
+}
+
 struct PortfolioPanel:View {
     @ObservedObject var model:Portfolio
     @ObservedObject var locations:Locations
     let navigate:(Int,String?)->Void
     let create:()->Void
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.scenePhase) private var phase
 
     var body:some View {
         let items=model.matches
         let filtered = model.scope != "all" || !model.search.isEmpty
         VStack(spacing:0) {
             HStack(spacing:12) {
-                ProjectSearchField(prompt:"프로젝트, 경로, 브랜치 또는 기술 검색",text:$model.search)
-                    .onSubmit {
-                        if let item=items.first { navigate(model.startPage(item),item.path) }
-                    }
+                PortfolioSearch(model:model,navigate:navigate)
                 Picker("필터",selection:$model.scope) {
                     Text("전체").tag("all")
                     Text("즐겨찾기").tag("star")
@@ -173,7 +398,7 @@ struct PortfolioPanel:View {
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
                 List(items) { item in
-                    ProjectRow(item:item,model:model,navigate:navigate)
+                    ProjectRow(item:item,model:model,navigate:navigate,favorite:model.favorites.contains(item.id))
                 }.listStyle(.inset).environment(\.defaultMinListRowHeight,56)
             }
             Divider()
@@ -189,14 +414,17 @@ struct PortfolioPanel:View {
                 }
             }.font(.callout).foregroundStyle(.secondary).padding(.horizontal,20).padding(.vertical,10)
         }
+        .onChange(of:phase,initial:true) { _,value in model.listingVisible(value == .active) }
+        .onDisappear { model.listingVisible(false) }
+        .task(id:phase) { if phase == .active { await HerdrModel.shared.observe(list:true) } }
     }
 }
 
 private struct ProjectRow:View {
     let item:Inventory.Project
-    @ObservedObject var model:Portfolio
+    let model:Portfolio
     let navigate:(Int,String?)->Void
-    var favorite:Bool {model.favorites.contains(item.id)}
+    let favorite:Bool
     @ViewBuilder var actions:some View {
         Menu("프로젝트 상세",systemImage:"folder") {
             ForEach(ProjectSection.routes,id:\.self) { route in
@@ -210,9 +438,10 @@ private struct ProjectRow:View {
         Button(favorite ? "즐겨찾기 해제":"즐겨찾기에 추가"){model.star(item.id)}
         Divider()
         Button("런타임"){navigate(11,item.path)}
-        if !Set(item.stack).isDisjoint(with:["Docker","Compose","Kubernetes"]) {Button("컨테이너"){navigate(14,item.path)}}
+        if item.stack.contains(where:{ $0=="Docker" || $0=="Compose" || $0=="Kubernetes" }) {Button("컨테이너"){navigate(14,item.path)}}
         if item.group=="personal" { Button("로컬 AI"){navigate(20,item.path)} }
         Button("에이전트 실행"){navigate(7,item.path)}
+        Button("Herdr 공간"){navigate(WorkPage.spaces.rawValue,item.path)}
         Button("공급망 점검"){navigate(23,item.path)}
     }
     var body:some View {
@@ -238,6 +467,7 @@ private struct ProjectRow:View {
                         }.foregroundStyle(.secondary).font(.callout)
                     }
                     Spacer()
+                    HerdrBadge(path:item.path)
                     if !item.branch.isEmpty {
                         Label(item.branch,systemImage:"arrow.triangle.branch").font(.callout).foregroundStyle(.secondary)
                             .lineLimit(1).truncationMode(.middle).frame(maxWidth:170,alignment:.trailing).help(item.branch)

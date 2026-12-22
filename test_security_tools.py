@@ -6,8 +6,9 @@ import antivirus as av
 class ToolChecks(unittest.TestCase):
     def test_local_status(self):
         status = '{"xprotect_launch_scans": true, "xprotect_background_scans": true}'
-        with patch.object(av, "probe", side_effect=[status,'{"xprotect_bundle_version":"5380"}',
-                "ClamAV 1.5.5/28218/date","ClamAV 1.5.5/28218/date"]), patch.object(av,"restriction",return_value=""):
+        def probe(tool, command, *args):
+            return {"status":status, "version":'{"xprotect_bundle_version":"5380"}'}.get(command,"ClamAV 1.5.5/28218/date")
+        with patch.object(av, "probe", side_effect=probe), patch.object(av,"restriction",return_value=""):
             rows = av.tool_rows()
         self.assertEqual(len(rows),3)
         self.assertIn("5380",rows[0][1])
@@ -15,8 +16,11 @@ class ToolChecks(unittest.TestCase):
         self.assertIn("실행 확인",rows[2][1])
 
     def test_missing_and_disabled(self):
-        with patch.object(av,"probe",side_effect=['{"xprotect_launch_scans": false, "xprotect_background_scans": true}',
-                "", "ClamAV 1.5.5",""]), patch.object(av,"restriction",return_value=""):
+        def probe(tool, command, *args):
+            if command == "status":
+                return '{"xprotect_launch_scans": false, "xprotect_background_scans": true}'
+            return "ClamAV 1.5.5" if tool == av.BIN/"clamscan" else ""
+        with patch.object(av,"probe",side_effect=probe), patch.object(av,"restriction",return_value=""):
             rows = av.tool_rows()
         self.assertIn("비활성",rows[0][1])
         self.assertIn("불가",rows[1][1])

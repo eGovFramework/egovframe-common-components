@@ -72,12 +72,12 @@ def cask_info(root, name):
     return dict(id=name, status=status, declared=declared, version=version, target=str(target), path=path)
 
 
-def describe(context, profile, name):
+def describe(context, profile, name, declarations=None):
     root, profiles, standards = context
     require(name in profiles[profile], '이 환경의 패키지가 아닙니다.')
     cask = name in ops.CASKS or name == GCM
     base = root or w.BASE
-    row = cask_info(base, name) if cask else w.inspect(base, name)
+    row = cask_info(base, name) if cask else w.inspect(base, name, declarations)
     path, status = row['path'], row['status']
     manager = 'mise' if name == 'omp' else 'brew'
     source = manager
@@ -204,7 +204,8 @@ def command(args):
     op, profile = args[:2]
     if op in ('list', 'check') and len(args) == 2:
         context = policy(profile)
-        rows = [describe(context, profile, name) for name in context[1][profile]]
+        declarations = {}
+        rows = [describe(context, profile, name, declarations) for name in context[1][profile]]
         warnings = check_updates(rows) if op == 'check' else []
         if not context[0]:
             warnings.append('읽기 전용 · 변경하려면 chezmoi-dotfiles를 연결하세요.')

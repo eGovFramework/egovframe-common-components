@@ -60,15 +60,22 @@ struct WorkList: Decodable { let tasks: [WorkItem] }
         Task {
             defer { busy = false }
             do {
-                let output = try await Task.detached { try query(command, args) }.value
                 if command == "tasks" || command == "start" {
-                    if command == "start" { note = args[0] + " 작업을 시작했습니다."; then() }
-                    let json = command == "tasks" ? output : try await Task.detached { try query("tasks", ["--all"]) }.value
-                    items = try JSONDecoder().decode(WorkList.self, from: Data(json.utf8)).tasks.sorted {
-                        ($0.updated, $0.id) > ($1.updated, $1.id)
+                    if command == "start" {
+                        _ = try await Task.detached { try queryData(command, args) }.value
+                        note = args[0] + " 작업을 시작했습니다."
+                        then()
                     }
+                    items = try await Task.detached {
+                        let data = try queryData("tasks", command == "start" ? ["--all"] : args)
+                        return try JSONDecoder().decode(WorkList.self, from: data).tasks.sorted {
+                            ($0.updated, $0.id) > ($1.updated, $1.id)
+                        }
+                    }.value
                     loaded = true
-                } else { note = output }
+                } else {
+                    note = try await Task.detached { try query(command, args) }.value
+                }
             } catch {
                 failure = error.localizedDescription
             }
@@ -157,6 +164,7 @@ private struct PackageView: View {
     @ViewState private var filter = "전체"
     @ViewState private var sort = "이름"
     @ViewState private var checked = false
+    @ViewState private var needsList = false
     @ViewState private var approval: PackagePlan?
     @ViewState private var action = ""
     @ViewState private var name = ""
@@ -174,7 +182,12 @@ private struct PackageView: View {
     }
 
     private func run(_ op: String, _ args: [String] = []) {
+        if op == "list" {
+            approval = nil
+            needsList = w.busy
+        }
         guard !w.busy else { return }
+        if op == "check" { WorkbenchCache.shared.invalidate() }
         let key = profile
         w.busy = true
         w.note = ""
@@ -185,10 +198,11 @@ private struct PackageView: View {
             do {
                 if op == "preview" || op == "apply" {
                     let plan = try await Task.detached {
-                        let json = try query("package-catalog", [op, key] + args)
-                        return try JSONDecoder().decode(PackagePlan.self, from: Data(json.utf8))
+                        let data = try queryData("package-catalog", [op, key] + args)
+                        return try JSONDecoder().decode(PackagePlan.self, from: data)
                     }.value
                     if op == "preview" {
+                        guard !needsList else { return }
                         action = args[0]
                         name = args[1]
                         approval = plan
@@ -197,14 +211,18 @@ private struct PackageView: View {
                     w.note = plan.message
                     onChange()
                 }
-                report = try await Task.detached {
-                    let json = try query("package-catalog", [op == "check" ? "check" : "list", key])
-                    return try JSONDecoder().decode(CatalogResponse.self, from: Data(json.utf8))
+                if op == "apply" { needsList = false }
+                let result = try await Task.detached {
+                    let data = try queryData("package-catalog", [op == "check" ? "check" : "list", key])
+                    return try JSONDecoder().decode(CatalogResponse.self, from: data)
                 }.value
+                guard !needsList else { return }
+                report = result
                 checked = op == "check"
             } catch {
                 w.failure = error.localizedDescription
-                if op == "apply" { report = nil }
+                if op == "apply" { needsList = false }
+                if op == "apply" || op == "list" { report = nil }
             }
         }
     }
@@ -236,6 +254,9 @@ private struct PackageView: View {
             Text("설치와 제거는 이 Mac의 모든 환경에 적용됩니다. 제공 버전은 ‘업데이트 확인’을 누를 때만 조회합니다.")
         }
         .onAppear { if report == nil { run("list") } }
+        .onChange(of:w.busy) { _,busy in
+            if !busy && needsList { run("list") }
+        }
         .onWorkbenchRefresh { run("list") }
         if let report {
             let rows = matches

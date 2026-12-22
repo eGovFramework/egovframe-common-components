@@ -9,8 +9,14 @@ private struct AgentInventory: Decodable {
     struct Choice: Decodable, Identifiable { let id, label: String }
     let projects: [Project]
     let tools: [Tool]
-    let models: [Choice]
-    let projectIssue, modelIssue, restriction: String
+    var models: [Choice]
+    var modelIssue: String
+    let projectIssue, restriction: String
+
+    struct Catalog: Decodable {
+        let models: [Choice]
+        let message: String
+    }
 }
 
 private struct AgentReply: Decodable {
@@ -20,21 +26,21 @@ private struct AgentReply: Decodable {
 
 private enum AgentLaunch {
     case regular([String])
-    case managed(project: String)
+    case managed(project: String, terminal: LaunchTerminal)
 
     func submit(token: String?) throws -> AgentReply {
-        let text: String
+        let data: Data
         switch self {
         case .regular(let selection):
             let args = (token.map { ["apply", $0] } ?? ["plan"]) + selection
-            text = try query("agent-hub",args)
-        case .managed(let project):
-            var payload = ["project":project]
+            data = try queryData("agent-hub",args)
+        case .managed(let project, let terminal):
+            var payload = ["project":project, "terminal":terminal.rawValue]
             payload["token"] = token
             let input = try JSONEncoder().encode(payload)
-            text = try query("relay",[token == nil ? "plan" : "launch"],input:String(decoding:input,as:UTF8.self))
+            data = try queryData("relay",[token == nil ? "plan" : "launch"],input:String(decoding:input,as:UTF8.self))
         }
-        return try JSONDecoder().decode(AgentReply.self,from:Data(text.utf8))
+        return try JSONDecoder().decode(AgentReply.self,from:data)
     }
 }
 
@@ -65,14 +71,25 @@ private struct AgentApproval {
     }
 
     func refresh(_ initialFolder: String?) async {
+        approval = nil
         loading = true
         error = ""
         defer { if !Task.isCancelled { loading = false } }
         do {
-            let result = try await Task.detached {
-                try JSONDecoder().decode(AgentInventory.self,from:Data(query("agent-hub",["status"]).utf8))
+            var result = try await Task.detached {
+                try JSONDecoder().decode(AgentInventory.self,from:queryData("agent-hub",["inventory"]))
             }.value
-            guard !Task.isCancelled else { return }
+            try Task.checkCancellation()
+            if result.restriction.isEmpty && result.tools.contains(where: { $0.id == "omp" && !$0.path.isEmpty }) {
+                do {
+                    let catalog = try await Task.detached {
+                        try JSONDecoder().decode(AgentInventory.Catalog.self,from:queryData("studio",["fleet","status","--catalog"]))
+                    }.value
+                    result.models = catalog.models
+                    result.modelIssue = catalog.message
+                } catch { result.modelIssue = error.localizedDescription }
+                try Task.checkCancellation()
+            }
             inventory = result
             let recentProject = defaults.string(forKey:"agentProject") ?? ""
             let recentModel = defaults.string(forKey:"agentModel") ?? ""
@@ -91,7 +108,8 @@ private struct AgentApproval {
     }
 
     func run(_ launch: AgentLaunch, token: String? = nil, w: Workspace) {
-        guard !w.busy else { return }
+        guard !w.busy, !loading else { return }
+        let refresh = w.hubRefresh
         notice = ""
         error = ""
         w.busy = true
@@ -101,6 +119,10 @@ private struct AgentApproval {
             do {
                 let reply = try await Task.detached { try launch.submit(token:token) }.value
                 if token == nil {
+                    guard refresh == w.hubRefresh, !loading else { return }
+                    if case .managed(let project, let terminal) = launch {
+                        guard project == folder, terminal.rawValue == defaults.string(forKey:"workspaceTerminal") else { return }
+                    }
                     guard let key = reply.token, !key.isEmpty else {
                         error = reply.message
                         return
@@ -113,7 +135,7 @@ private struct AgentApproval {
                 case .regular(let selection):
                     recentTool = selection[0]
                     defaults.set(selection[2],forKey:"agentProject")
-                case .managed(let project):
+                case .managed(let project, _):
                     recentTool = "relay"
                     defaults.set(project,forKey:"agentProject")
                 }
@@ -125,11 +147,29 @@ private struct AgentApproval {
 
 }
 
+struct ManagedTerminalChoice: View {
+    @Binding var selection: String?
+
+    var body: some View {
+        if let selection, let current = LaunchTerminal(rawValue: selection) {
+            TerminalChoice(selection: Binding(get: { current }, set: { self.selection = $0.rawValue }))
+        } else {
+            HStack {
+                Text("기본 실행 터미널을 선택하세요.")
+                ForEach(LaunchTerminal.allCases, id: \.self) { option in
+                    Button(option.label) { selection = option.rawValue }
+                }
+            }.buttonStyle(.bordered)
+        }
+    }
+}
+
 struct AgentHub: View {
     @ObservedObject var w: Workspace
     @ObservedObject var assistants: AssistantModel
     let initialFolder: String?
-    @AppStorage("workspaceTerminal") private var terminal = LaunchTerminal.ghostty
+    @AppStorage("workspaceTerminal") private var terminalName: String?
+    private var terminal: LaunchTerminal? { terminalName.flatMap(LaunchTerminal.init(rawValue:)) }
     @StateObject private var session = AgentSession()
 
     var body: some View {
@@ -153,6 +193,8 @@ struct AgentHub: View {
         }
         .disabled(session.loading || w.busy)
         .task(id:w.hubRefresh) { await session.refresh(initialFolder) }
+        .onChange(of:terminalName) { session.approval = nil }
+        .onChange(of:session.folder) { session.approval = nil }
         .onChange(of:initialFolder) { _, path in
             if let path { session.folder = session.inventory?.projects.contains { $0.path == path } == true ? path : "" }
         }
@@ -162,21 +204,25 @@ struct AgentHub: View {
         } message: { reply in Text(verbatim:reply.message) }
         if let inventory = session.inventory {
             Section("관리형 OMP") {
+                ManagedTerminalChoice(selection:$terminalName)
+                    .disabled(session.loading || w.busy)
                 HStack {
                     VStack(alignment:.leading,spacing:4) {
                         if session.recentTool == "relay" { Text("최근 실행").font(.caption).foregroundStyle(.secondary) }
-                        Text("구독 잔여량과 협업 설정에 맞춰 모델을 선택합니다. macOS 터미널에서 실행됩니다.")
+                        Text("구독 잔여량과 협업 설정에 맞춰 모델을 선택합니다. 기본 터미널은 일반 실행과 작업 이어서 하기에도 사용합니다.")
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("관리형 OMP 실행…") { session.run(.managed(project:session.folder),w:w) }
+                    Button("관리형 OMP 실행…") {
+                        if let terminal { session.run(.managed(project:session.folder, terminal:terminal),w:w) }
+                    }
                         .buttonStyle(.borderedProminent)
-                        .disabled(session.loading || w.busy || session.folder.isEmpty || !inventory.restriction.isEmpty || inventory.tools.first(where: { $0.id == "omp" })?.path.isEmpty != false)
+                        .disabled(terminal == nil || session.loading || w.busy || session.folder.isEmpty || !inventory.restriction.isEmpty || inventory.tools.first(where: { $0.id == "omp" })?.path.isEmpty != false)
                 }
             }
             Section {
                 HStack {
-                    TerminalChoice(selection:$terminal)
+                    Text(terminal?.label ?? "위에서 기본 터미널을 선택하세요.")
                     Spacer()
                     Button("공통 테마 적용") {
                         session.error = ""; session.notice = ""
@@ -208,9 +254,11 @@ struct AgentHub: View {
                             Text(tool.running.map { $0 ? "실행 중" : "미감지" } ?? "상태 미확인")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
-                        Button("실행…") { session.plan(tool.id,terminal:terminal,w:w) }
+                        Button("실행…") {
+                            if let terminal { session.plan(tool.id,terminal:terminal,w:w) }
+                        }
                             .accessibilityLabel(tool.label+" 실행")
-                            .disabled(session.folder.isEmpty || tool.path.isEmpty || (tool.id == "omp" && session.model.isEmpty) || (tool.id != "herdr" && !inventory.restriction.isEmpty))
+                            .disabled(terminal == nil || session.folder.isEmpty || tool.path.isEmpty || (tool.id == "omp" && session.model.isEmpty) || (tool.id != "herdr" && !inventory.restriction.isEmpty))
                     }
                 }
             } header: {

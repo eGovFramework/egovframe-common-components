@@ -42,8 +42,7 @@ struct InternetAccounts: Decodable {
             defer {busy=false}
             do {
                 data=try await Task.detached {
-                    let value=try query("office",["accounts"])
-                    return try JSONDecoder().decode(InternetAccounts.self,from:Data(value.utf8))
+                    try JSONDecoder().decode(InternetAccounts.self,from:queryData("office",["accounts"]))
                 }.value
                 updated=Date()
             } catch {

@@ -58,6 +58,12 @@ class LocalTests(unittest.TestCase):
             with patch.object(Path,"is_file",return_value=True):
                 w.open_tool("omp","ghostty")
             self.assertIn("--config-file="+str(folder/"Maru.conf"),run.call_args.args)
+            with patch.object(w,"focus_herdr",side_effect=AssertionError("기본 세션으로 연결됨")):
+                w.launch_terminal("herdr","terminal",self.root,"/tmp/herdr",spaces=True)
+                self.assertIn("--session maru-spaces",w.plistlib.loads((folder/"maru-spaces.terminal").read_bytes())["CommandString"])
+                with patch.object(Path,"is_file",return_value=True):
+                    w.launch_terminal("herdr","ghostty",self.root,"/tmp/herdr",spaces=True)
+                self.assertEqual(run.call_args.args[-2:],("--session","maru-spaces"))
             with self.assertRaises(ValueError):
                 w.open_tool("omp","unknown")
 

@@ -16,6 +16,16 @@ struct NetworkState: Decodable {
     let history: [NetworkSnapshot]
 }
 @MainActor final class NetworkActions: ObservableObject {
+    @Published var lulu: URL?
+
+    func locateLuLu() async {
+        let app = await Task.detached {
+            let manager = FileManager.default
+            let folders = [URL(fileURLWithPath:"/Applications"),manager.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
+            return folders.lazy.map { $0.appendingPathComponent("LuLu.app") }.first { manager.fileExists(atPath:$0.path) }
+        }.value
+        if !Task.isCancelled { lulu = app }
+    }
     @Published var confirmGit = false
     @Published var result = ""
     @Published var busy = false
@@ -56,8 +66,10 @@ struct NetworkPanel: View {
             } header: { Text("네트워크 진단 프로필") } footer: {
                 Text("이 화면의 진단 범위에만 적용됩니다. 프로필별로 최근 \(state.policy.retain)건을 비교합니다. 기존 보고서는 유지됩니다.")
             }
-            if state.policy.processNames, let app = ["/Applications/LuLu.app", NSHomeDirectory()+"/Applications/LuLu.app"]
-                .map({URL(fileURLWithPath:$0)}).first(where:{FileManager.default.fileExists(atPath:$0.path)}) {
+            .task(id: state.history.first?.path) {
+                if state.policy.processNames { await actions.locateLuLu() }
+            }
+            if state.policy.processNames, let app = actions.lulu {
                 Section("LuLu 연결 정책") { LuLuControls(app:app) }
             }
             if let entry = state.history.first {

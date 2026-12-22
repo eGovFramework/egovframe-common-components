@@ -13,26 +13,28 @@ struct EnvironmentScope: View {
     let onSave: (EnvironmentCheck) -> Void
     @Environment(\.dismiss) private var dismiss
     private final class Draft: ObservableObject {
+        let token: String
         @Published var choices: [String:String]
         @Published var confirmed: Set<String> = []
         @Published var saving = false
         @Published var error = ""
-        init(_ settings: [ScopeSetting]) {
+        init(_ settings: [ScopeSetting], token: String) {
+            self.token = token
             choices = Dictionary(uniqueKeysWithValues:settings.map { ($0.id,$0.value) })
         }
     }
     @StateObject private var draft: Draft
 
-    init(profile: String, settings: [ScopeSetting], onSave: @escaping (EnvironmentCheck) -> Void) {
+    init(profile: String, settings: [ScopeSetting], token: String, onSave: @escaping (EnvironmentCheck) -> Void) {
         self.profile = profile
         self.settings = settings
         self.onSave = onSave
-        _draft = StateObject(wrappedValue:Draft(settings))
+        _draft = StateObject(wrappedValue:Draft(settings,token:token))
     }
 
     private func save() {
-        struct Request: Encodable { let choices: [String:String]; let confirm: [String] }
-        let input = Request(choices:draft.choices,confirm:draft.confirmed.sorted())
+        struct Request: Encodable { let choices: [String:String]; let confirm: [String]; let scopeToken: String }
+        let input = Request(choices:draft.choices,confirm:draft.confirmed.sorted(),scopeToken:draft.token)
         let key = profile
         draft.error = ""
         draft.saving = true
@@ -41,8 +43,8 @@ struct EnvironmentScope: View {
             do {
                 let report = try await Task.detached {
                     let text = String(decoding:try JSONEncoder().encode(input),as:UTF8.self)
-                    let json = try query("baseline",[key,"scope"],input:text)
-                    return try JSONDecoder().decode(EnvironmentCheck.self,from:Data(json.utf8))
+                    let data = try queryData("baseline",[key,"scope"],input:text)
+                    return try JSONDecoder().decode(EnvironmentCheck.self,from:data)
                 }.value
                 onSave(report)
                 dismiss()

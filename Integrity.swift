@@ -78,8 +78,7 @@ private struct IntegrityReport: Decodable {
             defer { busy = false }
             do {
                 let (result,totals) = try await Task.detached(priority:.utility) { [args] in
-                    let json = try query("integrity",args)
-                    let result = try JSONDecoder().decode(IntegrityReport.self,from:Data(json.utf8))
+                    let result = try JSONDecoder().decode(IntegrityReport.self,from:queryData("integrity",args))
                     let totals = result.rows.reduce(into:[String:Int]()) { $0[$1.status,default:0] += 1 }
                     return (result,totals)
                 }.value

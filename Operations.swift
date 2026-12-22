@@ -63,21 +63,26 @@ struct RestorePreview: Decodable {
     func proceed() { run(pending) }
     struct Activity:Decodable {let changing:Bool}
     func watchChanges() async {
-        guard plan?.changing == true else {return}
-        while !Task.isCancelled {
+        var delay = 2
+        while plan?.changing == true && !busy && !Task.isCancelled {
             do {
-                try await Task.sleep(nanoseconds:2_000_000_000)
-                if busy {continue}
-                let active = try await Task.detached {
-                    try JSONDecoder().decode(Activity.self,from:Data(query("ops",["busy"]).utf8)).changing
+                let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+                try await Task.sleep(for:.seconds(lowPower ? delay * 4 : delay),tolerance:.milliseconds(500))
+                guard !busy, plan?.changing == true else { return }
+                let active = try await Task.detached(priority:.utility) {
+                    try JSONDecoder().decode(Activity.self,from:queryData("ops",["busy"])).changing
                 }.value
-                if !active && !Task.isCancelled && !busy {
+                guard !Task.isCancelled, !busy, plan?.changing == true else { return }
+                if !active {
                     load()
-                    while busy {try await Task.sleep(nanoseconds:100_000_000)}
-                    if plan?.changing != true || !error.isEmpty {return}
+                    return
                 }
+                delay = min(8, delay * 2)
             } catch is CancellationError {return}
-            catch {self.error = "작업 상태를 확인할 수 없습니다. ⌘R로 다시 확인하세요."; return}
+            catch {
+                if !Task.isCancelled { self.error = "작업 상태를 확인할 수 없습니다. ⌘R로 다시 확인하세요." }
+                return
+            }
         }
     }
     func display(_ data:Data) throws {
@@ -117,15 +122,15 @@ struct RestorePreview: Decodable {
                     }
                 }
                 let output = try await Task.detached {
-                    try query("ops",args,progress:args.first=="apply" ? update : nil)
+                    try queryData("ops",args,progress:args.first=="apply" ? update : nil)
                 }.value
                 if args.first == "rollback-plan" {
-                    let preview = try JSONDecoder().decode(RestorePreview.self,from:Data(output.utf8))
+                    let preview = try JSONDecoder().decode(RestorePreview.self,from:output)
                     ask("이전 앱으로 복원",preview.changes.joined(separator:"\n")+"\n설정과 프로젝트는 유지됩니다. 완료 후 앱을 다시 열어 주세요.",["rollback",args[1],preview.token])
                     return
                 }
                 if args.first == "preview" {
-                    let preview = try JSONDecoder().decode(RestorePreview.self,from:Data(output.utf8))
+                    let preview = try JSONDecoder().decode(RestorePreview.self,from:output)
                     if preview.changes.isEmpty { notice = "현재 설정과 같습니다." }
                     else {
                         ask("설정 복원", "현재 설정을 먼저 백업합니다. 변경할 파일은 다음과 같습니다.\n" + preview.changes.joined(separator:"\n"),
@@ -134,16 +139,16 @@ struct RestorePreview: Decodable {
                     return
                 }
                 if args.first == "plan" || args.first == "fetch" {
-                    try display(Data(output.utf8))
+                    try display(output)
                     if args.first == "fetch" { notice = "원격 확인을 마쳤습니다. 각 저장소의 결과를 확인하세요." }
                     return
                 }
-                notice = output
+                notice = String(decoding:output,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
             } catch { self.error = error.localizedDescription }
             if error.isEmpty {selected.removeAll()}
             do {
-                let json = try await Task.detached { try query("ops",["plan",key]) }.value
-                try display(Data(json.utf8))
+                let json = try await Task.detached { try queryData("ops",["plan",key]) }.value
+                try display(json)
             } catch {
                 if self.error.isEmpty { self.error = error.localizedDescription }
                 plan = nil
@@ -165,6 +170,7 @@ private struct PlanWarnings: View {
 
 private struct OperationsSummary<Content: View>: View {
     @ObservedObject var ops: Operations
+    @Environment(\.scenePhase) private var phase
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -183,7 +189,9 @@ private struct OperationsSummary<Content: View>: View {
             if !ops.error.isEmpty {
                 Label(ops.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
             }
-        }.task(id:ops.plan?.changing) { await ops.watchChanges() }
+        }.task(id:phase == .active && ops.plan?.changing == true && !ops.busy) {
+            if phase == .active { await ops.watchChanges() }
+        }
         .confirmationDialog(ops.title, isPresented:$ops.confirm,titleVisibility:.visible) {
             Button(ops.title) { ops.proceed() }
             Button("취소",role:.cancel) {}
@@ -380,13 +388,14 @@ struct AppMaintenance:View {
             guard !ops.busy else { return }
             do {
                 let versions = try await Task.detached {
-                    try JSONDecoder().decode([String].self,from:Data(query("ops",["versions"]).utf8))
+                    try JSONDecoder().decode([String].self,from:queryData("ops",["versions"]))
                 }.value
                 guard !Task.isCancelled else { return }
                 backups=versions
                 failed=false
             } catch { if !Task.isCancelled { failed=true } }
         }
+        PerformanceDiagnostics()
         Section("진단 및 로그") {
             LabeledContent("이 Mac",value:model.summary)
             HStack {

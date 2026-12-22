@@ -55,11 +55,11 @@ def validate(names,allowed):
     return names
 
 
-def package_state(name,root):
+def package_state(name,root,declarations=None):
     if name in ops.CASKS:
         result = ops.cask_state(name)
     else:
-        tool = w.inspect(root or w.BASE,name)
+        tool = w.inspect(root or w.BASE,name,declarations)
         result = tool["status"]
         # A leftover keg or broken link prevents installation but is not a usable tool.
         if result=="외부 관리" and (not tool["path"] or
@@ -97,8 +97,9 @@ def local_report(key,root,scope=None):
         if key=="public":
             names=[n for n in names if n!="clamav"]
     rows = []
+    declarations = {}
     for name in names:
-        state,detail = package_state(name,root)
+        state,detail = package_state(name,root,declarations)
         shared = [PROFILE_NAMES[k] for k in ops.PROFILES if k!=key and name in install.get(k,())
                   and not (k=="public" and name=="clamav")]
         if shared:
@@ -107,7 +108,7 @@ def local_report(key,root,scope=None):
     pins = {}
     active = None
     if runtimes:
-        pins = {tool["name"]:tool["version"] for tool in runtime.catalog().values() if tool["default"]}
+        pins = {tool["name"]:tool["version"] for tool in runtime.catalog(root).values() if tool["default"]}
         try:
             active = runtime.current()
         except (OSError,ValueError,subprocess.CalledProcessError):
@@ -160,6 +161,7 @@ def environment(key,probe=False):
         data,active=local_report(key,root,policy)
         checks,settings,revision,skipped=environment_choices.assess(key,ids,labels,active)
         data["settings"]=settings
+        data["scopeToken"]=ops.digest(revision[:2])  # Saved choices and exact confirmation times.
         data["revision"]=ops.digest([data["revision"],revision])
         require(set(checks)==set(ids),"환경 점검 결과 누락")
     else:
@@ -340,7 +342,12 @@ def main(args):
         require(args[0] in ("si","public"),"제품 설정 대상이 아닙니다.")
         request=sys.stdin.buffer.read(8193)
         require(len(request)<=8192,"설정 크기 확인 필요")
-        environment_choices.save(args[0],json.loads(request))
+        body=json.loads(request)
+        with w.package_change():
+            if "scopeToken" in body:
+                require(body["scopeToken"]==ops.digest(environment_choices.load(args[0])),
+                        "점검 범위가 바뀌었습니다. 새로고침 후 다시 확인하세요.")
+            environment_choices.save(args[0],body)
         args=args[:1]
     probe = args[:2]==["llm","probe"]
     if probe:

@@ -25,13 +25,18 @@ PIN = r"[a-zA-Z0-9][a-zA-Z0-9._+-]{0,95}"
 os.umask(0o077)
 
 
-def catalog():
+_LOOKUP_ROOT = object()
+
+
+def catalog(root=_LOOKUP_ROOT):
     src = w.BASE/"maru-runtimes-v1.json"
-    try:
-        live = w.repo("chezmoi-dotfiles")/"docs"/src.name
-    except ValueError:
-        pass
-    else:
+    if root is _LOOKUP_ROOT:
+        try:
+            root = w.repo("chezmoi-dotfiles")
+        except ValueError:
+            root = None
+    if root is not None:
+        live = root/"docs"/src.name
         if live.exists():
             src = live
     require(src.is_file() and not src.is_symlink() and src.stat().st_size < 16384, "dotfiles 런타임 카탈로그가 필요합니다.")
@@ -127,7 +132,7 @@ def compare(name, requested, active):
     return (" · 홈 일치 " if same else " · 홈과 다름 ")+version
 
 
-def inspect(folder,active,requirements=None):
+def inspect(folder,active,requirements=None,*,include_notes=True):
     """Collect only version literals. Do not run mise, shell hooks or wrappers here."""
     from project_check import CONSTRAINT
     notes = []
@@ -137,9 +142,11 @@ def inspect(folder,active,requirements=None):
         value = value.strip()
         if len(value)>64 or not (re.fullmatch(CONSTRAINT,value) or
                 (tool=="java" and re.fullmatch(r"(?:temurin|zulu|corretto|openjdk|graalvm|liberica)-\d[\d.+]*(?:LTS)?",value))):
-            notes.append(f"{filename} · {tool} 버전 형식 확인 필요")
+            if include_notes:
+                notes.append(f"{filename} · {tool} 버전 형식 확인 필요")
             return
-        notes.append(f"{filename} · {tool} {value}"+compare(tool,value,active))
+        if include_notes:
+            notes.append(f"{filename} · {tool} {value}"+compare(tool,value,active))
         if requirements is not None:
             requirements.setdefault(tool,{}).setdefault(value,[]).append(filename)
 
@@ -178,6 +185,8 @@ def inspect(folder,active,requirements=None):
             add("package.json","pnpm",manager[5:].split("+")[0])
     except (ValueError,AttributeError,RecursionError):
         notes.append("package.json 형식 확인 필요")
+    if not include_notes:
+        return []
     for script,props in (("gradlew","gradle/wrapper/gradle-wrapper.properties"),("mvnw",".mvn/wrapper/maven-wrapper.properties")):
         if (folder/script).is_file():
             path = folder/props
@@ -202,7 +211,7 @@ def project_usage(selected, active):
     for folder,label in folders.items():
         pins = {}
         try:
-            lines = inspect(folder,active,pins)
+            lines = inspect(folder,active,pins,include_notes=folder==selected)
         except OSError:
             warnings.append(label+" · 버전 선언 접근 불가")
             continue

@@ -3,7 +3,7 @@ import SwiftUI
 // App-only routes follow the CLI and project routes; keep existing saved project IDs stable.
 enum WorkPage: Int, CaseIterable {
     case remote = 46, services, jars, developmentLog, execution, executionLog, operations, monitor, notify, backup, operationsLog, llm, llmLog, setup, app
-    case usage, cooperation
+    case usage, cooperation, spaces
     var title: String {
         switch self {
         case .remote: return "원격 저장소"
@@ -18,6 +18,7 @@ enum WorkPage: Int, CaseIterable {
         case .app: return "앱 관리"
         case .usage: return "구독 및 사용량"
         case .cooperation: return "협업 및 자동 전환"
+        case .spaces: return "Herdr 공간"
         }
     }
     var icon: String {
@@ -33,6 +34,7 @@ enum WorkPage: Int, CaseIterable {
         case .app: return "app.badge"
         case .usage: return "chart.bar"
         case .cooperation: return "arrow.triangle.swap"
+        case .spaces: return "rectangle.3.group"
         default: return "checklist"
         }
     }

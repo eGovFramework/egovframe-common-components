@@ -5,6 +5,11 @@ export LC_ALL=C
 dir="$HOME/Library/Logs/dotfiles-security"
 mkdir -p "$dir"
 file=$(mktemp "$dir/$(date +%Y%m%d-%H%M%S).XXXXXX")
+base=$(dirname "$0")
+tools=$(mktemp "$dir/.tools.XXXXXX")
+trap 'rm -f "$tools" "$file"' EXIT
+/usr/bin/python3 -I "$base/antivirus.py" tool-report > "$tools" &
+tool_pid=$!
 status() {
  case "$2" in
   *"$3"*) result="활성" ;;
@@ -24,11 +29,11 @@ status() {
  status SIP "$(/usr/bin/csrutil status 2>/dev/null || :)" 'status: enabled.' 'status: disabled.'
  status Gatekeeper "$(/usr/sbin/spctl --status 2>/dev/null || :)" 'assessments enabled' 'assessments disabled'
  status FileVault "$(/usr/bin/fdesetup status 2>/dev/null || :)" 'FileVault is On.' 'FileVault is Off.'
- /usr/bin/python3 -I "$(dirname "$0")/antivirus.py" tool-report || echo '| 보안 도구 | 확인 불가 · 도구 점검 오류 |'
+ if wait "$tool_pid"; then cat "$tools"; else echo '| 보안 도구 | 확인 불가 · 도구 점검 오류 |'; fi
  echo
  echo '## 네트워크 및 Git 상태'
  echo '~~~'
- check="$(dirname "$0")/network-check"
+ check="$base/network-check"
  if [[ -x "$check" ]]; then "$check" || echo '진단 미완료'; else echo 'network-check 없음'; fi
  echo '~~~'
  echo '로컬 설정 스냅샷만 수집했습니다. 악성코드 검사, 취약점 검사, 외부 통신, 복구 훈련은 수행하지 않았습니다.'

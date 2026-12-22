@@ -92,6 +92,18 @@ class SubscriptionUsage(unittest.TestCase):
         self.assertEqual([r['id'] for r in rows], ['codex', 'claude', 'copilot', 'local'])
         self.assertFalse(any(r['ready'] for r in rows))
 
+    def test_cloud_catalog_gates_brain_and_groups_selectors_once(self):
+        models = [dict(id='anthropic/claude-sonnet-5'), dict(id='openai-codex/gpt-6')]
+        with patch.object(usage.lab_inference, 'executable', return_value='omp'), \
+             patch.object(usage.lab_inference, 'catalog', return_value=(models,'')) as catalog, \
+             patch.object(usage, '_usage', return_value=[]), \
+             patch.object(usage.splash_auth, 'profile', return_value=dict(ip='100.64.0.1')), \
+             patch.object(usage.local_ai, 'check') as probe:
+            rows = usage.snapshot()['accounts']
+            catalog.assert_called_once()
+            probe.assert_not_called()
+        self.assertEqual([row['models'] for row in rows], [['openai-codex/gpt-6'], ['anthropic/claude-sonnet-5'], [], []])
+
     def test_local_only_requires_matching_registered_auth_and_no_cloud_cli(self):
         ai = usage.local_ai
         profile = dict(ip='100.64.0.1')

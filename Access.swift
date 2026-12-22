@@ -65,12 +65,22 @@ struct SSHResult:Decodable {
     @Published var preview = ""
     @Published var confirm = false
     private var pending = ""
+    private var needsList = false
     var key:SSHResult.Key? { keys.first{$0.name==name} }
     var peer:SSHResult.Peer? { peers.first{$0.node==node} }
     var alternative:SSHResult.Key? { keys.first{$0.name==next} }
     func resetRemote() {
         version = ""; remote = []; target = ""; next = ""; account = ""
         entries = []; bound = ""; verified = false
+    }
+    func reloadKeys() {
+        guard !confirm else { return }
+        if busy { needsList = true }
+        else { run("list") }
+    }
+    nonisolated private static func request(_ operation:String,body:String? = nil) async throws -> SSHResult {
+        let data = try queryData("ssh",[operation],input:body)
+        return try JSONDecoder().decode(SSHResult.self,from:data)
     }
     func run(_ action:String) {
         guard !busy else {return}
@@ -80,21 +90,40 @@ struct SSHResult:Decodable {
         if ["server-list","git-list","git-test","copy"].contains(action) {command = "read"}
         let selected = action=="create" ? (proposed.isEmpty ? suggestion : proposed) : name
         let draft = proposed
-        let req = ["action":action,"name":selected,"fp":key?.fp ?? "","account":account,"host":host,"ip":peer?.ip ?? "",
+        let req: [String:String]
+        let body: String?
+        switch command {
+        case "list","discover":
+            req = [:]
+            body = nil
+        case "apply":
+            guard !pending.isEmpty else { return }
+            req = [:]
+            body = pending
+            pending = ""
+        default:
+            req = ["action":action,"name":selected,"fp":key?.fp ?? "","account":account,"host":host,"ip":peer?.ip ?? "",
                    "node":node,"user":user,"port":port,"version":version,"new":next,
                    "target":action=="server-add" ? (alternative?.fp ?? "") : target]
-        guard let data = try? JSONEncoder().encode(req) else {return}
-        let body = command=="apply" ? pending : String(decoding:data,as:UTF8.self)
+            guard let data = try? JSONEncoder().encode(req) else {return}
+            body = String(decoding:data,as:UTF8.self)
+        }
         let operation = command
         busy = true
         message = ""
         Task {
-            defer {busy = false}
+            defer {
+                busy = false
+                if needsList {
+                    needsList = false
+                    let outcome = message
+                    run("list")
+                    if operation != "list" { message = outcome }
+                }
+            }
             do {
-                let result = try await Task.detached {
-                    let text = try query("ssh",[operation],input:["read","apply","plan","open"].contains(operation) ? body : nil)
-                    return try JSONDecoder().decode(SSHResult.self,from:Data(text.utf8))
-                }.value
+                let result = try await Self.request(operation,body:body)
+                if needsList && (operation == "list" || operation == "plan") { return }
                 if let token = result.token {
                     var confirmed = req
                     confirmed["token"] = token
@@ -117,9 +146,13 @@ struct SSHResult:Decodable {
                     let previousHost = host
                     let state:SSHResult
                     if action=="apply" {
-                        state = try await Task.detached {
-                            try JSONDecoder().decode(SSHResult.self,from:Data(query("ssh",["list"]).utf8))
-                        }.value
+                        needsList = false
+                        state = try await Self.request("list")
+                        if needsList {
+                            resetRemote()
+                            message = result.message ?? ""
+                            return
+                        }
                     } else {state = result}
                     keys = state.local ?? []; events = state.events ?? []
                     tunnel = state.tunnel ?? false; login = state.login ?? false
@@ -152,7 +185,7 @@ struct SSHResult:Decodable {
                 }
                 if let output = result.message {message = output}
             } catch {
-                if action != "list" {resetRemote()}
+                resetRemote()
                 message = error.localizedDescription
             }
         }
@@ -198,20 +231,15 @@ struct AccessSection:View {
                 }
             }
         }
-        .onAppear {reloadKeys()}
-        .onChange(of:refresh) {_,_ in reloadKeys()}
+        .onChange(of:refresh,initial:true) {_,_ in m.reloadKeys()}
         .onWorkbenchRefresh {
             // Studio already forwards the toolbar refresh on the dedicated SSH page.
-            if scope=="fleet" {reloadKeys()}
+            if scope=="fleet" {m.reloadKeys()}
         }
         .confirmationDialog("SSH 변경 확인",isPresented:$m.confirm,titleVisibility:.visible) {
             Button("변경 적용",role:m.preview.contains("회수") ? .destructive : nil){m.run("apply")}
             Button("취소",role:.cancel){}
         } message: {Text(m.preview)}
-    }
-    private func reloadKeys() {
-        guard !m.busy, !m.confirm else {return}
-        m.run("list")
     }
     @ViewBuilder private var status:some View {
         HStack {
@@ -284,7 +312,7 @@ struct AccessSection:View {
             Text("Include ~/.ssh/maru.d/*.conf").font(.body.monospaced()).textSelection(.enabled)
             Button("호스트 지문 및 보관 키 관리…",systemImage:"terminal") {
                 if let url = Bundle.main.url(forResource:"ssh-tools",withExtension:"command") {
-                    NSWorkspace.shared.open(url)
+                    if NSWorkspace.shared.open(url) { WorkbenchCache.shared.invalidate() }
                 }
             }.help("터미널 도우미 열기")
         }

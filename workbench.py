@@ -75,14 +75,18 @@ def repo(name):
     return Path(lines[1])
 
 
-def declared(root, name):
+def declared(root, name, declarations=None):
     if name == "omp":
         path, line = root / "dot_config/mise/config.toml", '"' + OMP + '" = "latest"'
     else:
         path = root / ("Brewfile.optional" if name in ("glab", "lazygit") else
                        "Brewfile.desktop" if name == "herdr" else "Brewfile")
         line = 'brew "' + name + '"'
-    return path.is_file() and not path.is_symlink() and line in path.read_text().splitlines()
+    if declarations is None:
+        return path.is_file() and not path.is_symlink() and line in path.read_text().splitlines()
+    if path not in declarations:
+        declarations[path] = set(path.read_text().splitlines()) if path.is_file() and not path.is_symlink() else set()
+    return line in declarations[path]
 
 
 def receipt(name):
@@ -102,7 +106,7 @@ def install_target(name):
     return BREW.parent/BINARIES.get(name, name)
 
 
-def inspect(root, name):
+def inspect(root, name, declarations=None):
     if name in PLUGINS:
         plugin = BREW.parent.parent/"share"/name/(name+".zsh")
         path = str(plugin) if plugin.is_file() else None
@@ -139,7 +143,7 @@ def inspect(root, name):
         status = "mise 필요"
     elif name != "omp" and not BREW.is_file():
         status = "Homebrew 필요"
-    listed = declared(root, name)
+    listed = declared(root, name, declarations)
     if status == "설치 가능" and not listed:
         status = "선언 없음"
     return dict(id=name, status=status, version=version, path=path or "", target=str(install_target(name)),
@@ -324,12 +328,15 @@ def open_tool(name, terminal, selector=None):
     return launch_terminal(name, terminal, repo("agents-workbench"), binary, selector)
 
 
-def launch_terminal(name, terminal, root, binary, selector=None):
+def launch_terminal(name, terminal, root, binary, selector=None, *, spaces=False):
     require(name in ("herdr", "omp", "claude", "codex", "hermes") and terminal in ("ghostty", "terminal")
             and (not selector or name == "omp") and Path(binary).is_absolute(), "실행 옵션을 확인하세요.")
     folder = STATE.parent/"terminal"
     command = ["/usr/bin/env", "-C", str(root), "PATH="+os.environ["PATH"], binary]
-    if selector:
+    if spaces:
+        require(name=="herdr","Herdr 전용 실행 옵션입니다.")
+        command.extend(["--session","maru-spaces"])
+    elif selector:
         command.extend(["--offline","--model",selector])
     if terminal == "ghostty":
         ghostty = Path("/Applications/Ghostty.app")
@@ -342,7 +349,7 @@ def launch_terminal(name, terminal, root, binary, selector=None):
         launch = shlex.join(command)
         source = folder/"Maru.plist"
         themed = source.is_file()
-        target = folder/(name+(".terminal" if themed else ".command"))
+        target = folder/(("maru-spaces" if spaces else name)+(".terminal" if themed else ".command"))
         with tempfile.NamedTemporaryFile(dir=folder,delete=False) as temp:
             if themed:
                 profile = plistlib.loads(source.read_bytes())
@@ -354,7 +361,7 @@ def launch_terminal(name, terminal, root, binary, selector=None):
                 os.fchmod(temp.fileno(),0o700)
         os.replace(temp.name,target)
         run("/usr/bin/open","-a","/System/Applications/Utilities/Terminal.app",target)
-    if name == "herdr":
+    if name == "herdr" and not spaces:
         focus_herdr(binary,root)
     return ("Ghostty" if terminal=="ghostty" else "기본 터미널")+"에 "+name+" 실행을 요청했습니다."
 

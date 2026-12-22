@@ -47,21 +47,28 @@ struct TerminalDiagnostics: View {
     @ViewState private var report: ShellReport?
     @ViewState private var errorMessage = ""
     @ViewState private var revision = 0
+    nonisolated private static func read() async throws -> ShellReport {
+        try Task.checkCancellation()
+        let data = try queryData("runtime",["diagnostics"])
+        try Task.checkCancellation()
+        return try JSONDecoder().decode(ShellReport.self,from:data)
+    }
     var body: some View {
         Section("셸과 실행 경로") {
             if let report { ShellDetails(report:report) }
             else if !errorMessage.isEmpty { Text(errorMessage) }
             else { ProgressView().controlSize(.small) }
         }.onWorkbenchRefresh {
-            if report != nil || !errorMessage.isEmpty { revision += 1 }
+            revision += 1
         }.task(id:revision) {
             report = nil
             errorMessage = ""
             do {
-                report = try await Task.detached {
-                    try JSONDecoder().decode(ShellReport.self,from:Data(query("runtime",["diagnostics"]).utf8))
-                }.value
-            } catch { errorMessage = error.localizedDescription }
+                let result = try await Self.read()
+                if !Task.isCancelled { report = result }
+            } catch {
+                if !Task.isCancelled { errorMessage = error.localizedDescription }
+            }
         }
     }
 }
@@ -101,10 +108,12 @@ struct RuntimePlan: Decodable {
     @Published var preview = ""
     private var pending: [String] = []
     private var needsReload = false
+    private var loading: [String]?
 
     func select(_ path: String?) {
+        if path == folder { WorkbenchCache.shared.invalidate() }
         folder = path
-        load()
+        load(force:true)
     }
 
     func choose() {
@@ -119,13 +128,34 @@ struct RuntimePlan: Decodable {
         run(["plan",action,id] + (local ? [folder ?? ""]:[]))
     }
 
-    func apply() { run(pending) }
+    func apply() {
+        guard !pending.isEmpty else { return }
+        run(pending)
+        pending = []
+    }
 
-    func load() {
+    func load(force: Bool = false) {
+        let args = ["status"] + (folder.map{[$0]} ?? [])
+        if busy && !force && loading == args { return }
         status = nil
         confirming = false
+        pending = []
         guard !busy else { needsReload = true; return }
-        run(["status"] + (folder.map{[$0]} ?? []))
+        loading = args
+        run(args)
+    }
+
+    private enum Response {
+        case status(RuntimeStatus), plan(RuntimePlan), applied
+    }
+
+    nonisolated private static func request(_ args:[String]) async throws -> Response {
+        let data = try queryData("runtime",args)
+        switch args.first {
+        case "status": return .status(try JSONDecoder().decode(RuntimeStatus.self,from:data))
+        case "plan": return .plan(try JSONDecoder().decode(RuntimePlan.self,from:data))
+        default: return .applied
+        }
     }
 
     private func run(_ args: [String]) {
@@ -134,6 +164,7 @@ struct RuntimePlan: Decodable {
         message = ""
         Task {
             defer {
+                loading = nil
                 busy = false
                 if needsReload {
                     needsReload = false
@@ -143,22 +174,23 @@ struct RuntimePlan: Decodable {
                 }
             }
             do {
-                let data = try await Task.detached {
-                    Data(try query("runtime",args).utf8)
-                }.value
-                switch args.first {
-                case "status":
-                    status = try JSONDecoder().decode(RuntimeStatus.self,from:data)
-                case "plan":
-                    let plan = try JSONDecoder().decode(RuntimePlan.self,from:data)
+                let response = try await Self.request(args)
+                guard !needsReload || args.first == "apply" else { return }
+                switch response {
+                case .status(let result):
+                    status = result
+                case .plan(let plan):
                     pending = ["apply",plan.token] + args.dropFirst()
                     preview = plan.message
                     confirming = true
-                default:
+                case .applied:
                     message = "적용했습니다. 새 터미널에서 버전을 확인하세요."
                     needsReload = true
                 }
-            } catch { message = error.localizedDescription }
+            } catch {
+                if !needsReload || args.first == "apply" { message = error.localizedDescription }
+                if args.first == "apply" { needsReload = true }
+            }
         }
     }
 }

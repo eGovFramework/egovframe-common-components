@@ -1,11 +1,13 @@
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import project_tasks as t
+import project_overview as overview
 
 
 class ProjectTasks(unittest.TestCase):
@@ -43,6 +45,87 @@ class ProjectTasks(unittest.TestCase):
         self.assertTrue(rows['완료']['closed'])
         self.assertEqual(rows['상태 확인']['status'],'paused')
         self.assertEqual(rows['임시']['kind'],'TODO')
+
+    def test_overview_index_updates_only_changed_files(self):
+        first = self.folder/'main.py'
+        first.write_text('secret = "not part of the match"\n# TODO: before')
+        other = self.folder/'README.md'
+        other.write_text('- [ ] second')
+        blank = self.folder/'blank.swift'
+        blank.write_text('let a = 1')
+        (self.folder/'bad.py').write_bytes(b'\xff')
+        with patch.object(overview.project_check, 'inspect', return_value=dict(ready=1, required=1)):
+            self.assertEqual(overview.summary(self.folder)['pending'], ['second', 'before'])
+        with patch.object(t, '_parse', wraps=t._parse) as parse:
+            rows = t.command(['list',str(self.folder)])['rows']
+            self.assertEqual([r['title'] for r in rows], ['second', 'before'])
+            self.assertIn('1개 제외', t.local_tasks(self.folder)['notes'][0])
+            parse.assert_not_called()
+            old = first.stat()
+            first.write_text('secret = "not part of the match"\n# TODO: after!')
+            os.utime(first, ns=(old.st_atime_ns, old.st_mtime_ns))
+            self.assertEqual(t.local_tasks(self.folder)['rows'][1]['title'], 'after!')
+            self.assertEqual(parse.call_count, 1)
+            first.rename(self.folder/'renamed.py')
+            other.unlink()
+            (self.folder/'new.py').write_text('# FIXME: added')
+            self.assertEqual([r['detail'] for r in t.local_tasks(self.folder)['rows']],
+                             ['new.py:1', 'renamed.py:2'])
+            self.assertEqual(parse.call_count, 3)
+            blank.write_text('// TODO: now visible')
+            (self.folder/'renamed.py').unlink()
+            (self.folder/'renamed.py').symlink_to(self.folder/'new.py')
+            self.assertEqual([r['title'] for r in t.local_tasks(self.folder)['rows']], ['now visible','added'])
+            self.assertEqual(parse.call_count, 4)
+
+    def test_private_bounded_index_and_purge(self):
+        cache = self.home/'Library/Caches/MARU WorkBench/project-tasks'
+        self.assertEqual(t.command(['purge-cache']), {})
+        (self.folder/'main.py').write_text('unrelated_secret = 123\n# TODO: next')
+        t.save(self.folder, dict(id='',title='private task',status='대기',revision='new'))
+        rows = t.local_tasks(self.folder)['rows']
+        index, = cache.glob('*.json')
+        self.assertEqual(cache.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(index.stat().st_mode & 0o777, 0o600)
+        data = index.read_bytes()
+        for value in (b'unrelated_secret', b'private task', b'main.py', os.fsencode(self.folder)):
+            self.assertNotIn(value, data)
+        index.write_bytes(b'corrupt')
+        self.assertEqual(t.local_tasks(self.folder)['rows'], rows)
+        self.assertNotEqual(index.read_bytes(), b'corrupt')
+        unrelated = cache/'other.json'
+        unrelated.write_text('keep')
+        link = cache/('a'*64+'.json')
+        link.symlink_to(unrelated)
+        for i in range(35):
+            (cache/(f'{i:064x}.json')).touch(mode=0o600)
+        (self.folder/'main.py').write_text('# TODO: changed')
+        t.local_tasks(self.folder)
+        self.assertLessEqual(len(list(cache.glob('*.json'))), 34)
+        self.assertEqual(t.command(['purge-cache']), {})
+        self.assertEqual(set(cache.iterdir()), {link, unrelated})
+        self.assertEqual(unrelated.read_text(), 'keep')
+        self.assertEqual(t.load(self.folder)[0][0]['title'], 'private task')
+
+    def test_index_directory_redirect_refused(self):
+        (self.home/'Library').mkdir()
+        (self.home/'Library/Caches').symlink_to(self.folder)
+        (self.folder/'main.py').write_text('# TODO: visible')
+        self.assertEqual(t.local_tasks(self.folder)['rows'][0]['title'], 'visible')
+        self.assertFalse((self.folder/'MARU WorkBench').exists())
+        with self.assertRaises(OSError):
+            t.command(['purge-cache'])
+
+    def test_cached_limits_count_unchanged_files(self):
+        (self.folder/'huge.py').write_bytes(b' '*(1024*1024+1))
+        (self.folder/'many.py').write_text('# TODO: item\n'*2501)
+        first = t.local_tasks(self.folder)
+        self.assertEqual(len(first['rows']), 2500)
+        self.assertEqual(t.local_tasks(self.folder), first)
+        (self.folder/'many.py').unlink()
+        result = t.local_tasks(self.folder)
+        self.assertEqual(result['rows'], [])
+        self.assertIn('1개 제외', result['notes'][0])
 
     def test_worktree_branch_overrides_only_own_status(self):
         sibling = self.folder.parent/'app-test'

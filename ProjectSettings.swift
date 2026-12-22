@@ -30,7 +30,7 @@ struct ProjectLocation: Decodable {
             defer {busy = false}
             do {
                 current = try await Task.detached {
-                    try JSONDecoder().decode(ProjectLocation.self,from:Data(query("studio",["root"]+args).utf8))
+                    try JSONDecoder().decode(ProjectLocation.self,from:queryData("studio",["root"]+args))
                 }.value
             } catch {
                 self.error = error.localizedDescription

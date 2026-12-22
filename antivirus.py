@@ -1,8 +1,10 @@
 """Downloads scans, user calendar scheduling and opt-in reversible isolation."""
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from datetime import datetime
 import fcntl
+import heapq
 import json
 import os
 from pathlib import Path
@@ -158,7 +160,9 @@ def restriction():
     log = ROOT / "update.log"
     if log.is_symlink() or not log.is_file():
         return ""
-    match = re.search(r"cool-down until after: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", log.read_text())
+    pattern = re.compile(r"cool-down until after: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")
+    with log.open() as stream:
+        match = next((m for line in stream if (m := pattern.search(line))), None)
     if match and datetime.fromisoformat(match[1]) > datetime.now():
         return "서명 서버 요청 제한 · " + match[1] + " 이후 갱신 가능"
     return ""
@@ -400,20 +404,42 @@ def scan(weekly=False):
     return code if code else (2 if "실패" in refresh or "미완료" in title else 0)
 
 
-def health():
+def _history():
     check_path(REPORTS)
     check_path(DB)
+    headers = []
+    try:
+        with os.scandir(REPORTS) as entries:
+            names = heapq.nlargest(30, (item.name for item in entries if item.name.endswith(".txt")))
+    except FileNotFoundError:
+        names = []
+    for name in names:
+        path = REPORTS / name
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        with path.open(errors="replace") as stream:
+            headers.append((path, info.st_mtime, *(stream.readline(1024).rstrip() for _ in range(3))))
+    modified = None
+    for path in DB.glob("daily.c[lv]d"):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue  # freshclam may rotate the daily database during a read.
+        if stat.S_ISREG(info.st_mode) and (modified is None or info.st_mtime > modified):
+            modified = info.st_mtime
+    return headers, modified
+
+
+def _health(headers, modified):
     results = {"clear":0,"alert":0,"empty":0,"partial":0}
     failed = 0
     weekly = None
     now = time.time()
-    for path in sorted(REPORTS.glob("*.txt"),reverse=True)[:30]:
-        if path.is_symlink() or not path.is_file():
-            continue
-        with path.open(errors="replace") as stream:
-            first,title,notice = [stream.readline(1024).strip() for _ in range(3)]
+    for _, timestamp, first, title, notice in headers:
+        title = title.strip()
         if weekly is None and "정기 검사" in first:
-            weekly = int((now-path.stat().st_mtime)//86400)
+            weekly = int((now-timestamp)//86400)
         if re.fullmatch(r"[1-9][0-9]*개 검사 · 탐지 없음",title):
             results["clear"] += 1
         elif title.startswith("탐지 또는"):
@@ -423,8 +449,7 @@ def health():
         else:
             results["partial"] += 1
         failed += int("실패" in notice)
-    dates = [p.stat().st_mtime for p in DB.glob("daily.c[lv]d") if not p.is_symlink() and p.is_file()]
-    age = int((now-max(dates))//3600) if dates else None
+    age = int((now-modified)//3600) if modified is not None else None
     lines = [f"최근 {sum(results.values())}건 · 탐지 없음 {results['clear']} · 탐지 또는 한도 초과 {results['alert']}",
              f"대상 없음 {results['empty']} · 미완료 {results['partial']} · 갱신 실패 {failed}",
              "최근 정기 검사 시도 · "+(str(weekly)+"일 전" if weekly is not None else "기록 없음"),
@@ -436,17 +461,24 @@ def health():
     return lines
 
 
+def health():
+    return _health(*_history())
+
+
+def _network_health():
+    headers, modified = _history()
+    latest = "기록 없음"
+    if headers:
+        _, _, date, title, notice = headers[0]
+        refresh = "서명 갱신 실패" if "실패" in notice else notice.partition(" · ")[0]
+        latest = " · ".join(filter(None, (date, title, refresh)))
+    return [latest, *_health(headers, modified)]
+
+
 def status():
-    check_path(REPORTS)
-    check_path(DB)
-    reports = []
-    for path in sorted(REPORTS.glob("*.txt"), reverse=True)[:30]:
-        if path.is_symlink() or not path.is_file():
-            continue
-        with path.open(errors="replace") as stream:
-            reports.append(dict(path=str(path), title="\n".join(stream.readline(1024).rstrip() for _ in range(3))))
-    dates = [p.stat().st_mtime for p in DB.glob("daily.c[lv]d") if not p.is_symlink() and p.is_file()]
-    date = datetime.fromtimestamp(max(dates)).strftime("%Y-%m-%d %H:%M") if dates else "설치 필요"
+    headers, modified = _history()
+    reports = [dict(path=str(path), title="\n".join(lines)) for path, _, *lines in headers]
+    date = datetime.fromtimestamp(modified).strftime("%Y-%m-%d %H:%M") if modified is not None else "설치 필요"
     installed = all((BIN/tool).is_file() and os.access(BIN/tool,os.X_OK) for tool in ("clamscan","freshclam"))
     notice = restriction()
     saved, running = None, False
@@ -455,7 +487,7 @@ def status():
         running = active()
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         notice = "\n".join(filter(None, [notice, str(error)]))
-    return dict(installed=installed, health=health(), notice=notice, active=running,
+    return dict(installed=installed, health=_health(headers, modified), notice=notice, active=running,
                 configured=saved is not None, database=date, reports=reports,
                 schedule=saved or options(), quarantined=quarantined())
 
@@ -499,18 +531,22 @@ def xprotect_result():
     return result
 
 
+def _tool_row(tool):
+    if tool == "XProtect":
+        return tool, xprotect_result()
+    args = ["--database="+str(DB)] if tool=="clamscan" else [
+        "--config-file="+str(ROOT/"freshclam.conf"),"--datadir="+str(DB)]
+    output = probe(BIN/tool,*args,"--cvdcertsdir="+str(CERTS),"--version")
+    match = re.match(r"ClamAV ([0-9.]+)/([0-9]+)(?:/|$)",output)
+    detail = f"실행 확인 · {match[1]} · 서명 {match[2]}" if match else "확인 불가 · 실행 파일, 설정 또는 서명 확인"
+    if tool=="freshclam" and restriction():
+        detail += " · 갱신 불가 · 서버 요청 제한"
+    return tool, detail
+
+
 def tool_rows():
-    rows = [("XProtect",xprotect_result())]
-    for tool in ("clamscan","freshclam"):
-        args = ["--database="+str(DB)] if tool=="clamscan" else [
-            "--config-file="+str(ROOT/"freshclam.conf"),"--datadir="+str(DB)]
-        output = probe(BIN/tool,*args,"--cvdcertsdir="+str(CERTS),"--version")
-        match = re.match(r"ClamAV ([0-9.]+)/([0-9]+)(?:/|$)",output)
-        detail = f"실행 확인 · {match[1]} · 서명 {match[2]}" if match else "확인 불가 · 실행 파일, 설정 또는 서명 확인"
-        if tool=="freshclam" and restriction():
-            detail += " · 갱신 불가 · 서버 요청 제한"
-        rows.append((tool,detail))
-    return rows
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        return list(pool.map(_tool_row, ("XProtect", "clamscan", "freshclam")))
 
 
 def main(args):
@@ -518,8 +554,8 @@ def main(args):
         for name,detail in tool_rows():
             print(f"| {name} | {detail} |")
         return 0
-    if args == ["health"]:
-        print("\n".join(health()))
+    if args in (["health"], ["network-health"]):
+        print("\n".join(health() if args == ["health"] else _network_health()))
         return 0
     if args == ["status"]:
         print(json.dumps(status(), ensure_ascii=False))

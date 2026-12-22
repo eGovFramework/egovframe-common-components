@@ -1,6 +1,7 @@
 """Project tasks: bounded local reads, approved private edits and opt-in GitHub queries."""
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -141,7 +142,7 @@ def branch_tasks(folder):
                     yield path.name, task_row(path.name, text, branch)
 
 
-def annotations(path, text, markdown):
+def _matches(text, markdown):
     fence = ''
     for number, line in enumerate(text.splitlines(), 1):
         if markdown:
@@ -166,11 +167,145 @@ def annotations(path, text, markdown):
             closed = False
             source = match[1].upper()
             title = line[match.end():].strip(' :\t').removesuffix('*/').removesuffix('-->').strip() or source
-        location = f'{path}:{number}'
-        yield row('line:'+location, source, title[:300], '완료' if closed else '미완료', location, closed, 'TODO')
+        yield [number, source, title[:300], closed]
+
+
+_INDEX_LIMIT = 5*1024*1024
+_INDEX_NAME = re.compile(r'[0-9a-f]{64}\.json')
+_READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+def _index_dir(create):
+    # Pin each component; neither writes nor cleanup may follow a redirected cache.
+    fd = os.open(w.HOME, _READ | os.O_DIRECTORY)
+    try:
+        for part in ('Library', 'Caches', 'MARU WorkBench', 'project-tasks'):
+            if create:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = os.open(part, _READ | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise PermissionError
+        return fd
+    except OSError:
+        os.close(fd)
+        raise
+
+
+def _private(info):
+    return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+            info.st_uid == os.getuid() and not info.st_mode & 0o077)
+
+
+def _prune(fd, purge=False):
+    entries = []
+    for name in os.listdir(fd):
+        temporary = re.fullmatch(r'[0-9a-f]{32}\.tmp', name)
+        if not temporary and not _INDEX_NAME.fullmatch(name):
+            continue
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if not _private(info):
+            continue
+        if temporary:  # Exclusive lock: no active publisher owns this leftover.
+            os.unlink(name, dir_fd=fd)
+        else:
+            entries.append((info.st_mtime_ns, name, info.st_size))
+    total = 0
+    for number, (_, name, size) in enumerate(sorted(entries, reverse=True)):
+        if purge or number >= 32 or total + size > 32*1024*1024:
+            os.unlink(name, dir_fd=fd)
+        else:
+            total += size
+
+
+def _read_index(fd, name):
+    try:
+        with os.fdopen(os.open(name, _READ, dir_fd=fd), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not _private(info) or info.st_size > _INDEX_LIMIT:
+                return {}
+            data = stream.read(_INDEX_LIMIT+1)
+        digest, _, payload = data.partition(b'\n')
+        if digest == hashlib.sha256(payload).hexdigest().encode():
+            return json.loads(payload)
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def _publish(fd, name, records):
+    payload = json.dumps(records, ensure_ascii=False, separators=(',', ':')).encode()
+    if len(payload)+65 > _INDEX_LIMIT:
+        return
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        if not _private(os.stat(name, dir_fd=fd, follow_symlinks=False)):
+            return
+    except FileNotFoundError:
+        pass
+    temp = uuid.uuid4().hex+'.tmp'
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    stream = os.open(temp, flags, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(stream, 'wb') as out:
+            out.write(hashlib.sha256(payload).hexdigest().encode()+b'\n')
+            out.write(payload)
+        os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
+    finally:
+        try:
+            os.unlink(temp, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+    _prune(fd)
+
+
+def _stamp(info):
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def _parse(file, rel, name, markdown):
+    data = file.read(1024*1024+1)
+    if len(data) > 1024*1024:
+        raise OSError
+    if b'\0' in data:
+        return None, []
+    try:
+        text = data.decode('utf-8-sig').replace('\r\n','\n')
+    except UnicodeDecodeError:
+        return None, None
+    task = None
+    if len(rel.parts) == 2 and rel.parts[0] == 'tasks' and name == 'README.md':
+        task = task_row(rel.name, text)
+    return task, list(itertools.islice(_matches(text, markdown), 2500))
 
 
 def scan(folder, notes):
+    try:
+        fd = _index_dir(True)
+    except OSError:
+        return _scan(folder, notes, {}, {})
+    try:
+        # Bump the key version for changes to parsing or cached record format.
+        name = hashlib.sha256(('v1:'+portfolio.path_key(folder)).encode()).hexdigest()+'.json'
+        previous = _read_index(fd, name)
+        current = {}
+        result = _scan(folder, notes, previous, current)
+        if current != previous:
+            try:
+                _publish(fd, name, current)
+            except OSError:
+                pass  # The index is optional, not the private task store.
+        return result
+    finally:
+        os.close(fd)
+
+
+def _scan(folder, notes, previous, current):
     rows, tasks = [], {}
     skipped = count = size = visited = 0
     try:
@@ -180,7 +315,10 @@ def scan(folder, notes):
     def inaccessible(error):
         nonlocal skipped
         skipped += 1
-    for root, dirs, files in os.walk(folder, onerror=inaccessible):
+    if not folder.is_dir():
+        notes.append('프로젝트 폴더에 접근할 수 없습니다.')
+        return []
+    for root, dirs, files, directory in os.fwalk(folder, onerror=inaccessible, follow_symlinks=False):
         rel = Path(root).relative_to(folder)
         visited += len(files)+len(dirs)
         if visited > 100000 or len(rel.parts) >= 48:
@@ -198,28 +336,47 @@ def scan(folder, notes):
                 notes.append('검사 한도 도달 · 최대 8,000개 파일 / 48 MB / 2,500개 항목 중 일부만 표시')
                 return list(tasks.values())+rows
             count += 1
-            path = Path(root)/name
+            path = rel/name
+            key = hashlib.sha256(os.fsencode(path)).hexdigest()
             try:
-                info = path.lstat()
+                info = os.stat(name, dir_fd=directory, follow_symlinks=False)
                 if not stat.S_ISREG(info.st_mode):
                     continue
                 if info.st_size > 1024*1024:
                     skipped += 1
                     continue
-                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as file:
-                    data = file.read(1024*1024+1)
-                size += len(data)
-                if b'\0' in data:
-                    continue
-                text = data.decode('utf-8-sig').replace('\r\n','\n')
+                size += info.st_size
+                stamp = _stamp(info)
+                cached = previous.get(key)
+                if cached and cached[0] == stamp:
+                    if not os.access(name, os.R_OK, dir_fd=directory):
+                        skipped += 1
+                        continue
+                    current[key] = cached
+                    _, task, matches = cached
+                else:
+                    with os.fdopen(os.open(name, _READ, dir_fd=directory), 'rb') as file:
+                        if _stamp(os.fstat(file.fileno())) != stamp:
+                            skipped += 1
+                            continue
+                        task, matches = _parse(file, rel, name, markdown)
+                        if _stamp(os.fstat(file.fileno())) != stamp:
+                            skipped += 1
+                            continue
+                    current[key] = [stamp, task, matches]
             except (OSError, UnicodeError):
                 skipped += 1
                 continue
-            if len(rel.parts) == 2 and rel.parts[0] == 'tasks' and name == 'README.md':
-                if rel.name not in tasks:
-                    tasks[rel.name] = task_row(rel.name, text)
-            for item in annotations(rel/name, text, markdown):
-                rows.append(item)
+            if matches is None:
+                skipped += 1
+                continue
+            if task:
+                tasks.setdefault(rel.name, task)
+            for number, source, title, closed in matches:
+                if len(rows)+len(tasks) >= 2500:
+                    break
+                location = f'{path}:{number}'
+                rows.append(row('line:'+location, source, title, '완료' if closed else '미완료', location, closed, 'TODO'))
                 if len(rows)+len(tasks) >= 2500:
                     notes.append('작업·TODO 2,500개까지 표시')
                     return list(tasks.values())+rows
@@ -279,7 +436,18 @@ def github(folder, slug):
 
 
 def command(args):
-    require(len(args) in (2, 3), 'project-tasks list 경로 | github 경로 소유자/저장소 | save 경로 --approve')
+    if args == ['purge-cache']:
+        try:
+            fd = _index_dir(False)
+        except FileNotFoundError:
+            return {}
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            _prune(fd, purge=True)
+        finally:
+            os.close(fd)
+        return {}
+    require(len(args) in (2, 3), 'project-tasks list 경로 | github 경로 소유자/저장소 | save 경로 --approve | purge-cache')
     action, path, *extra = args
     folder = Path(path)
     group = portfolio.project_group(folder)

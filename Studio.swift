@@ -49,6 +49,14 @@ private struct StudioResult: Decodable {
     var models: [Model]?
     var rows: [Row]?
     var token, message: String?
+
+    // Keep the caller's cancellation state when moving off the main actor.
+    nonisolated static func fetch(_ args:[String],input:String? = nil) async throws -> Self {
+        try Task.checkCancellation()
+        let data = try queryData("studio",args,input:input)
+        try Task.checkCancellation()
+        return try JSONDecoder().decode(Self.self,from:data)
+    }
 }
 
 private struct RepairDraft {
@@ -118,7 +126,7 @@ private struct RepairDraft {
     private var mode = ""
 
     func switchTab(_ tab:String) {
-        guard !busy, tab != tokenTab else { return }
+        guard !busy || reading, tab != tokenTab else { return }
         inputs[tokenTab] = (name,folder,modelA,modelB)
         tokenTab = tab
         let saved = inputs[tab]
@@ -164,6 +172,15 @@ private struct RepairDraft {
     private var pending:[String] = []
     private var page = ""
     private var generation = 0
+    private var statusTask:Task<Void,Never>?
+    var reading:Bool { statusTask != nil }
+
+    func cancelStatus() {
+        guard let statusTask else { return }
+        statusTask.cancel()
+        self.statusTask = nil
+        busy = false
+    }
     func clearApproval() {
         pending = []
         preview = ""
@@ -217,13 +234,13 @@ private struct RepairDraft {
     var hasInput: Bool {
         name.utf8.count <= 8192 && !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
     }
-    var options:[String] {
+    private func options(status:Bool = false) -> [String] {
         if page == "tokens" {
             var flags = ["--tab",tokenTab]
-            if (tokenTab == "lab" || tokenTab == "solve") && !modelA.isEmpty { flags += ["--model-a",modelA] }
-            if tokenTab == "lab" && !modelB.isEmpty { flags += ["--model-b",modelB] }
+            if !status && (tokenTab == "lab" || tokenTab == "solve") && !modelA.isEmpty { flags += ["--model-a",modelA] }
+            if !status && tokenTab == "lab" && !modelB.isEmpty { flags += ["--model-b",modelB] }
             if let folder, ["agents","index","solve"].contains(tokenTab) { flags += ["--folder",folder] }
-            if ["index","solve"].contains(tokenTab) && !name.isEmpty { flags.append("--stdin") }
+            if !status && ["index","solve"].contains(tokenTab) && !name.isEmpty { flags.append("--stdin") }
             return flags
         }
         if page == "containers" {
@@ -267,22 +284,24 @@ private struct RepairDraft {
     }
     func load() {
         clearApproval()
+        cancelStatus()
         if busy { generation += 1; return }
         if !rows.isEmpty { rows = [] }
         if !matrix.isEmpty { matrix = [] }
-        run([page,"status"] + options)
+        run([page,"status"] + options(status:true))
     }
     func refresh() {
+        cancelStatus()
         guard !busy else { return }
         clearApproval()
         // Keep the current form mounted while refreshing the same selection.
-        run([page,"status"] + options)
+        run([page,"status"] + options(status:true))
     }
     func actionOptions(_ id:String) -> [String] {
         switch id {
-        case "repair-run": return options + ["--stdin"]
-        case "repair-delegate": return options + ["--model-b",fallbackID,"--stdin"]
-        default: return options
+        case "repair-run": return options() + ["--stdin"]
+        case "repair-delegate": return options() + ["--model-b",fallbackID,"--stdin"]
+        default: return options()
         }
     }
     private func actionInput(_ id:String) -> String {
@@ -318,24 +337,28 @@ private struct RepairDraft {
     func fetch(_ args:[String]) async throws -> StudioResult {
         let input = args.contains("--stdin") ? (args[1]=="status" ? "" : draft) : nil
         guard (input?.utf8.count ?? 0) <= 8192 else { throw NSError(domain:"MARU",code:1,userInfo:[NSLocalizedDescriptionKey:"입력은 8 KiB 이하로 제한됩니다."]) }
-        return try await Task.detached {
-            try JSONDecoder().decode(StudioResult.self,from:Data(query("studio",args,input:input).utf8))
-        }.value
+        return try await StudioResult.fetch(args,input:input)
     }
     private func run(_ args:[String]) {
         guard !busy else { return }
         busy = true
         message = ""
         let ticket = generation
-        Task {
+        let status = args[1] == "status"
+        let task = Task {
             defer {
-                busy = false
-                if generation != ticket { load() }
+                if !Task.isCancelled {
+                    statusTask = nil
+                    busy = false
+                    if generation != ticket { load() }
+                }
             }
             do {
+                // Coalesce rapid tab changes before starting a CLI process.
+                if status { try await Task.sleep(for:.milliseconds(100)) }
                 guard ticket == generation else { return }
                 let reply = try await fetch(args)
-                guard generation == ticket else { return }
+                guard !Task.isCancelled, generation == ticket else { return }
                 if let token = reply.token {
                     preview = reply.message ?? ""
                     pending = [page,"apply",args[2],token] + Array(args.dropFirst(3))
@@ -349,16 +372,17 @@ private struct RepairDraft {
                         unlinkRevision += 1
                         catalogRevision += 1
                     }
-                    let result = try await fetch([page,"status"]+options)
+                    let result = try await fetch([page,"status"]+options(status:true))
                     if generation == ticket { display(result) }
                 }
             } catch {
-                if generation == ticket {
-                    if args[1] == "status" { rows = []; matrix = [] }
+                if !Task.isCancelled, generation == ticket {
+                    if status { rows = []; matrix = [] }
                     message = error.localizedDescription
                 }
             }
         }
+        if status { statusTask = task }
     }
 }
 
@@ -430,7 +454,7 @@ struct StudioPanel: View {
                     }
                 }
             }
-            if page.key == "containers" { ContainerOptions(model:model) }
+            if page.key == "containers" { ContainerOptions(model:model).disabled(model.busy) }
             if page.key == "agents" {
                 TextField(page.placeholder,text:$model.name,axis:.vertical)
                     .lineLimit(3...10).textFieldStyle(.roundedBorder)
@@ -468,8 +492,9 @@ struct StudioPanel: View {
                 }
             }
             if !model.message.isEmpty { Text(model.message).textSelection(.enabled).fixedSize(horizontal:false,vertical:true) }
-        }.disabled(model.busy)
+        }.disabled(model.busy && !(model.reading && (page.key == "tokens" || page.key == "containers")))
         .onChange(of:[page.key,initialFolder,mode],initial:true) { _,_ in model.select(page.key,initialFolder,mode:mode) }
+        .onDisappear { model.cancelStatus() }
         .onChange(of:refresh) { _,_ in model.refresh() }
         .confirmationDialog("작업 확인",isPresented:$model.confirming,titleVisibility:.visible) {
             if let title = model.removalTitle {
@@ -793,9 +818,8 @@ private struct OMPCatalog:View {
             busy = true
             message = ""
             do {
-                let result = try await Task.detached {
-                    try JSONDecoder().decode(StudioResult.self,from:Data(query("studio",["fleet","status","--catalog"]).utf8))
-                }.value
+                try await Task.sleep(for:.milliseconds(100))
+                let result = try await StudioResult.fetch(["fleet","status","--catalog"])
                 guard !Task.isCancelled else { return }
                 models = result.models ?? []
                 message = result.message ?? ""
@@ -946,9 +970,8 @@ struct AIEndpoint: Decodable {
             defer {busy = false}
             do {
                 let start = ProcessInfo.processInfo.systemUptime
-                let text = try await Task.detached {try query("ai",[action],input:input)}.value
+                let out = try await Task.detached {try queryData("ai",[action],input:input)}.value
                 let ms = Int(((ProcessInfo.processInfo.systemUptime-start)*1000).rounded())
-                let out = Data(text.utf8)
                 switch action {
                 case "ask":
                     let result = try JSONDecoder().decode(Reply.self,from:out)
@@ -1109,8 +1132,8 @@ private struct ConfigReply:Decodable {
             defer { busy = false }
             do {
                 let result = try await Task.detached {
-                    let output = try query("studio",["container-file",verb],input:payload)
-                    return try JSONDecoder().decode(ConfigReply.self,from:Data(output.utf8))
+                    let output = try queryData("studio",["container-file",verb],input:payload)
+                    return try JSONDecoder().decode(ConfigReply.self,from:output)
                 }.value
                 switch verb {
                 case "read":

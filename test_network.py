@@ -1,6 +1,9 @@
 import contextlib
 import io
 import json
+import os
+import time
+import antivirus as av
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,7 +16,7 @@ class NetworkTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        ctx = patch.multiple(net, STATE=self.root/"state", ROOT=self.root)
+        ctx = patch.multiple(net, HOME=self.root, STATE=self.root/"state", ROOT=self.root)
         ctx.start()
         self.addCleanup(ctx.stop)
         net.STATE.mkdir()
@@ -60,20 +63,64 @@ class NetworkTests(unittest.TestCase):
         with patch.object(net,"run",side_effect=[(0,"",""),(1,"","Hi USER! You've successfully authenticated")]):
             self.assertEqual(net.github(),"GitHub API · 인증 성공\nSSH · 인증 성공")
 
+    def latest(self):
+        out = io.StringIO()
+        with patch.object(net,"run",side_effect=AssertionError("unexpected diagnostics")), contextlib.redirect_stdout(out):
+            net.main(["latest"])
+        return out.getvalue()
+
+    def test_latest_missing(self):
+        net.STATE.rmdir()
+        self.assertEqual(self.latest(), "")
+        self.assertFalse(net.STATE.exists())
+
     def test_weekly_report(self):
-        report = self.root/"summary.md"
-        report.write_text("macOS")
+        logs = self.root/"Library/Logs/dotfiles-security"
+        logs.mkdir(parents=True)
+        report = logs/time.strftime("%Y%m%d-%H%M%S.abcdef.md")
+        report.write_text("# Mac 보안 설정 점검\n\n" + time.strftime("%Y-%m-%d %H:%M:%S %Z") + "\ndefault.inet=en0\n")
         folder = net.ROOT/"antivirus/reports"
         folder.mkdir(parents=True)
         (folder/"test.txt").write_text("today\nresult\n갱신 실패 · secret\nprivate path")
         items = [{"values":{"TCP 소켓":"9"}},{"values":{}}]
-        with patch.object(net,"run",return_value=(0,str(report),"")), patch.object(net,"snapshot",return_value={"TCP 소켓":"4","DNS 유형":"공인","Tailscale":"정지","Proton VPN":"미발견","IPv4":"en0","IPv6":net.UNKNOWN}), contextlib.redirect_stdout(self.output):
+        def run(*args, **kwargs):
+            if args[0] == net.BASE/"security-report":
+                return 0,str(report),""
+            if args[-1] == "network-health":
+                return 0,"\n".join(av._network_health()),""
+            if args[0] == "/usr/sbin/lsof":
+                return 0,"f1\nf2\nf3\nf4\n",""
+            return -1,"",""
+        with patch.object(net,"run",side_effect=run), patch.object(net.shutil,"which",return_value=None), \
+                patch.multiple(av,HOME=self.root,ROOT=folder.parent,REPORTS=folder,DB=folder.parent/"db"), \
+                contextlib.redirect_stdout(self.output):
             net.collect("public",{"retain":2},items,True)
+        self.assertIn("최근 ClamAV 기록 · today · result · 서명 갱신 실패",report.read_text())
+        self.assertIn("IPv4 · en0",report.read_text())
         self.assertIn("정기 통합",report.read_text())
         self.assertIn("9 → 4",report.read_text())
         self.assertNotIn("secret",report.read_text())
         self.assertNotIn("private path",report.read_text())
         self.assertEqual(len(json.loads((net.STATE/"public.json").read_text())),2)
+        self.assertEqual(self.latest(),"")
+        (net.STATE/"profile").write_text("public")
+        self.assertEqual(self.latest(),str(report)+"\n")
+        with patch.object(net.time, "time", return_value=time.time()+301):
+            self.assertEqual(self.latest(),"")
+        moved = report.rename(self.root/"moved")
+        report.symlink_to(moved)
+        self.assertEqual(self.latest(),"")
+        report.unlink()
+        os.mkfifo(report)
+        self.assertEqual(self.latest(),"")
+        report.unlink()
+        moved.rename(report)
+        history = net.STATE/"public.json"
+        items[0]["date"] = "2001-01-01 00:00:00 UTC"
+        history.write_text(json.dumps(items))
+        self.assertEqual(self.latest(),"")
+        history.write_text("{")
+        self.assertEqual(self.latest(),"")
 
 
 if __name__ == "__main__":

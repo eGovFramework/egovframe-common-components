@@ -1,4 +1,6 @@
 import json
+import os
+import shlex
 from pathlib import Path
 import tempfile
 import unittest
@@ -17,12 +19,20 @@ class ManagedSession(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
-        self.project = str(root/'임시 프로젝트')
+        self.project = str(root/"임시 '프로젝트' $(false);")
         Path(self.project).mkdir()
         self.accounts = [account('codex',ASTRA),account('claude',OPUS),account('local',LOCAL,remaining=None)]
         self.snapshot = dict(accounts=self.accounts, at=1800000000)
         self.config = dict(relay.policy.defaults(), enabled=True,providers=['codex','claude','local'])
-        for obj,key,value in [(relay,'ROOT',root/'state'),(relay,'DEFAULTS',root/'missing'),
+        binaries = {}
+        for key, binary in relay.TERMINALS.items():
+            target = root/binary.parents[2].name/'Contents/MacOS'/binary.name
+            target.parent.mkdir(parents=True)
+            target.touch(mode=0o700)
+            binaries[key] = target
+        for obj,key,value in [(relay,'ROOT',root/"state '$(false);"),(relay,'DEFAULTS',root/'missing'),
+                              (relay,'TERMINALS',binaries),(relay,'BASE',root/"앱 '$(false);"),
+                              (lab_inference,'executable',lambda:'/bin/sh'),
                               (relay,'personal',lambda:None),(relay.w,'run',lambda *args:None),
                               (lab_inference,'target',lambda model:'digest:'+model),
                               (agent_hub,'projects',lambda:({self.project:'개인'},'')),
@@ -36,7 +46,7 @@ class ManagedSession(unittest.TestCase):
 
     def start(self, **cfg):
         relay.main('save',dict(self.config,**cfg))
-        request = dict(project=self.project)
+        request = dict(project=self.project,terminal='terminal')
         token = relay.main('plan', request)['token']
         relay.main('launch', dict(request, token=token))
         self.sid = self.db.sessions()[0]['id']
@@ -46,6 +56,138 @@ class ManagedSession(unittest.TestCase):
         if model:
             data['provider'],data['model']=model.split('/',1)
         return relay.main('event',dict(event=event,id=self.sid,project=self.project,**data))
+
+    def test_terminal_selection_is_required_available_and_approved(self):
+        request = dict(project=self.project)
+        with patch.object(relay.w,'run') as run:
+            for invalid in (request,dict(request,terminal=''),dict(request,terminal='other')):
+                with self.assertRaises(ValueError):
+                    relay.main('plan',invalid)
+            for terminal in ('ghostty','terminal'):
+                choice = dict(request,terminal=terminal)
+                token = relay.main('plan',choice)['token']
+                wrong = 'terminal' if terminal=='ghostty' else 'ghostty'
+                with self.assertRaises(ValueError):
+                    relay.main('launch',dict(request,terminal=wrong,token=token))
+                binary = relay.TERMINALS[terminal]
+                binary.chmod(0o600)
+                with self.assertRaises(ValueError):
+                    relay.main('launch',dict(choice,token=token))
+                binary.unlink()
+                with self.assertRaises(ValueError):
+                    relay.main('plan',choice)
+                binary.touch(mode=0o700)
+            run.assert_not_called()
+        self.assertEqual(self.db.sessions(),[])
+
+    def test_private_single_use_launch_and_approved_resume(self):
+        for terminal in ('ghostty','terminal'):
+            request = dict(project=self.project,terminal=terminal)
+            with patch.object(relay.w,'run') as run:
+                plan = relay.main('plan',request)
+                self.assertIn(agent_hub.TERMINALS[terminal],plan['message'])
+                run.assert_not_called()
+                relay.main('launch',dict(request,token=plan['token']))
+                sid = self.db.sessions()[0]['id']
+                folder = relay.ROOT/sid
+                command = folder/'MARU.command'
+                app = relay.TERMINALS[terminal].parents[2]
+                if terminal=='ghostty':
+                    run.assert_called_once_with('/usr/bin/open','-na',app,'--args','-e','/bin/sh',command)
+                else:
+                    run.assert_called_once_with('/usr/bin/open','-a',app,command)
+                self.assertEqual(shlex.split(command.read_text().splitlines()[1]),
+                                 ['exec',str(relay.BASE/'maru'),'relay','attach',sid])
+                self.assertEqual(command.stat().st_mode & 0o777,0o700)
+                self.assertEqual((folder/'ticket.json').stat().st_mode & 0o777,0o600)
+                resume = dict(id=sid,terminal='terminal' if terminal=='ghostty' else 'ghostty')
+                with self.assertRaises(ValueError):
+                    relay.main('resume-plan',resume)
+                with patch.object(relay.subprocess,'call',return_value=0) as omp:
+                    relay.main('attach',dict(id=sid))
+                    self.assertEqual(omp.call_args.kwargs['cwd'],self.project)
+                self.assertFalse(command.exists())
+                self.assertFalse((folder/'ticket.json').exists())
+                run.reset_mock()
+                approval = relay.main('resume-plan',resume)
+                self.assertIn(agent_hub.TERMINALS[resume['terminal']],approval['message'])
+                for bad in (resume,dict(resume,token=plan['token']),dict(resume,terminal=terminal,token=approval['token'])):
+                    with self.assertRaises(ValueError):
+                        relay.main('resume',bad)
+                run.assert_not_called()
+                relay.main('resume',dict(resume,token=approval['token']))
+                self.assertEqual(run.call_args.args[2],relay.TERMINALS[resume['terminal']].parents[2])
+                self.assertEqual(self.db.get(sid)['approvals'],2)
+                with self.assertRaises(ValueError):
+                    relay.main('resume',dict(resume,token=approval['token']))
+                with patch.object(relay.subprocess,'call',return_value=0):
+                    relay.main('attach',dict(id=sid))
+                relay.main('clear',dict(id=sid))
+
+    def test_attach_rechecks_access_and_cleans_transient_session(self):
+        request = dict(project=self.project,terminal='ghostty')
+        relay.main('save',dict(self.config,checkpoint=False))
+        with patch.object(relay.w,'run') as run:
+            relay.main('launch',dict(request,token=relay.main('plan',request)['token']))
+            folder = run.call_args.args[-1].parent
+        with patch.object(relay,'personal',side_effect=ValueError('권한 없음')), patch.object(relay.subprocess,'call') as omp:
+            with self.assertRaisesRegex(ValueError,'권한 없음'):
+                relay.main('attach',dict(id=folder.name))
+            omp.assert_not_called()
+        self.assertFalse(folder.exists())
+        with self.assertRaises(ValueError):
+            self.db.get(folder.name)
+
+    def test_failed_open_revokes_ticket_and_preserves_prior_checkpoint(self):
+        request = dict(project=self.project,terminal='ghostty')
+        with patch.object(relay.w,'run',side_effect=ValueError('open failed')):
+            with self.assertRaisesRegex(ValueError,'open failed'):
+                relay.main('launch',dict(request,token=relay.main('plan',request)['token']))
+        self.assertEqual(self.db.sessions(),[])
+        self.assertFalse(any(p.is_dir() for p in relay.ROOT.iterdir()))
+        self.start()
+        with patch.object(relay.subprocess,'call',return_value=0):
+            relay.main('attach',dict(id=self.sid))
+        request = dict(id=self.sid,terminal='ghostty')
+        old = relay.main('resume-plan',request)
+        self.send('memo',goal='새 기록')
+        with self.assertRaises(ValueError):
+            relay.main('resume',dict(request,token=old['token']))
+        prior = self.db.get(self.sid)
+        with patch.object(relay.w,'run',side_effect=ValueError('open failed')):
+            with self.assertRaisesRegex(ValueError,'open failed'):
+                relay.main('resume',dict(request,token=relay.main('resume-plan',request)['token']))
+        self.assertEqual(self.db.get(self.sid),prior)
+        self.assertFalse((relay.ROOT/self.sid/'ticket.json').exists())
+        self.assertFalse((relay.ROOT/self.sid/'MARU.command').exists())
+
+    def test_dashboard_shares_only_permitted_snapshots_and_purge_keeps_sessions(self):
+        with patch.object(relay_usage,'snapshot',return_value=self.snapshot) as probe:
+            relay.main('dashboard',{})
+            relay.main('dashboard',{})
+            self.assertEqual(probe.call_count,1)
+            with patch.object(relay,'personal',side_effect=ValueError()):
+                denied = relay.main('dashboard',{})
+                self.assertFalse(any(a['ready'] for a in denied['snapshot']['accounts']))
+            self.assertEqual(probe.call_count,1)
+            relay.main('status',{})
+            self.assertEqual(probe.call_count,2)
+            os.utime(relay.ROOT/'usage.json',(1,1))
+            relay.main('dashboard',{})
+            self.assertEqual(probe.call_count,3)
+            self.start(mode='local')
+            relay.main('dashboard',{})
+            self.assertEqual(probe.call_count,4)
+            self.assertTrue(probe.call_args.kwargs['local_only'])
+            prior = self.db.get(self.sid)
+            relay.main('purge-cache',{})
+            for name in ('usage.json','local.json'):
+                self.assertFalse((relay.ROOT/name).exists())
+            self.assertEqual(relay.settings()['mode'],'local')
+            self.assertEqual(self.db.get(self.sid),prior)
+            self.assertTrue((relay.ROOT/self.sid/'ticket.json').exists())
+            relay.main('dashboard',{})
+            self.assertEqual(probe.call_count,5)
 
     def test_limit_to_another_subscription_then_qwen_and_recovery(self):
         self.assertEqual(self.start(),ASTRA)
@@ -107,11 +249,13 @@ class ManagedSession(unittest.TestCase):
 
     def test_no_reuse_after_scope_change_or_folder_replacement(self):
         self.start()
+        with patch.object(relay.subprocess,'call',return_value=0):
+            relay.main('attach',dict(id=self.sid))
         relay.main('save',dict(self.config,providers=['local']))
         with self.assertRaises(ValueError):
             self.send('check',ASTRA)
         with self.assertRaises(ValueError):
-            relay.main('resume',dict(id=self.sid))
+            relay.main('resume-plan',dict(id=self.sid,terminal='terminal'))
         relay.main('save',self.config)
         Path(self.project).rename(self.project+'.old')
         Path(self.project).mkdir()
@@ -125,5 +269,5 @@ class ManagedSession(unittest.TestCase):
         with patch.object(portfolio,'project_group',return_value='public'), self.assertRaises(ValueError):
             self.start()
         with self.assertRaises(ValueError):
-            relay.main('launch',dict(project=self.project,token=None))
+            relay.main('launch',dict(project=self.project,terminal='terminal',token=None))
         self.assertFalse(self.db.sessions())

@@ -86,9 +86,18 @@ struct RelayPanel: View {
     @ViewState private var notice = ""
     @ViewState private var revision = 0
     @ViewState private var confirmation: SessionAction?
+    @AppStorage("workspaceTerminal") private var terminalName: String?
+    @ViewState private var forceRefresh = false
+    @ViewState private var visible = false
+    @ViewState private var appearance = 0
+
+    private struct Reply: Decodable {
+        let message: String
+        let token: String?
+    }
 
     private enum SessionAction {
-        case resume(RelayStatus.Session)
+        case resume(id: String, terminal: String, message: String, token: String)
         case clear(RelayStatus.Session)
 
         var title: String {
@@ -113,7 +122,17 @@ struct RelayPanel: View {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
                 }
             }
-            .task { await request("status") }
+            .task(id: route) {
+                appearance += 1
+                confirmation = nil
+                visible = true
+                await request("dashboard")
+            }
+            .onDisappear {
+                visible = false
+                confirmation = nil
+            }
+            .onChange(of: terminalName) { confirmation = nil }
             .onWorkbenchRefresh { Task { await request("status") } }
             if let status {
                 if route == 61 {
@@ -130,29 +149,56 @@ struct RelayPanel: View {
         .disabled(busy)
     }
 
-    @MainActor private func request(_ action: String, settings: RelaySettings? = nil, id: String? = nil) async {
-        guard !busy else { return }
+    @MainActor private func request(_ action: String, settings: RelaySettings? = nil, id: String? = nil,
+                                    terminal: String? = nil, token: String? = nil) async {
+        guard !busy else {
+            if action == "status" { forceRefresh = true }
+            return
+        }
+        guard visible, terminal == nil || terminal == terminalName else { return }
+        let started = appearance
         busy = true
+        confirmation = nil
         error = ""
         notice = ""
-        defer { busy = false }
+        defer {
+            busy = false
+            if forceRefresh {
+                forceRefresh = false
+                Task { await request("status") }
+            }
+        }
         do {
-            if action != "status" {
-                struct Reply: Decodable { let message: String }
-                let data = try settings.map { try JSONEncoder().encode($0) } ?? JSONEncoder().encode(["id": id])
-                notice = try await Task.detached {
-                    let json = try query("relay", [action], input: String(decoding: data, as: UTF8.self))
-                    return try JSONDecoder().decode(Reply.self, from: Data(json.utf8)).message
+            if action != "status" && action != "dashboard" {
+                var payload = [String:String]()
+                payload["id"] = id
+                payload["terminal"] = terminal
+                payload["token"] = token
+                let data = try settings.map { try JSONEncoder().encode($0) } ?? JSONEncoder().encode(payload)
+                let reply = try await Task.detached {
+                    let data = try queryData("relay", [action], input: String(decoding: data, as: UTF8.self))
+                    return try JSONDecoder().decode(Reply.self, from: data)
                 }.value
+                if action == "resume-plan" {
+                    guard visible, started == appearance, !forceRefresh, let terminal, terminal == terminalName, let id else { return }
+                    guard let key = reply.token, !key.isEmpty else {
+                        error = "이어서 하기 승인을 확인할 수 없습니다."
+                        return
+                    }
+                    confirmation = .resume(id:id, terminal:terminal, message:reply.message, token:key)
+                    return
+                }
+                notice = reply.message
             }
             let fresh = try await Task.detached {
-                let json = try query("relay", ["status"], input: "{}")
-                return try JSONDecoder().decode(RelayStatus.self, from: Data(json.utf8))
+                let data = try queryData("relay", [action == "status" ? "status" : "dashboard"])
+                return try JSONDecoder().decode(RelayStatus.self, from: data)
             }.value
+            guard visible, !forceRefresh else { return }
             if fresh.settings != status?.settings || action == "save" { revision += 1 }
             status = fresh
         } catch {
-            if !notice.isEmpty { status = nil }
+            if action == "status" || action == "dashboard" || !notice.isEmpty { status = nil }
             self.error = error.localizedDescription
         }
     }
@@ -173,6 +219,7 @@ struct RelayPanel: View {
     @ViewBuilder private func checkpoints(_ status: RelayStatus) -> some View {
         Section("작업 이어서 하기") {
             if status.sessions.isEmpty { Text("저장된 체크포인트가 없습니다.").foregroundStyle(.secondary) }
+            else { ManagedTerminalChoice(selection: $terminalName) }
             ForEach(status.sessions) { item in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(item.project).font(.headline).textSelection(.enabled)
@@ -182,8 +229,13 @@ struct RelayPanel: View {
                     if !item.summary.isEmpty { Text(item.summary).textSelection(.enabled) }
                     if item.state == "interrupted" { Label("이어서 하기 전에 완료 여부가 불분명한 작업을 확인하세요.", systemImage: "exclamationmark.triangle") }
                     HStack {
-                        Button("터미널에서 이어서 하기…", systemImage: "terminal") { confirmation = .resume(item) }
-                            .disabled(!status.settings.enabled)
+                        Button("터미널에서 이어서 하기…", systemImage: "terminal") {
+                            if let terminalName {
+                                Task { await request("resume-plan", id:item.id, terminal:terminalName) }
+                            }
+                        }
+                            .disabled(!status.settings.enabled || terminalName.flatMap(LaunchTerminal.init(rawValue:)) == nil ||
+                                      (item.state != "interrupted" && item.state != "completed"))
                             .accessibilityLabel("\(item.project) 터미널에서 이어서 하기")
                         Button("삭제…", role: .destructive) { confirmation = .clear(item) }
                             .accessibilityLabel("\(item.project) 체크포인트 삭제")
@@ -198,16 +250,18 @@ struct RelayPanel: View {
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
         ), titleVisibility: .visible, presenting: confirmation) { action in
             switch action {
-            case .resume(let item):
-                Button("동의하고 이어서 하기") { Task { await request("resume", id: item.id) } }
+            case .resume(let id, let terminal, _, let token):
+                Button("동의하고 이어서 하기") {
+                    Task { await request("resume", id:id, terminal:terminal, token:token) }
+                }
             case .clear(let item):
                 Button("체크포인트 삭제", role: .destructive) { Task { await request("clear", id: item.id) } }
             }
             Button("취소", role: .cancel) {}
         } message: { action in
             switch action {
-            case .resume(let item):
-                Text("\(item.project)\n현재 프로젝트 정보와 이전 대화 요약, 변경된 파일 경로가 협업 설정에서 승인한 모델에 전달될 수 있습니다. 해당 프로젝트에서 터미널을 엽니다.")
+            case .resume(_, _, let message, _):
+                Text(verbatim: message)
             case .clear(let item):
                 Text("\(item.project)\n\(relayDate(item.updated))에 저장한 로컬 기록은 복원할 수 없습니다. 프로젝트 파일은 유지됩니다.")
             }

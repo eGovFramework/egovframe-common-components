@@ -15,6 +15,22 @@ class EnvironmentScope(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_cached_scope_cannot_overwrite_newer_confirmation(self):
+        import io
+        import json
+        choices=dict(scope.defaults('si'),was='external')
+        with patch.object(scope.time,'time',return_value=1000):
+            scope.save('si',dict(choices=choices,confirm=['was']))
+        token=baseline.ops.digest(scope.load('si'))
+        with patch.object(scope.time,'time',return_value=2000):
+            scope.save('si',dict(choices=choices,confirm=['was']))
+        request=dict(choices=scope.defaults('si'),confirm=[],scopeToken=token)
+        with patch.object(baseline.w,'STATE',scope.ROOT.parent/'state'), \
+             patch.object(baseline.sys,'stdin',io.TextIOWrapper(io.BytesIO(json.dumps(request).encode()))):
+            with self.assertRaisesRegex(ValueError,'점검 범위가 바뀌었습니다'):
+                baseline.main(['si','scope'])
+        self.assertEqual(scope.load('si'),(choices,{'was':2000}))
+
     def test_required_features_cannot_be_skipped(self):
         for key in ('monitor','notify','backup','security'):
             for invalid in ('skip','external','not-a-product'):

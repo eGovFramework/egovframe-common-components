@@ -1,0 +1,162 @@
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import herdr_spaces as h
+import relay_usage
+
+
+class HerdrSpaces(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name).resolve()
+        self.folder = home/'personal'/'앱 $(not-a-command)'
+        other = home/'si'/self.folder.name
+        self.tree = home/'elsewhere'/'worktree'
+        self.rows = []
+        for folder in (self.folder,other):
+            folder.mkdir(parents=True)
+            self.rows.append(dict(path=str(folder),name=folder.name,group=folder.parent.name,worktrees=[]))
+        self.rows[0]['worktrees'].append(dict(path=str(self.tree),prunable=False))
+        self.patch(patch.object(h.portfolio,'inventory',return_value=dict(projects=self.rows)))
+        self.patch(patch.object(h,'ROOT',home/'receipts'))
+        self.patch(patch.object(h.relay,'personal'))
+        self.patch(patch.object(h,'_sessions',return_value={h.SESSION}))
+        self.patch(patch.object(h.shutil,'which',return_value='/local/bin/codex'))
+        self.run_cli = self.patch(patch.object(h,'_run',side_effect=self.cli))
+        self.projects = list(h._projects()[0])
+        self.snapshot = dict(workspaces=[dict(workspace_id='unrelated',label=self.folder.name)],
+                             panes=[dict(workspace_id='unrelated',cwd=str(home))],agents=[])
+        self.messages = []
+        self.patch(patch.object(h,'_submit',side_effect=lambda row,name,text:self.messages.append(text)))
+        self.terminal = 'terminal-1'
+        self.foreground = 23
+        self.session_agents = []
+        self.focused = None
+
+    def patch(self, target):
+        self.addCleanup(target.stop)
+        return target.start()
+
+    def cli(self,*args,**kwargs):
+        self.assertEqual(args[0],'--session')
+        action = args[2:4]
+        if args[1]!=h.SESSION:
+            self.assertEqual(action,('agent','list'))
+            return dict(result=dict(agents=self.session_agents))
+        if action==('api','snapshot'):
+            return dict(result=dict(snapshot=self.snapshot))
+        if action==('workspace','create'):
+            wid = 'w'+str(len(self.snapshot['workspaces']))
+            workspace = dict(workspace_id=wid)
+            self.snapshot['workspaces'].append(workspace)
+            pane = dict(workspace_id=wid,cwd=args[args.index('--cwd')+1],terminal_id=self.terminal,pane_id='p')
+            self.snapshot['panes'].append(pane)
+            return dict(result=dict(workspace=workspace,root_pane=pane))
+        if action==('workspace','report-metadata'):
+            key,value = args[-1].split('=')
+            self.snapshot['workspaces'][-1]['tokens'] = {key:value}
+            return ''
+        if action==('workspace','focus'):
+            self.focused = args[4]
+            return dict(result={})
+        if action==('agent','start'):
+            agent = dict(self.snapshot['panes'][-1],name=args[4],agent=args[6],agent_status='idle')
+            self.snapshot['agents'].append(agent)
+            return dict(result=dict(agent=agent))
+        if action==('agent','get'):
+            return dict(result=dict(agent=self.snapshot['agents'][0]))
+        if action==('pane','process-info'):
+            info = dict(shell_pid=12,foreground_process_group_id=self.foreground,
+                        foreground_processes=[dict(name='codex',pid=self.foreground)])
+            return dict(result=dict(process_info=info))
+        if action==('agent','read'):
+            return 'previous private transcript\n'+('> '+self.messages[0]+'\n답변' if self.messages else '')
+        self.fail(action)
+
+    def test_offline_inventory_is_complete_and_does_not_start_server(self):
+        with patch.object(h,'_sessions',return_value=set()), patch.object(h.subprocess,'Popen') as spawn:
+            result = h.inventory()
+            self.assertFalse(result['online'])
+            self.assertEqual([r['path'] for r in result['projects']],[r['path'] for r in self.rows])
+            spawn.assert_not_called()
+        self.assertNotEqual(*self.projects)
+        self.assertEqual(h.personal_path(self.projects[0]),str(self.folder))
+        with self.assertRaises(ValueError):
+            h.personal_path(self.projects[1])
+
+    def test_focus_then_sync_keeps_existing_workspaces_after_shell_changes_directory(self):
+        row = h.focus(self.projects[0])['projects'][0]
+        self.assertEqual(self.focused,row['space'])
+        self.assertEqual(self.snapshot['panes'][1]['cwd'],str(self.folder))
+        self.snapshot['panes'][1]['cwd'] = '/'
+        first,second = h.sync(),h.sync()
+        self.assertEqual(first['projects'],second['projects'])
+        self.assertEqual([r['space'] for r in second['projects']],['w1','w2'])
+        self.assertEqual([w['workspace_id'] for w in self.snapshot['workspaces']],['unrelated','w1','w2'])
+
+    def test_counts_each_terminal_once_per_server_including_worktrees(self):
+        agent = dict(agent='codex',name='maru-'+'a'*24,agent_status='working',terminal_id='t',
+                     workspace_id='w1',cwd=str(self.tree/'subdir'))
+        self.snapshot['agents'] = [agent,agent]
+        self.session_agents = [dict(agent,agent_status='idle',cwd=str(self.folder))]
+        with patch.object(h,'_sessions',return_value={h.SESSION,'other'}):
+            rows = h.inventory()['projects']
+        self.assertEqual([(r['running'],r['working'],r['agents']) for r in rows],[(2,1,[]),(0,0,[])])
+
+    def test_start_rejects_non_personal_or_non_agent_before_creating_workspace(self):
+        for project,kind in ((self.projects[1],'codex'),(self.projects[0],'sh'),('unknown','omp')):
+            with self.assertRaises(ValueError):
+                h.start(project,kind)
+        self.assertEqual(len(self.snapshot['workspaces']),1)
+
+    def launch(self):
+        result = h.start(self.projects[0],'codex')
+        return self.projects[0],result['projects'][0]['agents'][0]['id']
+
+    def test_only_new_answer_and_one_submission(self):
+        project,name = self.launch()
+        result = h.prompt(project,name,'변경점을\n설명해 줘')
+        self.assertEqual(result,dict(text='답변',state='idle'))
+        self.assertEqual(self.messages,['변경점을 설명해 줘'])
+
+    def test_never_prompt_suspended_replaced_or_blocked_agent(self):
+        project,name = self.launch()
+        agent = self.snapshot['agents'][0]
+        for fields in (dict(agent_status='blocked'),dict(agent_status='working'),dict(agent_status='unknown'),
+                       dict(terminal_id='other'),dict(foreground_cwd='/'),dict(name='another'),
+                       dict(agent='claude'),dict(interactive_ready=False),dict(workspace_id='other')):
+            with self.subTest(fields=fields),patch.dict(agent,fields),self.assertRaises(ValueError):
+                h.prompt(project,name,'진행 상황 알려줘')
+        for self.foreground in (12,24):
+            self.assertEqual(h.inventory()['projects'][0]['agents'],[])
+            with self.assertRaises(ValueError):
+                h.prompt(project,name,'진행 상황 알려줘')
+        self.assertEqual(self.messages,[])
+
+    def test_recreated_project_cannot_claim_old_terminal(self):
+        project,name = self.launch()
+        self.folder.rename(self.folder.with_name('archived'))
+        self.folder.mkdir()
+        self.assertEqual(h.inventory()['projects'][0]['agents'],[])
+        with self.assertRaises(ValueError):
+            h.prompt(project,name,'개요')
+        self.assertEqual(self.messages,[])
+
+    def test_no_commands_controls_or_approvals(self):
+        project,name = self.launch()
+        for text in ('/model',' \n!sh','--session','yes','승인','1','a\x1b[201~','a\rb','x'*4001):
+            with self.subTest(text=text[:10]),self.assertRaises(ValueError):
+                h.prompt(project,name,text)
+        self.assertEqual(self.messages,[])
+
+    def test_unmanaged_omp_rejects_contributor_and_metered_models(self):
+        account = dict(id='codex',models=['openai-codex/gpt-5-contributor','openai/gpt-5'],
+                       ready=True,remaining=90,reset=None)
+        with patch.object(h.relay,'settings',return_value=h.relay.policy.defaults()), \
+                patch.object(relay_usage,'snapshot',return_value=dict(at=0,accounts=[account])), \
+                self.assertRaises(ValueError):
+            h.start(self.projects[0],'omp')
+        self.assertEqual(len(self.snapshot['workspaces']),1)

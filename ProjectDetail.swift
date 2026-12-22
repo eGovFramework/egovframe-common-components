@@ -67,6 +67,8 @@ private struct ProjectDetail:View {
                 Spacer()
                 Button(favorite ? "즐겨찾기 해제":"즐겨찾기",systemImage:favorite ? "star.fill":"star"){portfolio.star(project.id)}
                     .labelStyle(.iconOnly).help(favorite ? "즐겨찾기 해제":"즐겨찾기 추가")
+                Button("Herdr 공간",systemImage:"rectangle.3.group"){open(WorkPage.spaces.rawValue)}
+                    .labelStyle(.iconOnly).help("이 프로젝트의 Herdr 공간과 에이전트 열기")
                 Button("에이전트 실행",systemImage:"terminal"){open(7)}.fixedSize()
                 Button("개발 시작…",systemImage:"play.fill"){open(16)}.buttonStyle(.borderedProminent)
             }.padding(.bottom,12)
@@ -166,7 +168,7 @@ private struct ProjectOverview:View {
             let path=project.path
             do {
                 let result=try await Task.detached {
-                    try JSONDecoder().decode(ProjectSummary.self,from:Data(query("project-overview",["summary",path]).utf8))
+                    try JSONDecoder().decode(ProjectSummary.self,from:queryData("project-overview",["summary",path]))
                 }.value
                 if !Task.isCancelled {summary=result}
             } catch { if !Task.isCancelled {summary=nil;self.error=error.localizedDescription} }

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import unicodedata
 import container_tools as ct
 import runtime
@@ -18,6 +19,15 @@ MARKERS = {"pom.xml":"Maven","build.gradle":"Gradle","build.gradle.kts":"Gradle"
            "global.json":".NET","mise.toml":"mise",".mise.toml":"mise","Brewfile":"Homebrew",
            **dict.fromkeys(ct.COMPOSE,"Compose"),**dict.fromkeys(ct.MANIFESTS,"Kubernetes")}
 GROUPS = {"personal":"개인","si":"SI","public":"공공기관"}
+SOURCE_TYPES = {".swift":"Swift",".csproj":".NET",".fsproj":".NET",".sln":".NET",
+                ".c":"C",".cc":"C++",".cpp":"C++",".xcodeproj":"Xcode",".xcworkspace":"Xcode"}
+VERSION_FILES = {".nvmrc",".node-version",".java-version",".python-version",".tool-versions",
+                 "mise.toml",".mise.toml","mise.local.toml",".mise.local.toml","pom.xml",
+                 "build.gradle","build.gradle.kts","pyproject.toml","package.json"}
+WRAPPERS = {"gradlew":"gradle/wrapper/gradle-wrapper.properties",
+            "mvnw":".mvn/wrapper/maven-wrapper.properties"}
+DIRECT_MARKERS = set(MARKERS)|VERSION_FILES|set(WRAPPERS)
+CANONICAL_MARKERS = {name.lower():name for name in DIRECT_MARKERS}
 
 
 def validate_root(folder):
@@ -59,7 +69,10 @@ def project_root():
 
 
 def roots(groups):
-    folder = project_root()
+    yield from _roots(groups,project_root())
+
+
+def _roots(groups,folder):
     for group in groups:
         w.require(group in GROUPS,"프로젝트 경로 확인 필요")
         base = folder/group
@@ -67,16 +80,48 @@ def roots(groups):
             yield group,base
 
 
-def source_markers(folder):
-    # Only inspect direct children, including projects without a Git checkout.
-    result = set()
-    types = {".swift":"Swift",".csproj":".NET",".fsproj":".NET",".sln":".NET",
-             ".c":"C",".cc":"C++",".cpp":"C++",".xcodeproj":"Xcode",".xcworkspace":"Xcode"}
-    for entry in folder.iterdir():
-        label = types.get(entry.suffix)
-        if label and not entry.is_symlink() and (entry.is_dir() if label=="Xcode" else entry.is_file()):
-            result.add(label)
-    return result
+def _markers(folder):
+    # One directory read, even for non-Git projects. Source contents do not affect the stack.
+    labels,versions = set(),{}
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            name = entry.name
+            # Preserve canonical-path lookups on both case-sensitive and default APFS.
+            if name not in DIRECT_MARKERS:
+                canonical = CANONICAL_MARKERS.get(name.lower())
+                if canonical and (folder/canonical).exists() and (folder/canonical).samefile(entry.path):
+                    name = canonical
+            if name in MARKERS and entry.is_file():
+                labels.add(MARKERS[name])
+            if name in VERSION_FILES or name in WRAPPERS:
+                versions[name] = entry
+            label = SOURCE_TYPES.get(os.path.splitext(name)[1])
+            if label and (entry.is_dir(follow_symlinks=False) if label=="Xcode"
+                          else entry.is_file(follow_symlinks=False)):
+                labels.add(label)
+    return labels,versions
+
+
+def _stack_key(folder,labels,versions,active):
+    # Cache only display data. Recheck directory identity and version file metadata
+    # on every scan; never use cached paths to discover or authorize projects.
+    def stamp(info):
+        return (info.st_dev,info.st_ino,info.st_mode,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+
+    info = folder.stat()
+    files = []
+    for name,entry in sorted(versions.items()):
+        if entry.is_symlink():
+            return None
+        files.append((name,stamp(entry.stat(follow_symlinks=False))))
+        if name in WRAPPERS:
+            path = folder/WRAPPERS[name]
+            if path.parent.resolve()!=path.parent or path.is_symlink():
+                return None
+            if path.is_file():
+                files.append((WRAPPERS[name],stamp(path.stat())))
+    identity = (str(folder),info.st_dev,info.st_ino,sorted(labels),files,sorted(active.items()))
+    return hashlib.sha256(os.fsencode(repr(identity))).hexdigest()
 
 
 def clone_records():
@@ -138,8 +183,12 @@ def project_group(folder):
 
 
 def candidates(groups):
-    groups = tuple(groups)
-    for group,base in roots(groups):
+    for group,folder,_ in _candidates(tuple(groups),project_root()):
+        yield group,folder
+
+
+def _candidates(groups,root):
+    for group,base in _roots(groups,root):
         for folder in sorted(base.iterdir(),key=lambda p:p.name.casefold()):
             if folder.name.startswith(".") or folder.is_symlink() or not folder.is_dir():
                 continue
@@ -147,41 +196,56 @@ def candidates(groups):
             if dotgit.is_symlink():
                 continue
             try:
-                if dotgit.exists() or any((folder/key).is_file() for key in MARKERS) or source_markers(folder):
-                    yield group,folder
+                markers = None if dotgit.exists() else _markers(folder)
+                if markers is None or markers[0]:
+                    yield group,folder,markers
             except OSError:
                 continue
 
 
     seen = set()
-    for group,folder in additional(project_root()):
+    for group,folder in additional(root):
         key = path_key(folder)
         if key not in seen:
             seen.add(key)
             if group in groups:
-                yield group,folder
+                yield group,folder,None
 
 
 def branch(folder):
+    return _branch_info(folder)[0]
+
+
+def _branch_info(folder):
     git = folder/".git"
     if not git.is_dir() or git.is_symlink():
-        return "워크트리" if git.is_file() else "Git 미확인"
+        return ("워크트리" if git.is_file() else "Git 미확인"),None
     head = runtime.read(git/"HEAD").strip()
     if re.fullmatch("[0-9a-f]{40,64}",head):
-        return "분리된 HEAD "+head[:8]
+        return "분리된 HEAD "+head[:8],None
     if not head.startswith("ref: refs/heads/"):
-        return "브랜치 미확인"
+        return "브랜치 미확인",None
     local = head[16:]
     if not re.fullmatch("[a-zA-Z0-9._/-]{1,150}",local):
-        return local[:150]
+        return local[:150],None
     try:
-        proc = local_git(folder,"for-each-ref","--format=%(upstream:track,nobracket)",head[5:])
+        # For a single, attached checkout Git can supply the entire row in one probe.
+        proc = local_git(folder,"for-each-ref","--count=1",
+                         "--format=%(refname)%00%(objectname)%00%(worktreepath)%00%(upstream:track,nobracket)",head[5:])
         if proc.returncode:
-            return local+" · 비교 불가"
-        difference = proc.stdout.strip().replace("ahead ","앞섬 ").replace("behind ","뒤처짐 ").replace("gone","추적 브랜치 없음")
-        return local+(" · "+difference if difference else "")
-    except (OSError,subprocess.TimeoutExpired):
-        return local+" · 비교 불가"
+            return local+" · 비교 불가",None
+        if not proc.stdout:
+            return local,None
+        ref,commit,path,track = proc.stdout.rstrip("\n").split("\0")
+        if ref!=head[5:]:
+            return local,None
+        difference = track.replace("ahead ","앞섬 ").replace("behind ","뒤처짐 ").replace("gone","추적 브랜치 없음")
+        primary = None
+        if path_key(path)==path_key(folder) and not (git/"worktrees").exists():
+            primary = dict(path=path,branch=local,primary=True,commit=commit[:8],locked=False,prunable=False)
+        return local+(" · "+difference if difference else ""),primary
+    except (OSError,ValueError,subprocess.TimeoutExpired):
+        return local+" · 비교 불가",None
 
 
 def local_git(folder,*args):
@@ -244,45 +308,84 @@ def grouped(projects):
     return [row for row in projects if row["path"] not in linked]
 
 
-def describe(pair,active,root=None):
+def describe(pair,active,root=None,markers=None,cache=None):
     group,folder = pair
     key = str(folder) if root and folder.parent!=root/group else group+"/"+folder.name
     item = dict(id=key,group=group,name=folder.name,path=str(folder),
                 stack=[],branch="",notes=[],attention=False,worktrees=[],worktreeError=False)
     git = folder/".git"
-    if git.is_dir() and not git.is_symlink():
+    try:
+        item["branch"],primary = _branch_info(folder)
+    except (OSError,ValueError):
+        primary = None
+        item.update(attention=True,notes=["파일 접근 확인 필요"])
+    if primary:
+        item["worktrees"] = [primary]
+    elif git.is_dir() and not git.is_symlink():
         try:
             item["worktrees"] = worktrees(folder)
         except (OSError,ValueError,subprocess.TimeoutExpired):
             item["worktreeError"] = True
+    if item["attention"]:
+        return item
     try:
-        item["branch"] = branch(folder)
-        stack = {value for key,value in MARKERS.items() if (folder/key).is_file()}
-        stack.update(source_markers(folder))
-        manifest = runtime.read(folder/"pom.xml")
-        if "egov" in manifest.lower():
-            stack.add("eGovFrame")
-        if "spring-boot" in manifest:
-            stack.add("Spring Boot")
-        item["notes"] = runtime.inspect(folder,active)
-        for entry in item["notes"]:
-            for word,label in (("node","Node"),("python","Python"),("java","Java")):
-                if word in entry.lower():
-                    stack.add(label)
-        item["stack"] = sorted(stack)
+        stack,versions = markers or _markers(folder)
+        token = _stack_key(folder,stack,versions,active) if cache is not None else None
+        saved = cache.get(token) if token else None
+        if (isinstance(saved,dict) and all(isinstance(saved.get(k),list) and
+                all(isinstance(v,str) for v in saved[k]) for k in ("stack","notes"))):
+            item["stack"],item["notes"] = saved["stack"],saved["notes"]
+        else:
+            _inspect_stack(item,folder,stack,versions,active)
+        if token:
+            item["stackKey"] = token
         item["attention"] = any("홈과 다름" in s or "홈 미설치" in s or "형식 확인" in s for s in item["notes"])
     except (OSError,ValueError):
         item.update(attention=True,notes=["파일 접근 확인 필요"])
     return item
 
 
+def _inspect_stack(item,folder,stack,versions,active):
+    if "pom.xml" in versions:
+        manifest = runtime.read(folder/"pom.xml")
+        if "egov" in manifest.lower():
+            stack.add("eGovFrame")
+        if "spring-boot" in manifest:
+            stack.add("Spring Boot")
+    if versions:
+        item["notes"] = runtime.inspect(folder,active)
+        for entry in item["notes"]:
+            lower = entry.lower()
+            for word,label in (("node","Node"),("python","Python"),("java","Java")):
+                if word in lower:
+                    stack.add(label)
+    item["stack"] = sorted(stack)
+
+
 def inventory(groups):
+    cache = None
+    if os.environ.get("MARU_INVENTORY_CACHE")=="1":
+        saved = json.loads(sys.stdin.buffer.read(2*1024*1024+1))
+        cache = saved if isinstance(saved,dict) else {}
+    groups = tuple(groups)
+    root = project_root()
+    folders = list(_candidates(groups,root))
     try:
         active = runtime.current()
     except (ValueError,OSError):
         active = {}
-    root = project_root()
-    folders = list(candidates(groups))
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        projects = list(pool.map(lambda p:describe(p,active,root),folders))
-    return dict(projects=grouped(projects),active=active)
+    def inspect(row):
+        group,folder,markers = row
+        return describe((group,folder),active,root,markers,cache)
+    if len(folders)<2:
+        projects = list(map(inspect,folders))
+    else:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            projects = list(pool.map(inspect,folders))
+    result = dict(projects=grouped(projects),active=active)
+    if cache is not None:
+        result["watch"] = dict(groups=[str(root/group) for group in groups],
+                               external=[str(path) for group,path,_ in folders if path.parent!=root/group],
+                               markers=sorted(set(CANONICAL_MARKERS)|set(WRAPPERS.values())),
+                               extensions=sorted(SOURCE_TYPES),home=str(w.HOME))
+    return result

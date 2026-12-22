@@ -10,6 +10,59 @@ cp Studio.swift "$temp/Studio.swift"
 cat >> "$temp/Studio.swift" <<'SWIFT'
 
 @main struct ScreenTests {
+    private static func checkDisplayCache() async throws {
+        final class Clock: @unchecked Sendable { var now:TimeInterval = 0 }
+        let clock = Clock()
+        let cache = WorkbenchCache(clock:{clock.now})
+        let old = Data("first".utf8), fresh = Data("updated".utf8)
+        let inventory = ["inventory"]
+        _ = try cache.read("studio",inventory) { old }
+        let hit = try cache.read("studio",inventory) { fresh }
+        precondition(hit == old)
+        clock.now = 15
+        let expired = try cache.read("studio",inventory) { fresh }
+        precondition(expired == fresh)
+        _ = try cache.read("studio",["projects","apply","node"]) { Data() }
+        let changed = try cache.read("studio",inventory) { old }
+        precondition(changed == old)
+        for args in [["plan","a"],["apply","x"],["read"]] {
+            _ = try cache.read("ssh",args) { old }
+            let next = try cache.read("ssh",args) { fresh }
+            precondition(next == fresh)
+        }
+        for (command,args,ttl) in [("runtime",["status"],60),("ssh",["list"],60),
+                                   ("package-catalog",["list","si"],300),("service-center",["si","database"],15),
+                                   ("baseline",["llm","probe"],30),("studio",["fleet","status","--catalog"],300)] {
+            let valid = Data(#"{"probed":true}"#.utf8)
+            _ = try cache.read(command,args) { valid }
+            clock.now += Double(ttl-1)
+            let beforeExpiry = try cache.read(command,args) { old }
+            clock.now += 1
+            let reloaded = try cache.read(command,args) { fresh }
+            precondition(beforeExpiry == valid && reloaded == fresh)
+        }
+        let installing = Data(#"{"changing":true}"#.utf8)
+        _ = try cache.read("ops",["plan","si"]) { installing }
+        let finished = try cache.read("ops",["plan","si"]) { fresh }
+        precondition(finished == fresh)
+        cache.invalidate()
+        let entered = DispatchSemaphore(value:0), release = DispatchSemaphore(value:0)
+        let first = Task.detached {
+            try cache.read("runtime",["status"]) { entered.signal();release.wait();return old }
+        }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { entered.wait(); continuation.resume() }
+        }
+        let other = Task.detached { try cache.read("runtime",["status"]) { fresh } }
+        for _ in 0..<500 where cache.stats.joined == 0 {try await Task.sleep(nanoseconds:1_000_000)}
+        cache.invalidate()
+        let after = try cache.read("runtime",["status"]) { fresh }
+        release.signal()
+        let a = try await first.value, b = try await other.value
+        let kept = try cache.read("runtime",["status"]) { old }
+        precondition(a == old && b == old && after == fresh && kept == fresh)
+        print("Display TTL, mutation bypass, simultaneous requests and in-flight invalidation PASS")
+    }
     @MainActor private static func wait(_ model:StudioModel) async throws {
         for _ in 0..<500 {
             if !model.busy { return }
@@ -67,7 +120,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         let data = Data(#"{"models":[{"id":"one/shared","label":"Shared · one"},{"id":"two/shared","label":"Shared · two"}]}"#.utf8)
         let remote = try JSONDecoder().decode(StudioResult.self,from:data).models!
         model.updateModels(remote)
-        precondition(!model.canPlan("solve-ask") && !model.options.contains("--model-a"))
+        precondition(!model.canPlan("solve-ask") && !model.actionOptions("solve-ask").contains("--model-a"))
         model.chooseModel("two/shared",second:false)
         precondition(model.canPlan("solve-ask"))
         model.tokenTab = "lab"
@@ -76,9 +129,9 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         model.chooseModel("one/shared",second:true)
         model.updateModels(remote.reversed())
         precondition(model.canPlan("lab-compare"))
-        precondition(model.options == ["--tab","lab","--model-a","two/shared","--model-b","one/shared"])
+        precondition(model.actionOptions("lab-compare") == ["--tab","lab","--model-a","two/shared","--model-b","one/shared"])
         model.tokenTab = "solve"
-        precondition(model.options == ["--tab","solve","--model-a","two/shared","--stdin"])
+        precondition(model.actionOptions("solve-ask") == ["--tab","solve","--model-a","two/shared","--stdin"])
         model.updateModels([])
         precondition(!model.canPlan("solve-ask") && model.modelA.isEmpty && model.modelB.isEmpty)
         model.tokenTab = "lab"
@@ -94,7 +147,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         model.load()
         try await wait(model)
         precondition(model.rows.contains{$0.title == "Qwen4 코드 생성과 자체 수정"},model.message)
-        precondition(model.options == ["--tab","repair"] && !model.canPlan("repair-delegate"))
+        precondition(model.actionOptions("repair-run") == ["--tab","repair","--stdin"] && !model.canPlan("repair-delegate"))
         if model.offersRepair("repair-run") {
             model.plan("repair-run")
             try await wait(model)
@@ -210,24 +263,19 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         print("SSH inventory and revocation selection reset PASS")
         let linked = try JSONDecoder().decode(AIEndpoint.self,from:Data(#"{"base":"http://127.0.0.1:8080/v1","device":"local","models":["model"],"auth":true}"#.utf8))
         precondition(linked.models == ["model"] && linked.auth)
-        precondition(Model.fleetLabel(#"{"rows":[{"title":"omp · local"}]}"#) == "omp · local 등록")
         let routes = ["fleet","agents","delivery","security","knowledge","control"]
         precondition(Portfolio.updated(["a","b","c"],"b") == ["b","a","c"])
         precondition(Portfolio.updated(["a","b","c"],"d") == ["d","a","b"])
-        precondition(Model.fleetLabel(#"{"rows":[{"title":"Splash · mini"}]}"#) == "Splash · mini 등록")
-        precondition(Model.fleetLabel("") == "기기 정보 조회 불가")
+        try await checkDisplayCache()
         let partial = Model()
         partial.refresh { command,_ in
             switch command {
-            case "tools": return "git\t/usr/bin/git"
-            case "studio": return #"{"rows":[{"title":"Splash · mini"}]}"#
             case "report","network": throw NSError(domain:"Fixture",code:1)
             default: preconditionFailure("Unexpected startup command "+command)
             }
         }
         for _ in 0..<100 where partial.busy { try await Task.sleep(nanoseconds:10_000_000) }
         precondition(!partial.busy && !partial.error.isEmpty && partial.diagnostics == nil)
-        precondition(partial.tools.hasPrefix("git") && partial.fleet == "Splash · mini 등록")
         partial.loadReadiness { command,_ in
             precondition(command == "readiness")
             return "@chezmoi-dotfiles"
@@ -312,6 +360,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         details.command = "  SSH    GitLab  "
         precondition(details.searchRoutes == [17])
         precondition(MenuGroup.parent(21)==18 && MenuGroup.parent(28)==10)
+        precondition(MenuGroup.matches("모바일 채팅")==[WorkPage.spaces.rawValue])
         let github = GitHubModel()
         github.update("GitHub CLI\ttest-user\n@agents-workbench\n브랜치\tfeature/ui\n미해결 충돌 파일\t2\nPush 대상\t미설정 또는 불일치")
         precondition(github.account=="test-user" && github.repositories.first?.name=="agent-workbench")
@@ -399,7 +448,8 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         model.tokenTab = "solve"
         let existing = custom+"/si/new-api"
         model.folder = existing
-        precondition(model.options.contains("--stdin") && model.options.contains(existing) && !model.options.contains("--model-b"))
+        let solve = model.actionOptions("solve-ask")
+        precondition(solve.contains("--stdin") && solve.contains(existing) && !solve.contains("--model-b"))
         model.select("delivery")
         try await wait(model)
         model.name = "sample"

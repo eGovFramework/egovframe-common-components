@@ -11,6 +11,12 @@ cp Info.plist "$c/"
 cp ./{security-report,network-check,code_graph.py,graph_clients.py} "$c/Resources/"
 cp token_{tools,runtime,servers,agents,docs}.py "$c/Resources/"
 cp relay.py relay_{policy,usage,journal}.py relay_session.ts "$c/Resources/"
+cp spaces.py herdr_spaces.py space_memory.py space_reply.ts mobile_server.py next_task.py mobile.{html,css,js} sw.js manifest.webmanifest "$c/Resources/"
+for size in 180 192 512; do
+    icon="icon-$size.png"
+    if [[ $size == 180 ]]; then icon=apple-touch-icon.png; fi
+    sips -s format png -z "$size" "$size" AppIcon.icns --out "$c/Resources/$icon" >/dev/null
+done
 cp git_accounts.py git_clone.py remote_browser.py essential.py service_center.py package_catalog.py "$c/Resources/"
 cp project_{overview,trees,tasks,check}.py integrity.py deliverables.py doc_{export,evidence}.py agent_hub.py lab_history.py "$c/Resources/"
 cp assistants.py brain_inventory.py egov_checks.py internet_accounts.py account_counts.py "$c/Resources/"
@@ -46,6 +52,8 @@ swiftc -D MARU_KEY_HELPER -Osize -parse-as-library -target arm64-apple-macosx14.
 codesign --force --options runtime --sign "${MARU_SIGN_IDENTITY:--}" "$c/Helpers/MaruKeyStore"
 swiftc -Osize -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" DocPDF.swift -o "$c/Helpers/MaruDocPDF"
 codesign --force --options runtime --sign "${MARU_SIGN_IDENTITY:--}" "$c/Helpers/MaruDocPDF"
+swiftc -Osize -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" NextTask.swift -o "$c/Helpers/MaruNextTask"
+codesign --force --options runtime --sign "${MARU_SIGN_IDENTITY:--}" "$c/Helpers/MaruNextTask"
 swiftc -Osize -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" Maru.swift Studio.swift "${views[@]}" -o "$c/MacOS/MaruWorkbench"
 if [[ -n "${MARU_SIGN_IDENTITY:-}" ]]; then
     codesign --force --options runtime --timestamp --sign "$MARU_SIGN_IDENTITY" "$app"

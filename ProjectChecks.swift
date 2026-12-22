@@ -81,7 +81,7 @@ private struct ProjectInspection: Decodable {
 
     nonisolated private static func read<T: Decodable>(_ arguments: [String]) async throws -> T {
         try await Task.detached {
-            try JSONDecoder().decode(T.self,from:Data(query("project-check",arguments).utf8))
+            try JSONDecoder().decode(T.self,from:queryData("project-check",arguments))
         }.value
     }
 }

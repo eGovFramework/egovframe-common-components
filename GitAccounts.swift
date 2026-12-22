@@ -29,8 +29,7 @@ private struct GitAccountReply: Decodable, Sendable {
         Task {
             do {
                 let response = try await Task.detached {
-                    let text = try query("git-accounts", args, input: input)
-                    return try JSONDecoder().decode(GitAccountReply.self, from: Data(text.utf8))
+                    try JSONDecoder().decode(GitAccountReply.self, from:queryData("git-accounts", args, input: input))
                 }.value
                 busy = false
                 switch action {

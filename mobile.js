@@ -1,0 +1,408 @@
+"use strict";
+
+const $ = id => document.getElementById(id);
+const input = $("text");
+const snippets = [
+  ["summary", "구조 요약", "이 프로젝트의 구조와 주요 진입점을 요약해 주세요."],
+  ["review", "변경 검토", "최근 변경 사항을 검토하고 위험한 부분을 근거와 함께 알려 주세요."],
+  ["test", "테스트 제안", "현재 변경 사항에 필요한 테스트와 빠뜨리기 쉬운 예외를 제안해 주세요."],
+  ["plan", "계획 작성", "파일을 수정하지 말고 다음 작업의 단계별 계획을 작성해 주세요: "],
+];
+const states = {idle: "대기 중", done: "완료", working: "작업 중", blocked: "확인 필요"};
+const stateLabel = state => states[state] || "상태 미확인";
+const threads = new Map();
+let projects = [], project, agent, thread, csrf, online = false, busy = "", refreshing;
+const ready = () => online && !busy && (agent?.state === "idle" || agent?.state === "done");
+const command = text => /^\s*[!/]/m.test(text) || /[\x00-\x09\x0b-\x1f\x7f]/.test(text);
+
+async function api(path, data, signal) {
+  const options = {cache: "no-store", mode: "same-origin", redirect: "error", signal};
+  if (data) Object.assign(options, {
+    method: "POST", headers: {"Content-Type": "application/json", "X-Maru-CSRF": csrf},
+    body: JSON.stringify(data),
+  });
+  let response, result;
+  try {
+    response = await fetch(`/api/${path}`, options);
+    result = await response.json();
+  } catch {
+    throw new Error("Mac 연결과 네트워크를 확인하세요.");
+  }
+  if (!response.ok || result.error) throw new Error(result.error || "요청을 처리하지 못했습니다.");
+  return result;
+}
+
+function options(id, items, selected, empty, label) {
+  const select = $(id);
+  const values = items.length ? items.map(item => [item.id, label(item)]) : [["", empty]];
+  if (select.length !== values.length || values.some(([key, name], i) =>
+    select[i].value !== key || select[i].textContent !== name)) {
+    select.replaceChildren(...values.map(([key, name]) => new Option(name, key)));
+  }
+  select.value = selected?.id || "";
+}
+
+function selectTarget(projectId, agentId) {
+  project = projects.find(p => p.id === projectId) || projects[0];
+  const agents = project?.agents || [];
+  agent = agents.find(a => a.id === agentId) || agents[0];
+  options("project", projects, project, "프로젝트 없음", p => p.name);
+  options("agent", agents, agent, "실행 전", a => `${a.name} · ${stateLabel(a.state)}`);
+  const key = agent && JSON.stringify([project.id, agent.id]);
+  if (key && !threads.has(key)) threads.set(key, {messages: document.createElement("div"), draft: ""});
+  const next = threads.get(key);
+  const changedThread = next !== thread;
+  if (changedThread) {
+    if (thread) thread.draft = input.value;
+    thread = next;
+    $("messages").replaceChildren(...(thread ? [thread.messages] : []));
+    input.value = thread?.draft || "";
+    $("notice").textContent = "";
+    dismiss();
+    $("conversation").scrollTop = $("conversation").scrollHeight;
+  }
+  render();
+  if (changedThread) suggest();
+}
+
+function render() {
+  const active = ready();
+  $("refresh").disabled = Boolean(busy || refreshing);
+  $("project").disabled = Boolean(busy) || !projects.length;
+  $("agent").disabled = Boolean(busy) || !agent;
+  $("start").disabled = Boolean(busy) || !online || !project;
+  $("memory").disabled = $("start").disabled;
+  input.disabled = $("file").disabled = $("snippet").disabled = !active;
+  $("send").disabled = !active || !input.value.trim() || command(input.value);
+  if (!active) dismiss();
+  const status = busy || (!online ? "연결 끊김 · 새로고침해 주세요" : !project ? "개인 프로젝트 없음" :
+    !agent ? "에이전트를 실행해 주세요" : active ? "대화 가능" : agent.state === "working" ? "작업 중 · 잠시 기다려 주세요" :
+    `${stateLabel(agent.state)} · Mac에서 직접 확인해 주세요`);
+  $("status").textContent = project && online ?
+    `${status} · 실행 ${project.running}개 · 작업 중 ${project.working}개` : status;
+  $("status").className = active ? "ready" : busy || agent?.state === "working" ? "" : "blocked";
+  $("welcome").hidden = Boolean(thread?.messages.childElementCount);
+  $("title").textContent = project?.name || "프로젝트 대화";
+  $("guide").textContent = active ? `${agent.name}에게 무엇을 물어볼까요?` : status;
+  $("examples").hidden = !active || Boolean(input.value);
+}
+
+function applyState(state, startedKind) {
+  projects = state.projects.filter(p => p.group === "personal");
+  csrf = state.csrf;
+  online = true;
+  const added = startedKind && projects.find(p => p.id === project.id)?.agents.find(a =>
+    a.kind === startedKind && !project.agents.some(old => old.id === a.id));
+  selectTarget(project?.id, added?.id || agent?.id);
+}
+
+async function refresh() {
+  if (busy || refreshing || $("launch").open || $("recall").open) return;
+  const request = refreshing = new AbortController();
+  const timeout = setTimeout(() => request.abort(), 10000);
+  $("refresh").disabled = true;
+  const wasReady = ready(), previousThread = thread;
+  try {
+    const state = await api("state", null, request.signal);
+    if (refreshing !== request) return;
+    applyState(state);
+    if (!wasReady && ready() && thread === previousThread) suggest();
+  } catch {
+    if (refreshing === request) online = false;
+  } finally {
+    clearTimeout(timeout);
+    if (refreshing === request) {
+      refreshing = null;
+      render();
+    }
+  }
+}
+
+function lock(label) {
+  refreshing?.abort();
+  refreshing = null;
+  busy = label;
+  $("notice").textContent = "";
+  render();
+}
+
+$("project").onchange = event => selectTarget(event.target.value);
+$("agent").onchange = event => selectTarget(project.id, event.target.value);
+$("refresh").onclick = refresh;
+let memoryRequest;
+async function recall(action) {
+  const request = memoryRequest = new AbortController();
+  $("toggleMemory").disabled = true;
+  $("tasks").replaceChildren();
+  $("memoryState").textContent = "작업 기억 확인 중…";
+  try {
+    const {enabled, items} = await api("memory", {project: project.id, action}, request.signal);
+    if (memoryRequest !== request) return;
+    $("memoryState").textContent = !enabled ? "꺼짐" : !items.length ? "켜짐 · 아직 저장된 작업이 없습니다." :
+      "전송 여부가 불확실하면 Mac에서 먼저 확인하세요. 복원은 입력창만 채웁니다.";
+    for (const task of items) {
+      const button = document.createElement("button");
+      const when = new Date(task.at * 1000).toLocaleString("ko-KR", {dateStyle:"short", timeStyle:"short"});
+      button.textContent = `${task.state === "pending" ? "완료 미확인" : "다음 추천"} · ${task.agent.slice(-4)} · ${when}\n${task.text}`;
+      button.disabled = !ready();
+      button.onclick = () => {
+        if (input.value && !confirm("작성 중인 내용을 교체할까요?")) return;
+        $("recall").close();
+        input.value = task.text;
+        input.focus();
+        changed();
+      };
+      $("tasks").append(button);
+    }
+    $("toggleMemory").textContent = enabled ? "끄고 기록 삭제" : "기억 켜기";
+    $("toggleMemory").disabled = false;
+    $("toggleMemory").onclick = () => {
+      if (!enabled || confirm("이 프로젝트의 저장된 요청과 추천 이력을 지울까요?")) recall(enabled ? "disable" : "enable");
+    };
+  } catch (error) {
+    if (request === memoryRequest) $("memoryState").textContent = error.message;
+  }
+}
+$("memory").onclick = () => {
+  dismiss();
+  refreshing?.abort();
+  refreshing = null;
+  $("memoryName").textContent = `${project.name} · ${agent?.name || "복원하려면 먼저 에이전트를 실행하세요"}`;
+  $("recall").showModal();
+  recall("status");
+};
+$("closeRecall").onclick = () => $("recall").close();
+$("recall").onclose = () => { memoryRequest?.abort(); memoryRequest = null; render(); };
+$("start").onclick = () => {
+  dismiss();
+  refreshing?.abort();
+  refreshing = null;
+  $("destination").textContent = `프로젝트: ${project.name}`;
+  $("launch").showModal();
+};
+$("cancel").onclick = () => $("launch").close();
+$("launch").onclose = render;
+$("confirm").onclick = async () => {
+  if (!$("launch").open || busy) return;
+  const kind = $("kind").value;
+  $("launch").close();
+  lock("에이전트 실행 중…");
+  try {
+    applyState(await api("start", {project: project.id, kind}), kind);
+  } catch (error) {
+    $("notice").textContent = error.message;
+  } finally {
+    busy = "";
+    render();
+    refresh();
+  }
+};
+
+function message(author, text, mine = false) {
+  const article = document.createElement("article");
+  if (mine) article.className = "mine";
+  const name = document.createElement("div");
+  name.className = "author";
+  name.textContent = author;
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  bubble.textContent = text;
+  article.append(name, bubble);
+  thread.messages.append(article);
+  $("welcome").hidden = true;
+  article.scrollIntoView({block: mine ? "end" : "nearest"});
+  return article;
+}
+
+async function send() {
+  const text = input.value.trim();
+  if (!ready() || !text || command(text)) return;
+  lock("답변을 기다리는 중…");
+  input.value = "";
+  const pending = message("나", text, true);
+  thread.reply = thread.suggestion = "";
+  try {
+    const result = await api("prompt", {project: project.id, agent: agent.id, text});
+    agent.state = result.state;
+    if (result.text) message(agent.name, result.text);
+    thread.previous = text.slice(-1200);
+    thread.reply = result.state === "blocked" ? "" : result.text.slice(-1200);
+  } catch (error) {
+    pending.remove();
+    input.value = text;
+    $("notice").textContent = `${error.message} 다시 보내기 전에 Mac에서 처리 여부를 확인하세요.`;
+    agent.state = "unknown";
+  } finally {
+    busy = "";
+    render();
+    refresh();
+    if (ready() && document.activeElement === document.body && matchMedia("(pointer: fine)").matches) input.focus();
+    suggest();
+  }
+}
+$("send").onclick = send;
+
+// Only one completion source owns the editor at a time.
+let timer, lookup, token, selected = 0;
+function dismiss() {
+  clearTimeout(timer);
+  lookup?.abort();
+  lookup = token = null;
+  $("popup").hidden = $("ghost").hidden = $("accept").hidden = true;
+  input.placeholder = "메시지를 입력하세요";
+  input.removeAttribute("aria-activedescendant");
+  $("choices").replaceChildren();
+}
+
+function showGhost(value) {
+  const draft = input.value;
+  if (!value || !value.startsWith(draft) || value.length <= draft.length ||
+      value.length > input.maxLength || command(value)) return false;
+  $("prefix").textContent = draft;
+  $("tail").textContent = value.slice(draft.length);
+  $("accept").setAttribute("aria-label", `로컬 제안 삽입: ${value}`);
+  $("ghost").hidden = $("accept").hidden = false;
+  input.placeholder = "";
+  $("ghost").scrollTop = input.scrollTop;
+  return true;
+}
+function suggest() {
+  const draft = input.value;
+  if (document.hidden || !ready() || token || !thread.reply || draft.length > 200 || command(draft) ||
+      input.selectionStart !== draft.length || input.selectionEnd !== draft.length) return;
+  if (thread.suggestion && (draft === thread.suggestion || showGhost(thread.suggestion))) return;
+  const body = {project: project.id, agent: agent.id, previous: thread.previous, reply: thread.reply, draft};
+  timer = setTimeout(async () => {
+    const request = lookup = new AbortController();
+    try {
+      const {suggestion} = await api("suggest", body, request.signal);
+      if (lookup === request && ready() && input.value === draft && showGhost(suggestion)) {
+        thread.suggestion = suggestion;
+      }
+    } catch { /* Optional local suggestions must not interrupt composition. */ }
+  }, 380);
+}
+input.onscroll = () => { $("ghost").scrollTop = input.scrollTop; };
+$("tail").onclick = $("accept").onclick = () => {
+  if (!ready() || $("ghost").hidden) return;
+  input.value = thread.suggestion;
+  dismiss();
+  render();
+  input.focus();
+};
+
+function highlight(index) {
+  const choices = $("choices").children;
+  choices[selected]?.setAttribute("aria-selected", "false");
+  selected = (index + choices.length) % choices.length;
+  choices[selected].setAttribute("aria-selected", "true");
+  input.setAttribute("aria-activedescendant", choices[selected].id);
+  choices[selected].scrollIntoView({block: "nearest"});
+}
+function replace(start, end, value) {
+  if (input.value.length - (end - start) + value.length > input.maxLength) {
+    dismiss();
+    $("notice").textContent = "메시지는 4,000자까지 입력할 수 있습니다.";
+    return;
+  }
+  input.setRangeText(value, start, end, "end");
+  input.focus();
+  changed();
+}
+function choices(items) {
+  $("hint").textContent = !items.length ? "일치하는 항목이 없습니다" :
+    token.file ? "프로젝트 파일 · 경로 삽입" : "로컬 문구 · 선택 후 수정하세요";
+  items.forEach(([label, value], index) => {
+    const row = document.createElement("div");
+    row.id = `choice-${index}`;
+    row.setAttribute("role", "option");
+    row.textContent = label;
+    row.onmousedown = event => event.preventDefault();
+    row.onclick = () => replace(token.start, token.end, value);
+    $("choices").append(row);
+  });
+  if (items.length) highlight(0);
+}
+function complete() {
+  dismiss();
+  if (!ready() || input.selectionStart !== input.selectionEnd) return;
+  const end = input.selectionStart;
+  const match = input.value.slice(0, end).match(/(?:^|\s)([@/])([^\s]*)$/);
+  if (!match) return suggest();
+  const query = match[2];
+  token = {file: match[1] === "@", start: end - query.length - 1, end};
+  $("popup").hidden = false;
+  if (!token.file) {
+    choices(snippets.filter(([key, title]) => key.startsWith(query.toLowerCase()) || title.includes(query))
+      .map(([key, title, text]) => [`/${key} · ${title}`, text]));
+    return;
+  }
+  $("hint").textContent = "파일 검색 중…";
+  const params = new URLSearchParams({project: project.id, q: query});
+  timer = setTimeout(async () => {
+    const request = lookup = new AbortController();
+    try {
+      const {files} = await api(`files?${params}`, null, request.signal);
+      if (request === lookup) choices(files.map(path => [path, `@${path} `]));
+    } catch (error) {
+      if (request === lookup) $("hint").textContent = error.message;
+    }
+  }, 160);
+}
+function changed() {
+  $("notice").textContent = command(input.value) && !/^\s*\/\S*$/.test(input.value) ?
+    "명령은 전송할 수 없습니다. 일반 문장으로 입력하세요." : "";
+  render();
+  complete();
+}
+function trigger(symbol) {
+  const before = input.value.slice(0, input.selectionStart);
+  replace(input.selectionStart, input.selectionEnd, (/\S$/.test(before) ? " " : "") + symbol);
+}
+$("file").onclick = () => trigger("@");
+$("snippet").onclick = () => trigger("/");
+for (const [, title, text] of snippets.slice(0, 3)) {
+  const button = document.createElement("button");
+  button.textContent = title;
+  button.onclick = () => replace(0, 0, text);
+  $("examples").append(button);
+}
+input.oninput = event => event.isComposing ? dismiss() : changed();
+input.oncompositionend = changed;
+input.onclick = complete;
+document.addEventListener("pointerdown", event => {
+  if (!event.target.closest(".composer")) dismiss();
+});
+input.onkeydown = event => {
+  if (event.isComposing || event.keyCode === 229) return;
+  const key = event.key;
+  const rows = $("choices").children;
+  if (key === "Escape") dismiss();
+  else if (rows.length && (key === "ArrowUp" || key === "ArrowDown")) {
+    event.preventDefault();
+    highlight(selected + (key === "ArrowDown" ? 1 : -1));
+  } else if (rows.length && !event.shiftKey && (key === "Tab" || key === "Enter")) {
+    event.preventDefault();
+    rows[selected].click();
+  } else if (key === "Tab" && !event.shiftKey && !$("ghost").hidden) {
+    event.preventDefault();
+    $("accept").click();
+  } else if (key === "Enter" && !event.shiftKey &&
+             (event.ctrlKey || event.metaKey || matchMedia("(pointer: fine)").matches)) {
+    event.preventDefault();
+    if (!token) send();
+  } else if (["ArrowLeft", "ArrowRight", "Home", "End", "ArrowUp", "ArrowDown"].includes(key)) dismiss();
+};
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) dismiss();
+  else {
+    refresh();
+    suggest();
+  }
+});
+setInterval(() => { if (!document.hidden) refresh(); }, 12000);
+refresh();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {
+  $("notice").textContent = "앱 등록에 실패했습니다. 브라우저에서 계속 사용할 수 있습니다.";
+});

@@ -74,13 +74,26 @@ struct SystemProtection: View {
 }
 
 struct SecurityUtilities: View {
+    @ViewState private var installed: [String:URL] = [:]
+
+    private func findApps() async {
+        let names = tools.map(\.0)
+        let found = await Task.detached {
+            let folders=[URL(fileURLWithPath:"/Applications"),FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
+            var result: [String:URL] = [:]
+            for name in names {
+                result[name] = folders.lazy.map{$0.appendingPathComponent(name+".app")}.first{Bundle(url:$0)?.executableURL != nil}
+            }
+            return result
+        }.value
+        if !Task.isCancelled { installed = found }
+    }
     private let tools=[("LuLu","앱의 외부 연결 제어"),("KnockKnock","자동 실행 항목 조사"),("BlockBlock","새 자동 실행 항목 감시"),("OverSight","카메라·마이크 사용 감지")]
     var body: some View {
         IntegrityInspector()
         Section {
             ForEach(tools,id:\.0) { name,description in
-                let folders=[URL(fileURLWithPath:"/Applications"),FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
-                let app=folders.map{$0.appendingPathComponent(name+".app")}.first{Bundle(url:$0)?.executableURL != nil}
+                let app=installed[name]
                 HStack {
                     VStack(alignment:.leading) {Text(name).bold();Text(description).font(.caption).foregroundStyle(.secondary)}
                     Spacer()
@@ -99,6 +112,8 @@ struct SecurityUtilities: View {
         } footer: {
             Text("응용 프로그램 폴더의 설치 여부만 확인합니다. 실행·보호 상태를 뜻하지 않습니다.")
         }
+        .task { await findApps() }
+        .onWorkbenchRefresh { Task { await findApps() } }
     }
 }
 
@@ -113,9 +128,16 @@ private struct PeriodReport: Decodable {
     @Published var end=Date()
     @Published var raw=false
     @Published var showingMac=false
-    @Published var files:[URL]=[]
+    struct FileEntry {
+        let url: URL
+        let name: String
+        let stamp: String
+    }
+    @Published var files:[FileEntry]=[]
     @Published var selected:URL?
     @Published var snapshot=""
+    @Published var loadingSnapshot=false
+    private var reader: Task<Void,Never>?
     @Published var summary=""
     @Published var saved:URL?
     @Published var error=""
@@ -133,15 +155,40 @@ private struct PeriodReport: Decodable {
         refresh()
     }
     func select(_ file:URL?) {
+        reader?.cancel()
         selected=file
         snapshot=""
-        guard let file else { return }
-        do {
-            let values=try file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
-            if values.isRegularFile == true && values.isSymbolicLink != true && (values.fileSize ?? 0)<1048576 {
-                snapshot=try String(contentsOf:file,encoding:.utf8)
-            }
-        } catch { snapshot="" }
+        loadingSnapshot = showingMac && file != nil
+        guard loadingSnapshot, let file else { return }
+        reader = Task {
+            let text = await Task.detached {
+                guard let values=try? file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
+                      values.isRegularFile == true, values.isSymbolicLink != true,
+                      let size = values.fileSize, size < 1048576 else { return "" }
+                return (try? String(contentsOf:file,encoding:.utf8)) ?? ""
+            }.value
+            guard !Task.isCancelled else { return }
+            snapshot = text
+            loadingSnapshot = false
+        }
+    }
+
+    private nonisolated static func list(from:String, through:String) -> [FileEntry] {
+        let folder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/dotfiles-security")
+        let low=from.replacingOccurrences(of:"-",with:""), high=through.replacingOccurrences(of:"-",with:"")
+        guard let urls=FileManager.default.enumerator(at:folder,includingPropertiesForKeys:[],options:[.skipsSubdirectoryDescendants,.skipsHiddenFiles]) else { return [] }
+        let pattern = try! NSRegularExpression(pattern:"^[0-9]{8}-[0-9]{6}[.][A-Za-z0-9]+[.]md$")
+        var entries:[FileEntry]=[]
+        for case let file as URL in urls {
+            let name=file.lastPathComponent
+            let date=name.prefix(8)
+            guard date>=low, date<=high, pattern.firstMatch(in:name,range:NSRange(name.startIndex...,in:name)) != nil else { continue }
+            let s=Array(name.prefix(15))
+            let stamp=String(s[0..<4])+"-"+String(s[4..<6])+"-"+String(s[6..<8])+"  "+String(s[9..<11])+":"+String(s[11..<13])+":"+String(s[13..<15])
+            entries.append(FileEntry(url:file,name:name,stamp:stamp))
+        }
+        entries.sort { $0.name > $1.name }
+        return entries
     }
     func refresh(export:Bool=false) {
         guard !busy else {
@@ -162,25 +209,17 @@ private struct PeriodReport: Decodable {
                     refresh()
                 }
             }
+            let preview = Task.detached {
+                let data=try queryData("security",[export ? "export":"preview",from,through])
+                return try JSONDecoder().decode(PeriodReport.self,from:data)
+            }
             if !export {
-                files=await Task.detached {
-                    let folder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/dotfiles-security")
-                    let low=from.replacingOccurrences(of:"-",with:""), high=through.replacingOccurrences(of:"-",with:"")
-                    let urls=(try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)) ?? []
-                    return urls.filter { file in
-                        let name=file.lastPathComponent
-                        let date=String(name.prefix(8))
-                        return date>=low && date<=high && name.range(of:"^[0-9]{8}-[0-9]{6}[.][A-Za-z0-9]+[.]md$",options:.regularExpression) != nil
-                    }.sorted{$0.lastPathComponent>$1.lastPathComponent}
-                }.value
-                if let selected, files.contains(selected) { select(selected) }
-                else { select(files.first) }
+                files=await Task.detached { Self.list(from:from,through:through) }.value
+                if let selected, files.contains(where: { $0.url == selected }) { select(selected) }
+                else { select(files.first?.url) }
             }
             do {
-                let report=try await Task.detached {
-                    let value=try query("security",[export ? "export":"preview",from,through])
-                    return try JSONDecoder().decode(PeriodReport.self,from:Data(value.utf8))
-                }.value
+                let report=try await preview.value
                 if saved != nil && summary != report.markdown { saved = nil }
                 summary=report.markdown
                 if let path=report.saved { saved=URL(fileURLWithPath:path) }
@@ -229,19 +268,21 @@ struct SecurityReports:View {
                 Text("공급망·백신 요약").tag(false)
                 Text("시스템 기록 \(history.files.count)").tag(true)
             }.pickerStyle(.segmented).labelsHidden()
-            if history.busy { ProgressView("보고서 준비 중").controlSize(.small) }
+            .onChange(of:history.showingMac) { _, showing in
+                if showing && history.snapshot.isEmpty { history.select(history.selected) }
+            }
+            if history.busy || history.loadingSnapshot { ProgressView("보고서 준비 중").controlSize(.small) }
             if history.showingMac && history.valid {
                 if history.files.isEmpty {
                     if !history.busy { Text("이 기간에 저장된 시스템 보고서가 없습니다.").foregroundStyle(.secondary) }
                 }
                 else {
                     Picker("점검 시각",selection:Binding(get:{history.selected},set:history.select)) {
-                        ForEach(history.files,id:\.self) { file in
-                            let stamp=Array(file.lastPathComponent.prefix(15))
-                            Text(String(stamp[0..<4])+"-"+String(stamp[4..<6])+"-"+String(stamp[6..<8])+"  "+String(stamp[9..<11])+":"+String(stamp[11..<13])+":"+String(stamp[13..<15])).tag(Optional(file))
+                        ForEach(history.files,id:\.url) { file in
+                            Text(file.stamp).tag(Optional(file.url))
                         }
                     }
-                    if history.snapshot.isEmpty { SecurityWarning("보고서 파일을 읽을 수 없습니다.") }
+                    if !history.loadingSnapshot && history.snapshot.isEmpty { SecurityWarning("보고서 파일을 읽을 수 없습니다.") }
                 }
             } else if !history.error.isEmpty { SecurityWarning(history.error) }
             if !history.text.isEmpty {
@@ -257,23 +298,23 @@ struct SecurityReports:View {
         }
         if !history.text.isEmpty {
             if history.raw { Text(verbatim:history.text).font(.callout.monospaced()).textSelection(.enabled) }
-            else { ReportDocument(text:history.text) }
+            else { ReportDocument(text:history.text).equatable() }
         }
     }
 }
 
 // Render the app's local Markdown dialect as native controls, without HTML, links or remote images.
-struct ReportDocument:View {
+struct ReportDocument:View, Equatable {
     let text:String
     enum Block { case title(String,Int), paragraph(String), row([String],Bool), code(String) }
     static func parse(_ text:String) -> [Block] {
         var result=[Block](), code=[String](), fenced=false, table=false
-        for line in text.components(separatedBy:"\n") {
+        for line in text.split(separator:"\n",omittingEmptySubsequences:false) {
             if line=="~~~" || line=="```" {
                 if fenced { result.append(.code(code.joined(separator:"\n"))); code=[] }
                 fenced.toggle(); continue
             }
-            if fenced {code.append(line);continue}
+            if fenced {code.append(String(line));continue}
             if line.hasPrefix("| ") {
                 let parts=line.split(separator:"|").map{$0.trimmingCharacters(in:.whitespaces)}
                 if parts.first != "---" { result.append(.row(parts,!table)) }
@@ -283,7 +324,7 @@ struct ReportDocument:View {
             if line.isEmpty {continue}
             let hashes=line.prefix{$0=="#"}.count
             if hashes>0 { result.append(.title(String(line.dropFirst(hashes)).trimmingCharacters(in:.whitespaces),hashes)) }
-            else { result.append(.paragraph(line)) }
+            else { result.append(.paragraph(String(line))) }
         }
         if !code.isEmpty { result.append(.code(code.joined(separator:"\n"))) }
         return result
