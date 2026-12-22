@@ -4,6 +4,23 @@ VERSION = $(shell /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString'
 ARCHIVE = build/MARU-WorkBench-$(VERSION)-arm64.zip
 UNITTEST = PYTHONPATH="$(CURDIR)/Sources/CLI:$(CURDIR)/scripts:$(CURDIR)/Tests/CLI" $(PYTHON) -B -m unittest
 
+.DEFAULT_GOAL := ci
+.PHONY: issues issue issue-check test-session
+export ISSUE
+issues:
+	gh issue list --state open --limit 100 --json number,title,url --jq 'sort_by(.number)[] | [.number,.title,.url] | @tsv'
+
+issue:
+	bash scripts/issue.sh start
+
+issue-check:
+	bash scripts/issue.sh check
+	$(MAKE) ci
+
+test-session:
+	$(UNITTEST) test_agent_hub test_herdr_spaces test_mobile_server test_relay test_relay_policy test_relay_journal test_next_task test_space_memory test_essential
+	node --test Tests/CLI/test_relay_session.mjs Tests/CLI/test_relay_commit.mjs
+
 .PHONY: ci venv build test-cli test-build test package check upgrade-check
 ci:
 	bash scripts/check-tree.sh
@@ -20,8 +37,7 @@ build:
 		test -f "$$dir/docs/maru-install-v1.json" || { echo '연결된 chezmoi-dotfiles에 설치 규격이 없습니다. 저장소를 동기화하세요.' >&2; exit 1; }; \
 		MARU_POLICY_DIR="$$dir/docs" ./build.sh ;; \
 	*) \
-		echo 'chezmoi-dotfiles를 연결하지 않아 설치 규격 없이 빌드합니다. 일부 기능은 연결 후 사용할 수 있습니다.'; \
-		./build.sh ;; \
+		MARU_POLICY_DIR="$(CURDIR)/Resources/Policies" ./build.sh ;; \
 	esac
 
 # 일부만 실행: make test-cli T="test_relay test_relay_policy"

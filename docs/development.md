@@ -9,7 +9,7 @@
 | 필수 | Apple Silicon Mac, macOS 14 이상 | 앱 빌드와 실행 |
 | 필수 | Xcode 또는 Command Line Tools의 Swift, Clang, macOS SDK | 앱과 도우미 빌드 |
 | 필수 | Git, make, `/usr/bin/python3` | 검사와 CLI |
-| Mac 화면 검사와 패키징에 필수 | 연결한 `chezmoi-dotfiles` 저장소의 설치 규격 | `make test`, `make package` |
+| 선택 | 연결한 `chezmoi-dotfiles`의 개발용 규격 | `make build`, `make test` |
 | 선택 | uv | `make venv` |
 | 선택 | GitHub CLI | 비공개 저장소 복제와 릴리스 |
 | 선택 | Developer ID 인증서, 공증 프로필 | 서명·공증 배포 |
@@ -20,12 +20,21 @@ cd maru-workbench
 make check
 ```
 
+## Issue 반복 작업
+
+Swift 6 도구 체인과 GitHub CLI를 사용합니다. `make issues`에서 승인된 번호를 고른 뒤 별도 브랜치에서 `make issue ISSUE=3`처럼 실행합니다. 새 번호는 열린 Issue인지 확인하고 Spec Kit 1.5.1의 명세를 만듭니다. 같은 번호로 다시 실행하면 기존 명세를 사용합니다. 본문은 저장하거나 실행하지 않습니다.
+
+`spec.md`에 사용자 시나리오와 실패·취소 조건, `plan.md`에 영향과 검증 방법, `tasks.md`에 `- [ ]` 단위 작업을 작성합니다. [에이전트 절차](../AGENTS.md)에 따라 구현과 검사를 반복하고 통과한 항목만 `- [x]`로 바꿉니다. `make issue-check ISSUE=3`은 명세·계획·작업 완료와 기본 회귀를 검사합니다. `make test-session`은 Node 24 이상에서 권한과 게시 범위를 별도로 검사합니다. PR 검토 후 다시 `make issues`로 다음 대상을 정합니다. 명령은 외부 이슈를 변경하지 않습니다.
+
+`Resources/Policies`는 `maru-env-dotfiles`를 포함하는 [chezmoi-dotfiles 고정본](https://github.com/leejongyoung/chezmoi-dotfiles/tree/04e0477e248de53d43d1845ea88b2974f16cf5e1/docs)의 배포용 JSON 7개입니다. 규격 갱신 시 이 경로의 파일만 비교하고 출처 커밋과 설치·복구 결과를 함께 갱신합니다. 개인 환경 설정은 앱과 분리합니다.
+
 ## 명령
 
 | 명령 | 하는 일 |
 | --- | --- |
 | `make ci` | 파일 검사와 Python 프로젝트 점검·작업·목록 테스트 |
-| `make build` | 앱 번들 생성. `chezmoi-dotfiles`를 연결하지 않았으면 규격 없이 빌드하고, 연결이 고장 났으면 중단 |
+| `swift test` | `Package.swift`를 Xcode에서 열거나 SwiftPM으로 앱 타깃과 Swift 단위 검사 실행. 설치용 번들은 `make build` 사용 |
+| `make build` | 앱 번들 생성. 미연결 시 `Resources/Policies` 사용, 저장된 연결이 고장 났으면 중단 |
 | `make test-build` | 모의 컴파일러로 빌드 실패·중단·동시 실행 때 이전 앱이 보존되는지 확인 |
 | `make test-cli` | 전체 Python 테스트. `T="test_relay"`로 일부만 실행. `.venv`가 없으면 앱과 같은 `/usr/bin/python3` 사용 |
 | `make test` | `make ci`, `make test-build`, 앱 빌드와 Mac Swift 화면 검사 |
@@ -41,7 +50,7 @@ make test-cli T="test_relay test_relay_policy"
 node --test Tests/CLI/test_relay_session.mjs Tests/CLI/test_relay_commit.mjs
 ```
 
-[자동 검사](../.github/workflows/ci.yml)는 기본 브랜치 변경, PR, 주간 일정과 수동 실행에서 Linux로 `make ci`를 실행합니다. 저장소 읽기만 허용하며 앱을 설치하거나 배포하지 않습니다. Swift 화면과 설치·복구는 Mac에서 별도로 검증합니다.
+[자동 검사](../.github/workflows/ci.yml)는 기본 브랜치 변경, PR, 주간 일정과 수동 실행에서 Linux로 `make ci`, macOS로 `swift test`와 `make test-build`를 실행합니다. 저장소 읽기만 허용하며 앱을 설치하거나 배포하지 않습니다. Swift 화면과 설치·복구는 Mac에서 별도로 검증합니다.
 
 ## 변경 절차
 

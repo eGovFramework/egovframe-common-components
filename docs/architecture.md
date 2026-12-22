@@ -14,6 +14,9 @@ SwiftUI 앱이 번들 안의 `maru` CLI를 호출하고, CLI는 명령에 맞는
 | `Resources/` | `Info.plist`, 앱 아이콘 | `build.sh`가 처리 |
 | `Tests/CLI/` | `test_*.py`, Node 테스트 | 배포하지 않음 |
 | `Tests/Mac/` | 앱 번들, 설치, 업그레이드, 화면 검사 | 배포하지 않음 |
+| `Tests/MaruWorkbenchTests/` | Swift Testing 단위 검사 | `swift test` |
+| `Resources/Policies/` | 배포용 JSON 규격 | 패키징 시 번들에 복사 |
+| `specs/`, `.specify/`, `.agents/skills/` | Issue 명세, Spec Kit 스크립트와 작업 절차 | 배포하지 않음 |
 | `scripts/` | 패키징, 설치, 아이콘, 저장소 검사 | 설치 스크립트만 ZIP에 포함 |
 
 - `Sources/CLI/`에는 배포할 파일만 둡니다. 모듈은 같은 폴더의 파일을 이름으로 찾으므로 하위 폴더로 나누지 않습니다. 소스에서 실행할 때와 설치본의 구조가 같습니다.
