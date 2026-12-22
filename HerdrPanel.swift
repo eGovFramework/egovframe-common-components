@@ -7,7 +7,7 @@ private struct SpaceList: Decodable, Equatable {
         let id, name, kind, state:String
     }
     struct Project: Decodable, Identifiable, Equatable {
-        let id, name, group, path, space:String
+        let id, name, group, path, space, permission:String
         let running, working:Int
         let agents:[Agent]
         var label:String {
@@ -219,10 +219,10 @@ struct HerdrPanel:View {
                 ManagedTerminalChoice(selection:$terminal)
                 if p.group=="personal" {
                     HStack {
-                        Text("채팅용 에이전트")
+                        Text("채팅용 에이전트 · \(p.permission)")
                         Spacer()
                         ForEach(["omp","claude","codex"],id:\.self) { kind in
-                            Button(kind=="omp" ? "OMP 시작…":kind.capitalized+" 시작…"){action=["start",p.id,kind]}
+                            Button(kind=="omp" ? "OMP 시작…":kind.capitalized+" 시작…"){action=["start",p.id,kind,p.permission]}
                         }
                     }
                 }
@@ -240,7 +240,7 @@ struct HerdrPanel:View {
         .confirmationDialog(action.first=="sync" ? "미연결 프로젝트의 공간을 만들까요?":"새 채팅 에이전트를 시작할까요?",isPresented:Binding(get:{!action.isEmpty},set:{if !$0 { action=[] }}),titleVisibility:.visible,presenting:action.isEmpty ? nil:action) { args in
             Button(args.first=="sync" ? "공간 동기화":"시작"){model.update(args)}
         } message:{ args in
-            Text(args.first=="sync" ? "저장소마다 터미널을 시작하므로 메모리와 셸 초기화 자원을 사용합니다. 기존 공간을 닫지 않습니다.":"개인 프로젝트에서 \(args.last ?? "")를 시작합니다. 모델 사용량이 차감될 수 있고, 입력 및 프로젝트 자료가 제공자에게 전달될 수 있습니다.")
+            Text(args.first=="sync" ? "저장소마다 터미널을 시작하므로 메모리와 셸 초기화 자원을 사용합니다. 기존 공간을 닫지 않습니다.":"\(args[2]) · \(args[3])\n전체 허용은 파일 삭제와 명령 실행도 자동 승인합니다. 모델 사용량이 차감될 수 있고, 입력 및 프로젝트 자료가 제공자에게 전달될 수 있습니다.")
         }
         if let p=selected, p.group=="personal" { SpaceComposer(project:p).id(p.id) }
         MobileControls()

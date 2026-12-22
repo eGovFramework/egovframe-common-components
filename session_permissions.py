@@ -1,0 +1,106 @@
+"""Local launch preferences. Mobile clients can acknowledge, never edit them."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import unicodedata
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import workbench as w
+from workbench import require
+
+LABELS = {'full':'전체 허용','develop':'개발 권한','read':'읽기 전용','ask':'직접 승인'}
+OMP = {'full':'yolo','develop':'write','read':'always-ask','ask':'always-ask-cached'}
+
+
+def _path():
+    return w.STATE.parent/'session-permissions.json'
+
+
+def load():
+    file = _path()
+    error = '세션 권한 설정 파일과 소유자 권한을 확인하세요.'
+    require(file.resolve()==file and not file.is_symlink(),error)
+    if not file.exists():
+        return dict(default='ask',projects={})
+    info = file.stat()
+    require(info.st_uid==os.getuid() and not info.st_mode&0o077 and info.st_size<=262144 and file.is_file(),error)
+    cfg = json.loads(file.read_text())
+    require(isinstance(cfg,dict) and cfg.get('default') in tuple(LABELS) and isinstance(cfg.get('projects'),dict)
+            and all(mode in tuple(LABELS) for mode in cfg['projects'].values()),error)
+    return cfg
+
+
+def _key(path):
+    path = Path(path)
+    info = path.stat()
+    return hashlib.sha256(os.fsencode(unicodedata.normalize('NFC',str(path)))+f':{info.st_dev}:{info.st_ino}'.encode()).hexdigest()
+
+
+def effective(path,cfg=None):
+    if cfg is None:
+        cfg = load()
+    return cfg['projects'].get(_key(path),cfg['default']) if cfg['projects'] else cfg['default']
+
+
+def arguments(kind,mode,*,managed=False):
+    require(mode in LABELS,'지원하지 않는 세션 권한입니다.')
+    if kind=='omp':
+        flags = ['--approval-mode',OMP[mode]]
+        if mode=='full':
+            flags.append('--auto-approve')
+        elif mode=='read':
+            flags += ['--tools','read,grep,glob']
+            if not managed:
+                flags.append('--no-tools')
+        return flags
+    if kind=='claude':
+        if mode=='full':
+            return ['--dangerously-skip-permissions']
+        if mode=='read':
+            return ['--permission-mode','plan','--tools','Read,Grep,Glob']
+        return ['--permission-mode','acceptEdits' if mode=='develop' else 'manual']
+    if kind=='codex':
+        if mode=='full':
+            return ['--dangerously-bypass-approvals-and-sandbox']
+        sandbox = 'workspace-write' if mode=='develop' else 'read-only'
+        return ['--sandbox',sandbox,'--ask-for-approval','never' if mode=='read' else 'on-request']
+    return []
+
+
+def command(args):
+    import agent_hub,relay
+    require(args==['status'] or (len(args)==3 and args[0]=='set'),'maru session-permissions status | set default|<프로젝트 ID> full|develop|read|ask|inherit')
+    paths,issue = agent_hub.projects()
+    projects = [dict(id=_key(p),path=p,label=label) for p,label in paths.items() if Path(p).is_dir()]
+    if args[0]=='set':
+        _,key,mode = args
+        file = _path()
+        require(file.parent.resolve()==file.parent,'권한 설정 경로 확인 필요')
+        file.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        with relay.lock(file.with_suffix('.lock'),True):
+            cfg = load()
+            if key=='default':
+                require(mode in LABELS,'기본 권한을 선택하세요.')
+                cfg['default']=mode
+            else:
+                require(any(row['id']==key for row in projects),'프로젝트가 변경되었습니다. 목록을 갱신하세요.')
+                if mode=='inherit':
+                    cfg['projects'].pop(key,None)
+                else:
+                    require(mode in LABELS,'프로젝트 권한을 선택하세요.')
+                    cfg['projects'][key]=mode
+            relay.store(file,cfg)
+    else:
+        cfg=load()
+    for row in projects:
+        row['mode']=cfg['projects'].get(row['id'],'inherit')
+    return dict(defaultMode=cfg['default'],projects=projects,issue=issue)
+
+
+if __name__=='__main__':
+    try:
+        print(json.dumps(command(sys.argv[1:]),ensure_ascii=False))
+    except (OSError,ValueError) as e:
+        sys.exit(str(e))

@@ -328,7 +328,7 @@ def open_tool(name, terminal, selector=None):
     return launch_terminal(name, terminal, repo("agents-workbench"), binary, selector)
 
 
-def launch_terminal(name, terminal, root, binary, selector=None, *, spaces=False):
+def launch_terminal(name, terminal, root, binary, selector=None, *, spaces=False, permission=None):
     require(name in ("herdr", "omp", "claude", "codex", "hermes") and terminal in ("ghostty", "terminal")
             and (not selector or name == "omp") and Path(binary).is_absolute(), "실행 옵션을 확인하세요.")
     folder = STATE.parent/"terminal"
@@ -338,6 +338,9 @@ def launch_terminal(name, terminal, root, binary, selector=None, *, spaces=False
         command.extend(["--session","maru-spaces"])
     elif selector:
         command.extend(["--offline","--model",selector])
+    if name in ('omp','claude','codex'):
+        import session_permissions as permissions
+        command.extend(permissions.arguments(name,permission or permissions.effective(root)))
     if terminal == "ghostty":
         ghostty = Path("/Applications/Ghostty.app")
         require((ghostty/"Contents/MacOS/ghostty").is_file(),"Ghostty가 필요합니다.")

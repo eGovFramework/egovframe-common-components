@@ -191,11 +191,14 @@ def action(root,rows,key,value,token):
             require(key in ('herdr','omp','terminal'),'실행 옵션을 확인하세요.')
             binary = shutil.which(key) if key!='terminal' else '/usr/bin/open'
             require(binary and Path(binary).is_absolute(),'실행 도구 설치를 확인하세요.')
+            import session_permissions as permissions
+            mode = permissions.effective(root) if key=='omp' else None
+            state.append(mode)
             def launch():
                 if key=='terminal':
                     w.run('/usr/bin/open','-a','Terminal',path)
                     return '터미널 실행 요청 완료'
-                return w.launch_terminal(key,'ghostty',path,binary)
+                return w.launch_terminal(key,'ghostty',path,binary,permission=mode)
             page.action(key,'실행',f'{path}\n{key} · 신뢰하는 프로젝트에서만 실행하세요.',launch,[state,binary])
     return page.execute(key,token)
 

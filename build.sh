@@ -11,7 +11,7 @@ cp Info.plist "$c/"
 cp ./{security-report,network-check,code_graph.py,graph_clients.py} "$c/Resources/"
 cp token_{tools,runtime,servers,agents,docs}.py "$c/Resources/"
 cp relay.py relay_{policy,usage,journal}.py relay_session.ts "$c/Resources/"
-cp spaces.py herdr_spaces.py space_memory.py space_reply.ts mobile_server.py next_task.py mobile.{html,css,js} sw.js manifest.webmanifest "$c/Resources/"
+cp spaces.py herdr_spaces.py session_permissions.py space_memory.py space_reply.ts mobile_server.py next_task.py mobile.{html,css,js} sw.js manifest.webmanifest "$c/Resources/"
 for size in 180 192 512; do
     icon="icon-$size.png"
     if [[ $size == 180 ]]; then icon=apple-touch-icon.png; fi

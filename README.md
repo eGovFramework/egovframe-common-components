@@ -6,7 +6,7 @@
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `10.21.0`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `10.22.0`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -17,9 +17,9 @@
 [비공개 정식 릴리스](https://github.com/leejongyoung/maru-workbench/releases/latest)에서 Apple Silicon용 ZIP과 SHA-256 파일을 같은 폴더에 내려받으세요. 로컬 서명 빌드이며 Apple 공증은 받지 않았습니다. 파일명은 내려받은 버전에 맞추세요.
 
 ```bash
-shasum -a 256 -c MARU-WorkBench-10.21.0-arm64.zip.sha256
-ditto -x -k MARU-WorkBench-10.21.0-arm64.zip .
-cd MARU-WorkBench-10.21.0-arm64
+shasum -a 256 -c MARU-WorkBench-10.22.0-arm64.zip.sha256
+ditto -x -k MARU-WorkBench-10.22.0-arm64.zip .
+cd MARU-WorkBench-10.22.0-arm64
 # 처음 설치하는 경우
 ./install.command --offline
 # 기존 정식판이 있다면 앱을 종료하고 위 설치 명령 대신 아래 명령 사용
@@ -172,6 +172,12 @@ maru studio containers status
 maru studio containers status --section files --folder "$PWD" --service web
 maru studio containers status --section kube --namespace default
 ```
+
+## 세션 권한
+
+**에이전트 → 세션 권한**에서 이 Mac의 기본값과 프로젝트별 예외를 저장합니다. 새 설치는 직접 승인으로 시작합니다. 전체 허용은 모바일에서도 명령 실행과 파일 삭제에 다시 묻지 않습니다. 신뢰하는 프로젝트에만 사용하세요. 개발 권한은 편집 중심의 자동 승인, 읽기 전용은 조회·검색, 직접 승인은 실행기별 확인 절차를 사용합니다. macOS 권한·로그인·조직 정책은 바꾸지 않습니다.
+
+설정은 MARU에서 새로 시작하거나 다시 여는 관리형 OMP와 일반 OMP·Claude·Codex에 적용됩니다. 권한을 낮출 때는 기존 터미널도 직접 종료하세요. 이전 버전의 채팅 세션은 기존 제한을 유지합니다.
 
 ## Herdr 공간과 모바일 채팅
 

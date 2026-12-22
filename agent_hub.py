@@ -119,7 +119,12 @@ def launch(args, token=None):
     message += '\n신뢰하는 프로젝트만 여세요. 도구가 프로젝트 설정을 읽거나 외부 서비스에 연결할 수 있습니다. 질문은 자동으로 전달하지 않습니다.'
     page = studio.Page('agent-hub',root)
     page.row(TOOLS[name],path)
-    page.action(name,TOOLS[name],message,lambda:w.launch_terminal(name,terminal,root,binary,selector),state)
+    mode = None
+    if name in ('omp','claude','codex'):
+        import session_permissions as permissions
+        mode = permissions.effective(root)
+        message += '\n세션 권한 · '+permissions.LABELS[mode]
+    page.action(name,TOOLS[name],message,lambda:w.launch_terminal(name,terminal,root,binary,selector,permission=mode),state)
     return page.execute(name,token)
 
 

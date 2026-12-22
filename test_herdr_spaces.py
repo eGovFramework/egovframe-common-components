@@ -22,6 +22,7 @@ class HerdrSpaces(unittest.TestCase):
         self.rows[0]['worktrees'].append(dict(path=str(self.tree),prunable=False))
         self.patch(patch.object(h.portfolio,'inventory',return_value=dict(projects=self.rows)))
         self.patch(patch.object(h,'ROOT',home/'receipts'))
+        self.patch(patch.object(h.w,'STATE',home/'state/packages'))
         self.patch(patch.object(h.relay,'personal'))
         self.patch(patch.object(h,'_sessions',return_value={h.SESSION}))
         self.patch(patch.object(h.shutil,'which',return_value='/local/bin/codex'))
@@ -115,6 +116,22 @@ class HerdrSpaces(unittest.TestCase):
     def launch(self):
         result = h.start(self.projects[0],'codex')
         return self.projects[0],result['projects'][0]['agents'][0]['id']
+
+    def test_changed_permission_rejects_old_start_and_old_prompt(self):
+        import agent_hub
+        with patch.object(agent_hub,'projects',return_value=({str(self.folder):'project'},'')):
+            cfg=h.permissions.command(['set','default','full'])
+            with self.assertRaises(ValueError):
+                h.start(self.projects[0],'codex','직접 승인')
+            project,name=self.launch()
+            key=cfg['projects'][0]['id']
+            h.permissions.command(['set',key,'read'])
+            with self.assertRaises(ValueError):
+                h.prompt(project,name,'기존 권한으로 보내지 않기')
+            self.assertEqual(self.messages,[])
+            self.assertEqual(h.permissions.effective(self.folder),'read')
+            h.permissions.command(['set',key,'inherit'])
+            self.assertEqual(h.permissions.effective(self.folder),'full')
 
     def test_only_new_answer_and_one_submission(self):
         project,name = self.launch()

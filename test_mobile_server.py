@@ -40,7 +40,7 @@ class MobileTests(unittest.TestCase):
         self.spaces = backend.start()
         self.addCleanup(backend.stop)
         agent = dict(id='agent', name='assistant', kind='omp', state='idle', history='hidden')
-        row = dict(id=PROJECT, name='app', group='personal', path='/hidden', space='space',
+        row = dict(id=PROJECT, name='app', group='personal', path='/hidden', space='space',permission='개발 권한',
                    running=1, working=0, agents=[agent])
         self.snapshot = dict(message='hidden', online=True, projects=[row, dict(row, id='si', group='si'),
                                                                     dict(row, id='public', group='public')])
@@ -94,10 +94,11 @@ class MobileTests(unittest.TestCase):
         self.assertEqual([p['id'] for p in state['projects']], [PROJECT])
         self.assertNotIn('hidden', json.dumps(state))
         self.assertNotIn('path', state['projects'][0])
-        self.assertEqual(self.request('/api/start', dict(project=PROJECT, kind='omp'),
+        self.assertEqual(self.request('/api/start', dict(project=PROJECT, kind='omp'))[0],400)
+        self.assertEqual(self.request('/api/start', dict(project=PROJECT, kind='omp',permission='개발 권한'),
                                       {'X-Maru-CSRF': state['csrf']}), (200, state))
-        self.assertEqual(self.request('/api/start', dict(project=PROJECT, kind='shell'))[0], 400)
-        self.spaces.start.assert_called_once_with(PROJECT, 'omp')
+        self.assertEqual(self.request('/api/start', dict(project=PROJECT, kind='shell',permission='개발 권한'))[0], 400)
+        self.spaces.start.assert_called_once_with(PROJECT, 'omp','개발 권한')
 
     def test_rejected_writes_never_dispatch(self):
         body = dict(project=PROJECT, agent='agent', text='설명해 주세요')

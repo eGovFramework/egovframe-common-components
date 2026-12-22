@@ -5,5 +5,5 @@ views=(
     Network.swift Office.swift Operations.swift OperationsSheet.swift Runtime.swift ModelKey.swift
     Access.swift Portfolio.swift Baseline.swift EnvironmentScope.swift ModelLibrarySheet.swift
     Assistants.swift Project{Settings,Detail,Trees,Tasks,Checks,Docs}.swift Integrity.swift
-    DocExport.swift AgentHub.swift RelayPanel.swift HerdrPanel.swift WorkbenchCache.swift PerformanceMonitor.swift
+    DocExport.swift AgentHub.swift RelayPanel.swift HerdrPanel.swift SessionPermissions.swift WorkbenchCache.swift PerformanceMonitor.swift
 )

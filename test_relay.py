@@ -31,6 +31,7 @@ class ManagedSession(unittest.TestCase):
             target.touch(mode=0o700)
             binaries[key] = target
         for obj,key,value in [(relay,'ROOT',root/"state '$(false);"),(relay,'DEFAULTS',root/'missing'),
+                              (relay.w,'STATE',root/'state/packages'),
                               (relay,'TERMINALS',binaries),(relay,'BASE',root/"앱 '$(false);"),
                               (lab_inference,'executable',lambda:'/bin/sh'),
                               (relay,'personal',lambda:None),(relay.w,'run',lambda *args:None),

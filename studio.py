@@ -17,6 +17,7 @@ import network
 import ops
 import portfolio
 import runtime
+import session_permissions as permissions
 import workbench as w
 from workbench import require
 
@@ -460,12 +461,14 @@ PAGES["projects"] = projects
 GHOST = Path("/Applications/Ghostty.app")
 
 
-def launch(folder,tool):
+def launch(folder,tool,permission=None):
     cmd = ["/usr/bin/open","-na",GHOST,"--args","--working-directory="+str(folder)]
     if tool:
         path = shutil.which(tool)
         require(path,"실행 파일이 없습니다.")
         cmd += ["-e","/usr/bin/env","-C",folder,"PATH="+os.environ["PATH"],path]
+        if tool=="omp":
+            cmd += permissions.arguments(tool,permission or permissions.effective(folder))
     w.run(*cmd)
     if tool=="herdr":
         w.focus_herdr(path,folder)
@@ -487,10 +490,10 @@ def development(page):
         page.row("준비 필요","Ghostty와 Herdr 설치를 확인하세요.")
         return
 
-    def start(omp):
+    def start(omp,mode):
         launch(folder,"herdr")
         if omp:
-            launch(folder,"omp")
+            launch(folder,"omp",mode)
         return "Herdr 작업 공간 준비 완료" + (" · 별도 Ghostty 창에서 OMP 실행 요청" if omp else "")
 
     for omp in (False,True):
@@ -500,7 +503,10 @@ def development(page):
         tools = ["herdr","omp"] if omp else ["herdr"]
         snapshot = [project,folder.stat().st_ino,[shutil.which(tool) for tool in tools]]
         message = f"{folder}\n" + "\n".join(summary) + "\n신뢰하는 프로젝트에서만 Ghostty와 " + " · ".join(tools) + " 실행을 승인하세요. 서비스는 자동 시작하지 않습니다."
-        page.action("develop-omp" if omp else "develop",title,message,lambda enabled=omp:start(enabled),snapshot)
+        mode = permissions.effective(folder) if omp else None
+        if mode:
+            message += "\n세션 권한 · "+permissions.LABELS[mode]
+        page.action("develop-omp" if omp else "develop",title,message,lambda enabled=omp,m=mode:start(enabled,m),snapshot)
 
 
 def terminal(page):
@@ -514,8 +520,9 @@ def terminal(page):
                 continue
             if not tool or shutil.which(tool):
                 label = tool.upper() if tool else "Ghostty"
+                mode = permissions.effective(folder) if tool=="omp" else None
                 page.action("open-"+(tool or "ghostty"),label,f"{folder}\n{label} 실행 · 신뢰하는 폴더인지 확인하세요.",
-                            lambda value=tool:launch(folder,value))
+                            lambda value=tool,m=mode:launch(folder,value,m),mode)
     for tool in ("herdr","omp","starship"):
         page.row(tool,shutil.which(tool) or "개발 도구에서 설치하세요.")
     code_graph.panel(page)

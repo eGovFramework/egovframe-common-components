@@ -14,6 +14,7 @@ import unicodedata
 
 import portfolio
 import space_memory
+import session_permissions as permissions
 import relay
 import workbench as w
 from workbench import require
@@ -33,11 +34,13 @@ def _projects():
     rows = portfolio.inventory(portfolio.GROUPS)['projects']
     projects = {}
     roots = {}
+    cfg = permissions.load()
     for row in rows:
         path = row['path']
         key = portfolio.path_key(path)
         uid = hashlib.sha256(os.fsencode(key)).hexdigest()
         projects[uid] = dict(id=uid, name=row['name'], group=row['group'], path=path,
+                             permission=permissions.LABELS[permissions.effective(path,cfg)],
                              space='', running=0, working=0, agents=[])
         roots[key] = projects[uid]
     # An explicitly registered checkout wins over another repository's worktree list.
@@ -188,7 +191,8 @@ def _count(agents, roots, dedicated):
                         continue
                     if agent.get('launch_pending') or not agent.get('interactive_ready',True):
                         state = 'unknown'
-                label = record['label']+' · '+agent['name'][-4:]
+                mode = permissions.LABELS.get(record.get('mode'),'이전 세션')
+                label = mode+' · '+record['label']+' · '+agent['name'][-4:]
                 row['agents'].append(dict(id=agent['name'],name=label,state=state,kind=record['kind']))
 
 
@@ -292,21 +296,19 @@ def _omp_model():
     return model,relay.overlay(cfg,choices,model,[model])
 
 
-def _arguments(kind):
+def _arguments(kind,mode):
     require(kind in KINDS and shutil.which(kind),'지원하는 에이전트와 설치 상태를 확인하세요.')
-    if kind=='codex':
-        return 'Codex', ['--sandbox','read-only','--ask-for-approval','untrusted']
-    if kind=='claude':
-        return 'Claude Code', ['--permission-mode','plan']
+    flags = permissions.arguments(kind,mode,managed=True)
+    if kind!='omp':
+        return ('Codex' if kind=='codex' else 'Claude Code'),flags
     model,overlay = _omp_model()
-    overlay['tools'] = dict(approvalMode='always-ask', approval={'read':'prompt','grep':'prompt'})
-    config = ROOT/('omp-'+hashlib.sha256(model.encode()).hexdigest()+'.yml')
+    overlay['tools'] = dict(approvalMode=permissions.OMP[mode])
+    config = ROOT/('omp-'+hashlib.sha256((model+':'+mode).encode()).hexdigest()+'.yml')
     relay.store(config,overlay)
-    # Keep only the bundled reply extension; Herdr can miss OMP's transient working state.
-    return 'OMP · '+model, ['--offline','--model',model,'--config',str(config),'--approval-mode','always-ask',
+    return 'OMP · '+model, ['--offline','--model',model,'--config',str(config),*flags,
             '--no-session','--no-skills','--no-extensions','--no-judge','--no-spotlight',
             '--trusted-extension',str(relay.BASE/'space_reply.ts'),'--no-lsp','--only-mcp','maru-none',
-            '--no-context-files','--no-rules','--no-title','--tools','read,grep']
+            '--no-context-files','--no-rules','--no-title']
 
 
 def _foreground(agent,kind):
@@ -325,12 +327,14 @@ def _foreground(agent,kind):
     raise ValueError(NOT_READY)
 
 
-def start(project_id,kind):
+def start(project_id,kind,expected=None):
     projects,roots = _projects()
     row = _project(projects,project_id)
     relay.personal()
     with _lock():
-        label,args = _arguments(kind)
+        mode = permissions.effective(row['path'])
+        require(expected is None or permissions.LABELS[mode]==expected,'세션 권한이 변경되었습니다. 새로고침 후 다시 시작하세요.')
+        label,args = _arguments(kind,mode)
         snapshot = _ensure()
         wid = _spaces(snapshot,projects).get(project_id)
         if wid:
@@ -343,7 +347,7 @@ def start(project_id,kind):
         require(agent.get('name')==name and agent['terminal_id']==pane['terminal_id'] and _kind(agent)==kind
                 and _cwd(agent)==portfolio.path_key(row['path']),DENIED)
         record = dict(project=project_id, identity=[info.st_dev,info.st_ino],terminal=agent['terminal_id'],
-                      pid=_foreground(agent,kind),kind=kind,label=label)
+                      pid=_foreground(agent,kind),kind=kind,label=label,mode=mode)
         relay.store(ROOT/(name+'.json'),record)
     return _inventory(projects,roots,label+' · Mac에서 로그인 및 승인 상태를 확인하세요.')
 
@@ -463,9 +467,12 @@ def prompt(project_id,agent_id,text):
     with relay.lock(ROOT/(agent_id+'.lock')):
         row['space'] = _spaces(_snapshot(),projects).get(project_id)
         agent = _live(row,agent_id)
+        record = _receipt(agent,row)
+        require(record and (not record.get('mode') or record['mode']==permissions.effective(row['path'])),
+                '세션 권한이 변경되었습니다. 새 에이전트를 시작하세요.')
         token = space_memory.begin(row['path'],agent_id,question)
         if _kind(agent)=='omp':
-            result = _omp_reply(row,agent_id,question,_receipt(agent,row)['pid'])
+            result = _omp_reply(row,agent_id,question,record['pid'])
         else:
             before = _read(agent_id)
             try:

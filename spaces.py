@@ -27,8 +27,8 @@ def command(args):
         w.require(row and row['space'],'프로젝트 공간을 다시 확인하세요.')
         w.launch_terminal('herdr',terminal,Path(row['path']),binary,spaces=True)
         return result
-    if len(args)==3 and args[0]=='start':
-        return spaces.start(args[1],args[2])
+    if len(args) in (3,4) and args[0]=='start':
+        return spaces.start(*args[1:])
     if len(args)==3 and args[0]=='prompt':
         return spaces.prompt(args[1],args[2],sys.stdin.read(4001))
     if len(args)==2 and args[0]=='files':

@@ -28,7 +28,7 @@ STATIC = {
     '/apple-touch-icon.png': ('apple-touch-icon.png', 'image/png'),
 }
 POST_FIELDS = {
-    '/api/start': {'project', 'kind'},
+    '/api/start': {'project', 'kind', 'permission'},
     '/api/memory': {'project', 'action'},
     '/api/prompt': {'project', 'agent', 'text'},
     '/api/suggest': {'project', 'agent', 'previous', 'reply', 'draft'},
@@ -85,7 +85,7 @@ def _projects(snapshot):
     for row in snapshot['projects']:
         if row['group'] != 'personal':
             continue
-        project = {k: row[k] for k in ('id', 'name', 'group', 'space', 'running', 'working')}
+        project = {k: row[k] for k in ('id', 'name', 'group', 'space', 'running', 'working', 'permission')}
         project['agents'] = [{k: a[k] for k in ('id', 'name', 'kind', 'state')}
                              for a in row['agents'] if a['kind'] in KINDS]
         projects.append(project)
@@ -195,7 +195,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == '/api/start':
             if data['kind'] not in KINDS:
                 return self.send_error(400)
-            return self._state(herdr_spaces.start(project, data['kind']))
+            return self._state(herdr_spaces.start(project, data['kind'],data['permission']))
         agent = data['agent']
         if self.path == '/api/suggest':
             projects = _projects(herdr_spaces.inventory())

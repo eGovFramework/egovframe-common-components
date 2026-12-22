@@ -198,7 +198,9 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("tool_call", async (event, ctx) => {
 		const name = event.toolName;
-		const readOnly = role === "scout" || role === "review" || expected?.startsWith("maru-");
+		const mode = process.env.MARU_RELAY_PERMISSION;
+		const readOnly = role === "scout" || role === "review" || mode === "read" ||
+			(!mode && expected?.startsWith("maru-"));
 		const tasks = name === "task" && "tasks" in event.input ? event.input.tasks : undefined;
 		const tooMany = Array.isArray(tasks) && (!policy || tasks.length > policy.concurrency);
 		try {

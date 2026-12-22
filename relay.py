@@ -17,6 +17,7 @@ sys.path.insert(0, str(BASE))
 import workbench as w
 from workbench import require
 import relay_policy as policy
+import session_permissions as permissions
 from relay_journal import Journal
 
 ROOT = w.STATE.parent/'relay'
@@ -95,7 +96,7 @@ def scope_for(project, cfg, choices):
     allowed = {item['model']:item['id'] for group in choices.values() for item in group}
     info = root.stat()
     return dict(project=project, identity=[info.st_dev,info.st_ino], policy=ops.digest(cfg),
-                allowed=allowed, targets={model:lab_inference.target(model) for model in allowed})
+                permission=permissions.effective(project),allowed=allowed, targets={model:lab_inference.target(model) for model in allowed})
 
 
 def launch(db, cfg, project, terminal, token=None, resume=None):
@@ -121,6 +122,7 @@ def launch(db, cfg, project, terminal, token=None, resume=None):
         lead = previous or lead
     message = (f"관리형 OMP · {label}\n{project}\n시작 · {lead['model']}\n"
                + ('이전 대화 요약과 변경된 파일 경로가 허용 모델에 전달될 수 있습니다.\n' if resume else '')
+               + '세션 권한 · '+permissions.LABELS[scope['permission']]+'\n'
                + '허용 모델 · '+', '.join(sorted(scope['allowed']))
                + '\n요청·코드·도구 결과가 허용 모델에 전달될 수 있습니다. 프로젝트와 모든 전송 대상을 확인하세요.'
                + ('\n목표·진행 요약과 파일 경로를 이 Mac에 저장합니다.' if cfg['checkpoint'] else '\n종료 후 인계 기록을 남기지 않습니다.'))
@@ -224,6 +226,7 @@ def attach(db, cfg, sid):
         choices = routes(cfg,snapshot(db,cfg)[0])
         actual = scope_for(project,cfg,choices)
         require(actual['identity']==scope['identity'] and actual['policy']==scope['policy']
+                and actual['permission']==scope.get('permission')
                 and all(scope['targets'].get(k)==v for k,v in actual['targets'].items()), '실행 대상이 달라졌습니다. 다시 확인하세요.')
         model = session['model']
         if model not in [r['model'] for r in choices['lead']]:
@@ -234,12 +237,14 @@ def attach(db, cfg, sid):
         store(folder/'scope.json',scope)
         env = {k:v for k,v in os.environ.items() if k in ('HOME','PATH','USER','LOGNAME','SHELL','TERM','TERM_PROGRAM','COLORTERM','TMPDIR','LANG','SSH_AUTH_SOCK','LC_CTYPE')}
         env.update(MARU_RELAY_ID=sid,MARU_RELAY_CLI=str(BASE/'maru'),MARU_RELAY_PROJECT=project)
+        mode = scope['permission']
+        env['MARU_RELAY_PERMISSION'] = mode
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             config = Path(tmp)/'session.yml'
             store(config,overlay(cfg,choices,model,actual['allowed']))
             args = [binary,'--no-session','--config',str(config),'--no-extensions',
-                    '--trusted-extension',str(BASE/'relay_session.ts'),'--model',model,'--approval-mode','always-ask',
-                    '--no-judge','--no-spotlight','--service-tier','none']
+                    '--trusted-extension',str(BASE/'relay_session.ts'),'--model',model,
+                    '--no-judge','--no-spotlight','--service-tier','none',*permissions.arguments('omp',mode,managed=True)]
             if set(actual['allowed'].values())=={'local'}:
                 args += ['--offline','--no-skills','--only-mcp','maru-local-none']
             code = subprocess.call(args,cwd=project,env=env)

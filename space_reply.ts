@@ -7,9 +7,12 @@ import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent';
 export default function (pi: ExtensionAPI) {
     const parent = `/private/tmp/maru-omp-${process.pid}`;
     let socket = '';
-    pi.on('tool_call', event => {
-        if (!['read','grep'].includes(event.toolName)) return {block:true, reason:'Herdr 채팅은 읽기 전용입니다.'};
-    });
+    // Keep the completion channel in read mode; --no-tools would also disable this extension.
+    if (process.argv.includes('--tools') && process.argv.includes('read,grep,glob')) {
+        pi.on('tool_call', event => {
+            if (!['read','grep','glob'].includes(event.toolName)) return {block:true, reason:'읽기 전용 세션입니다.'};
+        });
+    }
     pi.on('before_agent_start', event => {
         socket = '';
         try {

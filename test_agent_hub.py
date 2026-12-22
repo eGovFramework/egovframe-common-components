@@ -58,7 +58,8 @@ class AgentHub(unittest.TestCase):
         hub.main(['apply',preview['token'],*self.args])
         command = self.opened.call_args.args[-1].read_text().splitlines()[1]
         self.assertEqual(shlex.split(command),['exec','/usr/bin/env','-C',str(self.project),
-                         'PATH='+os.environ['PATH'],str(self.binary),'--offline','--model','provider/test'])
+                         'PATH='+os.environ['PATH'],str(self.binary),'--offline','--model','provider/test',
+                         '--approval-mode','always-ask-cached'])
 
     def test_changed_target_cannot_reuse_approval(self):
         approval = hub.main(['plan',*self.args])['token']

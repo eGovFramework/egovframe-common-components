@@ -1,0 +1,75 @@
+import SwiftUI
+
+struct SessionPermissions: View {
+    private struct Report: Decodable {
+        struct Project: Decodable, Identifiable { let id, label, path, mode:String }
+        let defaultMode,issue:String
+        let projects:[Project]
+    }
+    private struct Change { let id, label, mode:String }
+    private static let choices = ["full","develop","read","ask"]
+    private static let titles = ["full":"전체 허용","develop":"개발 권한","read":"읽기 전용","ask":"직접 승인","inherit":"기본값 사용"]
+    @ViewState private var report:Report?
+    @ViewState private var selection=""
+    @ViewState private var pending:Change?
+    @ViewState private var busy=false
+    @ViewState private var issue=""
+    let initialPath:String?
+    let refresh:Int
+
+    private func load(_ args:[String]) async {
+        guard !busy else {return}
+        busy=true
+        defer {busy=false}
+        do {
+            let result = try await Task.detached {
+                try JSONDecoder().decode(Report.self,from:queryData("session-permissions",args))
+            }.value
+            if !result.projects.contains(where:{$0.id==selection}) {
+                selection = result.projects.first(where:{$0.path==initialPath})?.id ?? result.projects.first?.id ?? ""
+            }
+            report=result
+            issue=result.issue
+        } catch { issue=error.localizedDescription }
+    }
+    private func picker(_ key:String,_ label:String,_ current:String)->some View {
+        Picker(key=="default" ? "기본 권한":"프로젝트 권한",selection:Binding(get:{current},set:{mode in
+            if mode != current { pending=Change(id:key,label:label,mode:mode) }
+        })) {
+            if key != "default" {Text("기본값 사용").tag("inherit")}
+            ForEach(Self.choices,id:\.self){mode in Text(Self.titles[mode]!).tag(mode)}
+        }
+    }
+    var body:some View {
+        Section("Mac 및 모바일 · 새 세션") {
+            if let report { picker("default","기본 권한",report.defaultMode) }
+            if busy {ProgressView().controlSize(.small)}
+            if !issue.isEmpty {Text(issue).foregroundStyle(.orange)}
+            Text("MARU에서 시작한 OMP·Claude·Codex에 적용됩니다. 이미 열린 세션은 권한이 바뀌지 않습니다. 낮은 권한으로 전환할 때는 기존 세션도 종료하세요.").foregroundStyle(.secondary)
+        }.disabled(busy).task(id:refresh){await load(["status"])}
+        .confirmationDialog("세션 권한을 변경할까요?",isPresented:Binding(get:{pending != nil},set:{if !$0 {pending=nil}}),titleVisibility:.visible,presenting:pending){change in
+            Button("저장"){Task {await load(["set",change.id,change.mode])}}
+        } message:{change in
+            Text(change.label+" → "+Self.titles[change.mode]!+"\n전체 허용은 모바일에서도 파일 삭제·셸 명령을 별도 확인 없이 실행할 수 있습니다.")
+        }
+        if let report, !report.projects.isEmpty {
+            Section("프로젝트별 설정") {
+                Picker("프로젝트",selection:$selection) {
+                    ForEach(report.projects){p in Text(p.label).tag(p.id)}
+                }
+                if let p=report.projects.first(where:{$0.id==selection}) {
+                    Text(verbatim:p.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    picker(p.id,p.label,p.mode)
+                    LabeledContent("적용 권한",value:Self.titles[p.mode=="inherit" ? report.defaultMode:p.mode]!)
+                }
+            }.disabled(busy)
+        }
+        Section("권한 범위") {
+            Label("전체 허용 · 도구 승인 생략, 셸 명령과 파일 변경 허용",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+            Text("개발 권한 · 작업공간 편집 중심. 실행기별로 셸 또는 외부 경로 접근을 확인할 수 있습니다.")
+            Text("읽기 전용 · 파일 조회 및 검색 중심. Codex는 읽기 전용 샌드박스를 사용합니다.")
+            Text("직접 승인 · 도구의 기본 확인 절차를 사용합니다. 승인 요청은 Mac에서 확인하세요.")
+            Text("로그인, macOS 개인정보 보호, 조직 정책, 모델 전송 제한은 그대로 유지됩니다.").foregroundStyle(.secondary)
+        }
+    }
+}

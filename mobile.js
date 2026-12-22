@@ -177,7 +177,8 @@ $("start").onclick = () => {
   dismiss();
   refreshing?.abort();
   refreshing = null;
-  $("destination").textContent = `프로젝트: ${project.name}`;
+  $("destination").textContent = `${project.name} · ${project.permission}` +
+    (project.permission === "전체 허용" ? " — 파일 삭제와 명령 실행도 자동 승인됩니다." : "");
   $("launch").showModal();
 };
 $("cancel").onclick = () => $("launch").close();
@@ -188,7 +189,7 @@ $("confirm").onclick = async () => {
   $("launch").close();
   lock("에이전트 실행 중…");
   try {
-    applyState(await api("start", {project: project.id, kind}), kind);
+    applyState(await api("start", {project: project.id, kind, permission: project.permission}), kind);
   } catch (error) {
     $("notice").textContent = error.message;
   } finally {

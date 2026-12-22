@@ -41,7 +41,7 @@ private func runCommand(_ p:Process,_ command:String,_ extra:[String],input:Stri
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
     let detail = ["ssh","ai","ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline","models","configure","assistants","security",
                    "git-accounts","remote-browser","git-clone","essential","package-catalog","service-center","relay",
-                   "spaces","agent-hub","project-overview","project-trees","project-tasks","project-check","integrity","deliverables","doc-export"].contains(command)
+                   "spaces","session-permissions","agent-hub","project-overview","project-trees","project-tasks","project-check","integrity","deliverables","doc-export"].contains(command)
     if detail { p.standardError = pipe }
     p.standardOutput = pipe
     let inventory = command == "studio" && extra == ["inventory"] && input == nil
@@ -297,7 +297,7 @@ struct MenuGroup: Identifiable {
             .init("프로젝트","folder",[18,WorkPage.remote.rawValue,6],["로컬 프로젝트","원격 저장소","Git 계정"]),
             .init("개발/운영도구","hammer",tools,labels),
             .init("로컬 LLM 환경","cpu",ToolArea.llm.routes,ToolArea.llm.routes.map { pages[$0] }),
-            .init("에이전트","person.2",[7,WorkPage.spaces.rawValue,61,62,20,26,27],["실행","Herdr 공간","구독 및 사용량","협업 및 자동 전환","모델 관리","토큰 최적화","벤치마크"]),
+            .init("에이전트","person.2",[7,WorkPage.spaces.rawValue,WorkPage.permissions.rawValue,61,62,20,26,27],["실행","Herdr 공간","세션 권한","구독 및 사용량","협업 및 자동 전환","모델 관리","토큰 최적화","벤치마크"]),
             .init("연결","network",[2,17,9],["네트워크","SSH 설정","업무 계정"]),
             .init("보안","lock.shield",[8,23,4,1],["보안","공급망","보고서","시스템"]),
             .init("관리","slider.horizontal.3",[10,5,25,WorkPage.app.rawValue],["설치 및 복원","필수 저장소","조직 정책","앱 관리"])
@@ -307,6 +307,7 @@ struct MenuGroup: Identifiable {
         1:"방화벽 FileVault Gatekeeper SIP XProtect", 23:"Syft Gitleaks Trivy SBOM", 4:"날짜 기간 경고 Markdown 마크다운",
         61:"플랜 잔여량 한도 비용 요금 Claude Copilot",62:"라우팅 대체 모델 인계 체크포인트 예비량 복구",
         WorkPage.spaces.rawValue:"모바일 채팅 Tailscale PWA 자동완성 에이전트 공간 동기화",
+        WorkPage.permissions.rawValue:"자동 승인 전체 허용 개발 권한 읽기 전용 직접 승인",
         28:"Home Brain 서버 복구",19:"환경 기준 개발 도구",WorkPage.execution.rawValue:"환경 기준 eGovFrame WAS DB",WorkPage.operations.rawValue:"환경 기준",WorkPage.llm.rawValue:"환경 기준 Brain",
         WorkPage.monitor.rawValue:"Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager",WorkPage.notify.rawValue:"Mattermost ntfy Slack Teams Discord Telegram Matrix Element",
         WorkPage.remote.rawValue:"GitHub GitLab Clone 복제 Sourcetree 브랜치 커밋",5:"저장소 연결 maru-workbench agent-workbench chezmoi-dotfiles",17:"SSH 인증키 공개키 키체인 GitHub GitLab",WorkPage.app.rawValue:"업데이트 이전 버전 복원",
@@ -381,6 +382,7 @@ struct Board:View {
     case WorkPage.app.rawValue: AppMaintenance(ops:ops,model:m)
     case 61,62: RelayPanel(route:selected,project:m.projectPath)
     case WorkPage.spaces.rawValue: HerdrPanel(initialPath:m.projectPath)
+    case WorkPage.permissions.rawValue: SessionPermissions(initialPath:m.projectPath,refresh:m.studioRefresh)
     case 19,EnvironmentTab.start...:
         if let area = ToolArea.containing(selected) { toolContent(area) }
     case 12...17,20...26:
@@ -529,6 +531,7 @@ struct Board:View {
         runtimes.load(force:manual)
     case 18: portfolio.refresh()
     case WorkPage.spaces.rawValue: if manual { HerdrModel.shared.update() }
+    case WorkPage.permissions.rawValue: break
     case 12...17,20...28,EnvironmentTab.start...: break
     default:
         if manual { m.refresh() }
