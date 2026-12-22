@@ -38,6 +38,9 @@ exec /bin/mv "$@"
 STUB
 chmod +x "$work/bin"/*
 export PATH="$work/bin:$PATH"
+export HOME="$work/home"
+unset MARU_SIGN_IDENTITY
+mkdir -p "$HOME"
 cd "$repo"
 app="MARU WorkBench.app"
 # The installed bundle is the named build, not nested, and no stage remains.
@@ -55,6 +58,17 @@ STUB_LABEL=first ./build.sh
 expect first
 STUB_LABEL=second ./build.sh
 expect second
+signing="$HOME/Library/Application Support/MARU WorkBench/signing"
+mkdir -p "$signing"
+if ./build.sh 2>"$work/missing"; then exit 1; fi
+grep -q '인증서' "$work/missing"
+printf 'invalid' > "$signing/personal.cer"
+if ./build.sh 2>"$work/invalid"; then exit 1; fi
+grep -q '키체인' "$work/invalid"
+expect second
+rm "$signing/personal.cer"
+rmdir "$signing"
+echo 'Missing or unmatched personal certificate preserves the previous app PASS'
 if STUB_COMPILE_FAIL=1 ./build.sh; then exit 1; fi
 expect second
 if STUB_LABEL=third STUB_SWAP=fail ./build.sh; then exit 1; fi

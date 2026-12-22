@@ -82,11 +82,14 @@ def main():
             (repo / 'build/ui-review' / f'{name}.png').rename(images / f'{name}.png')
         for path in (archive, Path(str(archive) + '.sha256')):
             path.rename(output / path.name)
+        signature = subprocess.check_output(
+            ['/usr/bin/codesign', '--display', '--verbose=2', repo / 'MARU WorkBench.app'],
+            stderr=subprocess.STDOUT, text=True)
         manifest = {
             'schema': 1, 'commit': revision, 'previous': old, 'candidate': current,
             'created_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             'swift': subprocess.check_output(['swift', '--version'], text=True).splitlines()[0],
-            'signing': 'identity' if env.get('MARU_SIGN_IDENTITY') else 'ad-hoc',
+            'signing': 'ad-hoc' if 'Signature=adhoc' in signature.splitlines() else 'identity',
             'notarized': bool(env.get('MARU_NOTARY_PROFILE')), 'passed': checks,
             'review': 'pending',
             'files': {str(p.relative_to(output)): sha256(p) for p in sorted(output.rglob('*')) if p.is_file()},

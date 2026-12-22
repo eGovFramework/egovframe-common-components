@@ -99,7 +99,9 @@ node --test Tests/CLI/test_relay_session.mjs Tests/CLI/test_relay_commit.mjs
 
 ## 서명
 
-기본 빌드는 로컬 임시 서명(`codesign --sign -`)입니다. 번들 손상은 확인할 수 있지만 만든 사람은 증명하지 못하며 Apple 공증도 아닙니다.
+개인용으로 계속 같은 서명을 쓰려면 로그인 키체인에 코드 서명 인증서와 개인 키를 보관합니다. 자체 서명 인증서는 현재 사용자의 코드 서명 용도로만 신뢰합니다. `~/Library/Application Support/MARU WorkBench/signing/personal.cer`에는 해당 **공개 인증서만 DER 형식**으로 저장합니다. 개인 키는 저장소에 넣지 않습니다.
+
+`make build`, `make package`, `make candidate`와 소스 업데이트는 이 설정을 공유합니다. 서명 폴더가 있는데 인증서나 유효한 키가 없으면 빌드를 중단합니다. 폴더가 없는 Mac에서는 로컬 임시 서명을 사용합니다. `MARU_SIGN_IDENTITY`를 명시하면 개인 설정보다 우선합니다. 개인 서명은 Apple 공증이 아니며 다른 Mac에서 자동으로 신뢰되지 않습니다.
 
 - 개인용 빌드는 직접 빌드했거나 이 비공개 저장소의 릴리스에서 받아 SHA-256을 대조한 파일만 실행합니다.
 - macOS가 실행을 차단해도 Gatekeeper를 끄지 않습니다. 출처를 확인하고 해당 앱 하나만 **시스템 설정 → 개인정보 보호 및 보안**에서 허용합니다. 악성 코드나 손상 경고가 뜨면 중단합니다.

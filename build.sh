@@ -21,6 +21,29 @@ trap restore EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 restore
+# The public DER certificate pins this Mac's Keychain identity across clean checkouts.
+signing="$HOME/Library/Application Support/MARU WorkBench/signing"
+identity="${MARU_SIGN_IDENTITY:-}"
+if [[ -n "$identity" ]]; then
+    app_sign=(--options runtime --timestamp --sign "$identity")
+elif [[ -e "$signing" || -L "$signing" ]]; then
+    cert="$signing/personal.cer"
+    if [[ ! -d "$signing" || -L "$signing" || ! -O "$signing" || ! -s "$cert" || ! -f "$cert" || -L "$cert" || ! -O "$cert" ]]; then
+        echo '개인 코드 서명 인증서가 없거나 잘못되었습니다. 임시 서명으로 전환하지 않습니다.' >&2
+        exit 1
+    fi
+    # codesign selects certificates by their SHA-1 fingerprint, not by display name.
+    identity=$(/usr/bin/shasum -a 1 < "$cert" | /usr/bin/awk '{print toupper($1)}')
+    if [[ ! "$identity" =~ ^[0-9A-F]{40}$ ]] || ! /usr/bin/security find-identity -v -p codesigning | /usr/bin/grep -Fq " $identity "; then
+        echo '개인 코드 서명 키 또는 신뢰 설정을 로그인 키체인에서 확인하세요. 빌드를 중단합니다.' >&2
+        exit 1
+    fi
+    requirement="identifier \"local.maru.workbench\" and certificate leaf = H\"$identity\""
+    app_sign=(--options runtime --timestamp=none --sign "$identity" -r="designated => $requirement")
+else
+    identity=-
+    app_sign=(--sign -)
+fi
 stage=$(mktemp -d "$PWD/build/stage.XXXXXX")
 app="$stage/MARU WorkBench.app"
 c="$app/Contents"
@@ -50,14 +73,13 @@ swift_build -D MARU_KEY_HELPER Sources/App/ModelKey.swift -o "$c/Helpers/MaruKey
 swift_build Sources/Helpers/DocPDF.swift -o "$c/Helpers/MaruDocPDF"
 swift_build Sources/Helpers/NextTask.swift -o "$c/Helpers/MaruNextTask"
 for helper in MaruLabRunner MaruKeyStore MaruDocPDF MaruNextTask; do
-    codesign --force --options runtime --sign "${MARU_SIGN_IDENTITY:--}" "$c/Helpers/$helper"
+    codesign --force --options runtime --sign "$identity" "$c/Helpers/$helper"
 done
 swift_build Sources/App/*.swift -o "$c/MacOS/MaruWorkbench"
-if [[ -n "${MARU_SIGN_IDENTITY:-}" ]]; then
-    codesign --force --options runtime --timestamp --sign "$MARU_SIGN_IDENTITY" "$app"
-else
-    codesign --force --sign - "$app"
-fi
+codesign --force "${app_sign[@]}" "$app"
 codesign --verify --deep --strict "$app"
+if [[ -n "${requirement:-}" ]]; then
+    codesign --verify -R="$requirement" "$app"
+fi
 if [[ -e "$output" ]]; then mv "$output" "$stage/previous.app"; fi
 mv "$app" "$output"
