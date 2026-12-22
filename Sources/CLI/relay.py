@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -125,7 +127,9 @@ def launch(db, cfg, project, terminal, token=None, resume=None):
                + '세션 권한 · '+permissions.LABELS[scope['permission']]+'\n'
                + '허용 모델 · '+', '.join(sorted(scope['allowed']))
                + '\n요청·코드·도구 결과가 허용 모델에 전달될 수 있습니다. 프로젝트와 모든 전송 대상을 확인하세요.'
-               + ('\n목표·진행 요약과 파일 경로를 이 Mac에 저장합니다.' if cfg['checkpoint'] else '\n종료 후 인계 기록을 남기지 않습니다.'))
+               + ('\n목표·진행 요약과 파일 경로를 이 Mac에 저장합니다.' if cfg['checkpoint'] else '\n종료 후 인계 기록을 남기지 않습니다.')
+               + ('\n읽기 전용 · 이 세션에서는 커밋할 수 없습니다.' if scope['permission']=='read' else
+                  '\n선택 커밋용 대화·변경 기록은 이 Mac의 전용 임시 폴더에 두고 종료하면 지웁니다. 커밋 직전에 다시 승인합니다.'))
     page = studio.Page('relay', Path(project))
     page.row('협업',project)
 
@@ -217,6 +221,34 @@ def approved_session(db, folder, sid):
                 folder.rmdir()
 
 
+@contextmanager
+def journal(folder, mode):
+    """OMP attributes edits only with a session on disk. Keep it private and drop it on exit."""
+    if mode=='read':
+        yield ['--no-session']
+        return
+    path = folder/'session'
+    shutil.rmtree(path,ignore_errors=True)
+    path.mkdir(mode=0o700)
+    # Closing the terminal signals OMP too. Outlive it so the transcript is still removed.
+    previous = signal.signal(signal.SIGHUP,lambda *_:None)
+    try:
+        yield ['--session-dir',str(path)]
+    finally:
+        shutil.rmtree(path,ignore_errors=True)
+        signal.signal(signal.SIGHUP,previous)
+
+
+def sweep():
+    """Remove transcripts left by a killed process. A running session holds its lock."""
+    for path in ROOT.glob('*/session'):
+        try:
+            with lock(path.parent/'active'):
+                shutil.rmtree(path,ignore_errors=True)
+        except (OSError,ValueError):
+            pass
+
+
 def attach(db, cfg, sid):
     import agent_hub
     folder = ROOT/sid
@@ -239,10 +271,10 @@ def attach(db, cfg, sid):
         env.update(MARU_RELAY_ID=sid,MARU_RELAY_CLI=str(BASE/'maru'),MARU_RELAY_PROJECT=project)
         mode = scope['permission']
         env['MARU_RELAY_PERMISSION'] = mode
-        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        with tempfile.TemporaryDirectory(dir=folder) as tmp, journal(folder,mode) as storage:
             config = Path(tmp)/'session.yml'
             store(config,overlay(cfg,choices,model,actual['allowed']))
-            args = [binary,'--no-session','--config',str(config),'--no-extensions',
+            args = [binary,*storage,'--config',str(config),'--no-extensions',
                     '--trusted-extension',str(BASE/'relay_session.ts'),'--model',model,
                     '--no-judge','--no-spotlight','--service-tier','none',*permissions.arguments('omp',mode,managed=True)]
             if set(actual['allowed'].values())=={'local'}:
@@ -252,6 +284,7 @@ def attach(db, cfg, sid):
 
 
 def clear_files(folder):
+    shutil.rmtree(folder/'session',ignore_errors=True)
     for name in ('scope.json','ticket.json','MARU.command','cooldown.json','active','routing'):
         (folder/name).unlink(missing_ok=True)
 
@@ -346,6 +379,8 @@ def main(action,data):
             snap, metrics = snapshot(db,cfg,dashboard=True,refresh=action=='status')
         return dict(settings=cfg,snapshot=snap,routes=routes(cfg,snap),metrics=metrics,sessions=db.sessions())
     token = None
+    if action in ('launch','resume','attach'):
+        sweep()
     if action in ('launch','resume'):
         token = data.get('token')
         require(isinstance(token,str) and token,'실행 승인이 필요합니다.')

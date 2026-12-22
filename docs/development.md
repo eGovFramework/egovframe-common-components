@@ -38,7 +38,7 @@ make check
 
 ```sh
 make test-cli T="test_relay test_relay_policy"
-node --test Tests/CLI/test_relay_session.mjs
+node --test Tests/CLI/test_relay_session.mjs Tests/CLI/test_relay_commit.mjs
 ```
 
 [자동 검사](../.github/workflows/ci.yml)는 기본 브랜치 변경, PR, 주간 일정과 수동 실행에서 Linux로 `make ci`를 실행합니다. 저장소 읽기만 허용하며 앱을 설치하거나 배포하지 않습니다. Swift 화면과 설치·복구는 Mac에서 별도로 검증합니다.

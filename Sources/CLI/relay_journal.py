@@ -228,7 +228,7 @@ class Journal:
             reason = event.get('kind') if event.get('kind') in ('limit', 'network') else ''
             tool = event.get('name') if kind == 'tool' else ''
             if tool not in ('read', 'grep', 'glob', 'find', 'wait', 'edit', 'write', 'ast_edit',
-                            'bash', 'task', 'ask', 'todo'):
+                            'bash', 'task', 'ask', 'todo', 'eval'):
                 tool = ''
             phase = event.get('phase') if event.get('phase') in ('before', 'after', 'failed') else ''
             blocked = bool(blocked or event.get('blocked') is True)

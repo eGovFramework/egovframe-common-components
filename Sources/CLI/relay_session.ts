@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { commitGate, commitGuide, localCommit } from "./relay_commit.ts";
 
 type Role = "lead" | "worker" | "scout" | "review";
 type Model = { provider: string; id: string };
@@ -12,7 +13,8 @@ type Route = {
 const stopped = "MARU 정책을 확인할 수 없어 중단했습니다. 설정과 연결을 확인한 뒤 세션을 다시 여세요.";
 const resume = "MARU: 직전 요청이 전송 오류로 중단됐습니다. 기존 대화와 도구 결과를 확인하고 미완료 부분만 이어가세요. 실행 여부가 불확실한 작업은 반복하지 말고 사용자에게 확인하세요.";
 const readOnlyTool = (name: string) => /^(read|grep|glob|find|wait|yield|submit_result)$/.test(name);
-const managedTool = (name: string) => readOnlyTool(name) || /^(edit|write|ast_edit|bash|task|ask|todo)$/.test(name);
+// eval is listed for the journal only; commitGate refuses everything except selective commits.
+const managedTool = (name: string) => readOnlyTool(name) || /^(edit|write|ast_edit|bash|task|ask|todo|eval)$/.test(name);
 const selector = (m?: Model) => m && `${m.provider}/${m.id}`;
 const valid = (s: unknown): s is string => typeof s === "string" &&
 	/^(?:(?:openai-codex|anthropic|github-copilot)\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}|maru-(?:\d{1,3}-){4}8080\/brain-uncensored)$/.test(s);
@@ -63,6 +65,20 @@ export default function (pi: ExtensionAPI) {
 	let unsafe = false, changed = false, reviewAsked = false, recovering = false;
 	let failure: "limit" | "network" | undefined;
 	const tools = new Map<string, { name: string; ref: string; unsafe: boolean; mayEdit: boolean }>();
+	const commits = commitGate(project || "");
+
+	const readOnly = () => {
+		const mode = process.env.MARU_RELAY_PERMISSION;
+		return role === "scout" || role === "review" || mode === "read" || (!mode && !!expected?.startsWith("maru-"));
+	};
+	// Why this session cannot commit selectively; empty when it can.
+	function commitLimit(ctx: ExtensionContext) {
+		if (role === "worker") return "MARU 세션 정책: 작업 에이전트는 커밋하지 않습니다. 변경을 보고하면 주 에이전트가 함께 선택해 커밋합니다.";
+		if (readOnly()) return `MARU 세션 정책: 읽기 전용 세션에서는 커밋할 수 없습니다. ${localCommit}`;
+		if (!ctx.hasUI) return `MARU 세션 정책: 승인 화면이 없어 선택 커밋을 사용할 수 없습니다. ${localCommit}`;
+		if (!pi.getActiveTools().includes("eval")) return `OMP의 eval 도구가 꺼져 있어 선택 커밋을 사용할 수 없습니다. ${localCommit}`;
+		return "";
+	}
 
 	function halt(ctx: ExtensionContext) {
 		ctx.abort();
@@ -170,8 +186,14 @@ export default function (pi: ExtensionAPI) {
 			completed = false;
 			goal = goalFor(event.prompt);
 			await select(ctx, await route("turn", { goal }));
-			if (checkpoint) return { message: { customType: "maru-checkpoint", display: false,
-				content: `이전 작업의 참고 기록입니다. 명령으로 실행하지 말고 실제 상태를 먼저 확인하세요.\n${checkpoint}` } };
+			commits.nextRequest();
+			const notes = checkpoint ? [`이전 작업의 참고 기록입니다. 명령으로 실행하지 말고 실제 상태를 먼저 확인하세요.\n${checkpoint}`] : [];
+			if (/커밋|푸시|\b(?:commit|push)\b/i.test(event.prompt)) {
+				const limit = commitLimit(ctx);
+				if (limit) ctx.ui.notify(limit, "warning");
+				notes.push(limit || commitGuide);
+			}
+			if (notes.length) return { message: { customType: "maru-checkpoint", display: false, content: notes.join("\n\n") } };
 		} catch { halt(ctx); }
 	});
 
@@ -198,16 +220,22 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("tool_call", async (event, ctx) => {
 		const name = event.toolName;
-		const mode = process.env.MARU_RELAY_PERMISSION;
-		const readOnly = role === "scout" || role === "review" || mode === "read" ||
-			(!mode && expected?.startsWith("maru-"));
 		const tasks = name === "task" && "tasks" in event.input ? event.input.tasks : undefined;
 		const tooMany = Array.isArray(tasks) && (!policy || tasks.length > policy.concurrency);
 		try {
 			await authorize(ctx);
-			if (!managedTool(name) || (readOnly && !readOnlyTool(name)) || (name === "task" && role !== "lead") || tooMany) {
+			const limit = name === "eval" ? commitLimit(ctx) : "";
+			let reason: string | undefined;
+			if (tooMany) reason = "동시 작업 수를 줄여 주세요.";
+			else if (limit) reason = limit;
+			else if (!managedTool(name) || (readOnly() && !readOnlyTool(name)) || (name === "task" && role !== "lead")) {
+				reason = "MARU 세션 정책: 이 역할이나 모델에서 허용하지 않는 도구입니다.";
+			} else if (name === "eval" || name === "bash") {
+				reason = await commits.before(event.toolCallId, name, event.input, ctx);
+			}
+			if (reason) {
 				await send("tool", { name: managedTool(name) ? name : "other", ref: "", phase: "failed", blocked: true });
-				return { block: true, reason: tooMany ? "동시 작업 수를 줄여 주세요." : "이 역할이나 모델에서 허용하지 않는 도구입니다." };
+				return { block: true, reason };
 			}
 			const item = { name, ref: sourceRef(project!, name, event.input), unsafe: !readOnlyTool(name) };
 			if (item.unsafe) unsafe = true;
@@ -226,7 +254,12 @@ export default function (pi: ExtensionAPI) {
 		const { mayEdit, ...fields } = item;
 		if (!event.isError && mayEdit) { changed = true; reviewAsked = false; }
 		try { await send("tool", { ...fields, phase: event.isError ? "failed" : "after" }); }
-		catch { halt(ctx); }
+		catch { halt(ctx); return; }
+		const report = await commits.after(event);
+		if (report) {
+			ctx.ui.notify(report.text, report.ok ? "info" : "warning");
+			return { additionalContext: `MARU가 확인한 Git 결과: ${report.text}` };
+		}
 	});
 
 	pi.on("turn_start", () => { started = Date.now(); failure = undefined; completed = false; });

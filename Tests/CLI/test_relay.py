@@ -1,6 +1,7 @@
 import json
 import os
 import shlex
+import signal
 from pathlib import Path
 import tempfile
 import unittest
@@ -138,6 +139,42 @@ class ManagedSession(unittest.TestCase):
         self.assertFalse(folder.exists())
         with self.assertRaises(ValueError):
             self.db.get(folder.name)
+
+    def test_edit_journal_exists_only_while_a_writable_session_runs(self):
+        request = dict(project=self.project,terminal='ghostty')
+        for mode in ('full','read'):
+            with patch.object(relay.permissions,'effective',return_value=mode):
+                plan = relay.main('plan',request)
+                self.assertIn('커밋할 수 없습니다' if mode=='read' else '종료하면 지웁니다',plan['message'])
+                relay.main('launch',dict(request,token=plan['token']))
+                sid = self.db.sessions()[0]['id']
+                path = relay.ROOT/sid/'session'
+
+                def omp(args,**options):
+                    if mode=='read':
+                        self.assertIn('--no-session',args)
+                        self.assertFalse(path.exists())
+                        return 0
+                    self.assertNotIn('--no-session',args)
+                    self.assertEqual(args[args.index('--session-dir')+1],str(path))
+                    self.assertEqual(path.stat().st_mode & 0o777,0o700)
+                    (path/'대화.jsonl').write_text('transcript')
+                    # Another launch must not sweep a running session; a closed terminal must not skip cleanup.
+                    relay.sweep()
+                    self.assertTrue((path/'대화.jsonl').exists())
+                    os.kill(os.getpid(),signal.SIGHUP)
+                    return 1
+                with patch.object(relay.subprocess,'call',side_effect=omp):
+                    if mode=='read':
+                        relay.main('attach',dict(id=sid))
+                    else:
+                        with self.assertRaisesRegex(ValueError,'OMP가 중단'):
+                            relay.main('attach',dict(id=sid))
+                self.assertFalse(path.exists())
+                path.mkdir()
+                (path/'대화.jsonl').write_text('left by a killed process')
+                relay.main('launch',dict(request,token=relay.main('plan',request)['token']))
+                self.assertFalse(path.exists())
 
     def test_failed_open_revokes_ticket_and_preserves_prior_checkpoint(self):
         request = dict(project=self.project,terminal='ghostty')
