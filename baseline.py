@@ -1,5 +1,6 @@
 """Compare a local environment with a reviewed dotfiles profile."""
 import json
+import os
 import re
 from pathlib import Path
 import sys
@@ -36,8 +37,13 @@ def package_state(name,root):
     if name in ops.CASKS:
         result = ops.cask_state(name)
     else:
-        result = w.inspect(root or w.BASE,name)["status"]
-    if result in ("MARU 관리","외부 관리"):
+        tool = w.inspect(root or w.BASE,name)
+        result = tool["status"]
+        # A leftover keg or broken link prevents installation but is not a usable tool.
+        if result=="외부 관리" and (not tool["path"] or
+                (name in w.REQUIRED and not os.access(tool["path"],os.X_OK))):
+            return "missing","경로 미확인"
+    if result in ("MARU 관리","Homebrew 관리","외부 관리"):
         return "ready",result
     if result=="설치 기록 확인 필요":
         return "unknown",result

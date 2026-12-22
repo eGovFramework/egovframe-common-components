@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import baseline
 import workbench as w
 
 
@@ -85,9 +86,19 @@ class LocalTests(unittest.TestCase):
                 for op in ("install", "update"):
                     w.change(self.root,op,name)
                     self.assertEqual(w.inspect(self.root,name)["status"],"Homebrew 관리")
+                    self.assertEqual(baseline.package_state(name,self.root),("ready","Homebrew 관리"))
                 with self.assertRaisesRegex(ValueError,"필수"):
                     w.change(self.root,"remove",name)
                 self.assertFalse(w.receipt(name).exists())
+
+    def test_unlinked_required_tool_is_not_ready(self):
+        (w.CELLAR/"gh").mkdir(parents=True)
+        self.assertEqual(baseline.package_state("gh",self.root)[0],"missing")
+        binary = w.install_target("gh")
+        binary.touch()
+        self.assertEqual(baseline.package_state("gh",self.root)[0],"missing")
+        binary.chmod(0o755)
+        self.assertEqual(baseline.package_state("gh",self.root),("ready","외부 관리"))
 
     def test_lifecycle(self):
         with patch.object(w, "repo", return_value=self.root), patch.object(w, "run", self.fake_brew):
