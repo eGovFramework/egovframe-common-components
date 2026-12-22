@@ -261,9 +261,10 @@ cd maru-workbench
 make build
 bash Tests/Mac/test-repos.sh
 make test-cli
-bash Tests/Mac/test-views.sh
 open "MARU WorkBench.app"
 ```
+
+`chezmoi-dotfiles` 저장소를 연결하지 않아도 빌드할 수 있지만 설치 규격은 앱에 포함되지 않습니다. 화면 검사는 규격이 필요하므로 저장소를 연결한 뒤 `make test`로 실행하세요.
 
 빌드는 저장소 안에 로컬 임시 서명된 앱을 만듭니다. 기존 설치본을 교체하려면 실행 중인 앱을 종료하고 검증한 빌드를 사용자 응용 프로그램 폴더로 옮기세요. Apple 공증과 조직 배포 서명은 별도 절차입니다.
 
