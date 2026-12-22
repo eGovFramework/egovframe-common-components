@@ -61,34 +61,22 @@ struct AssistantPanel: View {
             if model.busy { ProgressView().controlSize(.small) }
             if !model.message.isEmpty { Text(model.message).textSelection(.enabled) }
             if let status = model.status {
-                LazyVGrid(columns:[GridItem(.adaptive(minimum:178),spacing:12)],spacing:12) {
+                Picker("서비스",selection:$model.choice) {
                     ForEach(status.services) { service in
-                        GroupBox {
-                            VStack(alignment:.leading,spacing:6) {
-                                HStack {
-                                    Text(service.label).font(.headline)
-                                    Spacer()
-                                    if model.choice == service.id { Image(systemName:"checkmark.circle.fill").foregroundStyle(.tint) }
-                                }
-                                Text(service.appState).font(.caption).foregroundStyle(.secondary)
-                                HStack {
-                                    Button("선택") { model.choice = service.id }
-                                        .accessibilityLabel(service.label+" 선택")
-                                    Spacer()
-                                    Button(service.installed ? "앱 열기" : "웹 열기") {
-                                        model.choice = service.id
-                                        model.run(service.installed ? "app" : "web")
-                                    }.disabled(!model.enabled)
-                                }
-                            }.padding(4)
-                        }
+                        Text(service.label).tag(service.id)
                     }
+                }.pickerStyle(.segmented)
+                if !status.restriction.isEmpty {
+                    Label(status.restriction,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
                 }
-                if !status.restriction.isEmpty { Text(status.restriction).foregroundStyle(.orange) }
             }
             if let service = model.selected {
-                Text(service.label+" · "+service.guide).fixedSize(horizontal:false,vertical:true)
+                LabeledContent(service.label,value:service.appState)
+                Text(service.guide).fixedSize(horizontal:false,vertical:true).foregroundStyle(.secondary)
                 HStack {
+                    if service.installed {
+                        Button("앱 열기") { model.run("app") }
+                    }
                     Button("공식 웹 열기") { model.run("web") }.help(service.web)
                     Button("설치 안내") { model.run("download") }.help(service.download)
                     Spacer()

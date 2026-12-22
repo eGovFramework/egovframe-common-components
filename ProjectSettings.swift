@@ -68,7 +68,7 @@ struct ProjectSettings:View {
                 Text("선택한 폴더 아래 personal, si, public에서 프로젝트를 찾습니다. 경로를 바꿔도 기존 파일은 이동하지 않습니다.")
             }
             if !locations.error.isEmpty {Label(locations.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
-        }.formStyle(.grouped).frame(width:500,height:260).disabled(locations.busy)
+        }.formStyle(.grouped).frame(minWidth:480,idealWidth:520,minHeight:260,idealHeight:300).disabled(locations.busy)
          .onAppear {locations.update()}
     }
 }
@@ -123,6 +123,7 @@ struct ProjectSettings:View {
 struct NewProject:View {
     @ObservedObject var locations:Locations
     @StateObject private var draft=ProjectDraft()
+    @FocusState private var nameFocused:Bool
     let done:(String?)->Void
     let names = ["java":"Java · Maven","node":"Node.js · pnpm","python":"Python","egov":"eGovFrame","spring":"Spring Boot"]
     var body:some View {
@@ -130,6 +131,7 @@ struct NewProject:View {
             Label("새 프로젝트",systemImage:"folder.badge.plus").font(.title2.bold())
             Form {
                 TextField("이름",text:$draft.name,prompt:Text("예: order-api")).textFieldStyle(.roundedBorder)
+                    .focused($nameFocused).onAppear {nameFocused=true}
                 Picker("영역",selection:$draft.group) {
                     Text("개인").tag("personal")
                     Text("SI").tag("si")
@@ -149,7 +151,7 @@ struct NewProject:View {
                 if draft.busy {ProgressView().controlSize(.small)}
                 Spacer()
                 Button("취소"){done(nil)}.keyboardShortcut(.cancelAction)
-                Button("계속"){draft.plan()}.keyboardShortcut(.defaultAction)
+                Button("생성 내용 확인…"){draft.plan()}.keyboardShortcut(.defaultAction)
                     .disabled(!draft.valid || locations.current == nil || locations.busy)
             }
         }.padding(24).frame(width:480).disabled(draft.busy).interactiveDismissDisabled(draft.busy)

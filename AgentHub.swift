@@ -129,7 +129,6 @@ struct AgentHub: View {
     @ObservedObject var w: Workspace
     @ObservedObject var assistants: AssistantModel
     let initialFolder: String?
-    var relayPage: (Int) -> Void = { _ in }
     @AppStorage("workspaceTerminal") private var terminal = LaunchTerminal.ghostty
     @StateObject private var session = AgentSession()
 
@@ -166,7 +165,7 @@ struct AgentHub: View {
                 HStack {
                     VStack(alignment:.leading,spacing:4) {
                         if session.recentTool == "relay" { Text("최근 실행").font(.caption).foregroundStyle(.secondary) }
-                        Text("사용량과 협업 설정에 따라 모델을 선택하고 macOS 터미널에서 실행합니다.")
+                        Text("구독 잔여량과 협업 설정에 맞춰 모델을 선택합니다. macOS 터미널에서 실행됩니다.")
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -174,10 +173,6 @@ struct AgentHub: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(session.loading || w.busy || session.folder.isEmpty || !inventory.restriction.isEmpty || inventory.tools.first(where: { $0.id == "omp" })?.path.isEmpty != false)
                 }
-                HStack(spacing:16) {
-                    Button { relayPage(61) } label: { Label("사용량",systemImage:"chart.bar") }
-                    Button { relayPage(62) } label: { Label("협업 설정",systemImage:"slider.horizontal.3") }
-                }.buttonStyle(.link).disabled(w.busy)
             }
             Section {
                 HStack {

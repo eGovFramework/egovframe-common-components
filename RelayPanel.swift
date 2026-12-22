@@ -114,6 +114,7 @@ struct RelayPanel: View {
                 }
             }
             .task { await request("status") }
+            .onWorkbenchRefresh { Task { await request("status") } }
             if let status {
                 if route == 61 {
                     usage(status)
@@ -367,8 +368,13 @@ private struct RelayPolicyForm: View {
             if invalidFees.isEmpty { LabeledContent("월 비용 합계", value: draft.monthly) }
             Text("월 비용은 비교용 입력값입니다. 제공자의 결제 설정이나 사용 한도를 바꾸지 않습니다.").foregroundStyle(.secondary)
         }
+        if draft.mode == "custom" { roleSection }
+        saveSection
+    }
+
+    private var roleSection:some View {
         Section("역할별 우선 제공자") {
-            Text("사용자 지정 모드에서만 적용합니다. 연결이 끊기거나 예비량 이하이면 다른 후보를 찾습니다.").foregroundStyle(.secondary)
+            Text("연결이 끊기거나 예비량 이하이면 다른 후보를 찾습니다.").foregroundStyle(.secondary)
             ForEach(relayRoles, id: \.0) { role in
                 Picker(role.1, selection: Binding(
                     get: { draft.roles[role.0, default: "auto"] },
@@ -378,9 +384,12 @@ private struct RelayPolicyForm: View {
                     ForEach(accounts.filter { draft.providers.contains($0.id) }) { account in
                         Text(account.name).tag(account.id)
                     }
-                }.disabled(draft.mode != "custom")
+                }
             }
         }
+    }
+
+    private var saveSection:some View {
         Section {
             if draft.enabled && draft.providers.isEmpty { Text("제공자를 하나 이상 선택하세요.").foregroundStyle(.orange) }
             if draft.providers.contains(where: { $0 != "local" }) {

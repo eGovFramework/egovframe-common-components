@@ -35,7 +35,8 @@ struct ProjectTrees: View {
     var body: some View {
         if project.worktrees.isEmpty && !project.worktreeError {
             Section("워크트리") {
-                Text("Git 프로젝트에서 워크트리를 관리할 수 있습니다.").foregroundStyle(.secondary)
+                Label("Git 프로젝트에서 워크트리를 관리할 수 있습니다.",systemImage:"arrow.triangle.branch")
+                    .foregroundStyle(.secondary)
             }
         } else {
             TreeManager(root:project.path,navigate:navigate).id(project.path)
@@ -60,12 +61,12 @@ private struct TreeManager: View {
         Section {
             HStack {
                 Label("워크트리",systemImage:"point.3.connected.trianglepath.dotted").font(.headline)
-                if busy { ProgressView().controlSize(.small) }
                 Spacer()
+                if busy { ProgressView(snapshot == nil ? "워크트리 불러오는 중" : "처리 중").controlSize(.small) }
                 Button("새로고침",systemImage:"arrow.clockwise") {
                     refresh += 1
                     load(snapshot?.selected)
-                }
+                }.keyboardShortcut("r").help("워크트리 새로고침 (⌘R)")
             }
             if !error.isEmpty { Text(verbatim:error).foregroundStyle(.red).textSelection(.enabled) }
             if !notice.isEmpty { Text(verbatim:notice).textSelection(.enabled) }
@@ -81,13 +82,14 @@ private struct TreeManager: View {
                         .foregroundStyle(.secondary)
                     HStack {
                         TextField("새 브랜치 이름",text:$branch).textFieldStyle(.roundedBorder)
-                        Button("생성 검토…") { plan("create",branch) }.disabled(branch.isEmpty)
+                        Button("생성 검토…") { plan("create",branch) }
+                            .disabled(branch.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
         }
         .disabled(busy)
-        .onAppear { load(nil) }
+        .onAppear { if snapshot == nil { load(nil) } }
         .confirmationDialog("워크트리 작업 확인",isPresented:Binding(get:{pending != nil},set:{if !$0 { pending = nil }}),
                             titleVisibility:.visible,presenting:pending) { request in
             Button(request.key == "remove" ? "워크트리 삭제" : "승인 후 실행",
@@ -105,23 +107,25 @@ private struct TreeManager: View {
     }
 
     @ViewBuilder private func treeInfo(_ tree:Inventory.Worktree,_ snapshot:TreeSnapshot) -> some View {
-        VStack(alignment:.leading,spacing:8) {
-            Text(verbatim:tree.branch).font(.headline).textSelection(.enabled)
+        HStack {
             Text(verbatim:tree.path).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:110),alignment:.leading)],alignment:.leading) {
-                Button("경로 복사",systemImage:"doc.on.doc") {
-                    let board = NSPasteboard.general
-                    board.clearContents()
-                    board.setString(tree.path,forType:.string)
-                }
-                if snapshot.detail != nil {
-                    Button("Finder",systemImage:"folder") { NSWorkspace.shared.open(tree.directory) }
+            Spacer()
+            Button("경로 복사",systemImage:"doc.on.doc") {
+                let board = NSPasteboard.general
+                board.clearContents()
+                board.setString(tree.path,forType:.string)
+            }.labelStyle(.iconOnly).help("경로 복사")
+            if snapshot.detail != nil {
+                Button("Finder에서 열기",systemImage:"folder") { NSWorkspace.shared.open(tree.directory) }
+                    .labelStyle(.iconOnly).help("Finder에서 열기")
+                Menu("도구 열기") {
                     Button("터미널…",systemImage:"terminal") { plan("terminal",tree.path) }
                     Button("Herdr…") { plan("herdr",tree.path) }
                     Button("OMP…") { plan("omp",tree.path) }
+                    Divider()
                     Button("도구 설정") { navigate(7,root) }
-                }
-            }.buttonStyle(.bordered)
+                }.fixedSize()
+            }
         }
         if let warning = snapshot.warning { Text(verbatim:warning).foregroundStyle(.orange) }
         if let detail = snapshot.detail {
@@ -129,7 +133,7 @@ private struct TreeManager: View {
             LabeledContent("추적 브랜치 · 로컬 기준",value:detail.remote)
             if let task = detail.task {
                 LabeledContent("연결 작업") { Text(verbatim:task.summary).textSelection(.enabled) }
-                if task.active {
+                if task.active && !showAgents {
                     Button("작업 단계 보기") { showAgents = true; refresh += 1 }
                 }
             }

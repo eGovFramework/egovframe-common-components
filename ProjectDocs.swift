@@ -155,7 +155,7 @@ private struct DocsWorkspace: View {
             case "내보내기": exports
             default: manager
             }
-        } header: { Text("문서 및 산출물 · "+project.scope) }
+        }
         .disabled(busy)
         .task { run { try await load() } }
         .sheet(item:$editor, onDismiss: { run { try await load() } }) { session in
@@ -168,11 +168,19 @@ private struct DocsWorkspace: View {
         let done = required.filter { $0.state == "완료" }.count
         return HStack {
             VStack(alignment:.leading) {
-                Text("필수 검토 완료 \(done) / \(required.count) · 작성된 산출물 \(rows.filter(\.available).count) / \(rows.count)").font(.headline)
-                ProgressView(value:Double(done),total:Double(max(required.count,1)))
+                HStack {
+                    Text("필수 검토 \(done)/\(required.count)").font(.headline)
+                    Spacer()
+                    Text("작성 \(rows.filter(\.available).count)/\(rows.count)").foregroundStyle(.secondary)
+                }.monospacedDigit()
+                if !required.isEmpty {
+                    ProgressView(value:Double(done),total:Double(required.count))
+                        .accessibilityLabel("필수 산출물 검토 완료")
+                }
             }
             if busy { ProgressView().controlSize(.small) }
             Button("새로고침",systemImage:"arrow.clockwise") { run { try await load() } }
+                .labelStyle(.iconOnly).help("산출물 목록 새로고침").keyboardShortcut("r")
         }
     }
 
@@ -195,14 +203,22 @@ private struct DocsWorkspace: View {
             }.labelsHidden().frame(width:104)
         }
         HStack {
-            Button("표시 항목 선택") { selection = Set(filtered.map(\.id)) }
-            Button("해제") { selection.removeAll() }
+            Button("표시 항목 선택") { selection = Set(filtered.map(\.id)) }.disabled(filtered.isEmpty)
+            Button("선택 해제") { selection.removeAll() }.disabled(selection.isEmpty)
             Spacer()
-            Button("선택 생성·갱신 (\(selected.count))") { prepare(selected) }.disabled(selection.isEmpty)
-            Button("전체 생성·갱신") { prepare(rows) }.disabled(rows.isEmpty)
+            Menu("생성·갱신…") {
+                Button("선택한 산출물 \(selected.count)개…") { prepare(selected) }.disabled(selected.isEmpty)
+                Button("전체 산출물 \(rows.count)개…") { prepare(rows) }
+            }.fixedSize().disabled(rows.isEmpty)
         }
         ForEach(filtered) { row in deliveryRow(row) }
-        if filtered.isEmpty && !busy { Text("조건에 맞는 산출물이 없습니다.") }
+        if filtered.isEmpty && !busy && !rows.isEmpty {
+            HStack {
+                Text("조건에 맞는 산출물이 없습니다.").foregroundStyle(.secondary)
+                Spacer()
+                Button("필터 초기화"){search="";level="전체";filter="전체"}
+            }
+        }
     }
 
     private func check(_ row: Delivery) -> some View {

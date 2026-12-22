@@ -52,7 +52,8 @@ struct TerminalDiagnostics: View {
             if let report { ShellDetails(report:report) }
             else if !errorMessage.isEmpty { Text(errorMessage) }
             else { ProgressView().controlSize(.small) }
-            Button("다시 점검") { revision += 1 }.disabled(report == nil && errorMessage.isEmpty)
+        }.onWorkbenchRefresh {
+            if report != nil || !errorMessage.isEmpty { revision += 1 }
         }.task(id:revision) {
             report = nil
             errorMessage = ""
@@ -167,24 +168,23 @@ struct RuntimePanel: View {
     private let groups = ["java":"Java · JDK","node":"Node.js · npm 포함","python":"Python","maven":"Apache Maven","pnpm":"pnpm"]
     @ViewState private var installedOnly = false
     var body: some View {
-        Section("런타임 · 공용 설치와 전역 설정") {
+        Section {
             HStack {
                 Button("전역 기준 적용…") { model.plan("defaults") }
                     .disabled(model.status?.rows.contains(where:{$0.default}) != true)
                 Button("전역 설정 복원…") { model.plan("restore") }
                 Spacer()
-                if model.busy { ProgressView().controlSize(.small) }
-                Button("새로고침") { model.load() }
+                if model.busy { ProgressView().controlSize(.small).accessibilityLabel("런타임 처리 중") }
             }
             if !model.message.isEmpty { Text(model.message).textSelection(.enabled) }
             if let data = model.status {
                 ForEach(data.warnings.indices,id:\.self) { i in
                     Label(data.warnings[i],systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
                 }
-                Toggle("설치된 버전만 보기 · \(data.rows.filter(\.installed).count)개",isOn:$installedOnly)
+                Toggle("설치된 버전만 보기 · \(data.rows.lazy.filter(\.installed).count)개",isOn:$installedOnly)
             }
+        } header: { Text("런타임 · 공용 설치와 전역 설정") } footer: {
             Text("기준은 dotfiles의 권장 버전입니다. mise만 변경하며 Homebrew·macOS JDK는 조회만 합니다. 전역·프로젝트 설정은 각각 직전 변경만 복원하며 설치 파일은 유지합니다.")
-                .font(.callout).foregroundStyle(.secondary)
         }.disabled(model.busy)
         .confirmationDialog("런타임 변경",isPresented:$model.confirming,titleVisibility:.visible) {
             Button("적용") { model.apply() }
@@ -200,14 +200,14 @@ struct RuntimePanel: View {
                         }
                     }.fixedSize()
                 }
-                if model.folder != nil {
-                    Spacer()
-                    Button("설정 복원…") { model.plan("restore",local:true) }
-                    Button("닫기") { model.select(nil) }
-                }
             }
             if let path = model.folder {
-                Text(path).textSelection(.enabled)
+                HStack {
+                    Text(path).textSelection(.enabled)
+                    Spacer()
+                    Button("설정 복원…") { model.plan("restore",local:true) }.fixedSize()
+                    Button("닫기") { model.select(nil) }.fixedSize().accessibilityLabel("프로젝트 닫기")
+                }
                 if let data = model.status {
                     if data.notes.isEmpty { Text("인식한 버전 정보가 없습니다.") }
                     ForEach(data.notes,id:\.self) { note in
@@ -219,6 +219,8 @@ struct RuntimePanel: View {
             Text("버전별 프로젝트는 선언과 일치하는 목록입니다. 범위 선언은 여러 버전에 해당하며 실제 실행 여부를 뜻하지 않습니다.").font(.callout).foregroundStyle(.secondary)
         }.disabled(model.busy)
         if let data = model.status {
+            let versions = Dictionary(grouping:data.rows,by:\.name)
+            let project = data.projects.first { $0.path == model.folder }
             ForEach(["java","node","python","maven","pnpm"],id:\.self) { name in
                 Section(groups[name] ?? name) {
                     LabeledContent("mise · 홈 활성",value:data.home[name] ?? (data.ready ? "없음":"미확인"))
@@ -226,12 +228,14 @@ struct RuntimePanel: View {
                     if model.folder != nil {
                         LabeledContent("MARU 프로젝트 지정",value:data.projectPins[name] ?? "상속")
                     }
-                    if let pins = data.projects.first(where:{$0.path == model.folder})?.pins[name] {
+                    if let pins = project?.pins[name] {
                         LabeledContent("선택한 프로젝트 요구",value:pins.keys.sorted().joined(separator:" · "))
                     }
                     if name == "python" { LabeledContent("uv",value:data.uv ? "설치됨":"패키지에서 설치") }
-                    ForEach(data.rows.filter{$0.name == name && (!installedOnly || $0.installed)}) { row in
-                        version(row,ready:data.ready)
+                    ForEach(versions[name] ?? []) { row in
+                        if !installedOnly || row.installed {
+                            version(row,ready:data.ready)
+                        }
                     }
                 }.disabled(model.busy)
             }
@@ -240,39 +244,49 @@ struct RuntimePanel: View {
     }
 
     private func version(_ row: RuntimeStatus.Row, ready: Bool) -> some View {
-        VStack(alignment:.leading,spacing:6) {
-            HStack {
-                Text(row.version).font(.body.monospaced().bold()).textSelection(.enabled)
-                if row.default { Text("기준").foregroundStyle(.secondary) }
-                if row.active { Label("홈 활성",systemImage:"checkmark.circle.fill").foregroundStyle(.green) }
-                if row.usage.contains(where:{$0.path == model.folder}) { Text("프로젝트 일치").foregroundStyle(Color.accentColor) }
-                Spacer()
-                Text(row.installed ? (row.managed ? "MARU 설치":row.source+" 설치"):"미설치").foregroundStyle(.secondary)
+        HStack {
+            VStack(alignment:.leading,spacing:3) {
+                HStack {
+                    Text(row.version).font(.body.monospaced().bold()).textSelection(.enabled)
+                    if row.default { Text("기준").foregroundStyle(.secondary) }
+                    if row.active { Label("홈 활성",systemImage:"checkmark.circle.fill").foregroundStyle(.green) }
+                }
+                HStack {
+                    Text(row.installed ? (row.managed ? "MARU 설치":row.source+" 설치"):"미설치").foregroundStyle(.secondary)
+                    if row.usage.contains(where:{$0.path == model.folder}) { Text("프로젝트 일치").foregroundStyle(Color.accentColor) }
+                }.font(.callout)
             }
-            HStack {
-                if row.installed {
-                    Button("설치 위치") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:row.path)]) }.help(row.path)
-                }
-                if !row.usage.isEmpty {
-                    Menu("요구 프로젝트 · \(Set(row.usage.map(\.path)).count)") {
-                        ForEach(row.usage.indices,id:\.self) { i in
-                            let use = row.usage[i]
-                            Button("\(use.label) · \(use.version) (\(use.sources))") { model.select(use.path) }
-                        }
-                    }.fixedSize()
-                }
-                Spacer()
-                if ready && row.source == "mise" {
-                    if !row.installed { Button("설치만…") { model.plan("install",row.id) } }
+            Spacer()
+            if !row.usage.isEmpty {
+                Menu("요구 프로젝트 · \(Set(row.usage.lazy.map(\.path)).count)") {
+                    ForEach(row.usage.indices,id:\.self) { i in
+                        let use = row.usage[i]
+                        Button("\(use.label) · \(use.version) (\(use.sources))") { model.select(use.path) }
+                    }
+                }.fixedSize()
+            }
+            if ready && row.source == "mise" && (!row.installed || !row.active || model.folder != nil) {
+                Menu(row.installed ? "관리" : "설치") {
+                    if row.installed { location(row) }
+                    else { Button("설치만…") { model.plan("install",row.id) } }
                     if !row.active { Button(row.installed ? "전역 지정…":"설치 및 전역 지정…") { model.plan("default",row.id) } }
                     if model.folder != nil {
                         Button(row.installed ? "프로젝트 지정…":"설치 및 프로젝트 지정…") { model.plan("project",row.id,local:true) }
                     }
                     if row.managed && !row.active && row.usage.isEmpty {
+                        Divider()
                         Button("제거…",role:.destructive) { model.plan("remove",row.id) }
                     }
-                }
-            }.controlSize(.small)
-        }
+                }.fixedSize().accessibilityLabel("\(row.name) \(row.version) \(row.installed ? "관리" : "설치")")
+            } else if row.installed {
+                location(row)
+            }
+        }.controlSize(.small)
+    }
+
+    private func location(_ row: RuntimeStatus.Row) -> some View {
+        Button("설치 위치") {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:row.path)])
+        }.help(row.path)
     }
 }

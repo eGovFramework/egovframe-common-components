@@ -154,22 +154,25 @@ struct EssentialPanel: View {
             HStack {
                 Label("필수 저장소",systemImage:"externaldrive.connected.to.line.below").font(.headline)
                 if let status = setup.status { Text("\(status.connected) / \(status.repos.count) 연결").monospacedDigit() }
-                Spacer()
-                Button("다시 확인",systemImage:"arrow.clockwise") { setup.reload() }.disabled(setup.busy)
             }
-            .onAppear { if setup.status == nil { setup.reload() } }
             feedback("")
-            Text("시작할 때는 이 Mac의 경로와 origin만 확인합니다. 먼저 기존 폴더를 연결하거나 아래에서 없는 저장소만 복제하세요.")
-                .font(.callout).foregroundStyle(.secondary)
+        } footer: {
+            Text("시작할 때는 이 Mac의 경로와 origin만 확인합니다. 복제와 동기화는 원격 상태를 확인한 뒤 승인하면 실행합니다.")
         }
+        .onAppear { if setup.status == nil { setup.reload() } }
+        .onWorkbenchRefresh { if setup.plan == nil { setup.reload() } }
+        .sheet(item:$setup.plan) { plan in confirmation(plan) }
         if let status = setup.status {
             Group {
                 preparation(status)
                 destinations(status)
                 ForEach(status.repos) { repo in repository(repo,status) }
-                Section("3 · 개발 환경 준비") {
-                    Text("복제만으로 설정 파일을 적용하거나 스크립트를 실행하지 않습니다. 필요한 도구와 실행 환경을 확인하세요.")
+                Section {
                     Button("환경 확인 및 설치…",systemImage:"shippingbox",action:install)
+                } header: {
+                    Text("3 · 개발 환경 준비")
+                } footer: {
+                    Text("복제만으로 설정 파일을 적용하거나 스크립트를 실행하지 않습니다.")
                 }
             }.disabled(setup.busy)
         }
@@ -186,7 +189,6 @@ struct EssentialPanel: View {
                     Label(setup.failure,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
                 }
             }
-            .sheet(item:$setup.plan) { plan in confirmation(plan) }
         }
     }
 
@@ -217,7 +219,9 @@ struct EssentialPanel: View {
                 Spacer()
                 Toggle("오프라인으로 계속",isOn:$offline).toggleStyle(.switch)
             }
-            if !status.git { Button("Git 설치 환경 확인…",action:install) }
+            if !status.git || (!offline && useSSH && !status.ssh) {
+                Button("도구 설치…",action:install)
+            }
             if offline {
                 Text("기존 폴더 연결과 경로 설정만 사용합니다. 원격 작업을 하려면 오프라인을 끄세요.").foregroundStyle(.secondary)
             } else {
@@ -230,11 +234,9 @@ struct EssentialPanel: View {
                     Text(!status.gh ? "HTTPS 복제에는 GitHub CLI(gh)가 필요합니다." : status.login.isEmpty ? "로컬 계정 미확인 · GitHub CLI 로그인 후 복제 단계에서 인증을 확인하세요." : "GitHub CLI · @\(status.login) (로컬 설정)")
                 }
                 HStack {
-                    Button("계정 및 로그인…",action:accounts)
+                    Button(status.gh ? "계정 및 로그인…" : "GitHub CLI 설치 및 로그인…",action:accounts)
                     Button("SSH 키 설정…",action:ssh)
-                    if useSSH ? !status.ssh : !status.gh { Button("도구 설치…",action:useSSH ? install:accounts) }
                 }
-                Text("복제·동기화를 선택하면 원격 상태를 확인합니다. 변경은 검토 후 실행합니다.").font(.callout).foregroundStyle(.secondary)
             }
         }
     }
@@ -247,16 +249,18 @@ struct EssentialPanel: View {
         let missing = status.repos.filter { $0.status == "missing" }
         return Section("2 · 기존 폴더 연결 또는 복제") {
             LabeledContent("기본 상위 폴더") { pathText(status.base) }
-            HStack {
-                Button("기본 폴더 변경…") {
-                    if let path = choose("새 저장소의 기본 상위 폴더를 선택하세요.") {
-                        setup.review("기본 폴더 변경",[EssentialRequest("base","set",path)])
+            DisclosureGroup("기본 폴더 설정") {
+                HStack {
+                    Button("폴더 변경…") {
+                        if let path = choose("새 저장소의 기본 상위 폴더를 선택하세요.") {
+                            setup.review("기본 폴더 변경",[EssentialRequest("base","set",path)])
+                        }
                     }
+                    Button("기본값 복원…") { setup.review("기본값 복원",[EssentialRequest("base","reset")]) }
                 }
-                Button("기본값 복원…") { setup.review("기본값 복원",[EssentialRequest("base","reset")]) }
+                Text("기존 폴더는 이동하거나 삭제하지 않습니다. 복제 전에 각 저장소의 경로를 확인하세요.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
-            Text("기본값을 바꿔도 기존 폴더는 이동하거나 삭제하지 않습니다. 각 저장소에 표시된 경로를 확인하세요.")
-                .font(.callout).foregroundStyle(.secondary)
             if !offline && !missing.isEmpty {
                 Button("없는 저장소 \(missing.count)개 복제…",systemImage:"arrow.down.to.line") {
                     setup.review("저장소 \(missing.count)개 복제",missing.map { EssentialRequest($0.name,cloneAction,$0.path) },batch:true)
@@ -276,23 +280,14 @@ struct EssentialPanel: View {
             }
             LabeledContent(repo.saved ? "저장한 경로" : "로컬 경로") { pathText(repo.path) }
             if !repo.origin.isEmpty { LabeledContent("origin") { pathText(repo.origin) } }
-            if !repo.message.isEmpty && repo.message != "연결됨" { Text(repo.message).textSelection(.enabled) }
-            if repo.ready { connected(repo) }
-            if repo.actions.contains("adopt") {
-                ForEach(repo.alternatives,id:\.self) { path in
-                    HStack {
-                        pathText(path); Spacer()
-                        Button("발견한 폴더 연결…") { adopt(repo,path) }
-                    }
-                }
+            if !repo.message.isEmpty && repo.message != "연결됨" && repo.message != repo.state {
+                Text(repo.message).textSelection(.enabled)
             }
-            HStack {
-                Button(repo.ready ? "폴더 변경…" : "기존 폴더 선택…") {
-                    if let path = choose(repo.title + "의 Git 최상위 폴더를 선택하세요. 연결 전에 origin을 확인합니다.") { adopt(repo,path) }
-                }.disabled(!repo.actions.contains("adopt"))
-                if repo.saved && repo.actions.contains("reset") {
-                    Button("저장 경로 해제…") { setup.review("경로 해제 · 파일 유지",[EssentialRequest(repo.name,"reset")]) }
-                }
+            if repo.ready {
+                connected(repo)
+                DisclosureGroup("연결 경로 관리") { folderActions(repo) }
+            } else {
+                folderActions(repo)
             }
             if !offline && !repo.ready {
                 HStack {
@@ -307,6 +302,25 @@ struct EssentialPanel: View {
                 }.disabled(!canClone(status) || !repo.actions.contains(cloneAction))
             }
             feedback(repo.name)
+        }
+    }
+
+    @ViewBuilder private func folderActions(_ repo: EssentialStatus.Repo) -> some View {
+        if repo.actions.contains("adopt") {
+            ForEach(repo.alternatives,id:\.self) { path in
+                HStack {
+                    pathText(path); Spacer()
+                    Button("발견한 폴더 연결…") { adopt(repo,path) }
+                }
+            }
+        }
+        HStack {
+            Button(repo.ready ? "폴더 변경…" : "기존 폴더 선택…") {
+                if let path = choose(repo.title + "의 Git 최상위 폴더를 선택하세요. 연결 전에 origin을 확인합니다.") { adopt(repo,path) }
+            }.disabled(!repo.actions.contains("adopt"))
+            if repo.saved && repo.actions.contains("reset") {
+                Button("저장 경로 해제…") { setup.review("경로 해제 · 파일 유지",[EssentialRequest(repo.name,"reset")]) }
+            }
         }
     }
 

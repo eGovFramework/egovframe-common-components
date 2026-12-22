@@ -62,7 +62,7 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
     @Published var cursor = 0
     @Published var command = "" { didSet { cursor = 0 } }
     func moveCursor(_ delta:Int) {
-        cursor = max(0,min(cursor+delta,MenuGroup.results(command).count-1))
+        cursor = max(0,min(cursor+delta,searchRoutes.count-1))
     }
     struct Destination:Equatable {
         let route:Int
@@ -99,6 +99,22 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
     func showPalette() {
         command = ""
         palette = true
+    }
+    // Recent destinations are kept in memory. Do not list private project paths.
+    var searchRoutes:[Int] {
+        if !command.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+            return MenuGroup.results(command)
+        }
+        var routes:[Int] = []
+        for item in previous.reversed() where item.route != tab && !routes.contains(item.route) {
+            routes.append(item.route)
+            if routes.count == 4 { break }
+        }
+        for route in MenuGroup.results("") where !routes.contains(route) {
+            routes.append(route)
+            if routes.count == 8 { break }
+        }
+        return routes
     }
     @Published var fleet = "등록 상태 확인 중"
     static func fleetLabel(_ raw:String) -> String {
@@ -240,13 +256,23 @@ struct MenuGroup: Identifiable {
         return matches(term)
     }
     static func matches(_ term:String) -> [Int] {
-        let found:[Int] = all.flatMap { group in
-            group.destinations.compactMap { route,label in
-                let text = [group.title, label, pages[route], keywords[route] ?? EnvironmentTab.at(route)?.keywords ?? ""].joined(separator:" ")
-                return text.localizedCaseInsensitiveContains(term) ? route : nil
+        let words = term.split(whereSeparator:\.isWhitespace).map(String.init)
+        return searchIndex.compactMap { entry in
+            words.allSatisfy { entry.text.localizedCaseInsensitiveContains($0) } ? entry.route : nil
+        }
+    }
+    private static let searchIndex:[(route:Int,text:String)] = {
+        var entries = [(15,keywords[15] ?? "새 프로젝트")]
+        for group in all {
+            for (route,label) in group.destinations {
+                let aliases = keywords[route] ?? EnvironmentTab.at(route)?.keywords ?? ""
+                entries.append((route,[group.title,label,pages[route],aliases].joined(separator:" ")))
             }
         }
-        return (keywords[15]?.localizedCaseInsensitiveContains(term) == true ? [15] : []) + found
+        return entries
+    }()
+    static func owner(of route:Int) -> MenuGroup {
+        all.first { $0.routes.contains(parent(route)) } ?? all[0]
     }
 }
 
@@ -258,7 +284,7 @@ struct Board:View {
  }()
  @ObservedObject var m:Model
  @ObservedObject var locations:Locations
- @Environment(\.openSettings) private var openSettings
+ @FocusState private var searchFocused:Bool
  @StateObject var standards=Standards()
  @StateObject var execution=Standards()
  @StateObject var production=Standards()
@@ -307,7 +333,7 @@ struct Board:View {
     case 9: OfficePanel(office:office)
     case 8:
         AntivirusPanel(av:av){jump(3)}
-    case 7: AgentHub(w:agents,assistants:assistants,initialFolder:m.projectPath,relayPage:jump).disabled(packages.busy)
+    case 7: AgentHub(w:agents,assistants:assistants,initialFolder:m.projectPath).disabled(packages.busy)
     case 3:
         ToolPanel(w:packages,m:m).disabled(agents.busy)
         if m.loadingReadiness { ProgressView("저장소 확인 중") }
@@ -331,52 +357,66 @@ struct Board:View {
         SystemProtection(model:m)
     }
  }
- var group:MenuGroup { MenuGroup.all.first{$0.routes.contains(MenuGroup.parent(selected))} ?? MenuGroup.all[0] }
+ var group:MenuGroup { MenuGroup.owner(of:selected) }
  func jump(_ route:Int) {
     if selected != route {m.navigate(route)}
  }
  var sidebar:some View {
     List(selection:Binding<Int?>(get:{group.id},set:{ if let id=$0 {jump(id)} })) {
-        ForEach(MenuGroup.all) { item in
-            Label(item.title,systemImage:item.symbol)
-                .badge(item.id == 8 ? m.attention.count : 0)
-                .tag(item.id)
-        }
-    }.listStyle(.sidebar).environment(\.defaultMinListRowHeight,32)
-     .safeAreaInset(edge:.bottom) {
+        Section("작업 공간") { sidebarRows(MenuGroup.all.prefix(4)) }
+        Section("이 Mac") { sidebarRows(MenuGroup.all.dropFirst(4)) }
+    }.listStyle(.sidebar)
+     .safeAreaInset(edge:.bottom,spacing:0) {
         VStack(spacing:0) {
             Divider()
-            Button {openSettings()} label:{
-                Label("설정…",systemImage:"gearshape").frame(maxWidth:.infinity,alignment:.leading)
-                    .padding(.horizontal,18).padding(.vertical,13).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            SettingsLink { Label("설정…",systemImage:"gearshape") }
+                .buttonStyle(.plain).help("설정 (⌘,)")
+                .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18).padding(.vertical,12)
         }
-     }.navigationSplitViewColumnWidth(min:154,ideal:180,max:228)
+     }.navigationSplitViewColumnWidth(min:158,ideal:184,max:240)
+ }
+ func sidebarRows(_ items:ArraySlice<MenuGroup>) -> some View {
+    ForEach(items.indices,id:\.self) { index in
+        let item=items[index]
+        Label(item.title,systemImage:item.symbol)
+            .badge(item.id == 8 ? m.attention.count : 0)
+            .tag(item.id)
+            .help(item.title + " (⌘\(index + 1))")
+    }
  }
  var commandPalette:some View {
-    let hits = MenuGroup.results(m.command)
+    let hits = m.searchRoutes
     let target = hits.indices.contains(m.cursor) ? hits[m.cursor] : hits.first
     return VStack(alignment:.leading,spacing:12) {
         HStack {
             Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
             TextField("작업 또는 도구 검색",text:$m.command)
-                .font(.title3).textFieldStyle(.plain)
+                .font(.title3).textFieldStyle(.plain).focused($searchFocused)
+                .onAppear { searchFocused=true }
                 .onKeyPress(.upArrow) { m.moveCursor(-1); return .handled }
                 .onKeyPress(.downArrow) { m.moveCursor(1); return .handled }
                 .onSubmit { if let route=target {m.navigate(route)} }
+            if !m.command.isEmpty {
+                Button("검색어 지우기",systemImage:"xmark.circle.fill"){m.command="";searchFocused=true}
+                    .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+            }
             Button("닫기"){m.palette=false}.keyboardShortcut(.cancelAction)
         }
         Divider()
-        Text(hits.isEmpty ? "검색 결과 없음" : "작업 화면 열기 · 변경 전 별도 확인").foregroundStyle(.secondary)
+        if hits.isEmpty {
+            ContentUnavailableView.search(text:m.command)
+        } else {
+        Text(m.command.isEmpty ? "최근 화면 및 주요 작업" : "검색 결과 \(hits.count)개")
+            .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
         ScrollViewReader { proxy in
         ScrollView {
-            VStack(spacing:4) {
+            LazyVStack(spacing:2) {
                 ForEach(hits,id:\.self) { route in
                     Button {m.navigate(route)} label:{
                         HStack {
                             Label(route == 15 ? "새 프로젝트" : pages[route],systemImage:icons[route])
                             Spacer()
-                            Text(ToolArea.containing(route)?.title ?? MenuGroup.all.first{$0.routes.contains(MenuGroup.parent(route))}?.title ?? "").foregroundStyle(.secondary)
+                            Text(ToolArea.containing(route)?.title ?? MenuGroup.owner(of:route).title).foregroundStyle(.secondary)
                             if route == target { Image(systemName:"return").accessibilityHidden(true) }
                         }.padding(9).contentShape(Rectangle())
                          .background(Color.accentColor.opacity(route == target ? 0.12 : 0),in:RoundedRectangle(cornerRadius:8))
@@ -385,6 +425,7 @@ struct Board:View {
                 }
             }
         }.onChange(of:target) { _,id in if let id { proxy.scrollTo(id) } }
+        }
         }
     }.padding(20).frame(width:500,height:420)
  }
@@ -412,8 +453,7 @@ struct Board:View {
     case 3:
         m.loadReadiness()
         if manual { m.refresh() }
-    case 5: if manual { gh.load() }
-    case 6,WorkPage.remote.rawValue,WorkPage.setup.rawValue: break
+    case 5,6,WorkPage.remote.rawValue,WorkPage.setup.rawValue: break
     case 7:
         assistants.run()
         if manual { agents.hubRefresh += 1 }
@@ -427,6 +467,19 @@ struct Board:View {
     case 12...17,20...28,EnvironmentTab.start...: break
     default:
         if manual { m.refresh() }
+    }
+ }
+ private var refreshBusy:Bool {
+    switch selected {
+    case 1,2,4: return m.busy
+    case 3: return packages.busy || m.loadingReadiness
+    case 7: return agents.busy || assistants.busy
+    case 8: return av.busy
+    case 9: return office.busy
+    case 10,WorkPage.app.rawValue: return ops.busy
+    case 11: return runtimes.busy
+    case 18,0: return portfolio.busy
+    default: return false
     }
  }
  var body:some View {
@@ -444,21 +497,25 @@ struct Board:View {
         Form{
             if [1,2,4].contains(selected) && !m.error.isEmpty {Label(m.error,systemImage:"exclamationmark.triangle")}
             content
-        }.formStyle(.grouped).id("\(selected):\(m.studioRefresh)")
+        }.formStyle(.grouped).environment(\.workbenchRefresh,m.studioRefresh).id(selected)
         }
         }.navigationTitle(group.title).onChange(of:selected){old,page in
             reload(page,from:old)
         }
         .toolbar {
-            ToolbarItemGroup {
-                Button("이전",systemImage:"chevron.left"){m.travel(back:true)}.disabled(m.previous.isEmpty).keyboardShortcut("[")
-                Button("다음",systemImage:"chevron.right"){m.travel(back:false)}.disabled(m.upcoming.isEmpty).keyboardShortcut("]")
-                Button("작업 검색",systemImage:"magnifyingglass"){m.showPalette()}.keyboardShortcut("k").help("작업 검색 (⌘K)")
+            ToolbarItemGroup(placement:.navigation) {
+                Button("이전",systemImage:"chevron.left"){m.travel(back:true)}
+                    .disabled(m.previous.isEmpty).help("이전 화면 (⌘[)")
+                Button("다음",systemImage:"chevron.right"){m.travel(back:false)}
+                    .disabled(m.upcoming.isEmpty).help("다음 화면 (⌘])")
+            }
+            ToolbarItemGroup(placement:.primaryAction) {
                 if m.busy {ProgressView("이 Mac 점검 중").labelsHidden().controlSize(.small)}
                 if !ProjectSection.contains(selected) || selected == 0 || m.projectPath == nil {
                     Button("새로고침",systemImage:"arrow.clockwise"){reload(selected,manual:true)}
-                        .keyboardShortcut("r").disabled(m.busy).help("현재 화면 새로고침 (⌘R)")
+                        .keyboardShortcut("r").disabled(refreshBusy).help("현재 화면 새로고침 (⌘R)")
                 }
+                Button("작업 검색",systemImage:"magnifyingglass"){m.showPalette()}.help("작업 검색 (⌘K)")
             }
         }
     }.sheet(isPresented:Binding(get:{m.palette || m.creating},set:{show in
@@ -511,19 +568,33 @@ struct Board:View {
  @StateObject var m=Model()
  @StateObject var locations=Locations()
  @Environment(\.openWindow) var open
+ private var presenting:Bool { m.creating || m.palette || m.setup }
  var body:some Scene {
     Window("MARU WorkBench",id:"main"){Board(m:m,locations:locations)}.defaultSize(width:930,height:710)
         .commands {
+            SidebarCommands()
+            CommandMenu("이동") {
+                Button("이전 화면"){open(id:"main");m.travel(back:true)}.keyboardShortcut("[").disabled(m.previous.isEmpty || presenting)
+                Button("다음 화면"){open(id:"main");m.travel(back:false)}.keyboardShortcut("]").disabled(m.upcoming.isEmpty || presenting)
+                Divider()
+                Button("작업 검색…"){open(id:"main");m.showPalette()}.keyboardShortcut("k").disabled(presenting)
+                Divider()
+                ForEach(MenuGroup.all.indices,id:\.self) { index in
+                    let item = MenuGroup.all[index]
+                    Button(item.title){open(id:"main");m.navigate(item.id)}
+                        .keyboardShortcut(KeyEquivalent(Character(String(index+1)))).disabled(presenting)
+                }
+            }
             CommandGroup(replacing:.newItem) {
-                Button("새 프로젝트"){open(id:"main"); m.navigate(15)}.keyboardShortcut("n")
-                Button("프로젝트 모음"){open(id:"main"); m.navigate(18)}.keyboardShortcut("o")
+                Button("새 프로젝트…"){open(id:"main"); m.navigate(15)}.keyboardShortcut("n").disabled(presenting)
+                Button("프로젝트 모음"){open(id:"main"); m.navigate(18)}.keyboardShortcut("o").disabled(presenting)
             }
         }
     Settings {ProjectSettings(locations:locations)}
     MenuBarExtra("MARU WorkBench",systemImage:"mountain.2"){
         Text(m.summary)
         Button("MARU WorkBench 열기"){open(id:"main");NSApp.activate(ignoringOtherApps:true)}
-        Button("다시 점검"){m.refresh()}.disabled(m.busy)
+        Button("이 Mac 다시 점검"){m.refresh()}.disabled(m.busy)
         Divider()
         Button("종료"){NSApp.terminate(nil)}
     }

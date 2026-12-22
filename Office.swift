@@ -18,8 +18,8 @@ struct InternetAccounts: Decodable {
         let id,label,provider:String
         let services:[Service]
         var summary:String {
-            let active=services.filter{$0.active==true}.count
-            let unknown=services.filter{$0.active==nil}.count
+            let active=services.lazy.filter{$0.active==true}.count
+            let unknown=services.lazy.filter{$0.active==nil}.count
             if services.isEmpty {return "서비스 미확인"}
             return "활성 \(active) / \(services.count)"+(unknown>0 ? " · 미확인 \(unknown)":"")
         }
@@ -62,65 +62,94 @@ struct OfficePanel: View {
     @ObservedObject var office:OfficeModel
     var body:some View {
         Section {
-            HStack(spacing:12) {
-                Image(systemName:"person.crop.circle.badge.checkmark").font(.largeTitle).foregroundStyle(.tint)
-                VStack(alignment:.leading,spacing:4) {
-                    Text("인터넷 계정").font(.headline)
+            HStack {
+                VStack(alignment:.leading,spacing:3) {
                     if let data=office.data,let updated=office.updated {
-                        Text("이 Mac · \(data.accounts.count)개 계정 · \(updated.formatted(date:.omitted,time:.shortened)) 조회").foregroundStyle(.secondary)
+                        Label("이 Mac의 계정 \(data.accounts.count)개",systemImage:"person.2").font(.headline)
+                        Text("마지막 조회 \(updated.formatted(date:.omitted,time:.shortened))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Label("이 Mac의 계정",systemImage:"person.2")
                     }
                 }
                 Spacer()
-                if office.busy {ProgressView().controlSize(.small)}
+                if office.busy {ProgressView().controlSize(.small).accessibilityLabel("계정 조회 중")}
                 Button("인터넷 계정 설정…",systemImage:"gearshape"){office.settings()}
             }
             if !office.error.isEmpty {Label(office.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
             if let data=office.data {
                 if !data.notice.isEmpty {Label(data.notice,systemImage:"info.circle").foregroundStyle(.secondary)}
-                if data.accounts.isEmpty && data.notice.isEmpty {Text("등록된 인터넷 계정이 없습니다.")}
                 if !data.accounts.isEmpty {
                     HStack {
-                        TextField("계정 또는 서비스 검색",text:$office.search).textFieldStyle(.roundedBorder)
-                        Toggle("활성만",isOn:$office.activeOnly).toggleStyle(.checkbox)
-                        Button("새로고침",systemImage:"arrow.clockwise"){office.load()}.disabled(office.busy)
+                        TextField("계정 또는 서비스 검색",text:$office.search)
+                            .labelsHidden().textFieldStyle(.roundedBorder)
+                        Toggle("활성 서비스만",isOn:$office.activeOnly).toggleStyle(.checkbox).fixedSize()
                     }
+                } else if data.notice.isEmpty {
+                    Text("등록된 인터넷 계정이 없습니다.").foregroundStyle(.secondary)
                 }
             }
-            Text("계정별로 구분할 수 없거나 읽기 권한이 없으면 미확인으로 표시합니다.").font(.callout).foregroundStyle(.secondary)
+        } footer: {
+            if office.data?.accounts.isEmpty == false {
+                Text("계정별로 구분할 수 없거나 읽기 권한이 없으면 미확인으로 표시합니다.")
+            }
         }
-        if let data=office.data {
-            let term=office.search.trimmingCharacters(in:.whitespacesAndNewlines)
-            let matches=data.accounts.filter { account in
-                let named=term.isEmpty || (account.provider+" "+account.label).localizedCaseInsensitiveContains(term)
-                return (named && !office.activeOnly) || account.services.contains { service in
-                    (!office.activeOnly || service.active==true) && (named || service.label.localizedCaseInsensitiveContains(term))
+        if let data=office.data,!data.accounts.isEmpty {
+            let matches=filteredAccounts(data.accounts)
+            if matches.isEmpty {
+                ContentUnavailableView {
+                    Label("일치하는 계정이 없습니다",systemImage:"magnifyingglass")
+                } description: {
+                    Text("검색어나 활성 서비스 필터를 변경하세요.")
+                } actions: {
+                    Button("필터 지우기") {office.search=""; office.activeOnly=false}
                 }
             }
-            if !data.accounts.isEmpty && matches.isEmpty {Text("필터에 맞는 계정이 없습니다.").foregroundStyle(.secondary)}
-            ForEach(matches) { account in
+            ForEach(matches,id:\.account.id) { match in
+                let account=match.account
                 Section {
-                    HStack {
+                    LabeledContent {
+                        Text(account.summary).font(.callout).monospacedDigit()
+                    } label: {
                         VStack(alignment:.leading,spacing:3) {
                             Text(account.provider).font(.headline)
-                            if account.label != account.provider {Text(verbatim:account.label).foregroundStyle(.secondary)}
-                        }
-                        Spacer()
-                        Text(account.summary).font(.callout).monospacedDigit()
-                    }
-                    ForEach(account.services.filter { !office.activeOnly || $0.active==true }) { service in
-                        HStack(spacing:12) {
-                            Label(service.label,systemImage:service.icon)
-                            Spacer()
-                            if !service.note.isEmpty && (service.count != nil || service.active == nil) {
-                                Text(service.note).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing).fixedSize(horizontal:false,vertical:true)
-                            }
-                            Text(service.amount).monospacedDigit().frame(minWidth:68,alignment:.trailing).help(service.note)
-                            Label(service.active.map{$0 ? "활성":"꺼짐"} ?? "미확인",systemImage:service.active.map{$0 ? "checkmark.circle.fill":"minus.circle"} ?? "questionmark.circle")
-                                .foregroundStyle(service.active == true ? Color.teal:.secondary).frame(width:72,alignment:.leading)
+                            if account.label != account.provider {Text(verbatim:account.label).foregroundStyle(.secondary).textSelection(.enabled)}
                         }
                     }
+                    ForEach(match.services) {serviceRow($0)}
                 }
             }
         }
+    }
+
+    private func filteredAccounts(_ accounts:[InternetAccounts.Account]) -> [(account:InternetAccounts.Account,services:[InternetAccounts.Service])] {
+        let term=office.search.trimmingCharacters(in:.whitespacesAndNewlines)
+        return accounts.compactMap { account in
+            let named=term.isEmpty || (account.provider+" "+account.label).localizedCaseInsensitiveContains(term)
+            if named && !office.activeOnly {return (account,account.services)}
+            let services=account.services.filter { service in
+                (!office.activeOnly || service.active==true) && (named || service.label.localizedCaseInsensitiveContains(term))
+            }
+            return services.isEmpty ? nil : (account,services)
+        }
+    }
+
+    private func serviceRow(_ service:InternetAccounts.Service) -> some View {
+        HStack(spacing:12) {
+            VStack(alignment:.leading,spacing:3) {
+                Label(service.label,systemImage:service.icon)
+                if !service.note.isEmpty && (service.count != nil || service.active == nil) {
+                    Text(service.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+            }
+            Spacer()
+            if service.count != nil || service.active == true {
+                Text(service.amount).monospacedDigit().fixedSize()
+            }
+            Label(service.active.map{$0 ? "활성":"꺼짐"} ?? "미확인",systemImage:service.active.map{$0 ? "checkmark.circle.fill":"minus.circle"} ?? "questionmark.circle")
+                .foregroundStyle(service.active == true ? Color.teal:.secondary).frame(minWidth:72,alignment:.leading)
+        }
+        .help(service.note)
+        .accessibilityElement(children:.combine)
     }
 }

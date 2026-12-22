@@ -152,16 +152,24 @@ struct RestorePreview: Decodable {
     }
 }
 
-struct OperationsPanel: View {
-    @ObservedObject var ops: Operations
+private struct PlanWarnings: View {
+    let messages: [String]
+
     var body: some View {
-        Section("설치 프로필") {
-            Picker("설치 프로필",selection:Binding(get:{ops.profile},set:{ops.load($0)})) {
-                Text("개발환경").tag("personal")
-                Text("실행환경").tag("si")
-                Text("운영환경").tag("public")
-            }.pickerStyle(.segmented).disabled(ops.busy)
-            Text("설치 후보만 바뀝니다. 네트워크와 업무 프로필은 유지됩니다.").foregroundStyle(.secondary)
+        ForEach(messages.indices,id:\.self) { index in
+            Label(messages[index],systemImage:"exclamationmark.triangle")
+                .foregroundStyle(.orange).textSelection(.enabled)
+        }
+    }
+}
+
+private struct OperationsSummary<Content: View>: View {
+    @ObservedObject var ops: Operations
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        Section {
+            content()
             if ops.plan?.changing == true && !ops.busy {
                 HStack {
                     ProgressView().controlSize(.small)
@@ -180,24 +188,45 @@ struct OperationsPanel: View {
             Button(ops.title) { ops.proceed() }
             Button("취소",role:.cancel) {}
         } message: { Text(ops.details) }
+    }
+}
+
+struct OperationsPanel: View {
+    @ObservedObject var ops: Operations
+    var body: some View {
+        OperationsSummary(ops:ops) {
+            Picker("설치 프로필",selection:Binding(get:{ops.profile},set:{ops.load($0)})) {
+                Text("개발환경").tag("personal")
+                Text("실행환경").tag("si")
+                Text("운영환경").tag("public")
+            }.pickerStyle(.segmented).disabled(ops.busy)
+            Text("설치 후보만 바뀌며 네트워크와 업무 프로필은 유지됩니다.").font(.callout).foregroundStyle(.secondary)
+        }
         if let plan = ops.plan, plan.profile == ops.profile {
             Group {
-                ForEach(plan.errors,id:\.self) { Text($0).foregroundStyle(.orange) }
-                Section("프로필별 설치 목록 복구") {
-                    Button("관리 항목 저장") { ops.run(["checkpoint",plan.profile,plan.token]) }
-                        .disabled(!plan.rows.contains{$0.remove})
-                    Text("패키지 이름만 저장합니다. 누락 항목을 선택하고 아래에서 설치 계획을 검토하세요. 외부 설치와 정책에서 빠진 항목은 건너뜁니다.").foregroundStyle(.secondary)
-                    ForEach(plan.selections) { saved in
-                        VStack(alignment:.leading,spacing:4) {
-                            HStack {
-                                Text(saved.id+" · "+String(saved.total)+"개").monospacedDigit()
-                                Spacer()
-                                Button("누락 "+String(saved.missing.count)+"개 선택") {
-                                    ops.selected = Set(saved.missing)
-                                }.disabled(ops.removing || saved.missing.isEmpty)
-                            }
-                            if !saved.skipped.isEmpty {
-                                Text("제외 · "+saved.skipped.joined(separator:", ")).foregroundStyle(.secondary)
+                PlanWarnings(messages:plan.errors)
+                Section {
+                    DisclosureGroup("프로필별 설치 목록 복구") {
+                        Button("관리 항목 저장") { ops.run(["checkpoint",plan.profile,plan.token]) }
+                            .disabled(!plan.rows.contains{$0.remove})
+                        Text("패키지 이름만 저장합니다. 외부 설치와 정책에서 빠진 항목은 제외합니다. 누락 항목을 선택한 뒤 변경 계획을 검토하세요.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        ForEach(plan.selections) { saved in
+                            VStack(alignment:.leading,spacing:4) {
+                                HStack {
+                                    Text(saved.id+" · "+String(saved.total)+"개").monospacedDigit()
+                                    Spacer()
+                                    if saved.missing.isEmpty {
+                                        Text("누락 없음").foregroundStyle(.secondary)
+                                    } else {
+                                        Button("누락 \(saved.missing.count)개 선택") {
+                                            ops.selected = Set(saved.missing)
+                                        }.disabled(ops.removing)
+                                    }
+                                }
+                                if !saved.skipped.isEmpty {
+                                    Text("제외 · "+saved.skipped.joined(separator:", ")).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
@@ -205,13 +234,17 @@ struct OperationsPanel: View {
                 packages(plan)
                 Section("터미널 설정") {
                     Button("현재 설정 백업",systemImage:"externaldrive.badge.plus") { ops.run(["backup"]) }
-                    Text("Ghostty 설정과 Maru 테마, Herdr, Starship 설정을 이 Mac에 보관합니다. 복원 전에 바뀔 파일을 확인하세요.")
-                        .foregroundStyle(.secondary)
-                    ForEach(plan.backups.prefix(5),id:\.self) { id in
-                        HStack {
-                            Text(id).monospacedDigit()
-                            Spacer()
-                            Button("복원 미리보기") { ops.run(["preview",id]) }
+                    Text("Ghostty 설정과 Maru 테마, Herdr, Starship 설정을 이 Mac에 보관합니다.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    if !plan.backups.isEmpty {
+                        DisclosureGroup("백업에서 복원") {
+                            ForEach(plan.backups.prefix(5),id:\.self) { id in
+                                HStack {
+                                    Text(id).monospacedDigit()
+                                    Spacer()
+                                    Button("복원 미리보기…") { ops.run(["preview",id]) }
+                                }
+                            }
                         }
                     }
                 }
@@ -291,31 +324,19 @@ struct OperationsPanel: View {
 struct AppMaintenance:View {
     @ObservedObject var ops:Operations
     @ObservedObject var model:Model
-    @ViewState private var backups:[String]=[]
+    @ViewState private var backups:[String]? = nil
     @ViewState private var failed=false
     var body:some View {
-        Section("설치 버전") {
+        OperationsSummary(ops:ops) {
             let info=Bundle.main.infoDictionary
             LabeledContent("MARU WorkBench",value:(info?["CFBundleShortVersionString"] as? String ?? "—")+" · 빌드 "+(info?["CFBundleVersion"] as? String ?? "—"))
-            if ops.busy { ProgressView("처리 중…") }
-            if !ops.notice.isEmpty { Text(ops.notice).textSelection(.enabled) }
-            if !ops.error.isEmpty { Text(ops.error).foregroundStyle(.orange) }
-        }.confirmationDialog(ops.title,isPresented:$ops.confirm,titleVisibility:.visible) {
-            Button(ops.title){ops.proceed()}
-            Button("취소",role:.cancel){}
-        } message: {Text(ops.details)}
+        }
         if let plan=ops.plan {
-            Section("소스 업데이트 · 필수 저장소") {
-                ForEach(plan.errors,id:\.self){ Text($0).foregroundStyle(.orange) }
-            Button("GitHub 원격 확인",systemImage:"arrow.triangle.2.circlepath") { ops.run(["fetch",ops.profile]) }
-            Text("원격 확인 전에는 마지막으로 가져온 기록입니다. 변경 파일이 없고 이력이 갈라지지 않은 main만 업데이트합니다.").foregroundStyle(.secondary)
-            ForEach(plan.repos.filter{$0.id=="maru-workbench"}) { repo in
-                HStack {
-                    VStack(alignment:.leading,spacing:3) {
-                        Text(repo.id).font(.headline)
-                        Text(String(repo.head.prefix(7)) + " · " + repo.status).foregroundStyle(.secondary)
-                    }
-                    Spacer()
+            Section {
+                PlanWarnings(messages:plan.errors)
+                Button("GitHub 원격 확인",systemImage:"arrow.triangle.2.circlepath") { ops.run(["fetch",ops.profile]) }
+                if let repo = plan.repos.first(where: { $0.id == "maru-workbench" }) {
+                    LabeledContent(repo.id,value:String(repo.head.prefix(7)) + " · " + repo.status)
                     if repo.update {
                         Button("업데이트…") {
                             ops.ask("저장소 업데이트",repo.id + "\n" + repo.head.prefix(7) + " → " + repo.remote.prefix(7),
@@ -329,26 +350,42 @@ struct AppMaintenance:View {
                         }
                     }
                 }
-            }
+            } header: {
+                Text("소스 업데이트")
+            } footer: {
+                Text("원격 확인 전에는 마지막으로 가져온 기록을 표시합니다. 변경 파일이 없고 이력이 갈라지지 않은 main만 업데이트합니다.")
             }.disabled(ops.busy || plan.changing == true)
         }
         Section("이전 버전 복원") {
-            if failed { Text("백업 목록을 확인하지 못했습니다.").foregroundStyle(.orange) }
-            else if backups.isEmpty { Text("보관한 이전 설치본이 없습니다.").foregroundStyle(.secondary) }
-            ForEach(backups,id:\.self) { id in
-                HStack {
-                    Text(id).monospacedDigit()
-                    Spacer()
-                    Button("서명·버전 확인…"){ops.run(["rollback-plan",id])}
+            if failed {
+                Text("백업 목록을 확인하지 못했습니다. ⌘R로 다시 확인하세요.").foregroundStyle(.orange)
+            } else if let backups {
+                if backups.isEmpty {
+                    Text("보관한 이전 설치본이 없습니다.").foregroundStyle(.secondary)
+                } else {
+                    DisclosureGroup("보관한 설치본 \(backups.count)개") {
+                        ForEach(backups,id:\.self) { id in
+                            HStack {
+                                Text(id).monospacedDigit()
+                                Spacer()
+                                Button("서명·버전 확인…"){ops.run(["rollback-plan",id])}
+                            }
+                        }
+                    }
                 }
+            } else if !ops.busy {
+                ProgressView("백업 확인 중…").controlSize(.small)
             }
-        }.disabled(ops.busy).task(id:ops.notice) {
+        }.disabled(ops.busy || ops.plan?.changing == true).task(id:ops.busy) {
+            guard !ops.busy else { return }
             do {
-                backups = try await Task.detached {
+                let versions = try await Task.detached {
                     try JSONDecoder().decode([String].self,from:Data(query("ops",["versions"]).utf8))
                 }.value
+                guard !Task.isCancelled else { return }
+                backups=versions
                 failed=false
-            } catch { failed=true }
+            } catch { if !Task.isCancelled { failed=true } }
         }
         Section("진단 및 로그") {
             LabeledContent("이 Mac",value:model.summary)
@@ -357,8 +394,12 @@ struct AppMaintenance:View {
                 if let url=model.file { Button("최근 보고서 보기"){NSWorkspace.shared.activateFileViewerSelecting([url])} }
                 Button("콘솔 열기"){NSWorkspace.shared.open(URL(fileURLWithPath:"/System/Applications/Utilities/Console.app"))}
             }
-            ForEach(ops.plan?.batches.prefix(5).map{$0} ?? []) { item in
-                LabeledContent(item.id,value:item.summary)
+            if let batches = ops.plan?.batches, !batches.isEmpty {
+                DisclosureGroup("최근 작업") {
+                    ForEach(batches.prefix(5)) { item in
+                        LabeledContent(item.id,value:item.summary)
+                    }
+                }
             }
         }
     }

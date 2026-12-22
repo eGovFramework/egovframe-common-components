@@ -43,17 +43,18 @@ struct NetworkPanel: View {
     let services = ["Tailscale", "Proton VPN", "AdGuard", "LuLu"]
     var body: some View {
         if let state = model.diagnostics {
-            Section("네트워크 진단 프로필") {
+            Section {
                 Picker("환경", selection: Binding(get: { state.profile }, set: { actions.perform(["profile",$0],model:model) })) {
                     Text("개인").tag("personal")
                     Text("SI 프로젝트").tag("si")
                     Text("공공기관").tag("public")
                 }.pickerStyle(.segmented).disabled(model.busy || actions.busy)
-                Text("이 화면의 진단 범위에만 적용됩니다. 프로필별로 최근 \(state.policy.retain)건을 비교합니다. 기존 보고서는 유지됩니다.")
-                    .foregroundStyle(.secondary)
                 if !state.policy.valid {
                     Label("dotfiles 규격을 확인하세요. 제한 모드로 동작합니다.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
                 }
+            } header: { Text("네트워크 진단 프로필") } footer: {
+                Text("이 화면의 진단 범위에만 적용됩니다. 프로필별로 최근 \(state.policy.retain)건을 비교합니다. 기존 보고서는 유지됩니다.")
             }
             if state.policy.processNames, let app = ["/Applications/LuLu.app", NSHomeDirectory()+"/Applications/LuLu.app"]
                 .map({URL(fileURLWithPath:$0)}).first(where:{FileManager.default.fileExists(atPath:$0.path)}) {
@@ -65,12 +66,17 @@ struct NetworkPanel: View {
                         LabeledContent(service, value: entry.values[service] ?? "확인 불가")
                     }
                     LabeledContent("DNS 유형", value: entry.values["DNS 유형"] ?? "확인 불가")
-                    LabeledContent("기본 경로", value: "IPv4  " + (entry.values["IPv4"] ?? "—") + "   ·   IPv6  " + (entry.values["IPv6"] ?? "—"))
+                    LabeledContent("기본 경로") {
+                        Text("IPv4  \(entry.values["IPv4"] ?? "—")   ·   IPv6  \(entry.values["IPv6"] ?? "—")")
+                            .multilineTextAlignment(.trailing).textSelection(.enabled)
+                    }
                     ForEach(entry.notes, id: \.self) { Label($0,systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                 }
                 Section("연결 진단") {
+                    LabeledContent("점검 시각",value:entry.date).monospacedDigit()
                     LabeledContent("관측된 TCP 소켓", value: entry.values["TCP 소켓"] ?? "확인 불가")
-                    Text("점검 순간에 보이는 연결 수입니다. LuLu의 허용·차단 기록은 포함하지 않습니다.").foregroundStyle(.secondary)
+                    Text("점검 순간의 연결 수입니다. LuLu의 허용·차단 기록은 포함하지 않습니다.")
+                        .font(.caption).foregroundStyle(.secondary)
                     if state.policy.github || state.policy.processNames {
                         HStack {
                             if state.policy.github {
@@ -85,10 +91,10 @@ struct NetworkPanel: View {
                             }
                             if actions.busy { ProgressView().controlSize(.small) }
                         }.disabled(actions.busy || model.busy)
-                        if state.policy.github {
-                            Text("인증 확인 시 GitHub에 연결합니다. 앱별 연결 수는 화면에만 표시됩니다.").foregroundStyle(.secondary)
+                        if state.policy.processNames {
+                            Text("앱별 연결 수는 화면에만 표시됩니다.").font(.caption).foregroundStyle(.secondary)
                         }
-                        if !actions.result.isEmpty { Text(actions.result).textSelection(.enabled) }
+                        if !actions.result.isEmpty { Text(actions.result).textSelection(.enabled).fixedSize(horizontal:false,vertical:true) }
                     } else {
                         Label("외부 인증 진단과 앱별 조회가 꺼져 있습니다.", systemImage: "lock")
                     }
@@ -96,8 +102,13 @@ struct NetworkPanel: View {
                 Section("직전 점검과 비교") {
                     if entry.changes.isEmpty { Text(state.history.count == 1 ? "첫 점검입니다." : "관측값이 같습니다.") }
                     ForEach(entry.changes, id: \.self) { Text($0).textSelection(.enabled) }
-                    ForEach(["DNS 지문","네트워크 지문"], id: \.self) { key in
-                        LabeledContent(key, value: entry.values[key] ?? "확인 불가")
+                    DisclosureGroup("네트워크 및 DNS 지문") {
+                        ForEach(["DNS 지문","네트워크 지문"], id: \.self) { key in
+                            LabeledContent(key) {
+                                Text(entry.values[key] ?? "확인 불가").font(.caption.monospaced())
+                                    .textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                            }
+                        }
                     }
                 }
                 Section("통합 보고서") {
@@ -105,17 +116,22 @@ struct NetworkPanel: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(row.date).monospacedDigit()
-                                Text((row.weekly ? "정기" : "일반") + " · TCP " + (row.values["TCP 소켓"] ?? "—") + " · 변경 \(row.changes.count)건").foregroundStyle(.secondary)
+                                Text((row.weekly ? "정기" : "일반") + " · TCP " + (row.values["TCP 소켓"] ?? "—") + " · 변경 \(row.changes.count)건")
+                                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Finder에서 보기") {
+                            Button("Finder에서 보기",systemImage:"folder") {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:row.path)])
-                            }
+                            }.accessibilityLabel("\(row.date) 보고서를 Finder에서 보기")
                         }
                     }
                 }
             }
-        } else { Text(model.busy ? "네트워크 점검 중…" : "점검 결과가 없습니다.") }
+        } else if model.busy {
+            ProgressView("네트워크 점검 중…").controlSize(.small)
+        } else {
+            ContentUnavailableView("점검 결과가 없습니다", systemImage:"network", description:Text("도구 막대에서 새로고침해 다시 점검하세요."))
+        }
     }
 }
 
@@ -228,7 +244,7 @@ struct LuLuControls: View {
             Button("연결 모니터",systemImage:"waveform.path.ecg") {
                 if !NSWorkspace.shared.open(monitor) { draft.error = "Netiquette를 열 수 없습니다." }
             }.help("Netiquette에서 현재 연결 보기")
-            Button(draft.status == .different ? "기본 정책 적용하기…" : "LuLu 설정 열기…") {
+            Button("LuLu 설정 열기…") {
                 if !NSWorkspace.shared.open(app) { draft.error = "메뉴 막대에서 LuLu 설정을 여세요." }
             }
             .help("LuLu 설정에서 안내에 따라 정책을 직접 적용합니다.")
@@ -245,15 +261,16 @@ struct LuLuControls: View {
             Button("다시 확인",systemImage:"arrow.clockwise") { draft.refresh() }
                 .buttonStyle(.borderless)
         }
-        Text(draft.detail).font(.callout).textSelection(.enabled)
+        .onAppear { draft.refresh() }
+        .onWorkbenchRefresh { draft.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in draft.refresh() }
+        Text(draft.detail).font(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
         ViewThatFits(in:.horizontal) {
             HStack { actions }.fixedSize()
             VStack(alignment:.leading) { actions }
         }
         if !draft.error.isEmpty { Text(draft.error).foregroundStyle(.orange) }
         Text("Netiquette에서 연결을 확인하고 LuLu 규칙에서 앱별로 관리하세요. 정책 파일은 비교 기준이며 실제 설정은 LuLu에서 변경합니다.")
-            .foregroundStyle(.secondary).font(.callout)
-            .onAppear { draft.refresh() }
-            .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in draft.refresh() }
+            .foregroundStyle(.secondary).font(.caption)
     }
 }

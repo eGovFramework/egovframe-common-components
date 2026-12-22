@@ -50,6 +50,55 @@ struct ToolArea: Identifiable {
     static func containing(_ route:Int) -> ToolArea? { (tools + [llm]).first{$0.routes.contains(route)} }
 }
 
+// Refresh the current content without changing its identity or clearing draft fields.
+private struct WorkbenchRefresh: EnvironmentKey {
+    static let defaultValue = 0
+}
+
+extension EnvironmentValues {
+    var workbenchRefresh: Int {
+        get { self[WorkbenchRefresh.self] }
+        set { self[WorkbenchRefresh.self] = newValue }
+    }
+}
+
+private struct RefreshObserver: ViewModifier {
+    @Environment(\.workbenchRefresh) private var revision
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: revision) { _, _ in action() }
+    }
+}
+
+extension View {
+    func onWorkbenchRefresh(_ action: @escaping () -> Void) -> some View {
+        modifier(RefreshObserver(action: action))
+    }
+}
+
+struct WorkbenchPicker: View {
+    let title: String
+    let routes: [Int]
+    let labels: [String]
+    @Binding var selection: Int
+
+    private var picker: some View {
+        Picker(title, selection: $selection) {
+            ForEach(routes.indices, id: \.self) { i in
+                Text(labels[i]).tag(routes[i])
+            }
+        }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            picker.labelsHidden().pickerStyle(.segmented).fixedSize()
+            picker.pickerStyle(.menu).fixedSize()
+        }
+    }
+}
+
 extension Board {
     func checks(_ area:ToolArea) -> Standards {
         switch area.id {
@@ -100,9 +149,11 @@ extension Board {
                     ForEach(ToolArea.tools) { item in Text(item.title).tag(item.overview) }
                 }.labelsHidden().pickerStyle(.segmented).padding(.bottom,4)
             }
-            navigationPicker(area.routes,area.routes.map { pages[$0] },selected)
+            WorkbenchPicker(title:"도구",routes:area.routes,labels:area.routes.map { pages[$0] },
+                            selection:Binding(get:{selected},set:jump))
         } else {
-            navigationPicker(group.routes,group.labels,MenuGroup.parent(selected))
+            WorkbenchPicker(title:group.title,routes:group.routes,labels:group.labels,
+                            selection:Binding(get:{MenuGroup.parent(selected)},set:jump))
             if MenuGroup.parent(selected) == 10 {
                 Picker("설치 및 복원",selection:Binding(get:{selected},set:jump)) {
                     Text("이 Mac").tag(10)
@@ -110,17 +161,6 @@ extension Board {
                     Text(WorkPage.setup.title).tag(WorkPage.setup.rawValue)
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:440).padding(.top,4)
             }
-        }
-    }
-    private func navigationPicker(_ routes:[Int],_ labels:[String],_ current:Int) -> some View {
-        let picker = Picker("세부 작업",selection:Binding(get:{current},set:jump)) {
-            ForEach(Array(zip(routes,labels)),id:\.0) { route,label in
-                Text(label).tag(route)
-            }
-        }
-        return ViewThatFits(in:.horizontal) {
-            picker.labelsHidden().pickerStyle(.segmented).fixedSize()
-            picker.pickerStyle(.menu)
         }
     }
     func leaveSetup(_ route:Int) {

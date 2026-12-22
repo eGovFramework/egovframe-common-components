@@ -117,8 +117,11 @@ private struct ProjectInspectionPanel: View {
                     Text(report.stack.isEmpty ? "기술 스택 미확인" : report.stack.joined(separator:" · ")).font(.headline)
                 }
                 Spacer()
-                if model.busy { ProgressView().controlSize(.small) }
-                Button("다시 점검") { model.request(path) }.disabled(model.busy)
+                if model.busy {
+                    ProgressView(model.report == nil ? "환경 점검 중" : "승인한 명령 실행 중").controlSize(.small)
+                }
+                Button("다시 점검",systemImage:"arrow.clockwise") { model.request(path) }
+                    .keyboardShortcut("r").help("프로젝트 환경 다시 점검 (⌘R)").disabled(model.busy)
             }
             if !model.error.isEmpty { Text(model.error).foregroundStyle(.orange).textSelection(.enabled) }
             if let report = model.report {
@@ -149,7 +152,13 @@ private struct ProjectInspectionPanel: View {
 
     @ViewBuilder private func checklist(_ report: ProjectInspection) -> some View {
         let rows = report.rows.filter { !issuesOnly || ($0.state != "ready" && $0.state != "na") }
-        if rows.isEmpty { Text("확인이 필요한 항목이 없습니다.").foregroundStyle(.secondary) }
+        if rows.isEmpty {
+            if report.rows.isEmpty {
+                Label("점검할 환경 선언이 없습니다.",systemImage:"checklist").foregroundStyle(.secondary)
+            } else {
+                Label("확인이 필요한 항목이 없습니다.",systemImage:"checkmark.circle").foregroundStyle(.secondary)
+            }
+        }
         ForEach(["필수","선택","해당 없음"],id:\.self) { group in
             let indices = rows.indices.filter { index in
                 let row = rows[index]
@@ -166,9 +175,10 @@ private struct ProjectInspectionPanel: View {
                                 .fixedSize(horizontal:false,vertical:true)
                         }.textSelection(.enabled)
                         Spacer()
-                        Text(row.status).foregroundStyle(row.color)
+                        Text(row.status).foregroundStyle(row.color).fixedSize()
                         if !row.destination.isEmpty {
-                            Button(row.destination) { navigate(row.route == 10 ? 3:row.route,path) }.controlSize(.small)
+                            Button(row.destination) { navigate(row.route == 10 ? 3:row.route,path) }
+                                .controlSize(.small).fixedSize().accessibilityLabel(row.label+" · "+row.destination)
                         }
                     }
                 }
@@ -179,8 +189,9 @@ private struct ProjectInspectionPanel: View {
     @ViewBuilder private func commands(_ report: ProjectInspection) -> some View {
         Text("선언에서 찾은 명령만 표시합니다. 승인 전에는 실행하지 않습니다. 비밀값 보호를 위해 출력은 수집하지 않고 종료 코드와 소요 시간만 표시합니다.")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        if report.commands.isEmpty { Text("지원하는 빌드·테스트 명령을 찾지 못했습니다.") }
-        if model.busy { Text("승인한 명령 실행 중…").foregroundStyle(.secondary) }
+        if report.commands.isEmpty {
+            Label("지원하는 빌드·테스트 명령을 찾지 못했습니다.",systemImage:"terminal").foregroundStyle(.secondary)
+        }
         if let result = model.result {
             Text("\(result.command) · \(result.status) · 종료 코드 \(result.code) · \(result.seconds.formatted())초")
                 .foregroundStyle(result.code == 0 ? Color.green : Color.orange).textSelection(.enabled)
@@ -194,13 +205,16 @@ private struct ProjectInspectionPanel: View {
                 Spacer()
                 if item.available {
                     Button("실행 검토…") { approval = item }.disabled(model.busy)
+                        .fixedSize().accessibilityLabel(item.command+" 실행 검토")
                 } else { Text("실행 도구 확인 필요").foregroundStyle(.orange) }
             }
         }
-        HStack {
-            Button("런타임 관리") { navigate(11,path) }
-            Button("패키지 관리") { navigate(3,path) }
-            Button("개발 터미널") { navigate(16,path) }
-        }.disabled(model.busy)
+        LabeledContent("개발 도구") {
+            Menu("도구 열기") {
+                Button("런타임 관리") { navigate(11,path) }
+                Button("패키지 관리") { navigate(3,path) }
+                Button("개발 터미널") { navigate(16,path) }
+            }.fixedSize().disabled(model.busy)
+        }
     }
 }

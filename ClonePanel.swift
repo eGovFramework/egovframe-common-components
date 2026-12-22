@@ -38,6 +38,7 @@ struct ClonePanel:View {
     @ViewState private var host = ""
     @ViewState private var repository = ""
     @ViewState private var ssh = false
+    @FocusState private var addressFocused: Bool
     let openProject:(String)->Void
 
     init(url:String,branch:String,openProject:@escaping (String)->Void) {
@@ -45,9 +46,13 @@ struct ClonePanel:View {
         self.openProject = openProject
     }
 
+    private var source: String {
+        (host.isEmpty ? request.url : repository).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var address:String {
-        if host.isEmpty { return request.url.trimmingCharacters(in:.whitespacesAndNewlines) }
-        let path = repository.trimmingCharacters(in:.whitespacesAndNewlines)
+        let path = source
+        if host.isEmpty || path.isEmpty { return path }
         return (ssh ? "ssh://git@" : "https://") + host + "/" + path + (path.hasSuffix(".git") ? "" : ".git")
     }
 
@@ -72,8 +77,15 @@ struct ClonePanel:View {
                 }
             } else if let options {
                 fields(options).disabled(busy)
+            } else if error.isEmpty {
+                ProgressView("복제 설정 불러오는 중…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            if !error.isEmpty {
+                ScrollView {
+                    Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 100)
+            }
             HStack {
                 if busy { ProgressView().controlSize(.small); Text(request.confirmed.isEmpty ? "확인 중…" : "복제 중…") }
                 Spacer()
@@ -81,12 +93,12 @@ struct ClonePanel:View {
                 if let result {
                     Button("프로젝트 열기") { dismiss(); openProject(result.path) }.keyboardShortcut(.defaultAction)
                 } else if options != nil {
-                    Button("복제 내용 확인") { run(false) }.keyboardShortcut(.defaultAction)
-                        .disabled(host.isEmpty ? address.isEmpty : repository.isEmpty)
+                    Button("복제 내용 확인…") { run(false) }.keyboardShortcut(.defaultAction)
+                        .disabled(source.isEmpty)
                 }
             }.disabled(busy)
         }
-        .padding(20).frame(width:580,height:result == nil ? 610 : nil)
+        .padding(20).frame(width:580,height:result == nil && (options != nil || error.isEmpty) ? 610 : nil)
         .interactiveDismissDisabled(busy)
         .task {
             do {
@@ -106,40 +118,55 @@ struct ClonePanel:View {
 
     private func fields(_ value:CloneOptions) -> some View {
         Form {
-            Section("원격 저장소") {
-                Picker("주소 입력",selection:$host) {
+            Section {
+                Picker("호스트",selection:$host) {
                     Text("직접 입력").tag("")
                     ForEach(Array(Set(value.hosts + ["github.com","gitlab.com"])).sorted(),id:\.self) { Text($0).tag($0) }
                 }
                 if host.isEmpty {
                     TextField("HTTPS 또는 SSH",text:$request.url,prompt:Text("git@github.com:owner/repo.git"))
+                        .focused($addressFocused)
+                        .onAppear { if source.isEmpty { addressFocused = true } }
                 } else {
                     Picker("연결",selection:$ssh) { Text("HTTPS").tag(false); Text("SSH").tag(true) }.pickerStyle(.segmented)
                     TextField("저장소",text:$repository,prompt:Text("그룹/저장소"))
+                        .focused($addressFocused)
+                        .onAppear { addressFocused = true }
                 }
-                Text(helper.isEmpty ? "토큰을 입력하지 마세요. SSH는 확인된 호스트 키와 기본 키 또는 에이전트를 사용합니다." : "비공개 저장소는 \(helper) 로그인 계정을 사용합니다. 토큰을 입력하지 마세요.").font(.caption).foregroundStyle(.secondary)
+            } header: {
+                Text("원격 저장소")
+            } footer: {
+                let tool = helper
+                Text(tool.isEmpty ? "토큰을 입력하지 마세요. SSH는 확인된 호스트 키와 기본 키 또는 에이전트를 사용합니다." : "비공개 저장소는 \(tool) 로그인 계정을 사용합니다. 토큰을 입력하지 마세요.")
             }
             Section("저장 위치") {
                 Picker("분류",selection:$request.group) {
                     ForEach(value.groups,id:\.self) { group in Text(["personal":"개인","si":"SI","public":"공공기관"][group] ?? group).tag(group) }
                 }
                 HStack {
-                    Text(request.custom.isEmpty ? value.root+"/"+request.group : request.custom).lineLimit(2).truncationMode(.middle)
+                    let destination = request.custom.isEmpty ? value.root+"/"+request.group : request.custom
+                    Text(verbatim: destination).lineLimit(2).truncationMode(.middle)
+                        .help(destination).textSelection(.enabled)
                     Spacer()
-                    if !request.custom.isEmpty { Button("기본 위치") { request.custom = "" } }
+                    if !request.custom.isEmpty { Button("기본 위치로 복원") { request.custom = "" } }
                     Button("폴더 선택…") {
                         let panel = NSOpenPanel()
+                        panel.prompt = "선택"
+                        panel.directoryURL = URL(fileURLWithPath: destination, isDirectory: true)
                         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
                         if panel.runModal() == .OK,let url = panel.url { request.custom = url.path }
                     }
                 }
                 TextField("폴더 이름",text:$request.name,prompt:Text("저장소 이름 사용"))
             }
-            Section("복제 옵션") {
+            Section {
                 TextField("브랜치 또는 태그",text:$request.branch,prompt:Text("기본 브랜치"))
                 Toggle("최근 커밋만 받기 (깊이 1)",isOn:$request.shallow)
                 Toggle("같은 서버의 직접 서브모듈 포함",isOn:$request.modules)
-                Text("Git LFS \(value.lfs ? "설치됨" : "미설치") · 복제 후 사용 여부 확인, 대용량 원본은 별도로 받습니다.").font(.caption).foregroundStyle(.secondary)
+            } header: {
+                Text("복제 옵션")
+            } footer: {
+                Text("Git LFS \(value.lfs ? "설치됨" : "미설치") · 복제 후 사용 여부 확인, 대용량 원본은 별도로 받습니다.")
             }
         }.formStyle(.grouped)
     }

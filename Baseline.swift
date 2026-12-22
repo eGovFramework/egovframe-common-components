@@ -123,20 +123,22 @@ struct InferenceDetails: View {
 private struct CheckLine: View {
     let row: EnvironmentCheck.Item
     var body: some View {
-        HStack {
-            if row.state=="unconfigured" && !row.required {
-                Image(systemName:"circle.dashed").foregroundStyle(.secondary)
-            } else {
-                Image(systemName:row.state=="ready" ? "checkmark.circle.fill":"exclamationmark.circle")
-                    .foregroundStyle(row.state=="ready" ? Color.teal:Color.orange)
-            }
-            VStack(alignment:.leading) {
-                Text(row.label ?? row.id).font(.headline)
+        let neutral = !row.applicable || (row.state == "unconfigured" && !row.required)
+        let ready = row.state == "ready"
+        return HStack(alignment:.firstTextBaseline) {
+            VStack(alignment:.leading,spacing:3) {
+                Text(row.label ?? row.id).fontWeight(.medium)
                 Text(row.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
             }
             Spacer()
-            Text(row.status)
+            Label {
+                Text(row.status)
+            } icon: {
+                Image(systemName:neutral ? "circle.dashed" : (ready ? "checkmark.circle.fill" : "exclamationmark.circle"))
+                    .foregroundStyle(neutral ? Color.secondary : (ready ? Color.green : Color.orange))
+            }.fixedSize()
         }
+        .accessibilityElement(children:.combine)
     }
 }
 
@@ -165,8 +167,8 @@ private struct ScopeButton: View {
     @ObservedObject var model: Standards
     let data: EnvironmentCheck
     var body: some View {
-        if let settings = data.settings {
-            Button("적용 범위·제품 선택…",systemImage:"slider.horizontal.3") { model.scope=true }
+        if let settings = data.settings, !settings.isEmpty {
+            Button("적용 범위 및 제품…",systemImage:"slider.horizontal.3") { model.scope=true }
                 .disabled(model.busy)
                 .sheet(isPresented:$model.scope) {
                     EnvironmentScope(profile:data.profile,settings:settings) { model.apply($0) }
@@ -181,9 +183,13 @@ private struct CheckList: View {
     let rows: [EnvironmentCheck.Item]
     let navigate: (Int,String)->Void
     var install: InstallPackages? = nil
+    var tab: EnvironmentTab.Kind? = nil
 
     @ViewBuilder private func action(_ row:EnvironmentCheck.Item) -> some View {
-        if row.installable, let install {
+        if tab == .packages || tab == .runtime || tab == .database || tab == .containers {
+            // These pages already expose the corresponding management tools.
+            EmptyView()
+        } else if row.installable, let install {
             Button("설치…") { install(data.profile,[row.id]) }
         } else if row.category == "package" && row.state != "ready" {
             Button("설치 관리…") { navigate(10,data.profile) }
@@ -193,14 +199,12 @@ private struct CheckList: View {
             switch row.id {
             case "splash","qwen4": Button("구성…") { model.inference = row }
             case "monitor","notify": Button("구성…") { model.configuring = row }
-            case "backup": Button("구성…") { model.scope = true }
             case "muse","dots","duet": Button("연동") { navigate(7,row.id) }
             case "security": Button("보안 점검") { navigate(1,data.profile) }
             case "jdk17","jdk21","gradle": Button("런타임") { navigate(11,data.profile) }
             case "container": Button("컨테이너") { navigate(EnvironmentTab.start+5,data.profile) }
             case "database","jdbc": Button("데이터베이스") { navigate(EnvironmentTab.start+4,data.profile) }
             case "rte","spring-mvc","mybatis","jpa": Button("JAR 확인") { navigate(EnvironmentTab.start+3,data.profile) }
-            case "was","web-server": Button("제품 선택…") { model.scope = true }
             default: EmptyView()
             }
         }
@@ -211,14 +215,14 @@ private struct CheckList: View {
             if !items.isEmpty {
                 Section(section) {
                     ForEach(items,id:\.key) { row in
-                        HStack {
+                        HStack(alignment:.firstTextBaseline) {
                             if install != nil && row.installable {
                                 Toggle("선택",isOn:Binding(get:{model.selected.contains(row.id)},set:{ enabled in
                                     if enabled { model.selected.insert(row.id) } else { model.selected.remove(row.id) }
                                 })).labelsHidden().toggleStyle(.checkbox).accessibilityLabel(row.id+" 설치 선택")
                             }
                             CheckLine(row:row)
-                            action(row).accessibilityLabel((row.label ?? row.id)+" 관리")
+                            action(row).fixedSize().accessibilityLabel((row.label ?? row.id)+" 관리")
                         }
                     }
                 }
@@ -310,7 +314,7 @@ struct EnvironmentPanel: View {
                 if let data=model.report, data.profile == tab.profile {
                     if let notice=data.notice { Text(notice).foregroundStyle(.orange) }
                     let source = tab.kind == .extras ? data.rows : data.dashboard
-                    CheckList(model:model,data:data,rows:source.filter(tab.includes),navigate:navigate)
+                    CheckList(model:model,data:data,rows:source.filter(tab.includes),navigate:navigate,tab:tab.kind)
                 }
             }
             if tab.kind == .database || tab.kind == .containers {
@@ -336,7 +340,7 @@ struct OperationsCategory: View {
                 .foregroundStyle(.secondary)
             if model.busy { ProgressView("상태 확인 중").controlSize(.small) }
             if !model.error.isEmpty { Text(model.error).foregroundStyle(.orange) }
-            if let data=model.report, data.profile == "public" {
+            if id == "backup", let data=model.report, data.profile == "public" {
                 ScopeButton(model:model,data:data)
             }
         }
@@ -423,7 +427,6 @@ private struct DashboardChecks: View {
     @ViewState private var search = ""
     @ViewState private var filter = CheckFilter.all
     @ViewState private var alphabetical = false
-    private let jade = Color(red:0.12,green:0.49,blue:0.45)
 
     private func matches(_ item:EnvironmentCheck.Item) -> Bool {
         guard filter.accepts(item) else { return false }
@@ -433,51 +436,33 @@ private struct DashboardChecks: View {
     }
 
     private func summary(_ items:[EnvironmentCheck.Item]) -> some View {
-        let required = items.filter(\.required)
-        let ready = required.lazy.filter { $0.state == "ready" }.count
-        let ratio = CGFloat(ready)/CGFloat(max(required.count,1))
-        return HStack(spacing:18) {
-            ZStack {
-                Circle().stroke(.secondary.opacity(0.15),lineWidth:7)
-                Circle().trim(from:0,to:ratio)
-                    .stroke(jade,style:StrokeStyle(lineWidth:7,lineCap:.round)).rotationEffect(.degrees(-90))
-                Text("\(ready)/\(required.count)").bold().monospacedDigit()
-            }.frame(width:76,height:76).padding(6)
-            VStack(alignment:.leading,spacing:5) {
-                Text(ready == required.count ? "필수 항목 모두 확인" : "필수 항목 \(required.count-ready)개 점검 필요")
-                    .font(.title3.bold())
-                Text((data.source=="dotfiles" ? "chezmoi-dotfiles":"앱 내장 기준 포함")+" · "+data.revision).font(.caption.monospaced())
-                Text(data.profile == "llm" ? "추론 엔진과 모델은 구성별로 묶어 집계합니다. Tailscale은 접속 경로에 따라 필요합니다." :
-                     "필수 충족률에는 적용 중인 조건부 항목만 더합니다. 미확인에는 미구성이 포함됩니다.").foregroundStyle(.secondary)
+        let required = items.lazy.filter(\.required)
+        let total = required.count
+        let ready = required.filter { $0.state == "ready" }.count
+        return VStack(alignment:.leading,spacing:6) {
+            ProgressView(value:Double(ready),total:Double(max(total,1))) {
+                Text(ready == total ? "필수 항목 모두 확인" : "필수 항목 \(total-ready)개 점검 필요")
+                    .font(.headline)
+            } currentValueLabel: {
+                Text("\(ready)/\(total) 확인").monospacedDigit()
             }
-        }
-    }
-
-    private func metrics(_ items:[EnvironmentCheck.Item],_ filters:[CheckFilter]) -> some View {
-        HStack {
-            ForEach(filters,id:\.self) { choice in
-                Button {
-                    filter = filter == choice ? .all : choice
-                } label: {
-                    Text("\(choice.rawValue) \(items.lazy.filter(choice.accepts).count)")
-                        .monospacedDigit().frame(maxWidth:.infinity)
-                }.tint(filter == choice ? jade : Color.secondary)
-                .buttonStyle(.bordered)
-            }
+            Text((data.source=="dotfiles" ? "chezmoi-dotfiles":"앱 내장 기준 포함")+" · "+data.revision)
+                .font(.caption.monospaced()).foregroundStyle(.secondary)
         }
     }
 
     private var exportActions: some View {
         HStack {
-            Button("JSON·Markdown 저장…",systemImage:"square.and.arrow.down") { model.confirm = true }
-                .buttonStyle(.borderedProminent).tint(jade).disabled(data.probed == false)
+            Button("점검표 저장…",systemImage:"square.and.arrow.down") { model.confirm = true }
+                .help("전체 점검표를 JSON과 Markdown으로 저장")
+                .disabled(data.probed == false)
             if let url = model.saved {
                 Button("저장 파일 보기") {
                     NSWorkspace.shared.activateFileViewerSelecting([url,url.deletingPathExtension().appendingPathExtension("md")])
                 }
             }
         }
-        .confirmationDialog("이 Mac에 두 형식으로 점검표를 저장할까요?",isPresented:$model.confirm,titleVisibility:.visible) {
+        .confirmationDialog("이 Mac에 JSON과 Markdown으로 점검표를 저장할까요?",isPresented:$model.confirm,titleVisibility:.visible) {
             Button("점검표 저장") { model.load(export:true) }
             Button("취소",role:.cancel) {}
         } message: {
@@ -490,36 +475,49 @@ private struct DashboardChecks: View {
         let results = items.filter(matches)
         Section {
             summary(items)
-            metrics(items,[.required,.conditional,.optional])
-            metrics(items,[.missing,.different,.unknown])
-            exportActions
-        }.disabled(model.busy)
-        if data.probed != false {
-            Section("이전 점검표와 비교") {
+            HStack {
+                ScopeButton(model:model,data:data)
+                Spacer()
+                exportActions
+            }
+            if data.probed != false {
                 Comparison(previous:data.previous,changes:data.changes)
             }
-        }
+        } footer: {
+            Text(data.profile == "llm" ? "추론 엔진과 모델은 구성별로 묶어 집계합니다. Tailscale은 접속 경로에 따라 필요합니다." :
+                 "필수 집계에는 적용 중인 조건부 항목만 포함됩니다. 미확인에는 미구성이 포함됩니다.")
+        }.disabled(model.busy)
         Section {
             HStack {
-                TextField("항목·상세 검색",text:$search)
+                TextField("항목·상세 검색",text:$search).textFieldStyle(.roundedBorder)
                 Picker("필터",selection:$filter) {
-                    ForEach(CheckFilter.allCases,id:\.self) { choice in Text(choice.rawValue).tag(choice) }
-                }.labelsHidden().frame(width:124)
-                Toggle("이름순",isOn:$alphabetical).toggleStyle(.checkbox)
-                Text("\(results.count)건").foregroundStyle(.secondary)
+                    ForEach(CheckFilter.allCases,id:\.self) { choice in
+                        Text("\(choice.rawValue) \(items.lazy.filter(choice.accepts).count)").tag(choice)
+                    }
+                }.labelsHidden().fixedSize()
+                Toggle("이름순",isOn:$alphabetical).toggleStyle(.checkbox).fixedSize()
+                if !search.isEmpty { Text("\(results.count)건").foregroundStyle(.secondary).fixedSize() }
             }
             if data.profile != "llm" {
                 HStack {
                     Button("패키지 일괄 설치…") { navigate(10,data.profile) }
-                    if let install {
+                    if let install, !model.selected.isEmpty {
+                        Spacer()
+                        Button("선택 해제") { model.selected.removeAll() }
                         Button("선택 설치 \(model.selected.count)개…") {
                             install(data.profile,model.selected.sorted())
-                        }.disabled(model.selected.isEmpty)
-                        if !model.selected.isEmpty { Button("선택 해제") { model.selected.removeAll() } }
+                        }
                     }
                 }
             }
-            if results.isEmpty { Text("검색 또는 필터에 맞는 항목이 없습니다.").foregroundStyle(.secondary) }
+            if results.isEmpty {
+                HStack {
+                    Text("검색 또는 필터에 맞는 항목이 없습니다.").foregroundStyle(.secondary)
+                    if !search.isEmpty || filter != .all {
+                        Button("전체 보기") { search = ""; filter = .all }
+                    }
+                }
+            }
         }.disabled(model.busy)
         CheckList(model:model,data:data,rows:alphabetical ? results.sorted {
             ($0.label ?? $0.id).localizedStandardCompare($1.label ?? $1.id) == .orderedAscending
@@ -540,14 +538,8 @@ struct StandardsPanel: View {
                 .foregroundStyle(.secondary)
             if model.busy { ProgressView("상태 확인 중").controlSize(.small) }
             if !model.error.isEmpty { Text(model.error).foregroundStyle(.orange).textSelection(.enabled) }
-            HStack {
-                Button("다시 점검",systemImage:"arrow.clockwise") { model.load() }
-                if let data=model.report, data.profile == model.profile {
-                    ScopeButton(model:model,data:data)
-                }
-                if model.profile == "llm" || model.profile == "personal" {
-                    Button("Home · Brain 도구 복원…",systemImage:"server.rack") { navigate(28,model.profile) }
-                }
+            if model.profile == "llm" || model.profile == "personal" {
+                Button("Home · Brain 도구 복원…",systemImage:"server.rack") { navigate(28,model.profile) }
             }
         }.disabled(model.busy)
         if let data = model.report, data.profile == model.profile {
@@ -562,9 +554,10 @@ private struct Comparison: View {
     let changes: [String]
     var body: some View {
         if let previous {
-            Text("비교 대상 · "+previous).font(.caption.monospaced()).foregroundStyle(.secondary)
-            if changes.isEmpty { Text("변경 없음") }
-            ForEach(changes,id:\.self) { Text($0).textSelection(.enabled) }
+            DisclosureGroup(changes.isEmpty ? "이전 점검표와 동일" : "이전 점검표 대비 \(changes.count)건 변경") {
+                Text("비교 대상 · "+previous).font(.caption.monospaced()).foregroundStyle(.secondary)
+                ForEach(changes,id:\.self) { Text($0).textSelection(.enabled) }
+            }
         } else {
             Text("이전 점검표가 없습니다.").foregroundStyle(.secondary)
         }
@@ -595,11 +588,15 @@ struct StandardsHistory: View {
         Section("점검 기록") {
             Text("이 Mac에 저장한 점검표를 최신순으로 표시합니다. 필수 집계는 세부 항목 기준입니다. 서버에는 접속하지 않습니다.")
                 .foregroundStyle(.secondary)
-            Button("기록 새로 고침",systemImage:"arrow.clockwise") { refresh += 1 }
             if !error.isEmpty { Text(error).foregroundStyle(.orange) }
             else if entries == nil { ProgressView("기록 확인 중") }
             else if entries?.isEmpty == true { Text("환경 점검에서 점검표를 저장하면 여기에 표시됩니다.") }
-        }.task(id:model.profile+String(refresh)) {
+        }
+        .onWorkbenchRefresh {
+            guard entries != nil || !error.isEmpty else { return }
+            refresh += 1
+        }
+        .task(id:model.profile+String(refresh)) {
             entries=nil
             error=""
             do {

@@ -27,40 +27,56 @@ private struct GitAccountReply: Decodable, Sendable {
         message = ""
         let args = [action] + extra
         Task {
-            defer { busy = false }
             do {
                 let response = try await Task.detached {
                     let text = try query("git-accounts", args, input: input)
                     return try JSONDecoder().decode(GitAccountReply.self, from: Data(text.utf8))
                 }.value
+                busy = false
                 switch action {
                 case "install-cli":
-                    busy = false
                     perform("list")
                 case "list":
                     listing = response
                     if listing.hosts?.contains(host) != true { host = "github.com" }
-                    if listing.projects?.contains(project) != true { project = "" }
-                    busy = false
+                    if !project.isEmpty && listing.projects?.contains(project) != true { selectProject(""); return }
                     perform("author", [project])
                 case "add", "remove":
                     addition = ""
                     host = action == "add" ? response.host ?? "gitlab.com" : "gitlab.com"
-                    busy = false
                     perform("list")
                 case "author", "set", "inherit":
+                    // A list refresh must not overwrite unsaved author fields.
+                    if action == "author" ? name == (author.name ?? "") : extra.last == "name" {
+                        name = response.name ?? ""
+                    }
+                    if action == "author" ? email == (author.email ?? "") : extra.last == "email" {
+                        email = response.email ?? ""
+                    }
                     author = response
-                    if action == "author" || extra.last == "name" { name = response.name ?? "" }
-                    if action == "author" || extra.last == "email" { email = response.email ?? "" }
                     if action != "author" { message = "Git 작성자 설정을 변경했습니다." }
                 case "ssh": sshResult = response.ssh ?? ""
                 case "terminal", "terminal-ssh": message = "터미널에서 브라우저 인증을 마친 뒤 계정을 다시 확인하세요."
                 default: account = response
                 }
             } catch {
+                busy = false
                 message = error.localizedDescription
             }
         }
+    }
+
+    func selectProject(_ path: String) {
+        project = path
+        author = GitAccountReply()
+        name = ""
+        email = ""
+        perform("author", [path])
+    }
+
+    func addHost() {
+        let value = addition.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !value.isEmpty { perform("add", [value]) }
     }
 
     func check(_ action: String = "status", user: String? = nil) {
@@ -79,6 +95,7 @@ struct GitAccountsPanel: View {
     @ViewState private var login = false
     @ViewState private var grantSSH = false
     @ViewState private var installCLI = false
+    @ViewState private var addingHost = false
 
     var body: some View {
         Group {
@@ -99,21 +116,26 @@ struct GitAccountsPanel: View {
                                 Button("제거", role: .destructive) { state.perform("remove", [state.host]) }
                             } message: { Text("CLI에서 로그아웃하지 않습니다.") }
                     }
-                    Button("목록 새로고침", systemImage: "arrow.clockwise") { state.perform("list") }
-                    if state.busy { ProgressView().controlSize(.small) }
+                    if state.busy { ProgressView("처리 중…").controlSize(.small) }
                 }
-                HStack {
-                    TextField("자체 호스팅 GitLab · git.example.com", text: $state.addition)
-                    Button("호스트 추가") { state.perform("add", [state.addition]) }.disabled(state.addition.isEmpty)
+                DisclosureGroup("자체 호스팅 GitLab 추가", isExpanded: $addingHost) {
+                    HStack {
+                        TextField("호스트 이름", text: $state.addition, prompt: Text("git.example.com"))
+                            .onSubmit { state.addHost() }
+                        Button("추가") { state.addHost() }
+                            .disabled(state.addition.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    Text("신뢰하는 HTTPS 호스트만 등록하세요. 등록만으로는 서버에 접속하지 않습니다.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                Text("신뢰하는 HTTPS 호스트만 등록하세요. 등록만으로는 서버에 접속하지 않습니다.")
-                    .font(.caption).foregroundStyle(.secondary)
                 if !state.message.isEmpty { Text(state.message).textSelection(.enabled) }
             } header: { Text("Git 계정") }
+            .onAppear { state.perform("list") }
+            .onWorkbenchRefresh { state.perform("list") }
             Section {
                 if state.installed {
                     accountActions
-                } else {
+                } else if state.listing.tools != nil {
                     HStack {
                         Button("\(state.tool) 설치…") { installCLI=true }
                             .confirmationDialog("Homebrew로 \(state.tool)을 설치할까요?",isPresented:$installCLI,titleVisibility:.visible) {
@@ -133,24 +155,15 @@ struct GitAccountsPanel: View {
                 }
                 Text("SSH는 기존 호스트 지문으로만 검사합니다. CLI 인증과 별개이며 목록 조회가 개별 저장소의 복제·쓰기 권한을 보장하지 않습니다.")
                     .font(.caption).foregroundStyle(.secondary)
-            } header: { Text(state.host) }
+            } header: { Text("로그인 및 접근 권한") }
             authorSection
         }
         .disabled(state.busy)
-        .onAppear { state.perform("list") }
     }
 
     @ViewBuilder private var accountActions: some View {
         let active = state.account.active ?? ""
         LabeledContent(state.tool + (active.isEmpty ? "" : " · @" + active), value: state.account.auth ?? "미확인")
-        if state.host == "github.com" && !active.isEmpty {
-            Button("GitHub SSH 관리 권한 승인…") { grantSSH = true }
-                .confirmationDialog("@\(active)에 SSH 공개키 관리 권한을 추가할까요?", isPresented: $grantSSH, titleVisibility: .visible) {
-                    Button("터미널에서 계속") { state.perform("terminal-ssh", [state.host, active]) }
-                } message: {
-                    Text("GitHub CLI에 SSH 공개키 조회·등록·삭제 권한(admin:public_key)을 부여합니다. 이 단계에서는 키를 변경하지 않습니다.")
-                }
-        }
         HStack {
             Button("계정 및 접근 확인") { state.check() }
             Button(active.isEmpty ? "브라우저 로그인…" : "다른 계정으로 로그인…") { login = true }
@@ -174,18 +187,21 @@ struct GitAccountsPanel: View {
                     } message: { Text("이 Mac의 CLI 자격 증명을 제거합니다. HTTPS 인증에 영향을 줄 수 있습니다. 서버 토큰은 취소하지 않습니다.") }
             }
         }
+        if state.host == "github.com" && !active.isEmpty {
+            Button("GitHub SSH 관리 권한 승인…") { grantSSH = true }
+                .confirmationDialog("@\(active)에 SSH 공개키 관리 권한을 추가할까요?", isPresented: $grantSSH, titleVisibility: .visible) {
+                    Button("터미널에서 계속") { state.perform("terminal-ssh", [state.host, active]) }
+                } message: {
+                    Text("GitHub CLI에 SSH 공개키 조회·등록·삭제 권한(admin:public_key)을 부여합니다. 이 단계에서는 키를 변경하지 않습니다.")
+                }
+        }
     }
 
     private var authorSection: some View {
         Section {
-            Picker("적용 범위", selection: $state.project) {
+            Picker("적용 범위", selection: Binding(get: { state.project }, set: { state.selectProject($0) })) {
                 Text("전역 · 이 Mac의 사용자").tag("")
                 ForEach(state.listing.projects ?? [], id: \.self) { path in Text(path).tag(path) }
-            }.onChange(of: state.project) { _, path in
-                state.author = GitAccountReply()
-                state.name = ""
-                state.email = ""
-                state.perform("author", [path])
             }
             authorRow("이름", key: "name", text: $state.name, stored: state.author.name)
             authorRow("이메일", key: "email", text: $state.email, stored: state.author.email)
@@ -195,12 +211,18 @@ struct GitAccountsPanel: View {
     }
 
     private func authorRow(_ label: String, key: String, text: Binding<String>, stored: String?) -> some View {
-        HStack {
-            TextField(label, text: text)
-            Button("저장") { state.perform("set", [state.project, key], input: text.wrappedValue) }
-                .disabled(text.wrappedValue.isEmpty || text.wrappedValue == stored || stored == nil)
+        let canSave = stored != nil && !text.wrappedValue.isEmpty && text.wrappedValue != stored
+        let save = {
+            if canSave { state.perform("set", [state.project, key], input: text.wrappedValue) }
+        }
+        return HStack {
+            TextField(label, text: text).onSubmit(save)
+            Button("저장", action: save)
+                .accessibilityLabel("\(label) 저장")
+                .disabled(!canSave)
             if !state.project.isEmpty {
                 Button("로컬 지정 해제") { state.perform("inherit", [state.project, key]) }
+                    .accessibilityLabel("\(label) 로컬 지정 해제")
                     .disabled(stored?.isEmpty != false)
             }
         }

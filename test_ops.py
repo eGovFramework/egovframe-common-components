@@ -27,6 +27,13 @@ class OperationTests(unittest.TestCase):
         self.addCleanup(tool.stop)
         self.token=o.plan(root,"personal")["token"]
 
+    def test_missing_repository_notices(self):
+        def missing(name):
+            raise ValueError(name + " 저장소를 연결하세요.")
+        with patch.object(o.w, "repo", side_effect=missing):
+            errors = o.dashboard("personal")["errors"]
+        self.assertCountEqual(errors, [name + " 저장소를 연결하세요." for name in o.REPOS])
+
     def test_batch_retry_ownership(self):
         path = o.STATE/"batch-id.json"
         current = o.plan(self.root,"personal")

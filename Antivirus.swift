@@ -48,6 +48,7 @@ private enum ScanConfirmation: Equatable {
     @Published private(set) var message = ""
     @Published private(set) var failure = ""
     @Published var draft = ScanSchedule()
+    private var lastSchedule = ScanSchedule()
     @Published fileprivate var confirmation: ScanConfirmation?
 
     func run(_ arguments: [String] = []) {
@@ -68,9 +69,11 @@ private enum ScanConfirmation: Equatable {
             do {
                 let text = try await Task.detached { try query("av", ["status"]) }.value
                 let current = try JSONDecoder().decode(ScanStatus.self, from: Data(text.utf8))
-                if state?.schedule != current.schedule || (arguments.first == "disable" && failure.isEmpty) {
+                let changedSchedule = arguments.first == "enable" || arguments.first == "disable"
+                if draft == lastSchedule || (changedSchedule && failure.isEmpty) {
                     draft = current.schedule
                 }
+                lastSchedule = current.schedule
                 state = current
             } catch {
                 state = nil
@@ -86,54 +89,53 @@ struct AntivirusPanel: View {
     let manage: () -> Void
 
     var body: some View {
-        Section("백신") {
+        Section {
             HStack(spacing: 12) {
-                Image(systemName: "shield.lefthalf.filled").font(.largeTitle).foregroundStyle(.teal)
+                Image(systemName: "shield.lefthalf.filled").font(.title).foregroundStyle(.tint).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("ClamAV · 다운로드 폴더").font(.title3.bold())
                     Text("하위 폴더 포함 · 심볼릭 링크 제외").foregroundStyle(.secondary)
                 }
                 Spacer()
-                if av.busy { ProgressView().controlSize(.small) }
-                Button("상태 새로고침", systemImage: "arrow.clockwise") { av.run() }
-                    .labelStyle(.iconOnly).disabled(av.busy)
+                if av.busy { ProgressView("백신 작업 중").labelsHidden().controlSize(.small) }
             }
             if let state = av.state {
                 if !state.installed {
-                    Label("/opt/homebrew/bin에서 clamscan과 freshclam을 모두 확인할 수 없습니다.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    SecurityWarning("/opt/homebrew/bin에서 clamscan과 freshclam을 모두 확인할 수 없습니다.")
                     Button("ClamAV 설치 상태 확인…", action: manage)
-                }
-                LabeledContent("바이러스 서명 수정일", value: state.database)
-                if let latest = state.reports.first, latest.needsReview {
-                    Label("최근 검사 확인 필요\n\(latest.title)", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange).textSelection(.enabled)
-                }
-                if !state.notice.isEmpty {
-                    Label(state.notice, systemImage: "clock").foregroundStyle(.orange)
                 }
                 HStack {
                     Button("지금 검사", systemImage: "play.fill") { av.run(["scan"]) }.buttonStyle(.borderedProminent)
                     Button("서명 갱신", systemImage: "arrow.down.circle") { av.run(["update"]) }.disabled(!state.notice.isEmpty)
-                    Text("수동 검사는 파일을 삭제하거나 격리하지 않습니다.").font(.caption).foregroundStyle(.secondary)
                 }.disabled(av.busy || !state.installed)
+                LabeledContent("바이러스 서명 수정일", value: state.database)
+                if !state.notice.isEmpty { SecurityWarning(state.notice) }
+                if let latest = state.reports.first, latest.needsReview {
+                    reportRow(latest, latest: true)
+                }
             }
             if !av.message.isEmpty {
                 if av.message.contains("검사한 파일 없음") {
                     Label(av.message, systemImage: "info.circle").foregroundStyle(.secondary)
                 } else {
-                    Label(av.message, systemImage: "checkmark.circle.fill").foregroundStyle(.green).textSelection(.enabled)
+                    Label { Text(verbatim: av.message) } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                        .textSelection(.enabled)
                 }
             }
             if !av.failure.isEmpty {
-                Label(av.failure, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).textSelection(.enabled)
+                SecurityWarning(av.failure)
             }
+        } header: {
+            Text("다운로드 검사")
+        } footer: {
+            Text("수동 검사는 파일을 삭제하거나 격리하지 않습니다.")
         }
         if let state = av.state {
             schedule(state)
             quarantine(state.quarantined)
+            history(state)
         }
         SecurityUtilities()
-        if let state=av.state { history(state) }
     }
 
     private func confirming(_ choice: ScanConfirmation) -> Binding<Bool> {
@@ -143,9 +145,9 @@ struct AntivirusPanel: View {
     }
 
     private func schedule(_ state: ScanStatus) -> some View {
-        Section("정기 검사") {
+        Section {
             if state.active != state.configured {
-                Label("예약 등록 상태 확인 필요", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                SecurityWarning("예약 등록 상태 확인 필요")
             }
             LabeledContent("현재 예약", value: state.configured ? state.schedule.summary : "꺼짐")
             LabeledContent("검사 시각") {
@@ -164,12 +166,14 @@ struct AntivirusPanel: View {
                     }.fixedSize()
                 }.labelsHidden()
             }
-            Toggle("자동 치료 · 탐지 파일 격리", isOn: $av.draft.quarantine)
-            Text("정기 검사에서 서명으로 확인한 파일만 격리합니다. 추정 탐지나 한도 초과, 검사 오류는 보고서에서 직접 확인하세요.")
-                .font(.caption).foregroundStyle(.secondary)
-            Toggle("검사 완료·탐지·오류 알림", isOn: $av.draft.notify)
-            Text("로그인한 사용자 세션에서 서명을 갱신한 뒤 검사합니다. 갱신 실패 시 로컬 서명을 사용합니다. 알림은 macOS에서 허용해야 합니다.")
-                .font(.caption).foregroundStyle(.secondary)
+            Toggle(isOn: $av.draft.quarantine) {
+                Text("탐지 파일 자동 격리")
+                Text("서명으로 확인한 파일만 격리합니다. 추정 탐지, 한도 초과, 검사 오류는 보고서에서 직접 확인하세요.")
+            }
+            Toggle(isOn: $av.draft.notify) {
+                Text("검사 완료·탐지·오류 알림")
+                Text("macOS에서 알림을 허용해야 합니다.")
+            }
             HStack {
                 let save = state.configured ? "예약 변경" : "예약 저장"
                 Button(save + "…") { av.confirmation = .save }
@@ -196,7 +200,12 @@ struct AntivirusPanel: View {
                     Button("변경 취소") { av.draft = state.schedule }
                 }
             }
-        }.disabled(av.busy).toggleStyle(.switch)
+        } header: {
+            Text("정기 검사")
+        } footer: {
+            Text("로그인한 사용자 세션에서 서명을 갱신한 뒤 검사합니다. 갱신에 실패하면 로컬 서명을 사용합니다.")
+        }
+        .disabled(av.busy).toggleStyle(.switch)
     }
 
     private func quarantine(_ files: [QuarantinedFile]) -> some View {
@@ -204,15 +213,17 @@ struct AntivirusPanel: View {
             if files.isEmpty {
                 Text("격리된 파일이 없습니다.").foregroundStyle(.secondary)
             } else {
-                Label("오탐으로 확인한 파일만 복원하세요. 복원하면 다시 실행할 수 있습니다.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                SecurityWarning("오탐으로 확인한 파일만 복원하세요. 복원하면 다시 실행할 수 있습니다.")
                 ForEach(files) { file in
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(file.path).textSelection(.enabled)
+                            Text(verbatim: file.path).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                             Text("\(file.date) · \(file.signature)").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Button("복원…") { av.confirmation = .restore(file.id) }
+                            .fixedSize()
+                            .accessibilityLabel("복원: \(file.path)")
                             .disabled(av.busy)
                             .confirmationDialog("탐지 파일을 원래 위치로 복원할까요?", isPresented: confirming(.restore(file.id)), titleVisibility: .visible) {
                                 Button("원래 위치로 복원", role: .destructive) { av.run(["restore", file.id]) }
@@ -226,29 +237,44 @@ struct AntivirusPanel: View {
         }
     }
 
+    private func reportRow(_ report: ScanReport, latest: Bool = false) -> some View {
+        HStack {
+            if report.needsReview {
+                SecurityWarning(latest ? "최근 검사 확인 필요\n\(report.title)" : report.title)
+            } else {
+                Label { Text(verbatim: report.title) } icon: {
+                    Image(systemName: "checkmark.circle").foregroundStyle(.green)
+                }.textSelection(.enabled)
+            }
+            Spacer()
+            Button("보고서 열기") { NSWorkspace.shared.open(URL(fileURLWithPath: report.path)) }
+                .fixedSize()
+                .accessibilityLabel("보고서 열기: \(report.title)")
+        }
+    }
+
     private func history(_ state: ScanStatus) -> some View {
-        Section("최근 검사 이력") {
+        let previous = state.reports.dropFirst(state.reports.first?.needsReview == true ? 1 : 0)
+        return Section {
             ForEach(state.health, id: \.self) { line in
                 if ReportDocument.warning(line) {
-                    Label(line, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    SecurityWarning(line)
                 } else {
                     Text(line).foregroundStyle(.secondary)
                 }
             }
             if state.reports.isEmpty {
-                Text("아직 검사 기록이 없습니다.")
+                Text("아직 검사 기록이 없습니다.").foregroundStyle(.secondary)
+            } else if previous.isEmpty {
+                Text("이전 검사 기록이 없습니다.").foregroundStyle(.secondary)
             } else {
-                Text("최근 30건을 표시합니다. 상세 보고서에는 탐지 경로가 포함될 수 있습니다.").font(.caption).foregroundStyle(.secondary)
-                ForEach(state.reports, id: \.path) { report in
-                    HStack {
-                        Image(systemName: report.needsReview ? "exclamationmark.triangle.fill" : "checkmark.circle")
-                            .foregroundStyle(report.needsReview ? Color.orange : Color.green)
-                            .accessibilityLabel(report.needsReview ? "확인 필요" : "탐지 없음")
-                        Text(report.title).textSelection(.enabled)
-                        Spacer()
-                        Button("보고서 열기") { NSWorkspace.shared.open(URL(fileURLWithPath: report.path)) }
-                    }
-                }
+                ForEach(previous, id: \.path) { report in reportRow(report) }
+            }
+        } header: {
+            Text(previous.count == state.reports.count ? "최근 검사 이력" : "이전 검사 이력")
+        } footer: {
+            if !state.reports.isEmpty {
+                Text("최근 30건을 표시합니다. 상세 보고서에는 탐지 경로가 포함될 수 있습니다.")
             }
         }
     }

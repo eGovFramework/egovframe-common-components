@@ -127,7 +127,6 @@ private struct RepairDraft {
         modelA = saved?.a ?? ""
         modelB = saved?.b ?? ""
         models = []
-        matrix = []
         load()
     }
 
@@ -147,8 +146,17 @@ private struct RepairDraft {
     @Published var namespace = "default"
     @Published var search = ""
     @Published var editing: String?
-    var deleting: Bool { pending.count > 2 && (Self.removesContainer(pending[2]) || pending[2]=="qmd-remove") }
-    var removingTool: Bool { page == "security" && pending.count > 2 && pending[2].hasPrefix("remove-") }
+    var removalTitle: String? {
+        pending.count > 2 ? removalTitle(for:pending[2]) : nil
+    }
+    func removalTitle(for id:String) -> String? {
+        if page == "security" && id.hasPrefix("remove-") { return "도구 제거" }
+        if Self.removesContainer(id) { return "컨테이너 삭제" }
+        if id == "qmd-remove" { return "인덱스 삭제" }
+        if id == "repair-clear" { return "결과 삭제" }
+        if id.hasPrefix("unlink-") { return "연결 제거" }
+        return nil
+    }
     static func removesContainer(_ id:String) -> Bool {
         id.hasPrefix("OrbStack-rm-") || id.hasPrefix("Docker-rm-")
     }
@@ -196,13 +204,18 @@ private struct RepairDraft {
         case "lab-compare":
             return tokenTab == "lab" && !modelA.isEmpty && !modelB.isEmpty && modelA != modelB
         case "solve-ask":
-            return tokenTab == "solve" && !modelA.isEmpty && !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+            return tokenTab == "solve" && !modelA.isEmpty && hasInput
+        case "qmd-search", "ask":
+            return hasInput
         case "repair-run","repair-delegate":
             return offersRepair(id) && !repairInput.text.isEmpty && (id == "repair-run" || !fallbackID.isEmpty)
         case "repair-clear":
             return offersRepair(id)
         default: return true
         }
+    }
+    var hasInput: Bool {
+        name.utf8.count <= 8192 && !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
     }
     var options:[String] {
         if page == "tokens" {
@@ -255,6 +268,14 @@ private struct RepairDraft {
     func load() {
         clearApproval()
         if busy { generation += 1; return }
+        if !rows.isEmpty { rows = [] }
+        if !matrix.isEmpty { matrix = [] }
+        run([page,"status"] + options)
+    }
+    func refresh() {
+        guard !busy else { return }
+        clearApproval()
+        // Keep the current form mounted while refreshing the same selection.
         run([page,"status"] + options)
     }
     func actionOptions(_ id:String) -> [String] {
@@ -305,7 +326,6 @@ private struct RepairDraft {
         guard !busy else { return }
         busy = true
         message = ""
-        if args[1]=="status" { rows = [] }
         let ticket = generation
         Task {
             defer {
@@ -333,7 +353,10 @@ private struct RepairDraft {
                     if generation == ticket { display(result) }
                 }
             } catch {
-                if generation == ticket { message = error.localizedDescription }
+                if generation == ticket {
+                    if args[1] == "status" { rows = []; matrix = [] }
+                    message = error.localizedDescription
+                }
             }
         }
     }
@@ -347,12 +370,13 @@ struct StudioPanel: View {
     var mode:String = ""
     @StateObject private var model = StudioModel()
     var body: some View {
-        if page.key == "access" || page.key == "fleet" {
-            AccessSection(scope:page.key,refresh:page.key == "access" ? refresh : 0).id(page.key)
+        if page.key == "access" {
+            AccessSection(scope:page.key,refresh:refresh)
         }
         if page.key == "fleet" {
-            LocalAISection(studio:model).disabled(model.busy)
+            LocalAISection(studio:model,hint:page.hint).disabled(model.busy)
             OMPCatalog(refresh:refresh,revision:model.catalogRevision)
+            AccessSection(scope:page.key)
         }
         Section {
             if page.key == "access" {
@@ -370,11 +394,13 @@ struct StudioPanel: View {
             } else if page.key == "tokens" && mode == "servers" {
                 Label("서버 도구 복구",systemImage:"server.rack").font(.headline)
                 Text("기존 SSH 신뢰 설정으로 점검합니다. 도구 재설정은 서버 초기화나 서비스 복원이 아닙니다.").foregroundStyle(.secondary)
-            } else if page.key != "tokens" || mode != "bench" {
-                DisclosureGroup("사용 안내") {Text(page.hint).foregroundStyle(.secondary)}
-            }
-            if page.key == "tokens" && mode != "servers" {
+            } else if page.key == "tokens" {
                 StudioTabs(model:model,bench:mode == "bench")
+                if model.tokenTab == "tools" {
+                    Text(page.hint).font(.callout).foregroundStyle(.secondary)
+                }
+            } else if page.key != "fleet" {
+                DisclosureGroup("사용 안내") {Text(page.hint).foregroundStyle(.secondary)}
             }
             if page.key == "containers" {
                 Picker("관리 대상",selection:Binding(get:{model.section},set:{ section in
@@ -400,6 +426,7 @@ struct StudioPanel: View {
                     if let path = model.folder {
                         Text(path).lineLimit(1).truncationMode(.middle).help(path)
                         Button("해제") { model.folder = nil; model.service = ""; model.tag = ""; model.load() }
+                            .accessibilityLabel("폴더 선택 해제")
                     }
                 }
             }
@@ -425,8 +452,11 @@ struct StudioPanel: View {
                 }
             }
             if page.key == "tokens" && model.tokenTab == "solve" {
-                TextField("첫 줄: 질문 또는 심볼 이름\n다음 줄: 비민감 로그 (선택)",text:$model.name,axis:.vertical)
+                TextField("질문",text:$model.name,prompt:Text("첫 줄에 질문이나 심볼 이름, 다음 줄부터 비민감 로그 입력"),axis:.vertical)
                     .lineLimit(3...8).textFieldStyle(.roundedBorder)
+            }
+            if page.key == "tokens" && ["solve","index"].contains(model.tokenTab) && model.name.utf8.count > 8192 {
+                Text("입력을 8 KiB 이하로 줄이세요.").foregroundStyle(.orange)
             }
             if page.key == "tokens" && model.tokenTab == "repair" { RepairForm(model:model) }
             if model.busy {
@@ -440,12 +470,12 @@ struct StudioPanel: View {
             if !model.message.isEmpty { Text(model.message).textSelection(.enabled).fixedSize(horizontal:false,vertical:true) }
         }.disabled(model.busy)
         .onChange(of:[page.key,initialFolder,mode],initial:true) { _,_ in model.select(page.key,initialFolder,mode:mode) }
-        .onChange(of:refresh) { _,_ in model.load() }
+        .onChange(of:refresh) { _,_ in model.refresh() }
         .confirmationDialog("작업 확인",isPresented:$model.confirming,titleVisibility:.visible) {
-            if model.removingTool {
-                Button("도구 제거",role:.destructive) { model.apply() }
+            if let title = model.removalTitle {
+                Button(title,role:.destructive) { model.apply() }
             } else {
-                Button(model.deleting ? (model.tokenTab == "index" ? "인덱스 삭제" : "컨테이너 삭제") : "계속",role:model.deleting ? .destructive : nil) { model.apply() }
+                Button("계속") { model.apply() }
             }
             Button("취소",role:.cancel) {}
         } message: { Text(model.preview) }
@@ -474,39 +504,70 @@ struct StudioPanel: View {
         }
     }
 
-    private var standardRows: some View {
-        Section {
-            ForEach(model.rows.indices,id:\.self) { index in
-                let row = model.rows[index]
-                if (page.key != "containers" || model.search.isEmpty || (row.title+" "+row.detail).localizedCaseInsensitiveContains(model.search)) &&
-                    (page.key != "delivery" || !row.buttons.contains(where:{$0.id.hasSuffix("-egov") || $0.id.hasSuffix("-spring")})) {
-                VStack(alignment:.leading,spacing:6) {
-                    if model.tokenTab == "repair" && row.title == "제출 코드" {
-                        HStack {
-                            Text(row.title).font(.headline)
-                            Spacer()
-                            Button("코드 복사",systemImage:"doc.on.doc") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(row.detail,forType:.string)
-                            }
-                        }
-                        Text(verbatim:row.detail).font(.body.monospaced()).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-                    } else {
-                        Text(row.title).font(.headline)
-                        Text(row.detail).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-                    }
-                    if !row.buttons.isEmpty {
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:140),alignment:.leading)],alignment:.leading) {
-                            ForEach(row.buttons.filter{page.key != "fleet" || $0.id != "ask"}) { button in
-                                Button(button.label,role:StudioModel.removesContainer(button.id) ? .destructive : nil) { model.plan(button.id) }
-                                    .disabled(!model.canPlan(button.id))
-                            }
-                        }.buttonStyle(.bordered)
-                    }
-                }.padding(.vertical,3)
-                }
+    @ViewBuilder private var standardRows: some View {
+        if model.tokenTab == "agents", !model.matrix.isEmpty {
+            let rows = model.rows
+            let grouped = Dictionary(grouping:rows.indices) { index in
+                let title = rows[index].title
+                return model.matrix.first { title == $0.agent || title.hasPrefix($0.agent + " · ") }?.agent
             }
-        }.disabled(model.busy)
+            Section("에이전트별 연동") {
+                ForEach(model.matrix,id:\.agent) { agent in
+                    DisclosureGroup {
+                        ForEach(grouped[agent.agent] ?? [],id:\.self) { index in
+                            resultRow(rows[index])
+                        }
+                    } label: {
+                        VStack(alignment:.leading,spacing:4) {
+                            Text(agent.agent).font(.headline)
+                            Text("RTK: \(agent.states["rtk"] ?? "미확인") · Context Mode: \(agent.states["context-mode"] ?? "미확인") · QMD: \(agent.states["qmd"] ?? "미확인")")
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        }
+                    }
+                }
+            }.disabled(model.busy)
+            Section {
+                ForEach(grouped[nil] ?? [],id:\.self) { index in resultRow(rows[index]) }
+            }.disabled(model.busy)
+        } else {
+            Section {
+                ForEach(model.rows.indices,id:\.self) { index in
+                    let row = model.rows[index]
+                    if (page.key != "containers" || model.search.isEmpty || (row.title+" "+row.detail).localizedCaseInsensitiveContains(model.search)) &&
+                        (page.key != "delivery" || !row.buttons.contains(where:{$0.id.hasSuffix("-egov") || $0.id.hasSuffix("-spring")})) {
+                        resultRow(row)
+                    }
+                }
+            }.disabled(model.busy)
+        }
+    }
+
+    private func resultRow(_ row: StudioResult.Row) -> some View {
+        VStack(alignment:.leading,spacing:6) {
+            if model.tokenTab == "repair" && row.title == "제출 코드" {
+                DisclosureGroup(row.title) {
+                    Button("코드 복사",systemImage:"doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(row.detail,forType:.string)
+                    }
+                    Text(verbatim:row.detail).font(.body.monospaced()).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                }
+            } else {
+                Text(row.title).font(.headline)
+                Text(row.detail).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            }
+            if !row.buttons.isEmpty {
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:140),alignment:.leading)],alignment:.leading) {
+                    ForEach(row.buttons) { button in
+                        if page.key != "fleet" || button.id != "ask" {
+                            Button(button.label,role:model.removalTitle(for:button.id) == nil ? nil : .destructive) { model.plan(button.id) }
+                                .accessibilityLabel("\(row.title) · \(button.label)")
+                                .disabled(!model.canPlan(button.id))
+                        }
+                    }
+                }.buttonStyle(.bordered)
+            }
+        }.padding(.vertical,3)
     }
 }
 
@@ -523,36 +584,17 @@ private struct StudioTabs: View {
                 Text("내 문제").tag("solve")
                 Text("풀이 비교").tag("lab")
                 Text("코딩 테스트").tag("repair")
-                Text("측정 이력·보고서").tag("history")
+                Text("측정 이력").tag("history")
             } else {
-                Text("도구 관리").tag("tools")
-                Text("에이전트 연동").tag("agents")
-                Text("인덱스 관리").tag("index")
+                Text("도구").tag("tools")
+                Text("에이전트").tag("agents")
+                Text("문서 인덱스").tag("index")
                 Text("절감 통계").tag("stats")
             }
         }.pickerStyle(.segmented).labelsHidden()
         if model.tokenTab == "history" {
-            Button("측정 보고서 내보내기…",systemImage:"square.and.arrow.up",action:model.exportReport)
+            Button("보고서 내보내기…",systemImage:"square.and.arrow.up",action:model.exportReport)
                 .disabled(model.rows.isEmpty)
-        }
-        if model.tokenTab == "agents" && !model.matrix.isEmpty {
-            Grid(alignment:.leading,horizontalSpacing:18,verticalSpacing:8) {
-                GridRow {
-                    Text("에이전트")
-                    Text("RTK")
-                    Text("Context Mode")
-                    Text("QMD")
-                }.font(.headline)
-                ForEach(model.matrix,id:\.agent) { row in
-                    GridRow {
-                        Text(row.agent)
-                        ForEach(["rtk","context-mode","qmd"],id:\.self) { tool in
-                            let state = row.states[tool] ?? "미확인"
-                            Text(state).foregroundStyle(state == "연동됨" ? Color.green : Color.secondary)
-                        }
-                    }
-                }
-            }.font(.callout)
         }
     }
 }
@@ -577,12 +619,11 @@ private struct SupplyRows: View {
             }
         }
         Section("보고서") {
-            HStack {
-                Text("날짜를 지정하거나 Markdown 보고서를 읽으려면 보고서 탭을 여세요.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                Spacer()
-                if let openReports {
-                    Button("보고서 탭 열기",systemImage:"doc.text") { openReports() }
+            if let openReports {
+                HStack {
+                    Text("기간 지정 및 Markdown 보기").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("보고서 열기",systemImage:"doc.text") { openReports() }
                 }
             }
             rows("report")
@@ -598,7 +639,7 @@ private struct SupplyRows: View {
                         Text(row.title).font(.headline)
                         Spacer()
                         if let ready = row.ready {
-                            Label(ready ? "실행 파일 준비됨" : "준비 필요",
+                            Label(ready ? "준비됨" : "준비 필요",
                                   systemImage:ready ? "checkmark.circle.fill" : "circle.dashed")
                                 .foregroundStyle(ready ? Color.green : Color.secondary).font(.caption)
                         } else if row.warning == true {
@@ -614,13 +655,10 @@ private struct SupplyRows: View {
                     if !row.buttons.isEmpty {
                         LazyVGrid(columns:[GridItem(.adaptive(minimum:120),alignment:.leading)],alignment:.leading) {
                             ForEach(row.buttons) { button in
-                                if button.id.hasPrefix("scan-") {
-                                    Button(button.label) { model.plan(button.id) }.buttonStyle(.borderedProminent)
-                                } else {
-                                    Button(button.label,role:button.id.hasPrefix("remove-") ? .destructive : nil) {
-                                        model.plan(button.id)
-                                    }.buttonStyle(.bordered)
-                                }
+                                Button(button.label,role:model.removalTitle(for:button.id) == nil ? nil : .destructive) {
+                                    model.plan(button.id)
+                                }.buttonStyle(.bordered)
+                                    .accessibilityLabel("\(row.title) · \(button.label)")
                             }
                         }
                     }
@@ -632,13 +670,20 @@ private struct SupplyRows: View {
 
 private struct RepairForm:View {
     @ObservedObject var model:StudioModel
+    @ViewState private var replacing = false
     var body:some View {
-        Text("Qwen4가 JavaScript solve(input)을 작성하고 테스트에 실패하면 최대 3회 수정합니다. 이후 다른 모델에 위임하려면 별도 승인이 필요합니다.")
-            .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        Text("JavaScript solve(input) 문제와 테스트를 입력하세요. 다른 모델에 위임할 때는 별도 승인이 필요합니다.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         HStack {
             Text("문제").font(.headline)
             Spacer()
-            Button("예제로 채우기") { model.repair = .sample }
+            Button("예제로 채우기") {
+                if model.repair.problem.isEmpty && model.repair.tests.isEmpty { model.repair = .sample }
+                else { replacing = true }
+            }.confirmationDialog("입력한 문제와 테스트를 예제로 바꿀까요?",isPresented:$replacing,titleVisibility:.visible) {
+                Button("예제로 바꾸기",role:.destructive) { model.repair = .sample }
+                Button("취소",role:.cancel) {}
+            }
         }
         TextEditor(text:$model.repair.problem).autocorrectionDisabled()
             .frame(height:80).border(.quaternary).accessibilityLabel("문제")
@@ -647,8 +692,6 @@ private struct RepairForm:View {
             .frame(height:116).border(.quaternary).accessibilityLabel("테스트 JSON 배열")
         Text(model.repairInput.notice).font(.caption).foregroundStyle(.secondary)
         if model.offersRepair("repair-delegate") {
-            Text("위임하려면 실패한 실행과 동일한 문제와 테스트를 입력하세요. 승인 후 선택한 모델의 수정 코드를 다시 테스트합니다.")
-                .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             if model.models.isEmpty {
                 Text("위임 가능한 OMP 모델이 없습니다. 연결과 인증을 확인한 뒤 새로고침하세요.").foregroundStyle(.secondary)
             } else {
@@ -669,24 +712,24 @@ private struct OMPModelPicker:View {
     var body:some View {
         let fallback = model.tokenTab == "repair"
         let selected = fallback ? model.fallbackID : (second ? model.modelB : model.modelA)
-        HStack {
-            Text(fallback ? "위임할 OMP 모델" : model.tokenTab == "solve" ? "OMP 모델" : (second ? "모델 B" : "모델 A"))
-            Spacer()
+        let title = fallback ? "위임할 OMP 모델" : model.tokenTab == "solve" ? "OMP 모델" : (second ? "모델 B" : "모델 A")
+        let selection = model.models.first{$0.id == selected}?.label ?? "모델 선택"
+        LabeledContent(title) {
             Button {
                 filter.search = ""
                 filter.showing = true
             } label: {
                 HStack {
-                    Text(model.models.first{$0.id == selected}?.label ?? "모델 선택")
-                        .lineLimit(1).truncationMode(.middle)
-                    Image(systemName:"chevron.up.chevron.down")
+                    Text(selection).lineLimit(1).truncationMode(.middle)
+                    Image(systemName:"chevron.up.chevron.down").accessibilityHidden(true)
                 }
-            }.help(selected).popover(isPresented:$filter.showing) {
+            }.accessibilityLabel(title).accessibilityValue(selection)
+                .help(selected.isEmpty ? "모델 검색 및 선택" : selected).popover(isPresented:$filter.showing) {
                 VStack(alignment:.leading) {
                     TextField("모델 이름 또는 제공자 검색",text:$filter.search).textFieldStyle(.roundedBorder)
                     let search = filter.search
-                    let matches = model.models.filter {
-                        search.isEmpty || $0.label.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search)
+                    let matches = search.isEmpty ? model.models : model.models.filter {
+                        $0.label.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search)
                     }
                     if matches.isEmpty { Text("검색 결과가 없습니다.").foregroundStyle(.secondary) }
                     ScrollView {
@@ -699,9 +742,10 @@ private struct OMPModelPicker:View {
                                     HStack {
                                         Text(verbatim:item.label).multilineTextAlignment(.leading)
                                         Spacer()
-                                        if item.id == selected { Image(systemName:"checkmark") }
+                                        if item.id == selected { Image(systemName:"checkmark").accessibilityHidden(true) }
                                     }.padding(5).contentShape(Rectangle())
                                 }.buttonStyle(.plain).help(item.id)
+                                    .accessibilityAddTraits(item.id == selected ? .isSelected : [])
                                     .disabled(!fallback && second && item.id == model.modelA)
                             }
                         }
@@ -719,20 +763,14 @@ private struct OMPCatalog:View {
     @ViewState private var message = ""
     @ViewState private var search = ""
     @ViewState private var busy = false
-    @ViewState private var reload = 0
 
     var body:some View {
-        Section("OMP 대화 모델") {
-            HStack {
-                Text("목록 \(models.count)개 · 제공자 인증 및 추론은 별도 확인이 필요합니다.")
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if busy { ProgressView().controlSize(.small) }
-                Button("목록 갱신",systemImage:"arrow.clockwise") { reload += 1 }.disabled(busy)
-            }
+        Section {
+            if busy { ProgressView("OMP 모델 확인 중…").controlSize(.small) }
             if !message.isEmpty { Text(message).textSelection(.enabled) }
             if !models.isEmpty {
-                DisclosureGroup("모델 및 제공자 검색") {
+                DisclosureGroup("OMP 대화 모델 \(models.count)개") {
+                    Text("제공자 인증과 추론은 별도로 확인하세요.").font(.caption).foregroundStyle(.secondary)
                     TextField("모델 이름, ID 또는 제공자",text:$search).textFieldStyle(.roundedBorder)
                     let matches = search.isEmpty ? models : models.filter {
                         $0.label.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search)
@@ -750,7 +788,8 @@ private struct OMPCatalog:View {
                     }.frame(maxHeight:240)
                 }
             }
-        }.task(id:[refresh,revision,reload]) {
+            if !busy && models.isEmpty && message.isEmpty { Text("OMP 대화 모델이 없습니다.").foregroundStyle(.secondary) }
+        }.task(id:[refresh,revision]) {
             busy = true
             message = ""
             do {
@@ -780,11 +819,12 @@ struct AIEndpoint: Decodable {
 
 @MainActor private struct LocalAISection:View {
     @ObservedObject var studio:StudioModel
+    let hint:String
     @StateObject private var ai = AIRegistration()
     var body:some View {
-        Section("서버 연결 및 인증") {
+        Section("서버 연결") {
             HStack {
-                TextField("Brain IP 또는 로컬 모델 주소",text:$ai.address)
+                TextField("주소",text:$ai.address,prompt:Text("Brain IP 또는 로컬 모델 주소"))
                     .textFieldStyle(.roundedBorder)
                     .onChange(of:ai.address) { _,_ in
                         ai.answer = ""; ai.prompt = ""; ai.endpoint = nil; ai.model = ""; ai.message = ""; ai.key = ""; ai.showKey = false
@@ -795,7 +835,7 @@ struct AIEndpoint: Decodable {
             }
             Toggle("Brain SSH 자동 인증",isOn:$ai.automatic)
             Text("기본 포트 8080 · 등록된 Brain에서만 키체인 인증 실패 시 SSH로 Splash 키를 확인합니다. 인증된 키는 이 Mac의 키체인에 저장됩니다.").font(.caption).foregroundStyle(.secondary)
-            DisclosureGroup("API 키 직접 입력 및 관리",isExpanded:$ai.showKey) {
+            DisclosureGroup("API 키 관리",isExpanded:$ai.showKey) {
                 SecureField("이 주소의 API 키",text:$ai.key)
                 HStack {
                     Button("등록 여부 확인") {ai.run("key-status",studio)}.disabled(ai.address.isEmpty)
@@ -804,7 +844,7 @@ struct AIEndpoint: Decodable {
                             Button("로컬 키 삭제",role:.destructive) {ai.run("forget",studio)}
                         } message: {Text(ai.address)}
                 }
-                Button("인증 확인 후 키체인에 저장…") {ai.confirmKey = true}.disabled(ai.key.isEmpty || ai.address.isEmpty)
+                Button("인증 후 저장…") {ai.confirmKey = true}.disabled(ai.key.isEmpty || ai.address.isEmpty)
                     .confirmationDialog("이 주소의 기존 키가 있으면 교체합니다.",isPresented:$ai.confirmKey,titleVisibility:.visible) {
                         Button("저장") {ai.run("key",studio)}
                         Button("취소",role:.cancel) {}
@@ -813,7 +853,7 @@ struct AIEndpoint: Decodable {
             if let endpoint = ai.endpoint {
                 Label(endpoint.device+" · "+endpoint.base,systemImage:"checkmark.circle.fill").foregroundStyle(.green)
                 LabeledContent("인증",value:endpoint.auth ? (endpoint.source == "ssh" ? "SSH 확인 · 키체인" : "API 키 · 키체인") : "키 불필요")
-                LabeledContent("연결 확인 지연",value:ai.connectionMS.map { "\($0) ms" } ?? "미확인")
+                LabeledContent("연결 시간",value:ai.connectionMS.map { "\($0) ms" } ?? "미확인")
             }
             if !ai.message.isEmpty {Text(ai.message).textSelection(.enabled)}
         }.disabled(ai.busy).onDisappear {ai.key = ""}
@@ -822,13 +862,13 @@ struct AIEndpoint: Decodable {
             ai.endpoint = nil
             ai.message = "OMP 등록이 변경되었습니다. 서버 연결을 다시 확인하세요."
         }
-        Section("모델 선택 및 추론") {
+        Section("모델 테스트") {
             if let endpoint = ai.endpoint {
                 Picker("서버 모델 \(endpoint.models.count)개",selection:$ai.model) {
                     ForEach(endpoint.models,id:\.self) {Text($0).tag($0)}
                 }
                 .onChange(of:ai.model) { _,_ in ai.answer = ""; ai.inferenceMS = nil }
-                TextField("선택한 모델에 보낼 질문",text:$ai.prompt,axis:.vertical)
+                TextField("질문",text:$ai.prompt,prompt:Text("선택한 모델에 보낼 질문"),axis:.vertical)
                     .lineLimit(2...8).textFieldStyle(.roundedBorder)
                 HStack {
                     Button("질문 전송…",systemImage:"paperplane") {ai.confirmAsk = true}
@@ -838,7 +878,8 @@ struct AIEndpoint: Decodable {
                             Button("전송") {ai.run("ask",studio)}
                             Button("취소",role:.cancel){}
                         } message: { Text(endpoint.base+" · "+ai.model+"\n입력한 질문만 전송합니다.") }
-                    Text("\(ai.prompt.utf8.count) / 8192 B").font(.caption).foregroundStyle(.secondary)
+                    Text("\(ai.prompt.utf8.count) / 8192 B").font(.caption.monospacedDigit())
+                        .foregroundStyle(ai.prompt.utf8.count > 8192 ? Color.orange : Color.secondary)
                 }
                 if !ai.answer.isEmpty {
                     Text(ai.model+" 응답").font(.headline)
@@ -846,16 +887,18 @@ struct AIEndpoint: Decodable {
                     Text(verbatim:ai.answer).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                 }
                 if ai.registered.contains(ai.model) {
-                    Label("OMP 등록됨",systemImage:"checkmark.circle")
-                    Button("선택한 모델로 OMP 열기",systemImage:"terminal"){ai.run("open",studio)}
+                    LabeledContent {
+                        Button("OMP 열기",systemImage:"terminal"){ai.run("open",studio)}
+                    } label: { Label("OMP 등록됨",systemImage:"checkmark.circle") }
                 } else {
                     Button("OMP에 추가") {ai.run("add",studio)}.disabled(ai.model.isEmpty)
                 }
             } else if studio.rows.contains(where:{$0.buttons.contains(where:{$0.id=="ask"})}) {
                 TextField("기존 중계기 모델에 보낼 질문",text:$studio.name).textFieldStyle(.roundedBorder)
-                Button("기존 중계기로 전송…"){studio.plan("ask")}.disabled(studio.name.isEmpty)
+                if studio.name.utf8.count > 8192 { Text("입력을 8 KiB 이하로 줄이세요.").foregroundStyle(.orange) }
+                Button("중계기로 전송…"){studio.plan("ask")}.disabled(!studio.canPlan("ask"))
             } else {
-                Text("서버 연결을 확인하면 모델 선택과 추론을 사용할 수 있습니다.").foregroundStyle(.secondary)
+                Text(hint).foregroundStyle(.secondary)
             }
         }.disabled(ai.busy)
     }
@@ -917,7 +960,7 @@ struct AIEndpoint: Decodable {
                     registered = Set(checked.registered ?? [])
                     if checked.source=="ssh" {message = "SSH 인증 완료 · 검증한 Splash 키를 키체인에 저장했습니다."}
                     else if checked.auth {message = "키체인으로 인증했습니다."}
-                    model = checked.models.first ?? ""
+                    if !checked.models.contains(model) { model = checked.models.first ?? "" }
                     showKey = false
                     key = ""
                 case "key-status":
@@ -940,7 +983,7 @@ struct AIEndpoint: Decodable {
                     endpoint = verified
                     connectionMS = ms
                     registered = Set(verified.registered ?? [])
-                    model = verified.models.first ?? ""
+                    if !verified.models.contains(model) { model = verified.models.first ?? "" }
                     message = "직접 입력한 키로 인증하고 저장했습니다."
                     showKey = false
                 default:

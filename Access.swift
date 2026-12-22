@@ -37,6 +37,7 @@ struct SSHResult:Decodable {
     @Published var purpose = "github"
     @Published var proposed = ""
     private var creating = ""
+    private var creationDraft = ""
     var host:String {tab=="GitHub" ? "github.com" : gitlab}
     var isGit:Bool {tab=="GitHub" || tab=="GitLab"}
     var suggestion:String {
@@ -78,6 +79,7 @@ struct SSHResult:Decodable {
         if ["connect","password","create","load","git-trust"].contains(action) {command = "open"}
         if ["server-list","git-list","git-test","copy"].contains(action) {command = "read"}
         let selected = action=="create" ? (proposed.isEmpty ? suggestion : proposed) : name
+        let draft = proposed
         let req = ["action":action,"name":selected,"fp":key?.fp ?? "","account":account,"host":host,"ip":peer?.ip ?? "",
                    "node":node,"user":user,"port":port,"version":version,"new":next,
                    "target":action=="server-add" ? (alternative?.fp ?? "") : target]
@@ -107,10 +109,12 @@ struct SSHResult:Decodable {
                     message = "공개키를 복사했습니다."
                     return
                 }
-                if action=="create" {creating = selected}
+                if action=="create" {creating = selected; creationDraft = draft}
                 if action=="git-test" {verified = true}
                 if action=="apply" || result.local != nil {
-                    resetRemote()
+                    let previousKey = key
+                    let previousAlternative = next.isEmpty ? nil : alternative?.fp
+                    let previousHost = host
                     let state:SSHResult
                     if action=="apply" {
                         state = try await Task.detached {
@@ -122,9 +126,17 @@ struct SSHResult:Decodable {
                     hosts = (state.hosts ?? []).filter{$0 != "github.com"}
                     if !hosts.contains(gitlab) {gitlab = "gitlab.com"}
                     if keys.contains(where:{$0.name==creating}) {
-                        name = creating; proposed = ""; creating = ""
+                        name = creating
+                        if proposed == creationDraft {proposed = ""}
+                        creating = ""; creationDraft = ""
                     }
                     if key==nil {name = keys.first(where:{$0.pair})?.name ?? keys.first?.name ?? ""}
+                    if action != "list" || host != previousHost || key?.fp != previousKey?.fp || key?.pair != previousKey?.pair {
+                        resetRemote()
+                    } else {
+                        if key?.loaded != previousKey?.loaded {verified = false; target = ""}
+                        if !next.isEmpty, alternative?.pair != true || alternative?.fp != previousAlternative {next = ""}
+                    }
                 }
                 if let rows = result.peers {
                     peers = rows
@@ -140,7 +152,7 @@ struct SSHResult:Decodable {
                 }
                 if let output = result.message {message = output}
             } catch {
-                resetRemote()
+                if action != "list" {resetRemote()}
                 message = error.localizedDescription
             }
         }
@@ -152,6 +164,25 @@ struct AccessSection:View {
     var refresh:Int = 0
     @StateObject private var m = AccessModel()
     var body:some View {
+        Group {
+            controls
+            if scope=="access" {
+                if m.isGit {
+                    Section("계정 및 SSH 인증") {git}
+                    if !m.account.isEmpty {registrations}
+                } else if m.tab=="서버 연결" {
+                    Section("접속 키") {keyPicker}
+                    Section("Tailscale 및 Wi-Fi") {server}
+                } else if m.tab=="설정 및 기록" {
+                    settings
+                } else {
+                    localKeys
+                }
+            }
+        }
+        .disabled(m.busy)
+    }
+    private var controls:some View {
         Section {
             if scope=="access" {
                 Picker("SSH 설정",selection:$m.tab) {
@@ -159,31 +190,35 @@ struct AccessSection:View {
                 }.pickerStyle(.segmented).labelsHidden()
                     .onChange(of:m.tab){_,_ in m.resetRemote(); m.message = ""}
                 status
-                if m.isGit {git}
-                else if m.tab=="서버 연결" {server}
-                else if m.tab=="설정 및 기록" {settings}
-                else {localKeys}
             } else {
                 DisclosureGroup("기기 연결 · Tailscale 및 Wi-Fi") {
                     status
+                    keyPicker
                     server
                 }
             }
         }
-        .disabled(m.busy)
-        .onAppear {m.run("list")}
-        .onChange(of:refresh) {_,_ in m.run("list")}
+        .onAppear {reloadKeys()}
+        .onChange(of:refresh) {_,_ in reloadKeys()}
+        .onWorkbenchRefresh {
+            // Studio already forwards the toolbar refresh on the dedicated SSH page.
+            if scope=="fleet" {reloadKeys()}
+        }
         .confirmationDialog("SSH 변경 확인",isPresented:$m.confirm,titleVisibility:.visible) {
             Button("변경 적용",role:m.preview.contains("회수") ? .destructive : nil){m.run("apply")}
             Button("취소",role:.cancel){}
         } message: {Text(m.preview)}
     }
+    private func reloadKeys() {
+        guard !m.busy, !m.confirm else {return}
+        m.run("list")
+    }
     @ViewBuilder private var status:some View {
         HStack {
-            Label("이 Mac의 키 \(m.keys.count)개 · 에이전트 \(m.keys.filter(\.loaded).count)개",systemImage:"key")
+            Label("이 Mac의 키 \(m.keys.count)개 · 에이전트 \(m.keys.lazy.filter(\.loaded).count)개",systemImage:"key")
+                .foregroundStyle(.secondary).monospacedDigit()
             Spacer()
-            if m.busy {ProgressView().controlSize(.small)}
-            Button("새로고침",systemImage:"arrow.clockwise"){m.run("list")}
+            if m.busy {ProgressView().controlSize(.small).accessibilityLabel("SSH 작업 중")}
         }
         if !m.message.isEmpty {Text(m.message).textSelection(.enabled)}
     }
@@ -198,7 +233,10 @@ struct AccessSection:View {
             else {m.resetRemote()}
         }
         if let key=m.key {
-            Text(key.fp).font(.body.monospaced()).textSelection(.enabled)
+            LabeledContent("지문") {
+                Text(key.fp).font(.caption.monospaced()).textSelection(.enabled)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
             HStack {
                 Button("공개키 복사",systemImage:"doc.on.doc"){m.run("copy")}
                 if key.pair {
@@ -213,42 +251,47 @@ struct AccessSection:View {
     }
     @ViewBuilder private var localKeys:some View {
         if !m.keys.isEmpty {
-            keyPicker
-            if let key=m.key,key.pair {
-                HStack {
+            Section {
+                keyPicker
+                if let key=m.key,key.pair {
                     if key.loaded {
                         Button("에이전트에서 해제…"){m.run("unload")}
                     } else {
                         Button("키 분리 보관…"){m.run("retire")}
                     }
-                    Text("원격 등록과 키체인 암호는 유지됩니다.").font(.caption).foregroundStyle(.secondary)
                 }
+            } header: {Text("키 관리")} footer: {
+                if m.key?.pair == true {Text("해제하거나 분리 보관해도 원격 등록과 키체인 암호는 유지됩니다.")}
             }
         }
-        Label("새 SSH 키 생성 · Ed25519",systemImage:"plus.circle").font(.headline)
-        Picker("사용 목적",selection:$m.purpose) {
-            Text("GitHub").tag("github")
-            Text("GitLab").tag("gitlab")
-            Text("서버").tag("server")
-        }.pickerStyle(.segmented).onChange(of:m.purpose){_,_ in m.proposed = ""}
-        TextField("키 이름",text:$m.proposed,prompt:Text(m.suggestion))
-        Button("터미널에서 \(m.proposed.isEmpty ? m.suggestion : m.proposed) 생성…"){m.run("create")}
-            .buttonStyle(.borderedProminent)
-        Text("maru_로 시작하는 새 이름을 사용하세요. 키 암호는 터미널에서만 입력하며 빈 암호로는 저장할 수 없습니다. 키체인과 에이전트에 추가한 후 새로고침하고 대상 탭에서 등록하세요.")
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        Section {
+            Picker("사용 목적",selection:$m.purpose) {
+                Text("GitHub").tag("github")
+                Text("GitLab").tag("gitlab")
+                Text("서버").tag("server")
+            }.pickerStyle(.segmented)
+            TextField("키 이름",text:$m.proposed,prompt:Text(m.suggestion))
+            Button("터미널에서 키 생성…",systemImage:"terminal"){m.run("create")}
+                .buttonStyle(.borderedProminent)
+        } header: {Text("새 SSH 키 생성 · Ed25519")} footer: {
+            Text("maru_로 시작하는 새 이름을 사용하세요. 키 암호는 터미널에서만 입력하며 빈 암호로는 저장할 수 없습니다. 키체인과 에이전트에 추가한 후 새로고침하고 대상 탭에서 등록하세요.")
+                .fixedSize(horizontal:false,vertical:true)
+        }
     }
     @ViewBuilder private var settings:some View {
-        Label("SSH 설정 관리",systemImage:"gearshape").font(.headline)
-        Text("MARU 기본 키와 서버 별칭은 ~/.ssh/maru.d/에 저장합니다. 기존 ~/.ssh/config는 덮어쓰지 않습니다. 직접 설정할 때는 파일 상단에 다음 줄을 추가하세요.")
-        Text("Include ~/.ssh/maru.d/*.conf").font(.body.monospaced()).textSelection(.enabled)
-        Button("터미널 도우미 · 호스트 지문 및 보관 키 관리…") {
-            if let url = Bundle.main.url(forResource:"ssh-tools",withExtension:"command") {
-                NSWorkspace.shared.open(url)
-            }
+        Section("SSH 설정 관리") {
+            Text("MARU 기본 키와 서버 별칭은 ~/.ssh/maru.d/에 저장합니다. 기존 ~/.ssh/config는 덮어쓰지 않습니다. 직접 설정할 때는 파일 상단에 다음 줄을 추가하세요.")
+            Text("Include ~/.ssh/maru.d/*.conf").font(.body.monospaced()).textSelection(.enabled)
+            Button("호스트 지문 및 보관 키 관리…",systemImage:"terminal") {
+                if let url = Bundle.main.url(forResource:"ssh-tools",withExtension:"command") {
+                    NSWorkspace.shared.open(url)
+                }
+            }.help("터미널 도우미 열기")
         }
-        Label("최근 작업 기록",systemImage:"clock").font(.headline)
-        if m.events.isEmpty {Text("기록된 작업이 없습니다.").foregroundStyle(.secondary)}
-        ForEach(m.events.indices,id:\.self){Text(m.events[$0]).font(.caption.monospaced()).textSelection(.enabled)}
+        Section("최근 작업 기록") {
+            if m.events.isEmpty {Text("기록된 작업이 없습니다.").foregroundStyle(.secondary)}
+            ForEach(m.events.indices,id:\.self){Text(m.events[$0]).font(.caption.monospaced()).textSelection(.enabled)}
+        }
     }
     @ViewBuilder private var git:some View {
         if m.tab=="GitLab" {
@@ -257,7 +300,8 @@ struct AccessSection:View {
             }.onChange(of:m.gitlab){_,_ in m.resetRemote(); m.message = ""}
         }
         HStack {
-            Button("\(m.host) 등록 키 조회",systemImage:"key"){m.run("git-list")}
+            Button("등록 키 조회",systemImage:"key"){m.run("git-list")}
+                .help("\(m.host)에서 등록된 SSH 키 조회")
                 .buttonStyle(.borderedProminent)
             Button("호스트 지문 확인…"){m.run("git-trust")}
         }
@@ -287,7 +331,11 @@ struct AccessSection:View {
                     Button("\(m.host)에 공개키 등록…"){m.run("git-add")}
                 }
             }
-            Label("원격 등록 키 \(m.entries.count)개",systemImage:"list.bullet").font(.headline)
+        }
+    }
+    private var registrations:some View {
+        Section("원격 등록 키 \(m.entries.count)개") {
+            if m.entries.isEmpty {Text("등록된 키가 없습니다.").foregroundStyle(.secondary)}
             ForEach(m.entries){row in
                 let match = m.keys.first{$0.fp==row.fp}
                 VStack(alignment:.leading,spacing:4) {
@@ -305,7 +353,6 @@ struct AccessSection:View {
         }
     }
     @ViewBuilder private var server:some View {
-        keyPicker
         HStack {
             Button("기기 찾기",systemImage:"wifi"){m.run("discover")}
             if m.tunnel {Button("Brain 터널 종료…"){m.run("stop")}}

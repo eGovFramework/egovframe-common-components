@@ -94,33 +94,30 @@ private struct ServiceSection: View {
                 Text(row.title).font(.headline)
                 Text(row.detail).foregroundStyle(row.detail.contains("로그 확인 필요") ? Color.orange : Color.secondary).textSelection(.enabled)
                 if let buttons = row.buttons, !buttons.isEmpty {
-                    HStack {
-                        ForEach(buttons) { action in
-                            Button(action.label+"…") { run(action:action) }
-                        }
+                    ViewThatFits(in:.horizontal) {
+                        HStack { actions(buttons) }.fixedSize()
+                        Menu("서비스 관리") { actions(buttons) }
+                            .fixedSize().accessibilityLabel("\(row.title) 관리")
                     }.controlSize(.small)
                 }
             }
         }
     }
 
+    private func actions(_ buttons: [Item.Action]) -> some View {
+        ForEach(buttons) { action in
+            Button(action.label+"…") { run(action:action) }
+        }
+    }
+
     private var tools: some View {
-        VStack(alignment:.leading,spacing:8) {
-            HStack {
-                Button("모니터링 구성…") { settings = .monitor }
-                Button("알림 채널 구성…") { settings = .notify }
-                Button("콘솔 로그") { openApp("Console") }
-                Button("활성 상태 보기") { openApp("Activity Monitor") }
+        Menu("백업 및 복원") {
+            Button("Time Machine 설정") { openSettings("com.apple.TimeMachine-Settings.extension") }
+            if let navigate {
+                Button("설정 백업·복원") { navigate(10,profile) }
+                Button("서버 도구 복원") { navigate(28,profile) }
             }
-            HStack {
-                Button("Time Machine 설정") { openSettings("com.apple.TimeMachine-Settings.extension") }
-                if let navigate {
-                    Button("설정 백업·복원") { navigate(10,profile) }
-                    Button("서버 도구 복원") { navigate(28,profile) }
-                }
-            }
-            Text("예약은 local.*, MARU·백업 관련 launchd 작업 기준입니다. 종료 코드 0은 백업 무결성이나 서비스 정상 동작을 보증하지 않습니다.").foregroundStyle(.secondary)
-        }.controlSize(.small)
+        }.fixedSize()
     }
 
     private func openApp(_ name: String) {
@@ -139,38 +136,51 @@ private struct ServiceSection: View {
                 Text("이 Mac").bold()
                 if let checked { Text(checked,style:.time).foregroundStyle(.secondary) }
                 Spacer()
-                if busy { ProgressView().controlSize(.small) }
-                if !backup { Button("콘솔 로그") { openApp("Console") } }
-                Button("다시 점검",systemImage:"arrow.clockwise") { run() }
-            }
-            if !issue.isEmpty { Text(issue).foregroundStyle(.orange).textSelection(.enabled) }
-            if !notice.isEmpty { Text(notice).textSelection(.enabled) }
-            if backup {
-                tools
-            } else if category == "containers" {
-                Button("로그인 항목 설정") { openSettings("com.apple.LoginItems-Settings.extension") }
-            } else {
-                Text("이 Mac의 Homebrew 기준입니다. 기본 포트 사용 여부는 해당 서비스의 실행 증거가 아닙니다. MARU 소유와 실행 기록을 확인한 서비스만 제어합니다.").foregroundStyle(.secondary)
-            }
-            rows(items)
-            if backup {
-                VStack(alignment:.leading,spacing:5) {
-                    Text("Home-Server · 읽기 전용").font(.headline)
-                    Text("전용 SSH 설정으로 예약 작업과 최근 Time Machine 완료 시각만 조회합니다.").foregroundStyle(.secondary)
-                    Button("Home-Server 조회…") {
-                        approval = Approval(id:"home",label:"조회",message:"Home-Server · agents\n기존 호스트 지문과 전용 SSH 키로 연결합니다. 작업 실행·설정 변경 없이 launchd 상태와 백업 시각을 조회합니다.",args:["home"])
-                    }
+                if busy { ProgressView().controlSize(.small).accessibilityLabel("서비스 확인 중") }
+                if backup {
+                    tools
+                    Menu("모니터링") {
+                        Button("모니터링 구성…") { settings = .monitor }
+                        Button("알림 채널 구성…") { settings = .notify }
+                        Divider()
+                        Button("활성 상태 보기") { openApp("Activity Monitor") }
+                    }.fixedSize()
+                } else if category == "containers" {
+                    Button("로그인 항목 설정") { openSettings("com.apple.LoginItems-Settings.extension") }
                 }
-                rows(home)
+                Button("콘솔 로그") { openApp("Console") }
+            }.controlSize(.small)
+            if !issue.isEmpty { Label(issue,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled) }
+            if !notice.isEmpty { Text(notice).textSelection(.enabled) }
+            rows(items)
+        } header: { Text(title) } footer: {
+            if backup {
+                Text("예약은 local.*, MARU·백업 관련 launchd 작업 기준입니다. 종료 코드 0은 백업 무결성이나 서비스 정상 동작을 보증하지 않습니다.")
+            } else if category != "containers" {
+                Text("이 Mac의 Homebrew 기준입니다. 기본 포트 사용 여부는 해당 서비스의 실행 증거가 아닙니다. MARU 소유와 실행 기록을 확인한 서비스만 제어합니다.")
             }
-        } header: { Text(title) }
+        }
         .disabled(busy)
         .onAppear { if checked == nil { run() } }
+        .onWorkbenchRefresh { run() }
         .alert(item:$approval) { plan in
             Alert(title:Text(plan.label+" 확인"),message:Text(plan.message),primaryButton:.default(Text(plan.label)) { run(plan.args) },secondaryButton:.cancel(Text("취소")))
         }
         .sheet(item:$settings) { item in
             OperationsSheet(category:item.rawValue) { run() }
+        }
+        if backup {
+            Section("Home-Server · 읽기 전용") {
+                HStack {
+                    Text("전용 SSH 설정으로 예약 작업과 최근 Time Machine 완료 시각만 조회합니다.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Home-Server 조회…") {
+                        approval = Approval(id:"home",label:"조회",message:"Home-Server · agents\n기존 호스트 지문과 전용 SSH 키로 연결합니다. 작업 실행·설정 변경 없이 launchd 상태와 백업 시각을 조회합니다.",args:["home"])
+                    }.fixedSize()
+                }
+                rows(home)
+            }.disabled(busy)
         }
     }
 }

@@ -34,6 +34,7 @@ struct EnvironmentScope: View {
         struct Request: Encodable { let choices: [String:String]; let confirm: [String] }
         let input = Request(choices:draft.choices,confirm:draft.confirmed.sorted())
         let key = profile
+        draft.error = ""
         draft.saving = true
         Task {
             defer { draft.saving = false }
@@ -53,34 +54,40 @@ struct EnvironmentScope: View {
         VStack(alignment:.leading,spacing:12) {
             Text(profile == "si" ? "실행환경 · 적용 범위" : "운영환경 · 기능별 점검").font(.title2.bold())
             Text(profile == "si" ? "웹 서비스와 DB는 사용할 때만 필수입니다. 사용하지 않으면 ‘해당 없음’을 고르세요." : "관제·소통 제품은 각 항목의 구성 창에서 관리합니다. 직접 확인은 30일간 유효합니다.")
-            Text("자동 감지는 이 Mac에서 확인 가능한 근거를 사용합니다. 설정을 저장해도 제품을 설치하거나 서버에 접속하지 않습니다.").foregroundStyle(.secondary)
-            ScrollView {
-                VStack(alignment:.leading,spacing:12) {
+            Form {
+                Section {
                     ForEach(settings) { row in
-                        Divider()
-                        HStack {
-                            VStack(alignment:.leading) {
-                                Text(row.label).font(.headline)
-                                if let condition = row.condition { Text(condition+" 시 필수").foregroundStyle(.secondary) }
+                        Picker(selection:Binding(get:{draft.choices[row.id] ?? row.value},set:{ value in
+                            draft.choices[row.id] = value
+                            draft.confirmed.remove(row.id)
+                        })) {
+                            ForEach(row.options) { option in Text(option.label).tag(option.id) }
+                        } label: {
+                            VStack(alignment:.leading,spacing:3) {
+                                Text(row.label)
+                                if let condition = row.condition {
+                                    Text(condition+" 시 필수").font(.caption).foregroundStyle(.secondary)
+                                }
                             }
-                            Spacer()
-                            Picker(row.label,selection:Binding(get:{draft.choices[row.id] ?? row.value},set:{ value in
-                                draft.choices[row.id] = value
-                                draft.confirmed.remove(row.id)
-                            })) {
-                                ForEach(row.options) { option in Text(option.label).tag(option.id) }
-                            }.labelsHidden().frame(width:215)
                         }
                         if draft.choices[row.id] == "external", let text = row.confirmation {
-                            if let date = row.date { Text("최근 직접 확인: "+date+" · 아래에 체크하면 갱신합니다.").font(.caption) }
-                            Toggle(text,isOn:Binding(get:{draft.confirmed.contains(row.id)},set:{ yes in
+                            Toggle(isOn:Binding(get:{draft.confirmed.contains(row.id)},set:{ yes in
                                 if yes { draft.confirmed.insert(row.id) } else { draft.confirmed.remove(row.id) }
-                            }))
+                            })) {
+                                VStack(alignment:.leading,spacing:3) {
+                                    Text(text)
+                                    if let date = row.date {
+                                        Text("최근 직접 확인: "+date+" · 체크하면 갱신합니다.").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }.fixedSize(horizontal:false,vertical:true)
+                            }.toggleStyle(.checkbox)
                         }
                     }
-                }.padding(.trailing,8)
-            }
-            if !draft.error.isEmpty { Text(draft.error).foregroundStyle(.orange) }
+                }
+            }.formStyle(.grouped).scrollContentBackground(.hidden)
+            Text("자동 감지는 이 Mac의 정보만 사용합니다. 저장해도 제품을 설치하거나 서버에 접속하지 않습니다.")
+                .font(.callout).foregroundStyle(.secondary)
+            if !draft.error.isEmpty { Text(draft.error).foregroundStyle(.orange).textSelection(.enabled) }
             HStack {
                 Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()

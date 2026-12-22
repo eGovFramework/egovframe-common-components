@@ -305,6 +305,12 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         details.travel(back:false)
         details.navigate(18)
         precondition(details.projectPath == nil && details.upcoming.isEmpty)
+        details.showPalette()
+        precondition(details.searchRoutes.prefix(2).elementsEqual([21,24]))
+        details.command = " 백업  운영환경 "
+        precondition(details.searchRoutes.contains(WorkPage.backup.rawValue))
+        details.command = "  SSH    GitLab  "
+        precondition(details.searchRoutes == [17])
         precondition(MenuGroup.parent(21)==18 && MenuGroup.parent(28)==10)
         let github = GitHubModel()
         github.update("GitHub CLI\ttest-user\n@agents-workbench\n브랜치\tfeature/ui\n미해결 충돌 파일\t2\nPush 대상\t미설정 또는 불일치")

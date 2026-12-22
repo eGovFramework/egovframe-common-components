@@ -426,7 +426,11 @@ def dashboard(key,fetch=False):
         try:
             repos.append(repository(name,fetch)[1])
         except (OSError,ValueError,subprocess.TimeoutExpired) as error:
-            errors.append(name+" · "+str(error))
+            message = str(error).replace("agents-workbench 저장소", "agent-workbench 저장소")
+            if not message.startswith(name + " "):
+                message = name + " · " + message
+            if message not in errors:
+                errors.append(message)
     backups=[p.stem[7:] for p in sorted(STATE.glob("config-*.json"),reverse=True)]
     batches=[]
     for p in sorted(STATE.glob("batch-*.json"),reverse=True):

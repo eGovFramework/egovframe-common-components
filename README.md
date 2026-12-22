@@ -6,7 +6,7 @@
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `10.19.0`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `10.20.0`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [개발과 검증](#개발과-검증)
 
@@ -17,9 +17,9 @@
 [비공개 정식 릴리스](https://github.com/leejongyoung/maru-workbench/releases/latest)에서 Apple Silicon용 ZIP과 SHA-256 파일을 같은 폴더에 내려받으세요. 로컬 서명 빌드이며 Apple 공증은 받지 않았습니다. 파일명은 내려받은 버전에 맞추세요.
 
 ```bash
-shasum -a 256 -c MARU-WorkBench-10.19.0-arm64.zip.sha256
-ditto -x -k MARU-WorkBench-10.19.0-arm64.zip .
-cd MARU-WorkBench-10.19.0-arm64
+shasum -a 256 -c MARU-WorkBench-10.20.0-arm64.zip.sha256
+ditto -x -k MARU-WorkBench-10.20.0-arm64.zip .
+cd MARU-WorkBench-10.20.0-arm64
 # 처음 설치하는 경우
 ./install.command --offline
 # 기존 정식판이 있다면 앱을 종료하고 위 설치 명령 대신 아래 명령 사용
@@ -32,7 +32,9 @@ cd MARU-WorkBench-10.19.0-arm64
 
 | 단축키 | 동작 |
 | --- | --- |
-| ⌘K | 작업 검색. ↑↓로 선택하고 Return으로 해당 화면을 엽니다. Esc로 닫습니다. |
+| ⌘K | 최근 화면과 주요 작업을 표시합니다. `운영환경 백업`처럼 단어를 조합해 검색하고 ↑↓와 Return으로 엽니다. Esc로 닫습니다. |
+| ⌘1 … ⌘7 | **이동** 메뉴에서 사이드바 순서대로 프로젝트부터 관리까지 엽니다. |
+| ⌘R | 도구 막대에서 현재 화면을 갱신합니다. 별도 실행이 필요한 원격 작성자 조회나 검사 시작은 해당 버튼을 사용하세요. |
 | ⌘N · ⌘O | 새 프로젝트 · 프로젝트 모음 |
 | ⌘[ · ⌘] | 이전 화면 · 다음 화면 |
 | ⌘, | 설정 |

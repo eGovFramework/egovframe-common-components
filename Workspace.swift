@@ -14,9 +14,14 @@ private struct ManagedTool: Decodable, Identifiable {
     var sourceLabel: String {
         ["brew":"Homebrew", "system":"macOS 기본", "external":"외부 관리"][source] ?? source
     }
-    var versionLabel: String {
-        let current = state == "missing" ? "없음" : (version.isEmpty ? "미확인" : version)
-        return "현재 \(current) → 대상 \(latest.isEmpty ? "미확인" : latest)"
+    var summary: String {
+        var text = stateLabel
+        if !version.isEmpty { text += " \(version)" }
+        if !latest.isEmpty && latest != version { text += " → \(latest)" }
+        if status != sourceLabel { text += " · \(status)" }
+        text += " · \(sourceLabel)"
+        if kind != source { text += " · \(kind)" }
+        return text
     }
     func matches(_ search: String, _ filter: String) -> Bool {
         guard filter == "전체" || filter == stateLabel || (filter == "업데이트" && outdated) else { return false }
@@ -124,6 +129,24 @@ private struct PackagePlan: Decodable {
     let token: String?
 }
 
+private struct StatusFilter: View {
+    let options: [String]
+    @Binding var selection: String
+
+    private var picker: some View {
+        Picker("상태", selection: $selection) {
+            ForEach(options, id: \.self) { Text($0) }
+        }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            picker.pickerStyle(.segmented).fixedSize()
+            picker.pickerStyle(.menu)
+        }
+    }
+}
+
 private struct PackageView: View {
     let profile: String
     @ObservedObject var w: Workspace
@@ -140,13 +163,14 @@ private struct PackageView: View {
     private let verbs = ["install":"설치","update":"업데이트","remove":"제거","repair":"기록 복구"]
 
     private var matches: [ManagedTool] {
-        let rows = (report?.rows ?? []).filter { $0.matches(search, filter) }
+        var rows = (report?.rows ?? []).filter { $0.matches(search, filter) }
         switch sort {
-        case "출처": return rows.sorted { ($0.sourceLabel, $0.id) < ($1.sourceLabel, $1.id) }
-        case "상태": return rows.sorted { ($0.stateLabel, $0.id) < ($1.stateLabel, $1.id) }
-        case "필수 우선": return rows.sorted { $0.required == $1.required ? $0.id < $1.id : $0.required }
-        default: return rows.sorted { $0.id < $1.id }
+        case "출처": rows.sort { ($0.sourceLabel, $0.id) < ($1.sourceLabel, $1.id) }
+        case "상태": rows.sort { ($0.stateLabel, $0.id) < ($1.stateLabel, $1.id) }
+        case "필수 우선": rows.sort { $0.required == $1.required ? $0.id < $1.id : $0.required }
+        default: rows.sort { $0.id < $1.id }
         }
+        return rows
     }
 
     private func run(_ op: String, _ args: [String] = []) {
@@ -186,27 +210,33 @@ private struct PackageView: View {
     }
 
     var body: some View {
-        Section("패키지 관리") {
+        Section {
             HStack {
-                TextField("이름, 출처, 경로 검색", text: $search)
+                TextField("패키지 검색", text: $search, prompt: Text("이름, 출처 또는 경로"))
+                    .textFieldStyle(.roundedBorder)
                 Picker("정렬", selection: $sort) {
                     ForEach(["이름","필수 우선","상태","출처"], id: \.self) { Text($0) }
                 }.fixedSize()
             }
-            Picker("상태", selection: $filter) {
-                ForEach(["전체","설치됨","미설치","업데이트","경로 미확인"], id: \.self) { Text($0) }
-            }.pickerStyle(.segmented)
+            StatusFilter(options: ["전체","설치됨","미설치","업데이트","경로 미확인"], selection: $filter)
             HStack {
-                Button("새로고침", systemImage: "arrow.clockwise") { run("list") }
                 Button("업데이트 확인", systemImage: "network") { run("check") }
-                    .help("Homebrew와 mise에서 제공하는 버전 정보를 조회합니다. 설치하지 않습니다.")
+                    .help("Homebrew와 mise에서 제공하는 버전을 조회합니다. 설치하지 않습니다.")
+                if checked, let report {
+                    Text("업데이트 가능 \(report.rows.lazy.filter(\.outdated).count)개")
+                        .foregroundStyle(.secondary)
+                }
             }.disabled(w.busy)
-            Text("설치와 제거는 이 Mac의 모든 환경에 적용됩니다. 제공 버전은 ‘업데이트 확인’을 누를 때만 조회합니다.")
-                .font(.callout).foregroundStyle(.secondary)
             if profile == "personal" { TerminalChoice(selection: $terminal).disabled(w.busy) }
             Feedback(w: w)
-            if let report, !report.warning.isEmpty { Text(report.warning).foregroundStyle(.orange) }
-        }.onAppear { run("list") }
+            if let report, !report.warning.isEmpty {
+                Label(report.warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+        } header: { Text("패키지 관리") } footer: {
+            Text("설치와 제거는 이 Mac의 모든 환경에 적용됩니다. 제공 버전은 ‘업데이트 확인’을 누를 때만 조회합니다.")
+        }
+        .onAppear { if report == nil { run("list") } }
+        .onWorkbenchRefresh { run("list") }
         if let report {
             let rows = matches
             Section("패키지 \(rows.count) / \(report.rows.count)개") {
@@ -236,31 +266,43 @@ private struct PackageView: View {
             HStack {
                 Text(tool.id).font(.headline).textSelection(.enabled)
                 Text(tool.required ? "필수" : tool.id == "git-lfs" ? "조건부" : "선택")
-                    .foregroundStyle(.secondary)
-                if tool.outdated { Text("업데이트 가능").foregroundStyle(Color.accentColor) }
+                    .font(.caption).foregroundStyle(.secondary)
+                if tool.outdated { Text("업데이트 가능").font(.callout).foregroundStyle(Color.accentColor) }
                 Spacer()
                 if ["herdr","omp"].contains(tool.id) && tool.state == "installed" {
                     Button("실행", systemImage: "terminal") { w.perform("open", terminal.arguments(for: tool.id)) }
                         .help(terminal.label + "에서 " + tool.id + " 열기")
                 }
-                ForEach(tool.actions, id: \.self) { operation in
-                    Button((verbs[operation] ?? operation) + "…", role: operation == "remove" ? .destructive : nil) {
-                        run("preview", [operation, tool.id])
-                    }
+                if tool.actions.count > 1 {
+                    Menu("관리") { actions(tool) }
+                        .fixedSize().accessibilityLabel("\(tool.id) 관리")
+                } else {
+                    actions(tool)
                 }
                 if tool.status == "Homebrew 필요" {
                     Link("설치 안내", destination: URL(string: "https://brew.sh/ko/")!)
                 }
-            }
+            }.controlSize(.small)
+            DisclosureGroup {
+                LabeledContent(tool.path.isEmpty ? "설치 대상" : "설치 위치",
+                               value: tool.path.isEmpty ? tool.target : tool.path)
+                    .textSelection(.enabled)
+                LabeledContent("공유 환경", value: tool.shared.joined(separator: " / "))
+            } label: {
+                Text(tool.summary).foregroundStyle(.secondary)
+            }.font(.callout)
             if !tool.note.isEmpty { Text(tool.note).font(.callout) }
-            Text([tool.stateLabel, tool.status, tool.sourceLabel, tool.kind].joined(separator: " · "))
-            Text(tool.versionLabel + " · " + tool.shared.joined(separator: " / "))
-                .font(.callout).foregroundStyle(.secondary)
             if !tool.declared && tool.status != "선언 없음" {
                 Text("설치 선언 없음 · chezmoi-dotfiles 확인 필요").font(.caption).foregroundStyle(.orange)
             }
-            Text(tool.path.isEmpty ? "대상: " + tool.target : tool.path)
-                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+    }
+
+    private func actions(_ tool: ManagedTool) -> some View {
+        ForEach(tool.actions, id: \.self) { operation in
+            Button((verbs[operation] ?? operation) + "…", role: operation == "remove" ? .destructive : nil) {
+                run("preview", [operation, tool.id])
+            }
         }
     }
 }
@@ -323,10 +365,9 @@ struct TaskPanel: View {
         if w.loaded {
             let rows = matches
             Section("작업 목록 · \(rows.count)개") {
-                Picker("상태", selection: $draft.filter) {
-                    ForEach(["열린 작업","진행 중","일시정지","완료","중단","전체"], id: \.self) { Text($0) }
-                }.pickerStyle(.segmented)
-                TextField("이름 또는 유형 검색", text: $draft.search)
+                StatusFilter(options: ["열린 작업","진행 중","일시정지","완료","중단","전체"], selection: $draft.filter)
+                TextField("작업 검색", text: $draft.search, prompt: Text("이름 또는 유형"))
+                    .textFieldStyle(.roundedBorder)
                 if rows.isEmpty { Text("조건에 맞는 작업이 없습니다.").foregroundStyle(.secondary) }
                 ForEach(rows.prefix(draft.limit)) { item in
                     HStack {

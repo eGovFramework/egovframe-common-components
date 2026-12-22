@@ -160,7 +160,6 @@ struct OperationsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model: OperationsSettings
     private let onChanged: () -> Void
-    private let jade = Color(red: 0.12, green: 0.49, blue: 0.45)
 
     init(category: String, onChanged: @escaping () -> Void) {
         _model = StateObject(wrappedValue: OperationsSettings(category: category))
@@ -186,7 +185,7 @@ struct OperationsSheet: View {
                 Text(model.data?.title ?? "운영환경 설정").font(.title2.bold())
                 Spacer()
                 if model.reviewing {
-                    Text(name(model.target) + " · 설치 미리보기").font(.headline)
+                    Text(name(model.target) + (model.canApprove ? " · 설치 미리보기" : " · 설치 승인 불가")).font(.headline)
                 } else {
                     Button("저장값 다시 불러오기", systemImage: "arrow.clockwise") {
                         replacingSelection(.reload)
@@ -223,18 +222,18 @@ struct OperationsSheet: View {
                     if key != model.target { replacingSelection(.target(key)) }
                 })) {
                     ForEach(["mac", "home", "brain"], id: \.self) { key in
-                        Text(name(key) + (data.selections[key] == nil ? "" : " · 저장됨")).tag(key)
+                        Text(name(key)).tag(key)
                     }
                 }.pickerStyle(.segmented)
                 Button("대상 점검", systemImage: "stethoscope") { model.run(.probe) }
             }.padding(.horizontal, 16).padding(.vertical, 10).disabled(model.busy)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let report = model.report { resources(report) }
-                    else {
-                        Text(model.target == "mac" ? "대상 점검으로 이 Mac의 자원과 전체 도구 상태를 확인하세요." : "점검·미리보기·설치 시 기존 SSH 연결로 대상에 접근합니다.")
-                            .foregroundStyle(.secondary)
+                    if model.target != "mac" {
+                        Text("점검·미리보기·설치 시 기존 SSH 연결을 사용합니다.").font(.callout).foregroundStyle(.secondary)
                     }
+                    if let report = model.report { resources(report) }
+                    else { Text("대상 점검으로 자원과 도구 상태를 확인하세요.").foregroundStyle(.secondary) }
                     Text("추천 구성").font(.headline)
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                         ForEach(data.presets) { preset in
@@ -242,12 +241,13 @@ struct OperationsSheet: View {
                         }
                     }
                     HStack {
-                        Text("직접 선택").font(.headline)
-                        Text("구성을 고른 뒤에도 항목을 바꿀 수 있습니다.").foregroundStyle(.secondary)
+                        Text("도구 선택").font(.headline)
                         Spacer()
                         Button("선택 해제") { model.select([]) }.disabled(model.ids.isEmpty)
                     }
-                    Text("Docker 항목은 실행 중인 로컬 ARM64 엔진이 필요합니다. 설치 시 이미지만 받습니다.").font(.callout).foregroundStyle(.secondary)
+                    if data.tools.contains(where: { $0.method == "image" }) {
+                        Text("Docker 항목은 실행 중인 로컬 ARM64 엔진이 필요합니다. 설치 시 이미지만 받습니다.").font(.callout).foregroundStyle(.secondary)
+                    }
                     if !data.links { Text("현재 네트워크 정책에서는 공식 사이트 링크를 열 수 없습니다.").foregroundStyle(.secondary) }
                     ForEach(data.tools) { tool in
                         Divider()
@@ -275,14 +275,14 @@ struct OperationsSheet: View {
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     Text(preset.label).font(.headline)
                     if preset.recommendedTargets.contains(model.target) {
-                        Text("추천").bold().foregroundStyle(jade)
+                        Text("추천").font(.caption.bold()).foregroundStyle(Color.accentColor)
                     }
                 }
                 Text(preset.detail)
                 Text(labels.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                .background(selected ? jade.opacity(0.12) : Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
+                .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -298,8 +298,8 @@ struct OperationsSheet: View {
                 if links, let url = URL(string: tool.url), url.scheme == "https" { Link("공식 사이트", destination: url) }
                 Spacer()
                 if let check {
-                    Text(check.label).bold().foregroundStyle(check.state == "ready" ? jade : Color.orange)
-                } else { Text("미점검").foregroundStyle(.secondary) }
+                    Text(check.label).foregroundStyle(check.state == "ready" ? Color.secondary : Color.orange)
+                } else if model.report != nil { Text("미점검").foregroundStyle(.secondary) }
             }
             Text(tool.detail)
             Text(tool.source + " · " + tool.package + (tool.port > 0 ? " · TCP \(tool.port)" : ""))
@@ -312,7 +312,6 @@ struct OperationsSheet: View {
     private func review(_ data: OperationsConfiguration) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text(model.canApprove ? "설치 전 확인" : "설치 승인 불가").font(.headline)
                 Text(data.tools.filter { model.ids.contains($0.id) }.map(\.label).joined(separator: " · "))
                 if let report = model.report { resources(report) }
                 Divider()
@@ -338,7 +337,7 @@ struct OperationsSheet: View {
                     Button("선택으로 돌아가기") { model.back() }.keyboardShortcut(.cancelAction)
                     Spacer()
                     Button("설치 및 저장 승인…") { model.confirmInstall = true }
-                        .buttonStyle(.borderedProminent).tint(jade).disabled(!model.canApprove)
+                        .buttonStyle(.borderedProminent).disabled(!model.canApprove)
                         .confirmationDialog("\(name(model.target))에 설치하고 선택을 저장할까요?", isPresented: $model.confirmInstall, titleVisibility: .visible) {
                             Button("승인하고 설치") { model.run(.apply) }
                             Button("취소", role: .cancel) {}
@@ -352,10 +351,11 @@ struct OperationsSheet: View {
                                 Button("취소", role: .cancel) {}
                             } message: { Text("현재 선택도 지워집니다. 다른 대상과 설치된 도구는 그대로 둡니다.") }
                         Spacer()
-                        Text((model.ids.isEmpty ? "미구성" : "\(model.ids.count)개 선택") + (model.dirty ? " · 변경됨" : ""))
+                        Text((model.ids.isEmpty ? "미구성" : "\(model.ids.count)개 선택") + (model.dirty ? " · 변경됨" : model.savedIDs != nil ? " · 저장됨" : ""))
+                            .font(.callout).foregroundStyle(.secondary)
                         Button("선택만 저장") { model.run(.save) }
                         Button("설치 미리보기…") { model.run(.plan) }
-                            .buttonStyle(.borderedProminent).tint(jade).disabled(model.ids.isEmpty)
+                            .buttonStyle(.borderedProminent).disabled(model.ids.isEmpty)
                     } else { Spacer() }
                 }
             }.disabled(model.busy)

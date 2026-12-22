@@ -61,6 +61,8 @@ struct ModelLibrarySheet: View {
         @Published var data: LibrarySnapshot?
         @Published var repo = ""
         @Published var name = ""
+        @Published var creatingFolder = false
+        @Published var addingAdapter = false
         @Published var revision = "main"
         @Published var action: Action?
         @Published var review: Review?
@@ -121,6 +123,7 @@ struct ModelLibrarySheet: View {
                         if verb == .edit { draft = nil }
                         if verb == .create {
                             name = ""
+                            creatingFolder = false
                             show([result.directory], open: true)
                         }
                     }
@@ -137,11 +140,11 @@ struct ModelLibrarySheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("LLM 모델 구성 · 보관함").font(.title2.bold())
+                Text("모델 보관함").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if !model.editing {
                     if let data = model.data {
-                        Picker("모델", selection: Binding(get: { data.group }, set: {
+                        Picker("모델 폴더", selection: Binding(get: { data.group }, set: {
                             model.run(.select, Request(group: $0))
                         })) {
                             ForEach(data.groups, id: \.self) { Text($0).tag($0) }
@@ -151,7 +154,7 @@ struct ModelLibrarySheet: View {
                         if let data = model.data, !data.builtIn {
                             model.run(.select, Request(group: data.group))
                         } else { model.run(.status) }
-                    }
+                    }.labelStyle(.iconOnly).help("로컬 목록 새로고침")
                 }
             }.padding(16).disabled(model.busy)
             Divider()
@@ -190,23 +193,28 @@ struct ModelLibrarySheet: View {
             }
             Section {
                 HStack {
-                    TextField("새 모델 이름", text: $model.name, prompt: Text("한글·영문·숫자 등 64자 이내"))
-                    Button("폴더 만들고 열기") {
-                        model.run(.create, Request(group: model.name.trimmingCharacters(in: .whitespaces)))
-                    }.disabled(model.name.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-                HStack {
-                    Text(data.modelFolder).font(.caption.monospaced()).textSelection(.enabled)
+                    Text(data.modelFolder).font(.callout.monospaced()).textSelection(.enabled)
+                        .lineLimit(2).truncationMode(.middle).help(data.modelFolder)
                     Spacer()
-                    Button("Finder에서 폴더 열기") { model.show([data.directory], open: true) }
+                    Button("Finder에서 열기") { model.show([data.directory], open: true) }
+                        .fixedSize().accessibilityLabel("\(data.group) 폴더를 Finder에서 열기")
+                }
+                DisclosureGroup("새 모델 폴더", isExpanded: $model.creatingFolder) {
+                    HStack {
+                        let name = model.name.trimmingCharacters(in: .whitespaces)
+                        TextField("이름", text: $model.name, prompt: Text("한글·영문·숫자 등 64자 이내"))
+                        Button("만들고 열기") { model.run(.create, Request(group: name)) }
+                            .disabled(name.isEmpty || name.count > 64)
+                    }
                 }
             }
             if data.builtIn {
-                if !checks.isEmpty { InferenceDetails(rows: checks) }
-                Section("로컬 LLM · GGUF 개별 백업") {
-                    Text("백업 계획과 전송 시 SSH로 연결합니다. 다시 받으려면 Finder에서 백업과 .sha256 파일을 함께 옮기고 목록을 새로고침하세요.").foregroundStyle(.secondary)
+                Section("GGUF 백업") {
+                    Text("계획 확인과 전송 시 SSH로 연결합니다. 다시 받으려면 백업과 .sha256 파일을 함께 옮기고 목록을 새로고침하세요.")
+                        .font(.callout).foregroundStyle(.secondary)
                     files(data)
                 }
+                if !checks.isEmpty { InferenceDetails(rows: checks) }
             } else {
                 Section("이 Mac의 모델 구성") {
                     LabeledContent("작업대", value: "미연결 · 로컬 파일 보관 전용")
@@ -220,17 +228,20 @@ struct ModelLibrarySheet: View {
                     files(data)
                 }
             }
-            Section("Hugging Face · 공개 PEFT LoRA") {
-                Text("설정과 단일 safetensors 합계 512 MiB 이하 · 별도 LoRA 감지 결과는 Qwen4 항목에서 확인하세요. 병합 여부나 모델 호환성은 판별하지 않습니다.").foregroundStyle(.secondary)
-                TextField("저장소", text: $model.repo, prompt: Text("owner/name"))
-                TextField("리비전", text: $model.revision, prompt: Text("main"))
-                Button("다운로드 계획…") {
-                    let ref = model.revision.trimmingCharacters(in: .whitespacesAndNewlines)
-                    model.run(.adapterPlan, Request(repo: model.repo.trimmingCharacters(in: .whitespacesAndNewlines), revision: ref.isEmpty ? "main" : ref, group: data.group))
-                }.disabled(!data.links || model.repo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
             Section("\(data.group) · LoRA 프리셋") {
-                Text("다운로드한 원본은 공유합니다. 모델별로 배율과 적용 후보 한 개를 따로 저장하며 서버나 가중치를 변경하지 않습니다.").foregroundStyle(.secondary)
+                Text("원본은 공유하고 모델별로 배율과 적용 후보 한 개를 저장합니다. 서버나 가중치는 변경하지 않습니다.")
+                    .font(.callout).foregroundStyle(.secondary)
+                DisclosureGroup("Hugging Face에서 LoRA 받기", isExpanded: $model.addingAdapter) {
+                    let repo = model.repo.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Text("공개 PEFT LoRA만 지원합니다. 설정과 단일 safetensors 합계 512 MiB 이하이며 병합 여부나 모델 호환성은 확인하지 않습니다. 별도 LoRA 감지 결과는 Qwen4에서 확인하세요.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    TextField("저장소", text: $model.repo, prompt: Text("owner/name"))
+                    TextField("리비전", text: $model.revision, prompt: Text("main"))
+                    Button("다운로드 계획…") {
+                        let ref = model.revision.trimmingCharacters(in: .whitespacesAndNewlines)
+                        model.run(.adapterPlan, Request(repo: repo, revision: ref.isEmpty ? "main" : ref, group: data.group))
+                    }.disabled(!data.links || repo.isEmpty)
+                }
                 if data.adapters.isEmpty { Text("저장된 LoRA가 없습니다.").foregroundStyle(.secondary) }
                 ForEach(data.adapters) { item in
                     HStack {
@@ -245,12 +256,15 @@ struct ModelLibrarySheet: View {
                             let preset = data.builtIn ? folder : data.directory.appendingPathComponent("presets").appendingPathComponent(item.id)
                             reveal(folder, ["adapter_model.safetensors", "adapter_config.json"])
                             if item.linked { reveal(preset, ["preset.json", "adapter_config.scaled.json"]) }
-                        }.fixedSize()
+                        }.fixedSize().accessibilityLabel("\(item.repo) 파일을 Finder에서 보기")
                         Button(item.linked ? "수정…" : "연결…") { model.failure = nil; model.draft = item }
+                            .accessibilityLabel("\(item.repo) 프리셋 \(item.linked ? "수정" : "연결")")
                     }
                 }
             }
-            LabeledContent("보관 위치", value: data.folder).textSelection(.enabled)
+            if !data.builtIn {
+                LabeledContent("보관함 위치", value: data.folder).textSelection(.enabled)
+            }
         }.formStyle(.grouped)
     }
 
@@ -278,9 +292,10 @@ struct ModelLibrarySheet: View {
                     Button("Finder에서 보기") {
                         let file = data.directory.appendingPathComponent(item.filename)
                         model.show(item.backedUp ? [file, file.appendingPathExtension("sha256")] : [file])
-                    }
+                    }.accessibilityLabel("\(item.filename) Finder에서 보기")
                 } else if data.builtIn {
                     Button("백업 계획…") { model.run(.plan, Request(id: item.id)) }.disabled(!data.links)
+                        .accessibilityLabel("\(item.label) 백업 계획")
                 }
             }
         }
@@ -298,6 +313,7 @@ struct ModelLibrarySheet: View {
                 Slider(value: item.scale, in: 0...2, step: 0.01) {
                     Text("배율 \(item.wrappedValue.scale.formatted())").monospacedDigit()
                 } minimumValueLabel: { Text("0") } maximumValueLabel: { Text("2") }
+                    .accessibilityLabel("배율").accessibilityValue(item.wrappedValue.scale.formatted())
                 Toggle("이 모델의 적용 후보로 선택", isOn: item.enabled)
                 Text("저장하면 이 모델에 연결하고 원본 alpha에 배율을 곱한 adapter_config.scaled.json을 별도로 만듭니다. 후보로 선택하면 이 모델의 기존 후보만 해제됩니다. 서버와 원본 가중치는 변경하지 않습니다.").foregroundStyle(.secondary)
             }
