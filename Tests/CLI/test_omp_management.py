@@ -51,7 +51,15 @@ class Management(TestCase):
             launch.assert_called_once_with(name+"/local/test")
 
     def test_ghostty_args(self):
-        with patch.object(w,"repo",return_value=Path("/tmp/selected project")),patch.object(w,"run") as run, \
-                patch.object(w.shutil,"which",return_value="/tmp/omp"),patch.object(Path,"is_file",return_value=True):
+        with TemporaryDirectory() as tmp, patch.object(w,"STATE",Path(tmp).resolve()/"packages"), \
+                patch.object(w,"repo",return_value=Path(tmp).resolve()), patch.object(w,"run") as run, \
+                patch.object(w.shutil,"which",return_value="/tmp/omp"), patch.object(Path,"is_file",return_value=True):
+            settings = w.STATE.parent/"session-permissions.json"
+            settings.write_text(json.dumps(dict(default="read", projects={})))
+            settings.chmod(0o600)
             w.open_omp("maru-example/local/test")
-            self.assertEqual(run.call_args.args[-3:],("--offline","--model","maru-example/local/test"))
+            args = run.call_args.args
+            self.assertIn("--offline", args)
+            self.assertEqual(args[args.index("--model")+1], "maru-example/local/test")
+            self.assertEqual(args[args.index("--tools")+1], "read,grep,glob")
+            self.assertNotIn("--auto-approve", args)

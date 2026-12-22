@@ -1,14 +1,14 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
+from lab_runner_case import LabRunnerCase
 from unittest.mock import patch
 
 import lab_repair as repair
 import studio
 
 
-class RepairTests(unittest.TestCase):
+class RepairTests(LabRunnerCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

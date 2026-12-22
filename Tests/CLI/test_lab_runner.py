@@ -1,10 +1,10 @@
-import unittest
+from lab_runner_case import LabRunnerCase
 from unittest.mock import patch
 
 import lab_runner as runner
 
 
-class LabRunner(unittest.TestCase):
+class LabRunner(LabRunnerCase):
     def test_json_input_is_data(self):
         data = {'__proto__': {'polluted': True}, 'key': ['한글\n\0";throw 0;//', 2.5, False, None]}
         self.assertEqual(runner.run('const solve = x => [x, !!x.polluted]', data),
