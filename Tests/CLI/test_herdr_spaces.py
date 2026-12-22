@@ -98,6 +98,45 @@ class HerdrSpaces(unittest.TestCase):
         self.assertEqual([r['space'] for r in second['projects']],['w1','w2'])
         self.assertEqual([w['workspace_id'] for w in self.snapshot['workspaces']],['unrelated','w1','w2'])
 
+    def test_managed_open_reuses_space_and_lists_non_chat_agents_without_granting_access(self):
+        import spaces
+        with patch.object(h.w,'launch_terminal') as launch:
+            first = spaces.command(['open',self.projects[0],'terminal'])['projects'][0]
+            self.assertFalse(self.snapshot['agents'])
+            agent = dict(agent='codex',name='external',agent_status='working',terminal_id='t',
+                         workspace_id=first['space'],cwd=str(self.folder))
+            self.snapshot['agents'] = [agent,agent]
+            second = spaces.command(['open',self.projects[0],'ghostty'])['projects'][0]
+            launch.assert_called_with('herdr','ghostty',self.folder,'/local/bin/codex',spaces=True)
+        self.assertEqual(first['space'],second['space'])
+        self.assertEqual(len(self.snapshot['workspaces']),2)
+        self.assertEqual(second['spaceAgents'],[dict(id='t',name='external',kind='codex',state='working')])
+        self.assertEqual(second['agents'],[])
+        self.assertEqual((second['running'],second['working']),(1,1))
+
+    def test_predictions_change_does_not_rewrite_open_herdr_sessions_or_permissions(self):
+        import agent_hub, lab_inference
+        from test_relay_policy import ASTRA, account
+        snapshot = dict(at=0,accounts=[account('codex',ASTRA)])
+        with patch.object(agent_hub,'projects',return_value=({str(self.folder):'project'},'')), \
+                patch.object(h.relay,'settings',return_value=h.relay.policy.defaults()), \
+                patch.object(relay_usage,'snapshot',return_value=snapshot),patch.object(lab_inference,'target'):
+            key = h.permissions.command(['set','default','develop'])['projects'][0]['id']
+            h.permissions.command(['set',key,'read'])
+            paths = []
+            for value in ('on','off','on'):
+                h.permissions.command(['predictions',value])
+                self.assertEqual(h.permissions.effective(self.folder),'read')
+                self.assertEqual(h.permissions.load()['default'],'develop')
+                with h._lock():
+                    _,flags = h._arguments('omp','read')
+                path = Path(flags[flags.index('--config')+1])
+                paths.append(path)
+                self.assertEqual(h.relay.read(path)['composer'],dict(predictions=value=='on',predictionAlternatives=value=='on'))
+            self.assertFalse(h.relay.read(paths[1])['composer']['predictions'])
+            with self.assertRaises(ValueError):
+                h.permissions.command(['predictions','full'])
+
     def test_counts_each_terminal_once_per_server_including_worktrees(self):
         agent = dict(agent='codex',name='maru-'+'a'*24,agent_status='working',terminal_id='t',
                      workspace_id='w1',cwd=str(self.tree/'subdir'))

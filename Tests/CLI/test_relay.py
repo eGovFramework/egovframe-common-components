@@ -264,6 +264,13 @@ class ManagedSession(unittest.TestCase):
         self.start(automatic=False)
         self.assertIn('blocked',self.send('failure',ASTRA,kind='limit'))
 
+    def test_prediction_consent_must_match_the_launch_plan(self):
+        self.start()
+        relay.permissions.command(['predictions','off'])
+        with patch.object(relay.subprocess,'call') as run, self.assertRaises(ValueError):
+            relay.main('attach',dict(id=self.sid))
+        run.assert_not_called()
+
     def test_local_mode_never_probes_cloud_or_resets(self):
         with patch.object(relay_usage,'snapshot',return_value=self.snapshot) as probe:
             self.assertEqual(self.start(mode='local'),LOCAL)
@@ -273,6 +280,7 @@ class ManagedSession(unittest.TestCase):
             overlay=json.loads(Path(args[args.index('--config')+1]).read_text())
             self.assertIn('--offline',args)
             self.assertEqual(set(overlay['modelRoles'].values()),{LOCAL})
+            self.assertEqual(overlay['composer'],dict(predictions=True,predictionAlternatives=True))
             self.assertEqual(overlay['codexResets']['autoRedeemWeekly'],'no')
             self.assertFalse(overlay['retry']['modelFallback'])
             self.assertNotIn('ANTHROPIC_API_KEY',env)

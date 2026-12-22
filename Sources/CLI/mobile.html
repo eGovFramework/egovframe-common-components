@@ -49,14 +49,11 @@
         <div id="hint" role="status"></div>
         <div id="choices" role="listbox" aria-label="자동 완성"></div>
       </div>
-      <div class="editor">
-        <textarea id="text" rows="2" maxlength="4000" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="메시지" aria-autocomplete="list" aria-controls="choices" placeholder="메시지를 입력하세요" disabled></textarea>
-        <div id="ghost" aria-hidden="true" hidden><span id="prefix"></span><span id="tail"></span></div>
-      </div>
+      <div id="suggestions" role="group" aria-label="다음 요청 추천" hidden></div>
+      <textarea id="text" rows="2" maxlength="4000" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="메시지" aria-autocomplete="list" aria-controls="choices" placeholder="메시지를 입력하세요" disabled></textarea>
       <div class="bar">
         <button id="file" disabled><b>@</b> 파일</button>
         <button id="snippet" disabled><b>/</b> 문구</button>
-        <button id="accept" hidden>로컬 제안 <kbd>Tab</kbd></button>
         <button id="send" aria-label="전송" title="전송" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
         </button>

@@ -306,8 +306,8 @@ struct MenuGroup: Identifiable {
     static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 인덱스 절감 통계",27:"내 문제 풀이 비교 근거 검색 코딩 자동 수정 Qwen4 JavaScript 측정 이력", 3:"Homebrew brew", 8:"ClamAV 예약 정기 검사 격리 치료 알림 LuLu KnockKnock BlockBlock OverSight", 9:"iCloud Google Exchange 메일 캘린더 연락처 미리알림 메모",
         1:"방화벽 FileVault Gatekeeper SIP XProtect", 23:"Syft Gitleaks Trivy SBOM", 4:"날짜 기간 경고 Markdown 마크다운",
         61:"플랜 잔여량 한도 비용 요금 Claude Copilot",62:"라우팅 대체 모델 인계 체크포인트 예비량 복구",
-        WorkPage.spaces.rawValue:"모바일 채팅 Tailscale PWA 자동완성 에이전트 공간 동기화",
-        WorkPage.permissions.rawValue:"자동 승인 전체 허용 개발 권한 읽기 전용 직접 승인",
+        WorkPage.spaces.rawValue:"모바일 채팅 Tailscale PWA 자동완성 에이전트 공간 동기화 Spaces Agents 관리형 Herdr",
+        WorkPage.permissions.rawValue:"자동 승인 전체 허용 개발 권한 읽기 전용 직접 승인 자동 완성 자동완성 추천",
         28:"Home Brain 서버 복구",19:"환경 기준 개발 도구",WorkPage.execution.rawValue:"환경 기준 eGovFrame WAS DB",WorkPage.operations.rawValue:"환경 기준",WorkPage.llm.rawValue:"환경 기준 Brain",
         WorkPage.monitor.rawValue:"Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager",WorkPage.notify.rawValue:"Mattermost ntfy Slack Teams Discord Telegram Matrix Element",
         WorkPage.remote.rawValue:"GitHub GitLab Clone 복제 Sourcetree 브랜치 커밋",5:"저장소 연결 maru-workbench agent-workbench chezmoi-dotfiles",17:"SSH 인증키 공개키 키체인 GitHub GitLab",WorkPage.app.rawValue:"업데이트 이전 버전 복원",
@@ -398,7 +398,9 @@ struct Board:View {
     case 9: OfficePanel(office:office)
     case 8:
         AntivirusPanel(av:av){jump(3)}
-    case 7: AgentHub(w:agents,assistants:assistants,initialFolder:m.projectPath).disabled(packages.busy)
+    case 7: AgentHub(w:agents,assistants:assistants,initialFolder:m.projectPath) { path in
+        openProject(WorkPage.spaces.rawValue,path)
+    }.disabled(packages.busy)
     case 3:
         ToolPanel(w:packages,m:m).disabled(agents.busy)
         if m.loadingReadiness { ProgressView("저장소 확인 중") }

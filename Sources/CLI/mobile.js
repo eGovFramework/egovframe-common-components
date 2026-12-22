@@ -11,7 +11,7 @@ const snippets = [
 const states = {idle: "대기 중", done: "완료", working: "작업 중", blocked: "확인 필요"};
 const stateLabel = state => states[state] || "상태 미확인";
 const threads = new Map();
-let projects = [], project, agent, thread, csrf, online = false, busy = "", refreshing;
+let projects = [], project, agent, thread, csrf, online = false, predictions = false, busy = "", refreshing;
 const ready = () => online && !busy && (agent?.state === "idle" || agent?.state === "done");
 const command = text => /^\s*[!/]/m.test(text) || /[\x00-\x09\x0b-\x1f\x7f]/.test(text);
 
@@ -49,7 +49,7 @@ function selectTarget(projectId, agentId) {
   options("project", projects, project, "프로젝트 없음", p => p.name);
   options("agent", agents, agent, "실행 전", a => `${a.name} · ${stateLabel(a.state)}`);
   const key = agent && JSON.stringify([project.id, agent.id]);
-  if (key && !threads.has(key)) threads.set(key, {messages: document.createElement("div"), draft: ""});
+  if (key && !threads.has(key)) threads.set(key, {messages: document.createElement("div"), draft: "", suggestions: []});
   const next = threads.get(key);
   const changedThread = next !== thread;
   if (changedThread) {
@@ -91,9 +91,14 @@ function applyState(state, startedKind) {
   projects = state.projects.filter(p => p.group === "personal");
   csrf = state.csrf;
   online = true;
+  const resumed = state.predictions && !predictions;
+  predictions = state.predictions;
+  // Turning predictions off leaves the manual @ and / popup alone.
+  if (!predictions && !token) dismiss();
   const added = startedKind && projects.find(p => p.id === project.id)?.agents.find(a =>
     a.kind === startedKind && !project.agents.some(old => old.id === a.id));
   selectTarget(project?.id, added?.id || agent?.id);
+  if (resumed) suggest();
 }
 
 async function refresh() {
@@ -137,6 +142,8 @@ async function recall(action) {
   $("memoryState").textContent = "작업 기억 확인 중…";
   try {
     const {enabled, items} = await api("memory", {project: project.id, action}, request.signal);
+    // Cached candidates may come from history that was just enabled or deleted.
+    if (action !== "status") for (const value of threads.values()) value.suggestions = [];
     if (memoryRequest !== request) return;
     $("memoryState").textContent = !enabled ? "꺼짐" : !items.length ? "켜짐 · 아직 저장된 작업이 없습니다." :
       "전송 여부가 불확실하면 Mac에서 먼저 확인하세요. 복원은 입력창만 채웁니다.";
@@ -172,7 +179,7 @@ $("memory").onclick = () => {
   recall("status");
 };
 $("closeRecall").onclick = () => $("recall").close();
-$("recall").onclose = () => { memoryRequest?.abort(); memoryRequest = null; render(); };
+$("recall").onclose = () => { memoryRequest?.abort(); memoryRequest = null; render(); suggest(); };
 $("start").onclick = () => {
   dismiss();
   refreshing?.abort();
@@ -221,7 +228,8 @@ async function send() {
   lock("답변을 기다리는 중…");
   input.value = "";
   const pending = message("나", text, true);
-  thread.reply = thread.suggestion = "";
+  thread.reply = "";
+  thread.suggestions = [];
   try {
     const result = await api("prompt", {project: project.id, agent: agent.id, text});
     agent.state = result.state;
@@ -249,48 +257,57 @@ function dismiss() {
   clearTimeout(timer);
   lookup?.abort();
   lookup = token = null;
-  $("popup").hidden = $("ghost").hidden = $("accept").hidden = true;
-  input.placeholder = "메시지를 입력하세요";
+  $("popup").hidden = $("suggestions").hidden = true;
   input.removeAttribute("aria-activedescendant");
   $("choices").replaceChildren();
+  $("suggestions").replaceChildren();
 }
 
-function showGhost(value) {
+// Accepting only fills the editor; sending stays a separate, explicit action.
+function accept(value) {
+  if (!ready()) return;
+  input.value = value;
+  dismiss();
+  render();
+  input.focus();
+}
+function showSuggestions(values) {
   const draft = input.value;
-  if (!value || !value.startsWith(draft) || value.length <= draft.length ||
-      value.length > input.maxLength || command(value)) return false;
-  $("prefix").textContent = draft;
-  $("tail").textContent = value.slice(draft.length);
-  $("accept").setAttribute("aria-label", `로컬 제안 삽입: ${value}`);
-  $("ghost").hidden = $("accept").hidden = false;
-  input.placeholder = "";
-  $("ghost").scrollTop = input.scrollTop;
+  const buttons = values.filter(value => value.length > draft.length && value.startsWith(draft) &&
+    value.length <= input.maxLength && !command(value)).map(value => {
+    const button = document.createElement("button");
+    button.textContent = value;
+    button.onmousedown = event => event.preventDefault();
+    button.onclick = () => accept(value);
+    return button;
+  });
+  if (!buttons.length) return false;
+  const key = document.createElement("kbd");
+  key.textContent = "Tab";
+  buttons[0].append(" ", key);
+  $("suggestions").replaceChildren(...buttons);
+  $("suggestions").hidden = false;
   return true;
 }
 function suggest() {
   const draft = input.value;
-  if (document.hidden || !ready() || token || !thread.reply || draft.length > 200 || command(draft) ||
+  if (!predictions || document.hidden || !ready() || token || !thread.reply || draft.length > 200 || command(draft) ||
       input.selectionStart !== draft.length || input.selectionEnd !== draft.length) return;
-  if (thread.suggestion && (draft === thread.suggestion || showGhost(thread.suggestion))) return;
+  clearTimeout(timer);
+  lookup?.abort();
+  if (thread.suggestions.includes(draft) || showSuggestions(thread.suggestions)) return;
   const body = {project: project.id, agent: agent.id, previous: thread.previous, reply: thread.reply, draft};
   timer = setTimeout(async () => {
     const request = lookup = new AbortController();
     try {
-      const {suggestion} = await api("suggest", body, request.signal);
-      if (lookup === request && ready() && input.value === draft && showGhost(suggestion)) {
-        thread.suggestion = suggestion;
-      }
+      const {suggestions} = await api("suggest", body, request.signal);
+      // Draft edits and agent switches dismiss(), which replaces the current lookup.
+      if (lookup !== request || !ready() || input.value !== draft) return;
+      thread.suggestions = suggestions;
+      showSuggestions(suggestions);
     } catch { /* Optional local suggestions must not interrupt composition. */ }
   }, 380);
 }
-input.onscroll = () => { $("ghost").scrollTop = input.scrollTop; };
-$("tail").onclick = $("accept").onclick = () => {
-  if (!ready() || $("ghost").hidden) return;
-  input.value = thread.suggestion;
-  dismiss();
-  render();
-  input.focus();
-};
 
 function highlight(index) {
   const choices = $("choices").children;
@@ -385,9 +402,9 @@ input.onkeydown = event => {
   } else if (rows.length && !event.shiftKey && (key === "Tab" || key === "Enter")) {
     event.preventDefault();
     rows[selected].click();
-  } else if (key === "Tab" && !event.shiftKey && !$("ghost").hidden) {
+  } else if (key === "Tab" && !event.shiftKey && !$("suggestions").hidden) {
     event.preventDefault();
-    $("accept").click();
+    $("suggestions").firstElementChild.click();
   } else if (key === "Enter" && !event.shiftKey &&
              (event.ctrlKey || event.metaKey || matchMedia("(pointer: fine)").matches)) {
     event.preventDefault();

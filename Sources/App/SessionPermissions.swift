@@ -4,6 +4,7 @@ struct SessionPermissions: View {
     private struct Report: Decodable {
         struct Project: Decodable, Identifiable { let id, label, path, mode:String }
         let defaultMode,issue:String
+        let predictions:Bool
         let projects:[Project]
     }
     private struct Change { let id, label, mode:String }
@@ -51,6 +52,15 @@ struct SessionPermissions: View {
             Button("저장"){Task {await load(["set",change.id,change.mode])}}
         } message:{change in
             Text(change.label+" → "+Self.titles[change.mode]!+"\n전체 허용은 모바일에서도 파일 삭제·셸 명령을 별도 확인 없이 실행할 수 있습니다.")
+        }
+        if let report {
+            Section("자동 완성") {
+                Toggle("다음 요청 추천 · 최대 4개", isOn:Binding(get:{report.predictions},set:{on in
+                    Task {await load(["predictions",on ? "on":"off"])}
+                }))
+                Text("새 관리형 OMP와 Herdr OMP는 답변마다 전체 대화를 모델에 한 번 더 보내며 사용량이 차감될 수 있습니다. Mac과 모바일 채팅의 추천은 이 Mac에서 생성합니다.").font(.caption).foregroundStyle(.secondary)
+                Text("추천을 선택하면 입력창만 채웁니다. 꺼도 @파일과 /작업은 사용할 수 있습니다.").font(.caption).foregroundStyle(.secondary)
+            }.disabled(busy)
         }
         if let report, !report.projects.isEmpty {
             Section("프로젝트별 설정") {

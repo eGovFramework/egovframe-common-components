@@ -9,7 +9,8 @@ private struct SpaceList: Decodable, Equatable {
     struct Project: Decodable, Identifiable, Equatable {
         let id, name, group, path, space, permission:String
         let running, working:Int
-        let agents:[Agent]
+        let predictions:Bool
+        let agents, spaceAgents:[Agent]
         var label:String {
             let category = ["personal":"개인","si":"SI","public":"공공기관"][group] ?? group
             return "\(category) · \(name)"
@@ -179,6 +180,62 @@ private struct MobileControls:View {
     }
 }
 
+private struct SpaceAgents:View {
+    let project:SpaceList.Project
+    private static let states = ["working":"작업 중","idle":"입력 대기","done":"완료","blocked":"확인 필요","unknown":"상태 미확인"]
+    var body:some View {
+        if !project.spaceAgents.isEmpty {
+            DisclosureGroup("Agents · 이 공간 \(project.spaceAgents.count)개") {
+                ForEach(project.spaceAgents) { agent in
+                    HStack {
+                        Label(agent.name,systemImage:"terminal").lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(Self.states[agent.state] ?? agent.state).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ManagedHerdr:View {
+    let path:String
+    let terminal:String?
+    let openSpaces:(String)->Void
+    @Environment(\.scenePhase) private var phase
+    @ObservedObject private var model = HerdrModel.shared
+    var body:some View {
+        Section("관리형 Herdr") {
+            let project = model.list?.projects.first(where:{$0.path==path})
+            HStack {
+                if let project {
+                    VStack(alignment:.leading,spacing:4) {
+                        Text(project.space.isEmpty ? "실행할 때 프로젝트 공간을 만듭니다.":"Space · \(project.space)")
+                        Text("프로젝트 전체 \(project.running)개 실행 · \(project.working)개 작업 중").foregroundStyle(.secondary)
+                    }
+                } else if path.isEmpty {
+                    Text("위에서 프로젝트를 선택하세요.").foregroundStyle(.secondary)
+                } else if model.list != nil {
+                    Text("Herdr 공간에 연결하려면 프로젝트 모음에 등록하세요.")
+                } else if model.issue.isEmpty {
+                    ProgressView("공간 확인 중…").controlSize(.small)
+                }
+                Spacer()
+                Button("Spaces · Agents"){openSpaces(path)}.disabled(project == nil)
+                Button("관리형 Herdr 실행") {
+                    if let terminal, let project {model.update(["open",project.id,terminal])}
+                }.buttonStyle(.borderedProminent).disabled(terminal == nil || project == nil)
+            }
+            if let project {SpaceAgents(project:project)}
+            if !model.issue.isEmpty {Text(model.issue).foregroundStyle(.orange)}
+            if !model.activity.isEmpty {ProgressView(model.activity).controlSize(.small)}
+        }.disabled(!model.activity.isEmpty)
+        .task(id:phase == .active && !path.isEmpty) {
+            if phase == .active && !path.isEmpty {await model.observe()}
+        }
+    }
+}
+
 struct HerdrPanel:View {
     let initialPath:String?
     @Environment(\.scenePhase) private var phase
@@ -214,8 +271,9 @@ struct HerdrPanel:View {
                 HStack {
                     Text(p.space.isEmpty ? "미연결":"공간 \(p.space) · \(p.working)개 작업 중")
                     Spacer()
-                    Button("Herdr에서 열기"){ if let terminal { model.update(["open",p.id,terminal]) } }.disabled(terminal==nil)
+                    Button("관리형 Herdr 실행"){ if let terminal { model.update(["open",p.id,terminal]) } }.disabled(terminal==nil)
                 }
+                SpaceAgents(project:p)
                 ManagedTerminalChoice(selection:$terminal)
                 if p.group=="personal" {
                     HStack {
@@ -241,6 +299,9 @@ struct HerdrPanel:View {
             Button(args.first=="sync" ? "공간 동기화":"시작"){model.update(args)}
         } message:{ args in
             Text(args.first=="sync" ? "저장소마다 터미널을 시작하므로 메모리와 셸 초기화 자원을 사용합니다. 기존 공간을 닫지 않습니다.":"\(args[2]) · \(args[3])\n전체 허용은 파일 삭제와 명령 실행도 자동 승인합니다. 모델 사용량이 차감될 수 있고, 입력 및 프로젝트 자료가 제공자에게 전달될 수 있습니다.")
+            if args.first=="start", args[2]=="omp", selected?.predictions==true {
+                Text("다음 요청 추천을 위해 답변마다 대화 전체를 모델에 한 번 더 전송합니다.")
+            }
         }
         if let p=selected, p.group=="personal" { SpaceComposer(project:p).id(p.id) }
         MobileControls()
@@ -328,7 +389,7 @@ private struct SpaceComposer:View {
                 Button(sending ? "대기 중…":"보내기"){send()}.keyboardShortcut(.return,modifiers:.command)
                     .disabled(!ready || sending || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || draft.count>4000)
             }.disabled(sending)
-            .task(id:[draft,reply,agent,String(ready),String(sending)]) { await complete() }
+            .task(id:[draft,reply,agent,String(ready),String(sending),String(project.predictions)]) { await complete() }
             if !suggestions.isEmpty {
                 ForEach(suggestions,id:\.self){item in Button { accept(item) } label:{Label(item,systemImage:"arrow.turn.down.right").lineLimit(2)}.buttonStyle(.plain).foregroundStyle(.secondary)}
             }
@@ -346,15 +407,14 @@ private struct SpaceComposer:View {
         }
         let part = String(text.split(whereSeparator:\.isWhitespace).last ?? "")
         let file = part.hasPrefix("@") && text.hasSuffix(part)
-        guard file || (!reply.isEmpty && text.count<=200) else {return}
+        guard file || (project.predictions && !previous.isEmpty && !reply.isEmpty && text.count<=200) else {return}
         do {
             try await Task.sleep(for:.milliseconds(350))
             let input = file ? String(part.dropFirst()) : String(decoding:try JSONEncoder().encode(["draft":text,"previous":String(previous.suffix(1200)),"reply":String(reply.suffix(1200))]),as:UTF8.self)
             let choices = try await Task.detached {
                 let data = try queryData("spaces",file ? ["files",id]:["suggest",id,target],input:input)
                 if file { return try JSONDecoder().decode([String].self,from:data).prefix(4).map{String(text.dropLast(part.count))+"@"+$0+" "} }
-                let next = try JSONDecoder().decode(String.self,from:data)
-                return next.isEmpty ? []:[next]
+                return try JSONDecoder().decode([String].self,from:data)
             }.value
             try Task.checkCancellation(); suggestions=choices
             if !file && text.isEmpty && memory?.enabled==true {await recall("status")}

@@ -10,6 +10,7 @@ import time
 
 import next_task
 import relay
+import session_permissions as permissions
 import workbench as w
 
 _PRIVATE = re.compile(r'-----BEGIN|://|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|eyJ)|password|passwd|passphrase|bearer|authorization|cookie|secret|credential|private[ _-]?key|api[ _-]?key|비밀|암호|인증키|비밀번호|토큰\s*[:=]|[a-z0-9_+-]{32,}',re.I)
@@ -76,10 +77,12 @@ def begin(path,agent,text):
         if data is None:
             return None
         items = data['items']
-        source = next((v for v in sorted(items.values(),key=lambda v:-v['at']) if v['state']=='next' and v['text']==text),None)
         if not _safe(text):
             items.pop(agent,None)
             return None
+        # This agent's own offer describes the context best, then the newest one.
+        source = next((v for v in sorted(items.values(),key=lambda v:(v['agent']!=agent,-v['at']))
+                       if v['state']=='next' and (v['text']==text or text in v.get('choices',()))),None)
         if source:
             # Learn only a recommendation the user actually submitted, never a model's own output alone.
             data['history'][source['topic']] = text
@@ -101,24 +104,38 @@ def complete(path,agent,token,result):
         item = data and data['items'].get(agent)
         if not item or item['id']!=token:
             return
-        topic = _topic(result['text'])
-        choice = data['history'].get(topic)
-        if not choice or choice==item['text']:
-            choice = next_task.template(item['text'],result['text'],'')
-        item.update(state='next',topic=topic,text=choice,at=time.time())
+        choice = None
+        if permissions.predictions_enabled():
+            topic = _topic(result['text'])
+            choice = data['history'].get(topic)
+            if not choice or choice==item['text']:
+                choice = next_task.templates(item['text'],result['text'],'')[0]
+        # The request is finished: without a storable recommendation nothing is left to resume.
+        if _safe(choice):
+            item.update(state='next',topic=topic,text=choice,at=time.time())
+        else:
+            del data['items'][agent]
 
 
 def predict(path,agent,previous,reply,draft):
+    if not permissions.predictions_enabled():
+        return []
     topic = _topic(reply)
     with _record(path) as data:
-        choice = data and data['history'].get(topic)
+        learned = data and data['history'].get(topic)
         item = data and data['items'].get(agent)
         version = item and item['id']
-    if not choice or not choice.startswith(draft) or choice in (previous,draft):
-        choice = next_task.suggest(previous,reply,draft)
-    if version and not draft and _safe(choice):
+    choices = next_task.suggest(previous,reply,draft)
+    if learned and learned.startswith(draft) and learned not in (previous,draft):
+        choices = next_task.top([learned,*choices])
+    offered = [choice for choice in choices if _safe(choice)]
+    if version and offered:
         with _record(path) as data:
             item = data and data['items'].get(agent)
             if item and item['id']==version and item['state']=='next' and item['topic']==topic:
-                item['text']=choice
-    return choice
+                if draft:
+                    # Prefix completions can be sent too; the restorable first item stays.
+                    item['choices'] = list(dict.fromkeys([*offered,*item.get('choices',())]))[:8]
+                else:
+                    item.update(text=offered[0],choices=offered)
+    return choices

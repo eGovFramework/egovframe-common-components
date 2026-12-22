@@ -41,7 +41,8 @@ def _projects():
         uid = hashlib.sha256(os.fsencode(key)).hexdigest()
         projects[uid] = dict(id=uid, name=row['name'], group=row['group'], path=path,
                              permission=permissions.LABELS[permissions.effective(path,cfg)],
-                             space='', running=0, working=0, agents=[])
+                             predictions=permissions.predictions_enabled(cfg),
+                             space='', running=0, working=0, agents=[], spaceAgents=[])
         roots[key] = projects[uid]
     # An explicitly registered checkout wins over another repository's worktree list.
     for row in rows:
@@ -179,10 +180,13 @@ def _count(agents, roots, dedicated):
         row['working'] += int(state=='working')
         if dedicated and row['space']==agent['workspace_id']:
             record = _receipt(agent,row)
+            if record and record['kind']=='omp' and state in READY and _channel(record['pid']).is_dir():
+                state = 'working'
+                row['working'] += 1
+            # The desktop roster is read-only. Chat still requires a matching launch receipt.
+            entry = dict(id=str(terminal),name=agent.get('name') or str(terminal),kind=_kind(agent),state=state)
+            row['spaceAgents'].append(entry)
             if record:
-                if record['kind']=='omp' and state in READY and _channel(record['pid']).is_dir():
-                    state = 'working'
-                    row['working'] += 1
                 if state in READY:
                     try:
                         if _foreground(agent,record['kind'])!=record['pid']:
@@ -193,6 +197,7 @@ def _count(agents, roots, dedicated):
                         state = 'unknown'
                 mode = permissions.LABELS.get(record.get('mode'),'이전 세션')
                 label = mode+' · '+record['label']+' · '+agent['name'][-4:]
+                entry.update(name=label,state=state)
                 row['agents'].append(dict(id=agent['name'],name=label,state=state,kind=record['kind']))
 
 
@@ -293,7 +298,7 @@ def _omp_model():
     model = choices['lead'][0]['model']
     require(relay_usage.provider_id(model)==choices['lead'][0]['id'],'허용된 OMP 모델을 확인하세요.')
     lab_inference.target(model)
-    return model,relay.overlay(cfg,choices,model,[model])
+    return model,relay.overlay(cfg,choices,model,[model],predictions=permissions.predictions_enabled())
 
 
 def _arguments(kind,mode):
@@ -303,7 +308,8 @@ def _arguments(kind,mode):
         return ('Codex' if kind=='codex' else 'Claude Code'),flags
     model,overlay = _omp_model()
     overlay['tools'] = dict(approvalMode=permissions.OMP[mode])
-    config = ROOT/('omp-'+hashlib.sha256((model+':'+mode).encode()).hexdigest()+'.yml')
+    key = f"{model}:{mode}:{overlay['composer']['predictions']}"
+    config = ROOT/('omp-'+hashlib.sha256(key.encode()).hexdigest()+'.yml')
     relay.store(config,overlay)
     return 'OMP · '+model, ['--offline','--model',model,'--config',str(config),*flags,
             '--no-session','--no-skills','--no-extensions','--no-judge','--no-spotlight',

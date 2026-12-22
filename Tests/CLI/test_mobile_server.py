@@ -44,6 +44,9 @@ class MobileTests(unittest.TestCase):
                                                                     dict(row, id='public', group='public')])
         self.spaces.inventory.return_value = self.snapshot
         self.spaces.personal_path.return_value = str(self.root)
+        setting = patch.object(mobile.session_permissions, 'predictions_enabled', return_value=True)
+        self.predictions = setting.start()
+        self.addCleanup(setting.stop)
 
     def request(self, path, data=None, headers=None, duplicate=None):
         conn = http.client.HTTPConnection(*self.server.server_address, timeout=2)
@@ -119,12 +122,22 @@ class MobileTests(unittest.TestCase):
 
     def test_suggestions_require_personal_agent_and_do_not_send_prompts(self):
         data = dict(project=PROJECT, agent='agent', previous='처음', reply='응답', draft='다음')
-        with patch.object(mobile.space_memory, 'predict', return_value='다음 제안') as suggest:
+        choices = ['다음 제안', '다음 검증을 알려줘']
+        with patch.object(mobile.space_memory, 'predict', return_value=choices) as suggest:
             self.assertEqual(self.request('/api/suggest', dict(data, project='si'))[0], 403)
             self.assertEqual(self.request('/api/suggest', dict(data, agent='other'))[0], 403)
-            self.assertEqual(self.request('/api/suggest', data), (200, {'suggestion': '다음 제안'}))
+            self.assertEqual(self.request('/api/suggest', data), (200, {'suggestions': choices}))
             suggest.assert_called_once_with(str(self.root),'agent','처음', '응답', '다음')
         self.spaces.prompt.assert_not_called()
+
+    def test_disabled_predictions_are_reported_and_never_computed(self):
+        self.predictions.return_value = False
+        data = dict(project=PROJECT, agent='agent', previous='처음', reply='응답', draft='')
+        self.assertIs(self.request('/api/state')[1]['predictions'], False)
+        with patch.object(mobile.space_memory, 'predict') as suggest:
+            self.assertEqual(self.request('/api/suggest', data), (200, {'suggestions': []}))
+            self.assertEqual(self.request('/api/suggest', dict(data, project='si'))[0], 403)
+            suggest.assert_not_called()
 
     def test_file_search_never_walks_links_hidden_or_sensitive_paths(self):
         for path in ['src/App.swift', 'README.md', '.git/info.py', 'secret.py', 'keys/data.ts',

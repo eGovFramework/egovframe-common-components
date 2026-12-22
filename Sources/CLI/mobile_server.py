@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import herdr_spaces
+import session_permissions
 import space_memory
 
 
@@ -166,7 +167,8 @@ class _Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = _dispatch
 
     def _state(self, snapshot):
-        self._json({'projects': _projects(snapshot), 'csrf': self.server.csrf})
+        self._json({'projects': _projects(snapshot), 'csrf': self.server.csrf,
+                    'predictions': session_permissions.predictions_enabled()})
 
     def _post(self):
         fields = POST_FIELDS.get(self.path)
@@ -202,7 +204,9 @@ class _Handler(BaseHTTPRequestHandler):
             if not any(a['id'] == agent for p in projects if p['id'] == project for a in p['agents']):
                 return self.send_error(403)
             path = herdr_spaces.personal_path(project)
-            return self._json({'suggestion': space_memory.predict(path,agent,data['previous'],data['reply'],data['draft'])})
+            suggestions = (space_memory.predict(path,agent,data['previous'],data['reply'],data['draft'])
+                           if session_permissions.predictions_enabled() else [])
+            return self._json({'suggestions': suggestions})
         # Herdr rechecks personal scope, pane ownership, idle state and prompt
         # safety at dispatch time, not against the browser's last snapshot.
         reply = herdr_spaces.prompt(project, agent, data['text'])

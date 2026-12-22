@@ -28,8 +28,13 @@ def load():
     require(info.st_uid==os.getuid() and not info.st_mode&0o077 and info.st_size<=262144 and file.is_file(),error)
     cfg = json.loads(file.read_text())
     require(isinstance(cfg,dict) and cfg.get('default') in tuple(LABELS) and isinstance(cfg.get('projects'),dict)
+            and isinstance(cfg.get('predictions',True),bool)
             and all(mode in tuple(LABELS) for mode in cfg['projects'].values()),error)
     return cfg
+
+
+def predictions_enabled(cfg=None):
+    return (load() if cfg is None else cfg).get('predictions',True)
 
 
 def _key(path):
@@ -71,20 +76,23 @@ def arguments(kind,mode,*,managed=False):
 
 def command(args):
     import agent_hub,relay
-    require(args==['status'] or (len(args)==3 and args[0]=='set'),'maru session-permissions status | set default|<프로젝트 ID> full|develop|read|ask|inherit')
+    require(args in (['status'],['predictions','on'],['predictions','off']) or (len(args)==3 and args[0]=='set'),
+            'maru session-permissions status | predictions on|off | set default|<프로젝트 ID> full|develop|read|ask|inherit')
     paths,issue = agent_hub.projects()
     projects = [dict(id=_key(p),path=p,label=label) for p,label in paths.items() if Path(p).is_dir()]
-    if args[0]=='set':
-        _,key,mode = args
+    if args[0]!='status':
         file = _path()
         require(file.parent.resolve()==file.parent,'권한 설정 경로 확인 필요')
         file.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         with relay.lock(file.with_suffix('.lock'),True):
             cfg = load()
-            if key=='default':
-                require(mode in LABELS,'기본 권한을 선택하세요.')
-                cfg['default']=mode
+            if args[0]=='predictions':
+                cfg['predictions']=args[1]=='on'
+            elif args[1]=='default':
+                require(args[2] in LABELS,'기본 권한을 선택하세요.')
+                cfg['default']=args[2]
             else:
+                _,key,mode = args
                 require(any(row['id']==key for row in projects),'프로젝트가 변경되었습니다. 목록을 갱신하세요.')
                 if mode=='inherit':
                     cfg['projects'].pop(key,None)
@@ -96,7 +104,7 @@ def command(args):
         cfg=load()
     for row in projects:
         row['mode']=cfg['projects'].get(row['id'],'inherit')
-    return dict(defaultMode=cfg['default'],projects=projects,issue=issue)
+    return dict(defaultMode=cfg['default'],predictions=predictions_enabled(cfg),projects=projects,issue=issue)
 
 
 if __name__=='__main__':

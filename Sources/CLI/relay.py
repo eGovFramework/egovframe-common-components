@@ -97,8 +97,10 @@ def scope_for(project, cfg, choices):
     require(choices['lead'], '예비량을 충족하는 허용 모델이 없습니다. 로그인과 로컬 연결을 확인하세요.')
     allowed = {item['model']:item['id'] for group in choices.values() for item in group}
     info = root.stat()
+    prefs = permissions.load()
     return dict(project=project, identity=[info.st_dev,info.st_ino], policy=ops.digest(cfg),
-                permission=permissions.effective(project),allowed=allowed, targets={model:lab_inference.target(model) for model in allowed})
+                permission=permissions.effective(project,prefs),predictions=permissions.predictions_enabled(prefs),
+                allowed=allowed, targets={model:lab_inference.target(model) for model in allowed})
 
 
 def launch(db, cfg, project, terminal, token=None, resume=None):
@@ -125,6 +127,7 @@ def launch(db, cfg, project, terminal, token=None, resume=None):
     message = (f"관리형 OMP · {label}\n{project}\n시작 · {lead['model']}\n"
                + ('이전 대화 요약과 변경된 파일 경로가 허용 모델에 전달될 수 있습니다.\n' if resume else '')
                + '세션 권한 · '+permissions.LABELS[scope['permission']]+'\n'
+               + ('다음 요청 자동 완성 · 답변마다 대화 전체를 모델에 한 번 더 전송합니다.\n' if scope['predictions'] else '')
                + '허용 모델 · '+', '.join(sorted(scope['allowed']))
                + '\n요청·코드·도구 결과가 허용 모델에 전달될 수 있습니다. 프로젝트와 모든 전송 대상을 확인하세요.'
                + ('\n목표·진행 요약과 파일 경로를 이 Mac에 저장합니다.' if cfg['checkpoint'] else '\n종료 후 인계 기록을 남기지 않습니다.')
@@ -178,7 +181,7 @@ def launch(db, cfg, project, terminal, token=None, resume=None):
     return page.execute('run',token)
 
 
-def overlay(cfg, choices, model, allowed):
+def overlay(cfg, choices, model, allowed, *, predictions):
     def first(role):
         return next((r['model'] for r in choices[role] if r['model'] in allowed), model)
     roles = dict.fromkeys('default vision plan commit tiny memory widget'.split(), model)
@@ -191,7 +194,8 @@ def overlay(cfg, choices, model, allowed):
                           peerMessaging=True, showResolvedModelBadge=True, completionProbe=False),
                 codexResets=dict(autoRedeem5h='no',autoRedeemWeekly='no',expirySalvage=False),
                 claudeResets=dict(autoRedeem5h='no',autoRedeemWeekly='no',autoRedeemFable='no'),
-                advisor=dict(enabled=False), composer=dict(predictions=False), recap=dict(enabled=False),
+                advisor=dict(enabled=False), composer=dict(predictions=predictions,predictionAlternatives=predictions),
+                recap=dict(enabled=False),
                 autolearn=dict(enabled=False), memory=dict(backend='off'), modelPreset=None,
                 providers=dict(cacheWarming='off'), autoResume=False, models=dict(noJudge=True,noSpotlight=True))
 
@@ -259,6 +263,7 @@ def attach(db, cfg, sid):
         actual = scope_for(project,cfg,choices)
         require(actual['identity']==scope['identity'] and actual['policy']==scope['policy']
                 and actual['permission']==scope.get('permission')
+                and actual['predictions']==scope.get('predictions')
                 and all(scope['targets'].get(k)==v for k,v in actual['targets'].items()), '실행 대상이 달라졌습니다. 다시 확인하세요.')
         model = session['model']
         if model not in [r['model'] for r in choices['lead']]:
@@ -273,7 +278,7 @@ def attach(db, cfg, sid):
         env['MARU_RELAY_PERMISSION'] = mode
         with tempfile.TemporaryDirectory(dir=folder) as tmp, journal(folder,mode) as storage:
             config = Path(tmp)/'session.yml'
-            store(config,overlay(cfg,choices,model,actual['allowed']))
+            store(config,overlay(cfg,choices,model,actual['allowed'],predictions=actual['predictions']))
             args = [binary,*storage,'--config',str(config),'--no-extensions',
                     '--trusted-extension',str(BASE/'relay_session.ts'),'--model',model,
                     '--no-judge','--no-spotlight','--service-tier','none',*permissions.arguments('omp',mode,managed=True)]

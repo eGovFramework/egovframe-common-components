@@ -21,11 +21,25 @@ _STEPS = (
 
 
 def suggest(previous, reply, draft):
+    """Up to four next requests: at most one from the device model, then local phrases."""
     if not all(isinstance(s, str) for s in (previous, reply, draft)):
         raise ValueError('추천 입력 형식을 확인하세요.')
     if not previous.strip() or not reply.strip() or len(draft)>200 or draft.lstrip().startswith(('/', '@', '!')):
-        return ''
+        return []
     previous, reply = previous[-1200:], reply[-1200:]
+    model = _model(previous,reply,draft)
+    return top(([model] if model else [])+templates(previous,reply,draft))
+
+
+def top(choices):
+    """First four distinct sentences; trailing punctuation does not make a new one."""
+    found = {}
+    for text in choices:
+        found.setdefault(text.rstrip('.!?？'),text)
+    return list(found.values())[:4]
+
+
+def _model(previous,reply,draft):
     if _HELPER.is_file() and _BUSY.acquire(blocking=False):
         try:
             data = json.dumps(dict(previous=previous,reply=reply,draft=draft),ensure_ascii=False)
@@ -41,13 +55,14 @@ def suggest(previous, reply, draft):
             pass
         finally:
             _BUSY.release()
-    return template(previous,reply,draft)
+    return None
 
 
-def template(previous,reply,draft):
-    choices = [(pattern,text) for pattern,text in _STEPS if text.startswith(draft) and text not in (draft,previous.strip())]
-    for context in (reply,previous):
-        for pattern,text in choices:
-            if re.search(pattern,context,re.I):
-                return text
-    return choices[0][1] if choices else ''
+def templates(previous,reply,draft):
+    """Local phrases: specific matches for the reply, then the request, then the general one."""
+    usable = [(pattern,text) for pattern,text in _STEPS if text.startswith(draft) and text not in (draft,previous.strip())]
+    ranked = [text for context in (reply,previous) for pattern,text in usable
+              if pattern!='.' and re.search(pattern,context,re.I)]
+    ranked += [text for pattern,text in usable if pattern=='.']
+    # A typed prefix that fits no context still completes to one phrase.
+    return top(ranked) or [text for _,text in usable[:1]]

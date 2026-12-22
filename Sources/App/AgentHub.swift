@@ -168,6 +168,7 @@ struct AgentHub: View {
     @ObservedObject var w: Workspace
     @ObservedObject var assistants: AssistantModel
     let initialFolder: String?
+    let openSpaces: (String) -> Void
     @AppStorage("workspaceTerminal") private var terminalName: String?
     private var terminal: LaunchTerminal? { terminalName.flatMap(LaunchTerminal.init(rawValue:)) }
     @StateObject private var session = AgentSession()
@@ -220,6 +221,8 @@ struct AgentHub: View {
                         .disabled(terminal == nil || session.loading || w.busy || session.folder.isEmpty || !inventory.restriction.isEmpty || inventory.tools.first(where: { $0.id == "omp" })?.path.isEmpty != false)
                 }
             }
+            ManagedHerdr(path:session.folder,terminal:terminal?.rawValue,openSpaces:openSpaces)
+                .disabled(session.loading || w.busy)
             Section {
                 HStack {
                     Text(terminal?.label ?? "위에서 기본 터미널을 선택하세요.")

@@ -78,13 +78,9 @@ p { color: var(--muted); font-size: 14px; }
 .composer, #popup, dialog { border: 1px solid var(--line); border-radius: 20px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
 .composer { position: relative; padding: 10px; }
 .composer:focus-within { border-color: var(--accent); }
-.editor { position: relative; }
-textarea, #ghost { padding: 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; }
-textarea { display: block; width: 100%; resize: none; field-sizing: content; min-height: 3em; max-height: 18dvh; }
-#ghost { position: absolute; inset: 0; overflow: hidden; color: var(--muted); pointer-events: none; }
-#prefix { visibility: hidden; }
-#tail { pointer-events: auto; cursor: pointer; }
-#accept { color: var(--accent); padding: 0 5px; font-size: 13px; }
+textarea { display: block; width: 100%; padding: 0 6px; resize: none; field-sizing: content; min-height: 3em; max-height: 18dvh; white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; }
+#suggestions { max-height: 25dvh; overflow-y: auto; overscroll-behavior: contain; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+#suggestions button { display: block; width: 100%; padding: 8px 6px; text-align: left; color: var(--accent); font-weight: 400; }
 @media (pointer: coarse), (max-width: 380px) { kbd { display: none; } }
 textarea:focus { outline: none; }
 textarea::placeholder { color: var(--muted); }

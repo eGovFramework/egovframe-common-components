@@ -37,16 +37,29 @@ class Checkpoints(unittest.TestCase):
         memory.status(p,'enable')
         token = memory.begin(p,'first','결과 확인')
         memory.complete(p,'first',token,dict(state='idle',text='실패: 내부 상세 데이터'))
-        with patch.object(memory.next_task,'suggest',return_value='실패한 케이스를 정리해줘'):
-            learned = memory.predict(p,'first','결과 확인','실패','')
-        self.assertEqual(memory.status(p)['items'][0]['text'],learned)
+        offered = ['실패 로그를 요약해줘','실패 범위를 알려줘','실패한 케이스를 정리해줘','실패 원인을 찾아줘']
+        with patch.object(memory.next_task,'suggest',return_value=offered):
+            self.assertEqual(memory.predict(p,'first','결과 확인','실패',''),offered)
+        self.assertEqual(memory.status(p)['items'][0]['text'],offered[0])
         self.assertNotIn('내부 상세 데이터',memory._location(p)[0].read_text())
+        learned = offered[2]
         memory.begin(p,'second',learned)
-        with patch.object(memory.next_task,'suggest',side_effect=AssertionError):
-            self.assertEqual(memory.predict(p,'third','다시 검사','오류가 발생했습니다','실패'),learned)
+        with patch.object(memory.next_task,'suggest',return_value=offered):
+            self.assertEqual(memory.predict(p,'third','다시 검사','오류가 발생했습니다','실패'),
+                             [learned,offered[0],offered[1],offered[3]])
         p.rename(p.parent/'old')
         p.mkdir()
         self.assertFalse(memory.status(p)['enabled'])
+
+    def test_predictions_off_finishes_pending_without_new_recommendation(self):
+        p = self.first
+        memory.status(p,'enable')
+        token = memory.begin(p,'agent','결과 확인')
+        with patch.object(memory.permissions,'predictions_enabled',return_value=False), \
+                patch.object(memory.next_task,'suggest',side_effect=AssertionError):
+            self.assertEqual(memory.predict(p,'agent','결과 확인','실패',''),[])
+            memory.complete(p,'agent',token,dict(state='idle',text='실패'))
+        self.assertEqual(memory.status(p),dict(enabled=True,items=[]))
 
     def test_secret_exclusion_and_separate_agent_records(self):
         p = self.first
