@@ -124,11 +124,15 @@ struct RemoteBrowser: View {
                     }.frame(maxWidth:290)
                 }
                 Spacer()
-                Button("Git 계정 · 로그인", action:accounts)
-                Button("URL로 복제…") { clone = CloneRequest(url:"",branch:"") }
+                Button("Git 계정",systemImage:"person.crop.circle",action:accounts).help("Git 계정 및 로그인")
+                Button("URL로 복제…",systemImage:"square.and.arrow.down") { clone = CloneRequest(url:"",branch:"") }
+                    .buttonStyle(.borderedProminent).fixedSize()
                 if loading { ProgressView().controlSize(.small).accessibilityLabel("호스트 불러오는 중") }
             }
-            if !hostError.isEmpty { Text(hostError).foregroundStyle(.orange) }
+            if !hostError.isEmpty {
+                WBNotice(hostError,symbol:"exclamationmark.triangle",tint:.orange)
+                Button("호스트 다시 확인",systemImage:"arrow.clockwise") { refresh += 1 }.disabled(loading)
+            }
         }
         .onWorkbenchRefresh {
             if !loading && clone == nil { refresh += 1 }
@@ -222,12 +226,15 @@ private struct RemoteCatalog: View {
                     Picker("정렬",selection:$byName) { Text("최근 변경").tag(false); Text("이름").tag(true) }
                 }
             } header: {
-                Text("접근 가능한 저장소 · \(pages.rows.count)개 불러옴")
+                WBSectionTitle("접근 가능한 저장소 · \(pages.rows.count)개 불러옴",symbol:"cloud")
             } footer: {
                 if host != "github.com" { Text("GitLab 주요 언어는 저장소를 열 때 조회합니다.") }
             }
             Section {
-                if rows.isEmpty && !pages.rows.isEmpty { Text("불러온 목록에 일치하는 저장소가 없습니다.") }
+                if rows.isEmpty && !pages.rows.isEmpty { WBNotice("불러온 목록과 일치하는 저장소가 없습니다. 검색 조건을 바꿔 보세요.",symbol:"magnifyingglass") }
+                else if rows.isEmpty && pages.page > 1 && pages.error.isEmpty && !pages.busy && !pages.more {
+                    WBNotice("접근 가능한 저장소가 없습니다. Git 계정의 호스트와 권한을 확인하세요.",symbol:"lock")
+                }
                 ForEach(rows) { row in
                     repositoryButton(row)
                 }
@@ -242,9 +249,12 @@ private struct RemoteCatalog: View {
         Button { selected = row } label: {
             HStack {
                 VStack(alignment:.leading,spacing:4) {
-                    Text(verbatim:row.id).font(.headline).foregroundStyle(.tint)
+                    HStack {
+                        Text(verbatim:row.id).font(.headline).lineLimit(2).truncationMode(.middle)
+                        WBBadge(row.access,symbol:row.access == "공개" ? "globe" : "lock")
+                    }
                     if let detail = row.detail, !detail.isEmpty { Text(verbatim:detail).lineLimit(2) }
-                    Text([row.access,row.fork == true ? "Fork" : "",row.archived == true ? "보관" : "",
+                    Text([row.fork == true ? "Fork" : "",row.archived == true ? "보관" : "",
                           languages[row.id] ?? row.language ?? "",row.branch ?? "",row.changed]
                         .filter { !$0.isEmpty }.joined(separator:" · "))
                         .font(.callout).foregroundStyle(.secondary)

@@ -87,19 +87,51 @@ struct WorkbenchPicker: View {
     let labels: [String]
     @Binding var selection: Int
 
-    private var picker: some View {
-        Picker(title, selection: $selection) {
-            ForEach(routes.indices, id: \.self) { i in
-                Text(labels[i]).tag(routes[i])
-            }
-        }
+    private func tab(_ i: Int, showIcon: Bool) -> some View {
+        let route = routes[i]
+        let current = selection == route
+        return Button { selection = route } label: {
+            HStack(spacing: 6) {
+                if showIcon { Image(systemName: icons[route]).accessibilityHidden(true) }
+                Text(labels[i]).fontWeight(current ? .semibold : .regular)
+            }.fixedSize().padding(.horizontal, 10).frame(height: 30)
+                .background(Color.indigo.opacity(current ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .bottom) {
+                    if current { Capsule().fill(.indigo).frame(height: 2).padding(.horizontal, 10) }
+                }.contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
     }
+
+    private func tabs(_ count: Int, showIcons: Bool) -> some View {
+        HStack(spacing: 2) {
+            ForEach(0..<count, id: \.self) { i in tab(i, showIcon: showIcons) }
+            if count < routes.count {
+                if let i = routes.firstIndex(of: selection), i >= count { tab(i, showIcon: showIcons) }
+                Menu {
+                    ForEach(routes.indices, id: \.self) { i in
+                        Button(labels[i], systemImage: routes[i] == selection ? "checkmark" : icons[routes[i]]) {
+                            selection = routes[i]
+                        }
+                    }
+                } label: { Label("전체", systemImage: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton).fixedSize().padding(.leading, 6)
+                    .accessibilityLabel(title + " 전체 보기")
+            }
+        }.fixedSize()
+    }
+
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            picker.labelsHidden().pickerStyle(.segmented).fixedSize()
-            picker.pickerStyle(.menu).fixedSize()
-        }
+            tabs(routes.count, showIcons: true)
+            tabs(routes.count, showIcons: false)
+            if routes.count > 3 { tabs(3, showIcons: false) }
+            Picker(title, selection: $selection) {
+                ForEach(routes.indices, id: \.self) { i in
+                    Label(labels[i], systemImage: icons[routes[i]]).tag(routes[i])
+                }
+            }.pickerStyle(.menu)
+        }.accessibilityElement(children: .contain).accessibilityLabel(title)
     }
 }
 
@@ -147,18 +179,26 @@ extension Board {
         }
     }
     @ViewBuilder var header:some View {
-        // Tools opened from a project keep its path; offer the way back to the section they came from.
-        if let path=m.projectPath, let project=portfolio.snapshot?.projects.first(where:{$0.path==path}) {
-            Button(project.name+" 프로젝트로 돌아가기",systemImage:"chevron.left") {
+        if let path=m.projectPath {
+            Button {
                 openProject(m.previous.last{$0.path==path && ProjectSection.contains($0.route)}?.route ?? 0,path)
-            }.buttonStyle(.link).lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth:.infinity,alignment:.leading)
+            } label: {
+                HStack(spacing:8) {
+                    Image(systemName:"arrow.turn.up.left")
+                    Text("프로젝트로 돌아가기").font(.callout)
+                    Text(verbatim:URL(fileURLWithPath:path).lastPathComponent).fontWeight(.semibold)
+                        .lineLimit(1).truncationMode(.middle)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.link).help(path)
         }
         if let area = ToolArea.containing(selected) {
             if area.id != "llm" {
-                Picker("기준 환경",selection:Binding(get:{area.overview},set:jump)) {
-                    ForEach(ToolArea.tools) { item in Text(item.title).tag(item.overview) }
-                }.labelsHidden().pickerStyle(.segmented).padding(.bottom,4)
+                HStack(spacing:12) {
+                    Text("기준 환경").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    Picker("기준 환경",selection:Binding(get:{area.overview},set:jump)) {
+                        ForEach(ToolArea.tools) { item in Text(item.title).tag(item.overview) }
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                }
             }
             WorkbenchPicker(title:"도구",routes:area.routes,labels:area.routes.map { pages[$0] },
                             selection:Binding(get:{selected},set:jump))

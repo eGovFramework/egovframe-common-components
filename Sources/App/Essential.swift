@@ -150,9 +150,20 @@ struct EssentialPanel: View {
 
     var body: some View {
         Section {
-            HStack {
-                Label("필수 저장소",systemImage:"externaldrive.connected.to.line.below").font(.headline)
-                if let status = setup.status { Text("\(status.connected) / \(status.repos.count) 연결").monospacedDigit() }
+            if let status = setup.status {
+                let connected = status.connected
+                let dirty = status.repos.lazy.filter { $0.ready && $0.dirty }.count
+                HStack(spacing: 16) {
+                    WBMetric("저장소 연결", value: "\(connected)/\(status.repos.count)", symbol: "externaldrive.connected.to.line.below",
+                             tint: connected == status.repos.count ? .teal : .indigo)
+                    WBMetric("연결 필요", value: "\(status.repos.count - connected)개", symbol: "folder.badge.questionmark",
+                             tint: connected == status.repos.count ? .secondary : .orange)
+                    WBMetric("로컬 변경", value: "\(dirty)개 저장소", symbol: "pencil", tint: dirty > 0 ? .indigo : .secondary)
+                }
+                if connected != status.repos.count {
+                    WBNotice("연결 필요 · " + status.repos.lazy.filter { !$0.ready }.map(\.title).joined(separator: ", "),
+                             symbol: "exclamationmark.circle", tint: .orange)
+                }
             }
             feedback("")
         } footer: {
@@ -169,7 +180,7 @@ struct EssentialPanel: View {
                 Section {
                     Button("환경 확인 및 설치…",systemImage:"shippingbox",action:install)
                 } header: {
-                    Text("3 · 개발 환경 준비")
+                    WBSectionTitle("3 · 개발 환경 준비", symbol: "shippingbox")
                 } footer: {
                     Text("복제만으로 설정 파일을 적용하거나 스크립트를 실행하지 않습니다.")
                 }
@@ -183,9 +194,11 @@ struct EssentialPanel: View {
                 if setup.busy {
                     HStack { ProgressView().controlSize(.small); Text(setup.progress) }
                 }
-                if !setup.notice.isEmpty { Text(setup.notice).textSelection(.enabled) }
+                if !setup.notice.isEmpty { WBNotice(setup.notice, symbol: "checkmark.circle", tint: .teal).textSelection(.enabled) }
                 if !setup.failure.isEmpty {
-                    Label(setup.failure,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
+                    SecurityWarning(setup.failure)
+                    Button("로컬 상태 다시 확인", systemImage: "arrow.clockwise") { setup.reload() }
+                        .disabled(setup.busy || setup.plan != nil)
                 }
             }
         }
@@ -193,28 +206,40 @@ struct EssentialPanel: View {
 
     private func confirmation(_ plan: EssentialPlan) -> some View {
         VStack(alignment:.leading,spacing:16) {
-            Text(plan.title + " 확인").font(.title2.bold())
+            HStack(spacing: 12) {
+                WBIcon("checklist")
+                Text(plan.title + " 확인").font(.title3.bold())
+            }
+            if plan.steps.count > 1 {
+                WBNotice("표시된 순서로 실행합니다. 실패하면 중단하며 완료된 복제는 유지합니다.", symbol: "exclamationmark.triangle", tint: .orange)
+            }
+            Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:12) {
                     ForEach(plan.steps.indices,id:\.self) { index in
-                        Text(plan.steps[index].1.summary).textSelection(.enabled)
-                        Divider()
+                        if index > 0 { Divider() }
+                        if plan.steps.count > 1 {
+                            Text("\(index + 1) · \(plan.steps[index].0.name)").font(.headline)
+                        }
+                        Text(verbatim: plan.steps[index].1.summary).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
-            if plan.steps.count > 1 { Text("표시된 순서로 실행합니다. 실패하면 중단하며 완료된 복제는 유지합니다.") }
+            Divider()
             HStack {
                 Spacer()
                 Button("취소") { setup.plan = nil }.keyboardShortcut(.cancelAction)
                 Button(plan.title) { setup.apply(plan) }.buttonStyle(.borderedProminent)
             }
-        }.padding(22).frame(width:520,height:360)
+        }.padding(20).frame(minWidth: 520, idealWidth: 580, minHeight: 360, idealHeight: 440)
     }
 
     private func preparation(_ status: EssentialStatus) -> some View {
-        Section("1 · Git 및 비공개 저장소 인증") {
+        Section {
             HStack {
-                Label(status.git ? "Git 설치됨" : "Git 필요",systemImage:status.git ? "checkmark.circle" : "exclamationmark.triangle")
+                WBBadge(status.git ? "Git 설치됨" : "Git 필요", symbol: status.git ? "checkmark.circle" : "exclamationmark.triangle",
+                        tint: status.git ? .teal : .orange)
                 Spacer()
                 Toggle("오프라인으로 계속",isOn:$offline).toggleStyle(.switch)
             }
@@ -222,7 +247,7 @@ struct EssentialPanel: View {
                 Button("도구 설치…",action:install)
             }
             if offline {
-                Text("기존 폴더 연결과 경로 설정만 사용합니다. 원격 작업을 하려면 오프라인을 끄세요.").foregroundStyle(.secondary)
+                WBNotice("기존 폴더 연결과 경로 설정만 사용합니다. 원격 작업을 하려면 오프라인을 끄세요.", symbol: "network.slash")
             } else {
                 Picker("복제 방식",selection:$useSSH) {
                     Text("HTTPS").tag(false); Text("SSH").tag(true)
@@ -237,6 +262,8 @@ struct EssentialPanel: View {
                     Button("SSH 키 설정…",action:ssh)
                 }
             }
+        } header: {
+            WBSectionTitle("1 · Git 및 비공개 저장소 인증", symbol: "key")
         }
     }
 
@@ -246,7 +273,7 @@ struct EssentialPanel: View {
 
     private func destinations(_ status: EssentialStatus) -> some View {
         let missing = status.repos.filter { $0.status == "missing" }
-        return Section("2 · 기존 폴더 연결 또는 복제") {
+        return Section {
             LabeledContent("기본 상위 폴더") { pathText(status.base) }
             DisclosureGroup("기본 폴더 설정") {
                 HStack {
@@ -267,24 +294,32 @@ struct EssentialPanel: View {
                     .disabled(!canClone(status) || !missing.allSatisfy { $0.actions.contains(cloneAction) })
             }
             feedback("base")
+        } header: {
+            WBSectionTitle("2 · 기존 폴더 연결 또는 복제", symbol: "folder.badge.plus")
         }
     }
 
     private func repository(_ repo: EssentialStatus.Repo, _ status: EssentialStatus) -> some View {
         Section {
             HStack {
-                Label(repo.title,systemImage:"folder").font(.headline)
+                WBIcon(repo.ready ? "folder" : "folder.badge.questionmark", tint: repo.ready ? .indigo : .orange)
+                Text(repo.title).font(.headline).textSelection(.enabled)
                 Spacer()
-                Text(repo.state).foregroundStyle(repo.ready && !repo.dirty ? Color.teal : Color.orange)
+                WBBadge(repo.state, symbol: !repo.ready ? "exclamationmark.circle" : repo.dirty ? "pencil" : "checkmark.circle",
+                        tint: !repo.ready ? .orange : repo.dirty ? .indigo : .teal)
             }
             LabeledContent(repo.saved ? "저장한 경로" : "로컬 경로") { pathText(repo.path) }
-            if !repo.origin.isEmpty { LabeledContent("origin") { pathText(repo.origin) } }
+            if !repo.ready && !repo.origin.isEmpty { LabeledContent("origin") { pathText(repo.origin) } }
             if !repo.message.isEmpty && repo.message != "연결됨" && repo.message != repo.state {
                 Text(repo.message).textSelection(.enabled)
             }
             if repo.ready {
                 connected(repo)
-                DisclosureGroup("연결 경로 관리") { folderActions(repo) }
+                DisclosureGroup("연결 정보 및 경로 관리") {
+                    if !repo.origin.isEmpty { LabeledContent("origin") { pathText(repo.origin) } }
+                    if !repo.latest.isEmpty { pathText(repo.latest) }
+                    folderActions(repo)
+                }
             } else {
                 folderActions(repo)
             }
@@ -328,9 +363,12 @@ struct EssentialPanel: View {
             Label(repo.branch.isEmpty ? "분리된 HEAD" : repo.branch,systemImage:"arrow.triangle.branch")
             Spacer()
             if repo.tracking.isEmpty { Text("추적 브랜치 없음") }
-            else { Text("\(repo.tracking) 대비 ↑\(repo.ahead) ↓\(repo.behind)").help("마지막 Fetch 기준 · 앞섬 / 뒤처짐") }
+            else {
+                Text("\(repo.tracking) 대비 ↑\(repo.ahead) ↓\(repo.behind)")
+                    .help("마지막 Fetch 기준 · 앞섬 / 뒤처짐")
+                    .accessibilityLabel("마지막 Fetch 기준 \(repo.tracking) 대비 \(repo.ahead)개 앞섬, \(repo.behind)개 뒤처짐")
+            }
         }.font(.callout.monospaced()).textSelection(.enabled)
-        if !repo.latest.isEmpty { pathText(repo.latest) }
         if repo.dirty {
             DisclosureGroup("커밋하지 않은 변경 · 푸시에 포함되지 않음") {
                 VStack(alignment:.leading,spacing:8) {
@@ -341,9 +379,10 @@ struct EssentialPanel: View {
             }
         }
         HStack {
-            Button("Finder") { setup.open(repo) }
-            Button("Sourcetree") { setup.open(repo,sourcetree:true) }
-            Button("프로젝트 열기") { openProject(repo.path) }
+            Button("프로젝트 열기", systemImage: "folder") { openProject(repo.path) }
+                .accessibilityLabel("\(repo.title) 프로젝트 열기")
+            Button("Finder") { setup.open(repo) }.accessibilityLabel("\(repo.title) Finder에서 열기")
+            Button("Sourcetree") { setup.open(repo,sourcetree:true) }.accessibilityLabel("\(repo.title) Sourcetree에서 열기")
         }
         if !offline {
             HStack {

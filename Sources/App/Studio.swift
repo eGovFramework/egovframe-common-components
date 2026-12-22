@@ -407,7 +407,7 @@ struct StudioPanel: View {
         }
         Section {
             if page.key == "access" {
-                Label("SSH 설정 점검",systemImage:"checklist").font(.headline)
+                WBSectionTitle("SSH 설정 점검",symbol:"key")
                 Text(page.hint).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 ForEach(model.rows.indices,id:\.self) { index in
                     let row = model.rows[index]
@@ -416,10 +416,10 @@ struct StudioPanel: View {
                     }
                 }
             } else if page.key == "security" {
-                Label("검사 대상",systemImage:"folder").font(.headline)
+                WBSectionTitle("검사 대상",symbol:"folder")
                 Text(page.hint).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             } else if page.key == "tokens" && mode == "servers" {
-                Label("서버 도구 복구",systemImage:"server.rack").font(.headline)
+                WBSectionTitle("서버 도구 복구",symbol:"server.rack",tint:.orange)
                 Text("기존 SSH 신뢰 설정으로 점검합니다. 도구 재설정은 서버 초기화나 서비스 복원이 아닙니다.").foregroundStyle(.secondary)
             } else if page.key == "tokens" {
                 StudioTabs(model:model,bench:mode == "bench")
@@ -494,7 +494,10 @@ struct StudioPanel: View {
                     if model.tokenTab == "repair" { Text("처리 중입니다. 코드 생성과 테스트에는 몇 분이 걸릴 수 있습니다.").foregroundStyle(.secondary) }
                 }
             }
-            if !model.message.isEmpty { Text(model.message).textSelection(.enabled).fixedSize(horizontal:false,vertical:true) }
+            if !model.message.isEmpty {
+                WBNotice(model.message,symbol:model.loadFailed ? "exclamationmark.triangle":"info.circle",
+                         tint:model.loadFailed ? .orange:.secondary)
+            }
             if model.loadFailed && !model.busy {
                 Button("다시 시도",systemImage:"arrow.clockwise") { model.load() }
             }
@@ -512,8 +515,14 @@ struct StudioPanel: View {
         } message: { Text(model.preview) }
         .sheet(isPresented:Binding(get:{model.reviewingQuestion},set:{ if !$0 { model.clearApproval() } })) {
             VStack(alignment:.leading,spacing:12) {
-                Text(model.tokenTab == "repair" ? "코딩 작업과 전송 내용 확인" : "질문과 전송할 근거 확인").font(.title2.bold())
-                Text(verbatim:model.reviewModel).textSelection(.enabled)
+                HStack(spacing:12) {
+                    WBIcon("arrow.up.right.square",tint:.orange,size:40)
+                    VStack(alignment:.leading,spacing:4) {
+                        Text(model.tokenTab == "repair" ? "코딩 작업과 전송 내용 확인" : "질문과 전송할 근거 확인").font(.title2.bold())
+                        Text(verbatim:model.reviewModel).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }
+                WBNotice("아래 내용이 선택한 모델로 전송됩니다. 비밀 키와 개인 정보가 포함되어 있으면 취소하세요.",symbol:"lock.shield",tint:.orange)
                 Divider()
                 ScrollView {
                     Text(verbatim:model.preview).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)

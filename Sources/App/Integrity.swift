@@ -36,6 +36,7 @@ private struct IntegrityReport: Decodable {
     @Published var error = ""
     @Published var notice = ""
     @Published var filter = "전체"
+    @Published var search = ""
     private(set) var counts = [String:Int]()
     private(set) var folder = false
 
@@ -73,7 +74,7 @@ private struct IntegrityReport: Decodable {
         var args = [folder || reference != nil ? "scan" : "file",target.path]
         if let reference { args.append(reference.path) }
         if hash { args.append(expected.trimmingCharacters(in:.whitespacesAndNewlines)) }
-        busy = true; error = ""; notice = ""; filter = "전체"; report = nil
+        busy = true; error = ""; notice = ""; filter = "전체"; search = ""; report = nil
         Task {
             defer { busy = false }
             do {
@@ -135,17 +136,18 @@ struct IntegrityInspector: View {
     }
 
     @ViewBuilder private var inspector: some View {
-        Section("파일 무결성") {
+        Section {
             HStack {
-                Button("파일 선택…",systemImage:"doc.badge.magnifyingglass") { check.choose(folder:false,start:project?.url) }
-                if let project {
-                    Button("폴더 선택…",systemImage:"folder") { check.choose(folder:true,start:project.url) }
-                    Button("현재 프로젝트 검사") { check.select(project.url,folder:true) }
-                }
-                if check.busy { ProgressView().controlSize(.small) }
+                WBSectionTitle(project == nil ? "파일 무결성 · SHA-256" : "검사 대상", symbol: "doc.text.magnifyingglass")
+                Spacer()
+                if check.busy { ProgressView().controlSize(.small).accessibilityLabel("처리 중") }
+                WBBadge("로컬 처리",symbol:"lock",tint:.indigo)
             }
-            Text(project == nil ? "SHA-256 · 배포처의 값과 비교하세요. 파일을 전송하지 않습니다." : "하위 폴더와 숨김 파일까지 로컬에서 검사합니다. 심볼릭 링크와 일반 파일이 아닌 항목은 제외합니다.")
-                .font(.callout).foregroundStyle(.secondary)
+            ViewThatFits(in:.horizontal) {
+                HStack { targetButtons }
+                VStack(alignment:.leading,spacing:8) { targetButtons }
+            }
+            WBNotice(project == nil ? "파일을 전송하지 않습니다. 계산 후 배포처에서 받은 SHA-256과 비교하세요." : "하위 폴더와 숨김 파일까지 검사합니다. 심볼릭 링크와 일반 파일이 아닌 항목은 제외합니다.")
             if let target = check.target {
                 LabeledContent("대상",value:target.path).textSelection(.enabled)
                 if let reference = check.reference {
@@ -153,45 +155,83 @@ struct IntegrityInspector: View {
                 }
                 if !check.folder {
                     HStack {
-                        TextField("배포처 SHA-256 · 64자리",text:$check.expected).textFieldStyle(.roundedBorder)
+                        TextField("배포처 SHA-256 · 64자리",text:$check.expected)
+                            .textFieldStyle(.roundedBorder).font(.callout.monospaced())
+                            .onSubmit { if !check.expected.isEmpty && !check.busy { check.run(hash:true) } }
                         Button("해시 비교") { check.run(hash:true) }.disabled(check.expected.isEmpty)
+                            .buttonStyle(.borderedProminent)
                     }
                 }
                 HStack {
-                    if project != nil { Button("기존 목록 불러와 비교…") { check.compare() } }
+                    if project != nil {
+                        Button("기존 목록 불러와 비교…") { check.compare() }
+                            .help("신뢰할 수 있는 SHA256SUMS.txt를 선택하세요.")
+                    }
                     if let reference = check.reference { Button("다시 비교") { check.run(reference:reference) } }
                     Button("다시 계산") { check.run() }
                 }
             }
-            if !check.error.isEmpty { Text(check.error).foregroundStyle(.orange).textSelection(.enabled) }
-            if !check.notice.isEmpty { Text(check.notice).foregroundStyle(.secondary).textSelection(.enabled) }
+            if !check.error.isEmpty {
+                WBNotice(check.error,symbol:"exclamationmark.triangle",tint:.orange).textSelection(.enabled)
+            }
+            if !check.notice.isEmpty { WBNotice(check.notice).textSelection(.enabled) }
         }.disabled(check.busy)
         if let report = check.report {
-            Section("SHA-256 결과") {
+            Section {
+                verification(report)
+                if report.skipped > 0 {
+                    WBNotice("링크 등 제외 \(report.skipped)개 · 제외 항목은 검증되지 않았습니다.",symbol:"exclamationmark.triangle",tint:.orange)
+                }
                 if report.folder {
                     comparison(report)
                 } else if let row = report.rows.first, let digest = row.actual {
-                    LabeledContent(row.status) {
-                        Text(digest).font(.callout.monospaced()).textSelection(.enabled)
-                            .foregroundStyle(row.status == "변경" ? Color.orange : Color.primary)
-                    }
-                    if let expected = row.expected {
-                        LabeledContent("기준",value:expected).font(.callout.monospaced()).textSelection(.enabled)
-                    }
-                    Button("해시 복사") { check.copy(digest) }
+                    hash("현재 SHA-256", digest)
+                    if let expected = row.expected { hash("비교에 사용한 기준", expected) }
+                    Button("해시 복사",systemImage:"doc.on.doc") { check.copy(digest) }
                 }
-                if report.skipped > 0 {
-                    Label("링크 등 제외 \(report.skipped)개 · 제외 항목은 검증되지 않았습니다.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
-                }
-                if !report.text.isEmpty {
+            }.disabled(check.busy)
+            if !report.text.isEmpty {
+                Section {
                     HStack {
                         Button("현재 목록 전체 복사") { check.copy(report.text) }
                         Button("TXT 내보내기…",systemImage:"square.and.arrow.up") { check.save(report.text) }
                     }
-                    Text("현재 파일 기준 · 누락 항목 제외. 검사 폴더(단일 파일은 상위 폴더)에서 shasum -a 256 -c 목록경로 로 검증하세요.")
-                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-            }.disabled(check.busy)
+                    WBNotice("현재 파일 기준 · 필터와 무관하게 누락 항목은 제외합니다. 검사 폴더(단일 파일은 상위 폴더)에서 아래 명령으로 검증하세요.")
+                    Text(verbatim:"shasum -a 256 -c 목록경로").font(.callout.monospaced()).textSelection(.enabled)
+                }.disabled(check.busy)
+            }
+        }
+    }
+
+    @ViewBuilder private var targetButtons: some View {
+        Button("파일 선택…",systemImage:"doc") { check.choose(folder:false,start:project?.url) }
+        if let project {
+            Button("폴더 선택…",systemImage:"folder") { check.choose(folder:true,start:project.url) }
+            Button("현재 프로젝트 검사") { check.select(project.url,folder:true) }
+        }
+    }
+
+    private func hash(_ title:String, _ value:String) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim:value).font(.callout.monospaced()).textSelection(.enabled)
+                .fixedSize(horizontal:false,vertical:true)
+        }
+    }
+
+    @ViewBuilder private func verification(_ report: IntegrityReport) -> some View {
+        let matched = check.counts["정상",default:0]
+        let differences = check.counts["변경",default:0] + check.counts["누락",default:0] + check.counts["추가",default:0]
+        if differences > 0 {
+            WBSectionTitle("기준 불일치 \(differences)개 · 일치 \(matched)개",symbol:"exclamationmark.triangle",tint:.orange)
+            WBNotice("변경·누락·추가 항목과 기준의 출처를 확인한 뒤 사용하세요.")
+        } else if matched > 0 {
+            WBSectionTitle("기준과 일치 \(matched)개",symbol:"checkmark.circle",tint:.teal)
+        } else if report.rows.isEmpty {
+            WBNotice("검사할 일반 파일이 없습니다.")
+        } else {
+            WBSectionTitle("계산 완료 \(report.rows.count)개 · 비교 전",symbol:"number")
+            WBNotice(report.folder ? "신뢰할 수 있는 SHA256SUMS.txt를 불러와 비교하세요." : "신뢰할 수 있는 배포처의 해시와 비교해야 일치 여부를 알 수 있습니다.")
         }
     }
 
@@ -203,12 +243,22 @@ struct IntegrityInspector: View {
                     Text("\(status) \(check.counts[status,default:0])").tag(status)
                 }
             }.pickerStyle(.segmented).labelsHidden()
-        } else {
-            Text("일반 파일 \(report.rows.count)개")
         }
-        let rows = check.filter == "전체" ? report.rows : report.rows.filter { $0.status == check.filter }
+        if !report.rows.isEmpty {
+            ProjectSearchField(prompt:"상대경로 검색", text:$check.search)
+        }
+        let query = check.search.trimmingCharacters(in:.whitespacesAndNewlines)
+        let rows = check.filter == "전체" && query.isEmpty ? report.rows : report.rows.filter {
+            (check.filter == "전체" || $0.status == check.filter) && (query.isEmpty || $0.path.localizedCaseInsensitiveContains(query))
+        }
         if rows.isEmpty {
-            Text("표시할 파일이 없습니다.").foregroundStyle(.secondary)
+            if !report.rows.isEmpty {
+                HStack {
+                    Text("표시할 파일이 없습니다.").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("필터 초기화") { check.search = ""; check.filter = "전체" }
+                }
+            }
         } else {
             Table(rows) {
                 TableColumn("상태") { row in
@@ -216,10 +266,10 @@ struct IntegrityInspector: View {
                 }.width(50)
                 TableColumn("상대경로") { row in
                     Text(row.display).lineLimit(1).truncationMode(.middle).help(row.display).textSelection(.enabled)
-                }.width(min:140,ideal:240)
-                TableColumn("현재 SHA-256") { row in digestCell(row.actual) }.width(min:120,ideal:200)
-                TableColumn("기준 SHA-256") { row in digestCell(row.expected) }.width(min:120,ideal:200)
-            }.frame(height:260)
+                }.width(min:110,ideal:240)
+                TableColumn("현재 SHA-256") { row in digestCell(row.actual) }.width(min:105,ideal:200)
+                TableColumn("기준 SHA-256") { row in digestCell(row.expected) }.width(min:105,ideal:200)
+            }.frame(height:260).accessibilityLabel("SHA-256 결과 \(rows.count)개")
         }
     }
 

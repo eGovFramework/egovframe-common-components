@@ -169,10 +169,13 @@ private struct ServiceSection: View {
                 }
                 Button("콘솔 로그") { openApp("Console") }
             }.controlSize(.small)
-            if !issue.isEmpty { Label(issue,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled) }
-            if !notice.isEmpty { Text(notice).textSelection(.enabled) }
+            if !issue.isEmpty {
+                WBNotice(issue,symbol:"exclamationmark.triangle",tint:.orange)
+                Button("상태 다시 확인",systemImage:"arrow.clockwise"){refresh()}
+            }
+            if !notice.isEmpty { WBNotice(notice) }
             rows(items)
-        } header: { Text(title) } footer: {
+        } header: { WBSectionTitle(title,symbol:backup ? "externaldrive":"server.rack") } footer: {
             if backup {
                 Text("예약은 local.*, MARU·백업 관련 launchd 작업 기준입니다. 종료 코드 0은 백업 무결성이나 서비스 정상 동작을 보증하지 않습니다.")
             } else if category != "containers" {

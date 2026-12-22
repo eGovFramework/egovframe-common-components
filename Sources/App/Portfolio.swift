@@ -320,13 +320,17 @@ struct ProjectSearchField: View {
                     text = ""
                     focused = true
                 }.help("검색어 지우기")
+            } else if !focused {
+                Text("⌘F").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
             }
         }
         .buttonStyle(.plain).labelStyle(.iconOnly)
         .padding(.horizontal,8).padding(.vertical,6)
-        .background(.quaternary,in:RoundedRectangle(cornerRadius:7))
+        .background(Color(nsColor:.textBackgroundColor),in:RoundedRectangle(cornerRadius:8))
         .overlay {
-            if focused { RoundedRectangle(cornerRadius:7).stroke(Color.accentColor,lineWidth:2) }
+            RoundedRectangle(cornerRadius:8)
+                .stroke(focused ? Color.accentColor : Color(nsColor:.separatorColor),lineWidth:focused ? 2 : 1)
+                .allowsHitTesting(false)
         }
     }
 }
@@ -342,8 +346,10 @@ private struct PortfolioSearch:View {
     }
 
     var body:some View {
-        ProjectSearchField(prompt:"프로젝트, 경로, 브랜치 또는 기술 검색",
+        ProjectSearchField(prompt:"이름, 경로, 브랜치, 기술 검색",
                            text:Binding(get:{draft ?? model.search},set:{draft = $0}))
+            .help("이름, 경로, 브랜치, 커밋 또는 기술로 검색 · Return으로 첫 결과 열기")
+            .accessibilityHint("Return 키로 첫 결과를 엽니다.")
             .task(id:draft) {
                 guard let draft else { return }
                 if !draft.isEmpty {
@@ -367,30 +373,73 @@ struct PortfolioPanel:View {
     let selectionRoute:Int
     let navigate:(Int,String?)->Void
     let create:()->Void
-    @Environment(\.openSettings) private var openSettings
     @Environment(\.scenePhase) private var phase
+
+    var body:some View {
+        PortfolioBrowser(model:model,root:locations.current?.root,selectionRoute:selectionRoute,
+                         navigate:navigate,create:create)
+            .onChange(of:phase,initial:true) { _,value in model.listingVisible(value == .active) }
+            .onDisappear { model.listingVisible(false) }
+            .task(id:phase) { if phase == .active { await HerdrModel.shared.observe(list:true) } }
+    }
+}
+
+struct PortfolioBrowser:View {
+    @ObservedObject var model:Portfolio
+    let root:String?
+    let selectionRoute:Int
+    let navigate:(Int,String?)->Void
+    let create:()->Void
+    @Environment(\.openSettings) private var openSettings
 
     private func select(_ item:Inventory.Project) {
         navigate(selectionRoute == 18 ? model.startPage(item) : selectionRoute, item.path)
     }
 
+    private func reset() {
+        model.search = ""
+        model.scope = "all"
+    }
+
+    private var scopes:some View {
+        Picker("프로젝트 필터",selection:$model.scope) {
+            Text("전체").tag("all")
+            Text("즐겨찾기").tag("star")
+            Text("개인").tag("personal")
+            Text("SI").tag("si")
+            Text("공공기관").tag("public")
+            Text("버전 확인").tag("check")
+        }.labelsHidden().help("프로젝트 필터")
+    }
+
     var body:some View {
-        let items=model.matches
+        let items = model.matches
         let filtered = model.scope != "all" || !model.search.isEmpty
         VStack(spacing:0) {
-            HStack(spacing:12) {
-                PortfolioSearch(model:model,select:select)
-                Picker("필터",selection:$model.scope) {
-                    Text("전체").tag("all")
-                    Text("즐겨찾기").tag("star")
-                    Divider()
-                    Text("개인").tag("personal")
-                    Text("SI").tag("si")
-                    Text("공공기관").tag("public")
-                    Text("버전 확인").tag("check")
-                }.labelsHidden().fixedSize().help("프로젝트 필터")
-                Button("새 프로젝트…",systemImage:"plus",action:create).buttonStyle(.borderedProminent)
-            }.padding(.horizontal,20).padding(.vertical,12)
+            VStack(spacing:12) {
+                HStack(spacing:12) {
+                    PortfolioSearch(model:model,select:select)
+                    Button("새 프로젝트…",systemImage:"plus",action:create)
+                        .buttonStyle(.borderedProminent).controlSize(.large).fixedSize()
+                        .help("새 프로젝트 만들기 (⌘N)")
+                }
+                HStack(spacing:8) {
+                    ViewThatFits(in:.horizontal) {
+                        scopes.pickerStyle(.segmented).fixedSize()
+                        scopes.pickerStyle(.menu).fixedSize()
+                    }
+                    Spacer(minLength:0)
+                    if let snapshot = model.snapshot {
+                        Text(filtered ? "\(items.count) / \(snapshot.projects.count)개" : "전체 \(items.count)개")
+                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                            .accessibilityLabel("전체 \(snapshot.projects.count)개 중 \(items.count)개 표시")
+                    }
+                    if filtered {
+                        Button("초기화",systemImage:"arrow.uturn.backward",action:reset)
+                            .buttonStyle(.borderless).fixedSize().help("검색 및 필터 초기화")
+                    }
+                }
+            }.padding(.horizontal,20).padding(.vertical,16)
             Divider()
             if model.busy && items.isEmpty {
                 ProgressView("프로젝트 불러오는 중").frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -410,32 +459,47 @@ struct PortfolioPanel:View {
                         Button("다시 불러오기") { model.refresh() }.buttonStyle(.borderedProminent)
                         Button("폴더 설정…") { openSettings() }
                     } else if filtered {
-                        Button("검색 및 필터 초기화"){model.search="";model.scope="all"}
+                        Button("검색 및 필터 초기화",action:reset)
                     } else {
                         Button("프로젝트 폴더 선택…") { openSettings() }
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
-                List(items) { item in
-                    ProjectRow(item:item,model:model,select:select,navigate:navigate,favorite:model.favorites.contains(item.id))
-                }.listStyle(.inset).environment(\.defaultMinListRowHeight,56)
+                GeometryReader { bounds in
+                    let wide = bounds.size.width >= 720
+                    VStack(spacing:0) {
+                        if wide {
+                            HStack(spacing:12) {
+                                Text("프로젝트").frame(maxWidth:.infinity,alignment:.leading)
+                                Text("브랜치").frame(width:172,alignment:.leading)
+                                Text("환경").frame(width:92)
+                                Text("작업").frame(width:56)
+                            }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                                .padding(.leading,52).padding(.trailing,16).padding(.vertical,7)
+                                .background(.bar)
+                        }
+                        List(items) { item in
+                            ProjectRow(item:item,model:model,select:select,navigate:navigate,
+                                       favorite:model.favorites.contains(item.id),wide:wide)
+                                .alignmentGuide(.listRowSeparatorLeading) { _ in 32 }
+                        }.listStyle(.inset).environment(\.defaultMinListRowHeight,60)
+                    }
+                }
             }
             Divider()
             HStack {
                 Button {openSettings()} label:{
-                    Label(((locations.current?.root ?? "기본 폴더 설정") as NSString).abbreviatingWithTildeInPath,systemImage:"folder")
+                    Label(((root ?? "기본 폴더 설정") as NSString).abbreviatingWithTildeInPath,systemImage:"folder")
                          .lineLimit(1).truncationMode(.middle)
                 }.buttonStyle(.plain).help("기본 프로젝트 폴더 변경")
                 Spacer()
-                if model.busy && !items.isEmpty {ProgressView("프로젝트 업데이트 중").controlSize(.small)}
-                if let snapshot=model.snapshot {
-                    Text(filtered ? "전체 \(snapshot.projects.count)개 중 \(items.count)개" : "프로젝트 \(items.count)개").monospacedDigit().fixedSize()
+                if model.busy && !items.isEmpty {
+                    ProgressView("프로젝트 업데이트 중").controlSize(.small)
+                } else if !items.isEmpty {
+                    Label("즐겨찾기 · 최근 사용 순",systemImage:"arrow.up.arrow.down").fixedSize()
                 }
             }.font(.callout).foregroundStyle(.secondary).padding(.horizontal,20).padding(.vertical,10)
         }
-        .onChange(of:phase,initial:true) { _,value in model.listingVisible(value == .active) }
-        .onDisappear { model.listingVisible(false) }
-        .task(id:phase) { if phase == .active { await HerdrModel.shared.observe(list:true) } }
     }
 }
 
@@ -445,6 +509,9 @@ private struct ProjectRow:View {
     let select:(Inventory.Project)->Void
     let navigate:(Int,String?)->Void
     let favorite:Bool
+    let wide:Bool
+    @ViewState private var folderFailed = false
+
     @ViewBuilder var actions:some View {
         Menu("프로젝트 상세",systemImage:"folder") {
             ForEach(ProjectSection.routes,id:\.self) { route in
@@ -452,8 +519,12 @@ private struct ProjectRow:View {
             }
         }
         Divider()
-        Button("개발 시작…"){navigate(16,item.path)}
-        Button("Finder에서 열기"){NSWorkspace.shared.open(item.url)}
+        Button("개발 시작…",systemImage:"play"){navigate(16,item.path)}
+        Button("Finder에서 열기",systemImage:"folder"){folderFailed = !NSWorkspace.shared.open(item.url)}
+        Button("경로 복사",systemImage:"doc.on.doc"){
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(item.path,forType:.string)
+        }
         if !item.worktrees.isEmpty { Button("Sourcetree에서 열기"){openSourcetree(item.path)} }
         Button(favorite ? "즐겨찾기 해제":"즐겨찾기에 추가"){model.star(item.id)}
         Divider()
@@ -464,42 +535,75 @@ private struct ProjectRow:View {
         Button("Herdr 공간"){navigate(WorkPage.spaces.rawValue,item.path)}
         Button("공급망 점검"){navigate(23,item.path)}
     }
+    private var repository:some View {
+        let linked = item.linkedCount
+        return HStack(spacing:8) {
+            if !item.branch.isEmpty {
+                Label(item.branch,systemImage:"arrow.triangle.branch")
+                    .lineLimit(1).truncationMode(.middle).help(item.branch)
+            }
+            if linked > 0 {
+                Label("+\(linked)",systemImage:"square.stack.3d.up")
+                    .fixedSize().help("연결된 워크트리 \(linked)개")
+                    .accessibilityLabel("연결된 워크트리 \(linked)개")
+            }
+            if item.worktreeError {
+                Image(systemName:"exclamationmark.triangle").foregroundStyle(.orange)
+                    .help("워크트리 읽기 실패").accessibilityLabel("워크트리 읽기 실패")
+            }
+        }.font(.callout).foregroundStyle(.secondary)
+    }
+
     var body:some View {
-        let linkedCount = item.linkedCount
         HStack(spacing:12) {
+            Button { model.star(item.id) } label:{
+                Image(systemName:favorite ? "star.fill" : "star")
+                    .foregroundStyle(favorite ? Color.orange : Color.secondary)
+                    .frame(width:20,height:28).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(favorite ? "즐겨찾기 해제" : "즐겨찾기 추가")
+                .accessibilityLabel(item.name + (favorite ? " 즐겨찾기 해제" : " 즐겨찾기 추가"))
             Button {select(item)} label:{
                 HStack(spacing:12) {
-                    Image(systemName:"folder")
-                        .font(.title2).foregroundStyle(Color.accentColor).frame(width:28)
-                        .accessibilityHidden(true)
+                    WBIcon(item.group == "personal" ? "folder" : item.group == "si" ? "briefcase" : "building.columns",
+                           tint:item.group == "personal" ? .indigo : item.group == "si" ? .teal : .blue,size:34)
                     VStack(alignment:.leading,spacing:4) {
-                        HStack(spacing:6) {
-                            Text(item.name).font(.headline).lineLimit(1).truncationMode(.middle)
-                            if favorite {Image(systemName:"star.fill").foregroundStyle(.orange).font(.caption).accessibilityLabel("즐겨찾기")}
-                            if item.attention {Image(systemName:"exclamationmark.triangle").foregroundStyle(.orange).accessibilityLabel("버전 확인 필요")}
-                        }
+                        Text(verbatim:item.name).font(.headline).lineLimit(1).truncationMode(.middle)
                         HStack(spacing:8) {
-                            Text(([item.scope]+item.stack.prefix(3)).joined(separator:" · ")).lineLimit(1)
-                            if linkedCount > 0 {
-                                Label("워크트리 +\(linkedCount)",systemImage:"square.stack.3d.up")
-                                    .fixedSize().help("기본 폴더 외에 연결된 워크트리")
+                            Text(item.scope).fixedSize()
+                            if !item.stack.isEmpty {
+                                Text(item.stack.prefix(3).joined(separator:" · ")).lineLimit(1)
+                                    .help(item.stack.joined(separator:" · "))
                             }
-                        }.foregroundStyle(.secondary).font(.callout)
-                    }
-                    Spacer()
-                    HerdrBadge(path:item.path)
-                    if !item.branch.isEmpty {
-                        Label(item.branch,systemImage:"arrow.triangle.branch").font(.callout).foregroundStyle(.secondary)
-                            .lineLimit(1).truncationMode(.middle).frame(maxWidth:170,alignment:.trailing).help(item.branch)
-                    }
-                    Image(systemName:"chevron.right")
-                        .font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+                        }.font(.callout).foregroundStyle(.secondary)
+                        if !wide { repository }
+                        HerdrBadge(path:item.path)
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                    if wide { repository.frame(width:172,alignment:.leading) }
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).help(item.path)
-            Menu {actions} label:{Label("프로젝트 작업",systemImage:"ellipsis.circle")}
-                .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("프로젝트 작업").accessibilityLabel(item.name+" 작업")
+            }.buttonStyle(.plain).help(item.path).accessibilityHint("프로젝트 열기")
+            Group {
+                if item.attention {
+                    Button { navigate(12,item.path) } label:{
+                        WBBadge("버전 확인",symbol:"exclamationmark.triangle",tint:.orange)
+                    }.buttonStyle(.plain).fixedSize().help("환경 점검에서 요구 버전 확인")
+                        .accessibilityLabel(item.name+" 버전 확인")
+                } else if wide {
+                    Text("—").foregroundStyle(.tertiary).accessibilityLabel("버전 경고 없음")
+                }
+            }.frame(width:wide ? 92 : nil)
+            HStack(spacing:4) {
+                Button { navigate(16,item.path) } label: {
+                    Image(systemName:"play").frame(width:26,height:28).contentShape(Rectangle())
+                }.buttonStyle(.borderless).help("개발 시작…").accessibilityLabel(item.name+" 개발 시작")
+                Menu {actions} label:{
+                    Label("프로젝트 작업",systemImage:"ellipsis.circle").labelStyle(.iconOnly).frame(width:26,height:28)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("프로젝트 작업").accessibilityLabel(item.name+" 작업")
+            }.frame(width:56)
         }.padding(.vertical,8).contextMenu {actions}
+            .alert("폴더를 열 수 없습니다",isPresented:$folderFailed) {
+                Button("확인",role:.cancel) {}
+            } message:{ Text("경로와 접근 권한을 확인하세요.\n\(item.path)") }
     }
 }
 
@@ -522,8 +626,7 @@ struct WorktreeRow: View {
 
     var body: some View {
         HStack(spacing:10) {
-            Image(systemName:tree.primary ? "folder.fill":"arrow.triangle.branch")
-                .foregroundStyle(tree.primary ? Color.accentColor : Color.secondary)
+            WBIcon(tree.primary ? "folder.fill":"arrow.triangle.branch",tint:tree.primary ? .indigo : .secondary,size:28)
             VStack(alignment:.leading,spacing:3) {
                 HStack {
                     Text(tree.branch).lineLimit(1).truncationMode(.middle).help(tree.branch)
@@ -534,7 +637,7 @@ struct WorktreeRow: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     .truncationMode(.middle).help(tree.path).textSelection(.enabled)
                 if feedback.failed {
-                    Text("폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.").foregroundStyle(.orange).font(.caption)
+                    WBNotice("폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.",symbol:"exclamationmark.triangle",tint:.orange)
                 }
             }
             Spacer(minLength:2)

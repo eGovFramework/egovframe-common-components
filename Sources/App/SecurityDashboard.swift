@@ -20,31 +20,49 @@ struct SecurityWarning: View {
 
 struct SystemProtection: View {
     @ObservedObject var model: Model
+    @ViewState private var issuesOnly = false
     private let help = ["macOS 수신 방화벽":"시스템 설정 → 네트워크 → 방화벽", "SIP":"시스템 파일 보호 · macOS 복구에서 관리", "Gatekeeper":"개인정보 보호 및 보안 → 보안", "FileVault":"개인정보 보호 및 보안 → FileVault", "XProtect":"Apple 악성코드 방지 · 설치된 버전 및 최근 배포 정보", "clamscan":"다운로드 파일 검사 엔진", "freshclam":"ClamAV 서명 갱신 도구"]
     var body: some View {
         let rows = model.rows
-        let warning = !model.error.isEmpty || rows.contains { Model.issue($0[1]) != nil }
+        let warning = !model.error.isEmpty || !model.attention.isEmpty
+        let focused = issuesOnly && !model.attention.isEmpty
         Section {
             HStack(spacing: 12) {
-                if warning && !model.busy {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.title).accessibilityHidden(true)
+                if model.busy {
+                    ProgressView().controlSize(.small)
                 } else {
-                    Image(systemName: "lock.shield").foregroundStyle(.tint).font(.title).accessibilityHidden(true)
+                    WBIcon(warning ? "exclamationmark.shield" : "lock.shield",
+                           tint: warning ? .orange : rows.isEmpty ? .secondary : .teal)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.summary).font(.headline)
                     if let date = model.report.split(separator: "\n", maxSplits: 3, omittingEmptySubsequences: false).dropFirst(2).first, !date.isEmpty {
-                        Text(verbatim: String(date)).foregroundStyle(.secondary)
+                        Text(verbatim: String(date)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                Spacer()
+                Button("다시 점검", systemImage: "arrow.clockwise") { model.refresh() }
+                    .fixedSize().disabled(model.busy)
+            }
+            if !model.error.isEmpty {
+                SecurityWarning(model.error)
+                if !rows.isEmpty { WBNotice("아래는 이전 점검 결과입니다.", symbol: "clock") }
+            }
+            if !model.attention.isEmpty {
+                Toggle("확인 필요한 항목만 보기 · \(model.attention.count)/\(rows.count)", isOn: $issuesOnly)
+                    .toggleStyle(.checkbox)
             }
         } header: {
             Text("점검 결과")
         } footer: {
             Text("조회 불가는 비활성 상태와 다릅니다. 이 점검은 설정을 변경하거나 파일 검사를 시작하지 않습니다.")
         }
-        if !rows.isEmpty { checks("macOS 보호 설정", rows.prefix(4)) }
-        if rows.count > 4 { checks("보안 도구", rows.dropFirst(4)) }
+        if focused {
+            checks("확인 필요", model.attention[...])
+        } else {
+            if !rows.isEmpty { checks("macOS 보호 설정", rows.prefix(4)) }
+            if rows.count > 4 { checks("보안 도구", rows.dropFirst(4)) }
+        }
     }
     private func checks(_ title:String,_ rows:ArraySlice<[String]>) -> some View {
         Section(title) {
@@ -59,7 +77,7 @@ struct SystemProtection: View {
                         SecurityWarning(row[1])
                     } else {
                         Label { Text(verbatim: row[1]) } icon: {
-                            Image(systemName: "checkmark.circle").foregroundStyle(.green)
+                            Image(systemName: "checkmark.circle").foregroundStyle(.teal)
                         }.textSelection(.enabled)
                     }
                 }
@@ -74,7 +92,7 @@ struct SystemProtection: View {
 }
 
 struct SecurityUtilities: View {
-    @ViewState private var installed: [String:URL] = [:]
+    @ViewState private var installed: [String:URL]?
 
     private func findApps() async {
         let names = tools.map(\.0)
@@ -93,13 +111,16 @@ struct SecurityUtilities: View {
         IntegrityInspector()
         Section {
             ForEach(tools,id:\.0) { name,description in
-                let app=installed[name]
-                HStack {
+                let app = installed?[name]
+                HStack(spacing: 12) {
+                    WBIcon("app", tint: app == nil ? .secondary : .teal)
                     VStack(alignment:.leading) {Text(name).bold();Text(description).font(.caption).foregroundStyle(.secondary)}
                     Spacer()
                     if let app {
                         Button("Finder에서 보기"){ NSWorkspace.shared.activateFileViewerSelecting([app]) }
                             .accessibilityLabel("Finder에서 \(name) 보기")
+                    } else if installed == nil {
+                        ProgressView().controlSize(.small).accessibilityLabel("\(name) 확인 중")
                     } else {
                         Text("설치 미확인").foregroundStyle(.secondary)
                         Link("공식 안내",destination:URL(string:"https://objective-see.org/products/"+name.lowercased()+".html")!)
@@ -274,7 +295,7 @@ struct SecurityReports:View {
             if history.busy || history.loadingSnapshot { ProgressView("보고서 준비 중").controlSize(.small) }
             if history.showingMac && history.valid {
                 if history.files.isEmpty {
-                    if !history.busy { Text("이 기간에 저장된 시스템 보고서가 없습니다.").foregroundStyle(.secondary) }
+                    if !history.busy { WBNotice("이 기간에 저장된 시스템 보고서가 없습니다. 점검 기간을 변경해 보세요.", symbol: "calendar") }
                 }
                 else {
                     Picker("점검 시각",selection:Binding(get:{history.selected},set:history.select)) {
@@ -282,9 +303,20 @@ struct SecurityReports:View {
                             Text(file.stamp).tag(Optional(file.url))
                         }
                     }
-                    if !history.loadingSnapshot && history.snapshot.isEmpty { SecurityWarning("보고서 파일을 읽을 수 없습니다.") }
+                    if !history.loadingSnapshot && history.snapshot.isEmpty {
+                        SecurityWarning("보고서 파일을 읽을 수 없습니다.")
+                        Button("다시 읽기", systemImage: "arrow.clockwise") { history.select(history.selected) }
+                            .disabled(history.busy)
+                    }
                 }
-            } else if !history.error.isEmpty { SecurityWarning(history.error) }
+            } else if !history.error.isEmpty {
+                SecurityWarning(history.error)
+                Button("요약 다시 확인", systemImage: "arrow.clockwise") { history.refresh() }
+                    .disabled(history.busy || !history.valid)
+            }
+            if !history.showingMac, let saved = history.saved {
+                WBNotice("저장됨 · " + saved.lastPathComponent, symbol: "checkmark.circle", tint: .teal)
+            }
             if !history.text.isEmpty {
                 HStack {
                     Toggle("원문 보기",isOn:$history.raw).toggleStyle(.checkbox)
@@ -339,7 +371,7 @@ struct ReportDocument:View, Equatable {
             ForEach(blocks.indices,id:\.self) { index in
                 switch blocks[index] {
                 case let .title(value,level):
-                    Text(value).font(level==1 ? .title2.bold():.headline).padding(.top,4)
+                    Text(value).font(level == 1 ? .title3.bold() : .headline).padding(.top,4)
                         .accessibilityAddTraits(.isHeader)
                 case let .code(value): DisclosureGroup("진단 세부 정보") {Text(verbatim:value).font(.callout.monospaced())}
                 case let .row(parts,heading):
@@ -349,7 +381,8 @@ struct ReportDocument:View, Equatable {
                                 if Self.warning(parts[i]) { SecurityWarning(parts[i]) }
                                 else { Text(verbatim: parts[i]) }
                             }
-                            .fontWeight(heading ? .bold : .regular)
+                            .font(heading ? .caption.bold() : .body)
+                            .monospacedDigit()
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: i == 0 ? .leading : .trailing)
                         }

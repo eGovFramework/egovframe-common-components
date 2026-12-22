@@ -29,19 +29,13 @@ struct ProjectPulse: View {
     let summary: ProjectSummary
     let open: (Int) -> Void
 
-    private func metric(_ name: String, _ value: String, _ symbol: String, _ route: Int) -> some View {
+    private func metric(_ name: String, _ value: String, _ symbol: String, _ route: Int, tint: Color = .indigo) -> some View {
         Button { open(route) } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                Label(name, systemImage: symbol).font(.callout).foregroundStyle(.secondary)
-                HStack {
-                    Text(value).font(.headline.monospacedDigit())
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                }
-            }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                .background(.background.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel("\(name), \(value)")
+            WBMetric(name, value: value, symbol: symbol, tint: tint)
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(pages[route]+" 열기")
+        .accessibilityLabel("\(name), \(value)").accessibilityHint(pages[route]+" 열기")
     }
 
     var body: some View {
@@ -49,29 +43,26 @@ struct ProjectPulse: View {
         let environment = summary.required.flatMap { count in
             summary.ready.map { count == 0 ? "선언 없음" : "\($0) / \(count) 충족" }
         }
-        VStack(alignment: .leading, spacing: 14) {
+        let environmentTint: Color = action.route == 12 ? .orange : summary.required == 0 ? .secondary : .teal
+        let work = summary.tasks.flatMap { n in summary.todos.map { "\(n)건 · \($0)건" } }
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                Image(systemName: icons[action.route]).font(.title2)
-                    .foregroundStyle(Color.white).frame(width: 40, height: 40)
-                    .background(LinearGradient(colors: [.indigo, .teal], startPoint: .topLeading, endPoint: .bottomTrailing),
-                                in: RoundedRectangle(cornerRadius: 12))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(action.title).font(.title3.bold())
+                WBIcon(icons[action.route], tint: action.route == 12 ? .orange : .indigo, size: 36)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(action.title).font(.headline)
                     Text(action.detail).font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: 4)
-                Button(pages[action.route]) { open(action.route) }.buttonStyle(.borderedProminent).fixedSize()
+                Spacer(minLength: 0)
+                Button(pages[action.route]) { open(action.route) }
+                    .buttonStyle(.borderedProminent).fixedSize()
             }
-            HStack(spacing: 8) {
-                metric("필수 환경", environment ?? "미확인", "checklist", 12)
-                metric("작업 · TODO", summary.tasks.flatMap { n in summary.todos.map { "\(n)건 · \($0)건" } } ?? "미확인",
-                       "checkmark.square", ProjectSection.tasks)
+            Divider()
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 144), spacing: 12)], alignment: .leading, spacing: 12) {
+                metric("필수 환경", environment ?? "미확인", "checklist", 12, tint: environmentTint)
+                metric("작업 · TODO", work ?? "미확인", "checkmark.square", ProjectSection.tasks)
                 metric("빌드 및 테스트", summary.commands.map { "명령 \($0)개" } ?? "미확인", "hammer", ProjectSection.tests)
             }
-        }.padding(14)
-            .background(LinearGradient(colors: [.indigo.opacity(0.10), .teal.opacity(0.10)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 14))
+        }.padding(.vertical, 8)
     }
 }

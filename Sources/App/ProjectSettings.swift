@@ -46,10 +46,13 @@ struct ProjectSettings:View {
         Form {
             Section {
                 HStack(spacing:12) {
-                    Image(systemName:"folder.fill").font(.largeTitle).foregroundStyle(Color.accentColor)
+                    WBIcon("folder.fill",size:42)
                     VStack(alignment:.leading,spacing:4) {
-                        Text("기본 프로젝트 폴더").font(.headline)
-                        Text(locations.current?.root ?? "폴더 확인 필요")
+                        HStack {
+                            Text("기본 프로젝트 폴더").font(.headline)
+                            if let current=locations.current { WBBadge(current.custom ? "사용자 지정" : "기본값") }
+                        }
+                        Text(locations.current?.root ?? (locations.busy ? "위치 확인 중…" : "폴더 확인 필요"))
                             .foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                     }
                     Spacer()
@@ -67,7 +70,10 @@ struct ProjectSettings:View {
             } footer:{
                 Text("선택한 폴더 아래 personal, si, public에서 프로젝트를 찾습니다. 경로를 바꿔도 기존 파일은 이동하지 않습니다.")
             }
-            if !locations.error.isEmpty {Label(locations.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
+            if !locations.error.isEmpty {
+                WBNotice(locations.error,symbol:"exclamationmark.triangle",tint:.orange)
+                Button("다시 확인"){locations.update()}
+            }
         }.formStyle(.grouped).frame(minWidth:480,idealWidth:520,minHeight:260,idealHeight:300).disabled(locations.busy)
          .onAppear {locations.update()}
     }
@@ -128,7 +134,14 @@ struct NewProject:View {
     let names = ["java":"Java · Maven","node":"Node.js · pnpm","python":"Python","egov":"eGovFrame","spring":"Spring Boot"]
     var body:some View {
         VStack(alignment:.leading,spacing:16) {
-            Label("새 프로젝트",systemImage:"folder.badge.plus").font(.title2.bold())
+            HStack(spacing:12) {
+                WBIcon("folder.badge.plus",size:42)
+                VStack(alignment:.leading,spacing:3) {
+                    Text("새 프로젝트").font(.title2.bold())
+                    Text("생성 위치와 파일을 확인한 뒤에만 폴더를 만듭니다.").foregroundStyle(.secondary)
+                }
+            }
+            Divider()
             Form {
                 TextField("이름",text:$draft.name,prompt:Text("예: order-api")).textFieldStyle(.roundedBorder)
                     .focused($nameFocused).onAppear {nameFocused=true}
@@ -141,12 +154,24 @@ struct NewProject:View {
                     ForEach(draft.templates,id:\.self){key in Text(names[key] ?? key).tag(key)}
                 }
             }
+            if !draft.name.isEmpty && !draft.valid {
+                WBNotice("영문 소문자로 시작해 소문자, 숫자, 하이픈을 50자 이내로 입력하세요.",symbol:"exclamationmark.triangle",tint:.orange)
+            }
             if let root=locations.current?.root {
-                Label(root+"/"+draft.group+"/"+draft.name,systemImage:"folder").foregroundStyle(.secondary)
-                    .textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-            } else {Text("설정에서 기본 프로젝트 폴더를 확인하세요.")}
-            if !draft.name.isEmpty && !draft.valid {Text("영문 소문자로 시작해 소문자, 숫자, 하이픈을 50자 이내로 입력하세요.").foregroundStyle(.secondary)}
-            if !draft.error.isEmpty {Text(draft.error).foregroundStyle(.red)}
+                VStack(alignment:.leading,spacing:6) {
+                    WBSectionTitle("생성 위치",symbol:"folder")
+                    Text(verbatim:root+"/"+draft.group+"/"+(draft.valid ? draft.name : ""))
+                        .font(.callout.monospaced()).lineLimit(3).truncationMode(.middle).textSelection(.enabled)
+                }.frame(maxWidth:.infinity,alignment:.leading).wbSurface()
+            } else if locations.busy { ProgressView("폴더 확인 중…") }
+            else {
+                WBNotice("기본 프로젝트 폴더에 접근할 수 없습니다.",symbol:"folder.badge.questionmark",tint:.orange)
+                HStack {
+                    Button("폴더 선택…"){locations.choose()}
+                    Button("다시 확인"){locations.update()}
+                }
+            }
+            if !draft.error.isEmpty {WBNotice(draft.error,symbol:"exclamationmark.triangle",tint:.orange)}
             HStack {
                 if draft.busy {ProgressView().controlSize(.small)}
                 Spacer()

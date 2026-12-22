@@ -154,12 +154,15 @@ struct ManagedTerminalChoice: View {
         if let selection, let current = LaunchTerminal(rawValue: selection) {
             TerminalChoice(selection: Binding(get: { current }, set: { self.selection = $0.rawValue }))
         } else {
-            HStack {
-                Text("기본 실행 터미널을 선택하세요.")
-                ForEach(LaunchTerminal.allCases, id: \.self) { option in
-                    Button(option.label) { selection = option.rawValue }
-                }
-            }.buttonStyle(.bordered)
+            VStack(alignment: .leading, spacing: 8) {
+                WBNotice("기본 실행 터미널을 선택하세요.", symbol: "terminal", tint: .orange)
+                HStack {
+                    ForEach(LaunchTerminal.allCases, id: \.self) { option in
+                        Button(option.label) { selection = option.rawValue }
+                            .accessibilityLabel("\(option.label)을 기본 실행 터미널로 선택")
+                    }
+                }.buttonStyle(.bordered)
+            }
         }
     }
 }
@@ -176,21 +179,34 @@ struct AgentHub: View {
     var body: some View {
         Section {
             if let inventory = session.inventory {
-                Picker("프로젝트",selection:Binding(get:{ session.folder },set:session.selectProject)) {
-                    Text("프로젝트 선택").tag("")
-                    ForEach(inventory.projects,id:\.path) { Text($0.label).tag($0.path) }
+                HStack(spacing: 12) {
+                    WBIcon("folder.fill")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Picker("프로젝트",selection:Binding(get:{ session.folder },set:session.selectProject)) {
+                            Text("프로젝트 선택").tag("")
+                            ForEach(inventory.projects,id:\.path) { Text($0.label).tag($0.path) }
+                        }.font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                        if !session.folder.isEmpty {
+                            Text(verbatim: session.folder).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            WBNotice(inventory.projects.isEmpty
+                                     ? "프로젝트 모음에서 프로젝트를 추가하거나 agent-workbench 저장소를 연결하세요."
+                                     : "실행할 프로젝트를 먼저 선택하세요.", tint: .orange)
+                        }
+                    }
                 }
-                if !session.folder.isEmpty {
-                    Text(session.folder).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                } else if inventory.projects.isEmpty {
-                    Text("프로젝트 모음에서 프로젝트를 추가하거나 agent-workbench 저장소를 연결하세요.")
-                }
-                if !inventory.projectIssue.isEmpty { Text(inventory.projectIssue).foregroundStyle(.orange) }
-                if !inventory.restriction.isEmpty { Text("AI 도구 · " + inventory.restriction).foregroundStyle(.orange) }
+                ManagedTerminalChoice(selection:$terminalName)
+                if !inventory.projectIssue.isEmpty { WBNotice(inventory.projectIssue, symbol: "exclamationmark.triangle", tint: .orange) }
+                if !inventory.restriction.isEmpty { WBNotice("AI 도구 · " + inventory.restriction, symbol: "lock", tint: .orange) }
             }
             if session.loading || w.busy { ProgressView(session.loading ? "도구와 모델 확인 중…" : w.activity).controlSize(.small) }
             if !session.error.isEmpty { Label(session.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled) }
-            if !session.notice.isEmpty { Label(session.notice,systemImage:"checkmark.circle").textSelection(.enabled) }
+            if !session.notice.isEmpty { WBNotice(session.notice, symbol: "checkmark.circle", tint: .teal).textSelection(.enabled) }
+        } header: {
+            WBSectionTitle("실행 위치", symbol: "folder")
+        } footer: {
+            Text("기본 터미널은 관리형 실행, 일반 실행, 작업 이어서 하기에 함께 사용합니다.")
         }
         .disabled(session.loading || w.busy)
         .task(id:w.hubRefresh) { await session.refresh(initialFolder) }
@@ -204,22 +220,27 @@ struct AgentHub: View {
             Button("취소",role:.cancel) {}
         } message: { reply in Text(verbatim:reply.message) }
         if let inventory = session.inventory {
-            Section("관리형 OMP") {
-                ManagedTerminalChoice(selection:$terminalName)
-                    .disabled(session.loading || w.busy)
-                HStack {
-                    VStack(alignment:.leading,spacing:4) {
-                        if session.recentTool == "relay" { Text("최근 실행").font(.caption).foregroundStyle(.secondary) }
-                        Text("구독 잔여량과 협업 설정에 맞춰 모델을 선택합니다. 기본 터미널은 일반 실행과 작업 이어서 하기에도 사용합니다.")
-                            .foregroundStyle(.secondary)
+            Section {
+                let installed = inventory.tools.contains { $0.id == "omp" && !$0.path.isEmpty }
+                HStack(spacing: 12) {
+                    WBIcon("person.2.fill", tint: .teal)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(session.recentTool == "relay" ? "자동 모델 선택 · 최근 실행" : "자동 모델 선택").font(.headline)
+                        Text("구독 잔여량과 협업 설정에 따라 모델을 선택합니다.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
-                    Spacer()
-                    Button("관리형 OMP 실행…") {
+                    Spacer(minLength: 0)
+                    Button("관리형 OMP 실행…", systemImage: "play.fill") {
                         if let terminal { session.run(.managed(project:session.folder, terminal:terminal),w:w) }
                     }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(terminal == nil || session.loading || w.busy || session.folder.isEmpty || !inventory.restriction.isEmpty || inventory.tools.first(where: { $0.id == "omp" })?.path.isEmpty != false)
+                    .buttonStyle(.borderedProminent).fixedSize()
+                    .disabled(terminal == nil || session.loading || w.busy || session.folder.isEmpty || !inventory.restriction.isEmpty || !installed)
                 }
+                if !installed && inventory.restriction.isEmpty {
+                    WBNotice("관리형 실행에는 OMP 설치가 필요합니다.", symbol: "arrow.down.circle", tint: .orange)
+                }
+            } header: {
+                WBSectionTitle("관리형 OMP", symbol: "point.3.connected.trianglepath.dotted")
             }
             ManagedHerdr(path:session.folder,terminal:terminal?.rawValue,openSpaces:openSpaces)
                 .disabled(session.loading || w.busy)
@@ -241,23 +262,28 @@ struct AgentHub: View {
                         ForEach(inventory.models) { Text($0.label).tag($0.id) }
                     }
                 }
-                if !inventory.modelIssue.isEmpty { Text(inventory.modelIssue).foregroundStyle(.orange) }
+                if !inventory.modelIssue.isEmpty { WBNotice(inventory.modelIssue, symbol: "exclamationmark.triangle", tint: .orange) }
                 ForEach(inventory.tools) { tool in
-                    HStack {
-                        VStack(alignment:.leading,spacing:3) {
+                    HStack(spacing: 12) {
+                        WBIcon(tool.id == "herdr" ? "rectangle.3.group" : "terminal", tint: tool.path.isEmpty ? .secondary : .indigo, size: 28)
+                        VStack(alignment:.leading,spacing:4) {
                             HStack {
                                 Text(tool.label).font(.headline)
-                                if tool.id == session.recentTool { Text("최근").font(.caption).foregroundStyle(.secondary) }
+                                if tool.id == session.recentTool { Text("최근 실행").font(.caption).foregroundStyle(.secondary) }
                             }
                             Text(tool.path.isEmpty ? "미설치" : tool.version.isEmpty ? "설치됨 · 버전 미확인" : tool.version)
-                                .font(.caption).foregroundStyle(.secondary).help(tool.path)
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(2).help(tool.path)
+                            if tool.id == "omp" && !tool.path.isEmpty && inventory.restriction.isEmpty && session.model.isEmpty {
+                                WBNotice(inventory.models.isEmpty ? "선택할 모델이 없습니다." : "일반 실행용 모델을 선택하세요.", tint: .orange)
+                            }
                         }
-                        Spacer()
+                        Spacer(minLength: 0)
                         if !tool.path.isEmpty {
-                            Text(tool.running.map { $0 ? "실행 중" : "미감지" } ?? "상태 미확인")
-                                .font(.callout).foregroundStyle(.secondary)
+                            WBBadge(tool.running.map { $0 ? "실행 중" : "미감지" } ?? "상태 미확인",
+                                    symbol: tool.running == true ? "play.fill" : nil,
+                                    tint: tool.running == true ? .teal : .secondary).fixedSize()
                         }
-                        Button("실행…") {
+                        Button("실행…", systemImage: "play") {
                             if let terminal { session.plan(tool.id,terminal:terminal,w:w) }
                         }
                             .accessibilityLabel(tool.label+" 실행")
@@ -265,7 +291,7 @@ struct AgentHub: View {
                     }
                 }
             } header: {
-                Text("일반 실행")
+                WBSectionTitle("일반 실행", symbol: "terminal")
             } footer: {
                 Text("현재 사용자 프로세스 이름으로 확인하므로 스크립트로 실행한 도구는 감지되지 않을 수 있습니다.")
             }

@@ -28,14 +28,13 @@ struct ProjectTasks: View {
     let navigate: (Int, String?) -> Void
 
     var body: some View {
-        Section("작업 및 TODO") {
-            ProjectTaskPanel(project: project).id(project.path)
-        }
+        ProjectTaskPanel(project: project, navigate: navigate).id(project.path)
     }
 }
 
 private struct ProjectTaskPanel: View {
     let project: Inventory.Project
+    let navigate: (Int, String?) -> Void
     @ViewState private var local: ProjectTaskList?
     @ViewState private var remote: ProjectTaskList?
     @ViewState private var draft = ProjectTaskEdit(revision: "")
@@ -54,9 +53,50 @@ private struct ProjectTaskPanel: View {
     private let pageSize = 12
 
     var body: some View {
+        Section {
+            actions
+            WBNotice("등록한 작업은 이 Mac의 MARU에만 저장됩니다. 원본과 GitHub는 읽기 전용입니다.", symbol:"lock")
+            if !error.isEmpty && !editing {
+                WBNotice(error,symbol:"exclamationmark.triangle",tint:.orange).textSelection(.enabled)
+            }
+            if let local {
+                if project.group != "personal" || local.repo.isEmpty {
+                    WBNotice("GitHub 조회는 github.com origin이 있는 개인 프로젝트에서만 가능합니다.", symbol:"lock")
+                } else {
+                    HStack {
+                        Text(verbatim:local.repo).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                        Spacer()
+                        WBBadge(remote == nil ? "GitHub 미조회" : "GitHub 조회 결과 \(remote?.rows.count ?? 0)건",
+                                tint:remote == nil ? .secondary : .indigo)
+                    }
+                }
+                let notes = local.notes + (remote?.notes ?? [])
+                if !notes.isEmpty {
+                    WBNotice(notes.joined(separator:" · "),symbol:"info.circle",tint:.orange).textSelection(.enabled)
+                }
+            }
+        }
+        .sheet(isPresented:$editing) { editor }
+        if let local {
+            Section {
+                taskList(remote.map { local.rows + $0.rows } ?? local.rows)
+            }
+            Section {
+                HStack {
+                    WBSectionTitle("작업 후 검토", symbol: "checklist")
+                    Spacer()
+                    Button("프로젝트 테스트") { navigate(ProjectSection.tests, project.path) }
+                    Button("산출물 검토") { navigate(24, project.path) }
+                }
+            }
+        }
+    }
+
+    private var actions: some View {
         HStack {
             if let local {
                 Button("작업 등록", systemImage: "plus") {
+                    error = ""
                     draft = ProjectTaskEdit(revision: local.revision)
                     editing = true
                 }.buttonStyle(.borderedProminent)
@@ -72,47 +112,38 @@ private struct ProjectTaskPanel: View {
             Spacer()
             if busy { ProgressView(activity).controlSize(.small) }
             Button("로컬 새로고침", systemImage: "arrow.clockwise") { request("list") }
-                .keyboardShortcut("r").help("로컬 작업 새로고침 (⌘R)")
+                .labelStyle(.iconOnly).keyboardShortcut("r").help("로컬 작업 새로고침 (⌘R) · GitHub는 별도로 조회하세요.")
         }
         .disabled(busy || editing)
         .onAppear { if local == nil && !busy { request("list") } }
-        Text("원본과 GitHub는 읽기 전용입니다. 등록한 작업은 이 Mac의 MARU에만 저장됩니다.")
-            .font(.caption).foregroundStyle(.secondary)
-        if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-        if editing { editor }
-        if let local {
-            if project.group != "personal" || local.repo.isEmpty {
-                Text("GitHub 조회는 github.com origin이 있는 개인 프로젝트에서만 가능합니다.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            let notes = local.notes + (remote?.notes ?? [])
-            if !notes.isEmpty {
-                Text(notes.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            taskList(remote.map { local.rows + $0.rows } ?? local.rows)
-        }
     }
 
     private var editor: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
+            WBSectionTitle(draft.id.isEmpty ? "로컬 작업 등록" : "로컬 작업 수정",symbol:"checklist")
+            Text(project.name).foregroundStyle(.secondary)
             TextField("작업 제목 (1~300자)", text: $draft.title).textFieldStyle(.roundedBorder)
                 .focused($editingTitle).onAppear { editingTitle = true }
+            if draft.title.unicodeScalars.count > 300 {
+                WBNotice("제목을 300자 이내로 줄이세요.",symbol:"exclamationmark.triangle",tint:.orange)
+            }
+            if !error.isEmpty { WBNotice(error,symbol:"exclamationmark.triangle",tint:.orange).textSelection(.enabled) }
             HStack {
                 Picker("작업 상태", selection: $draft.status) {
                     ForEach(["대기", "진행 중", "보류", "완료"], id: \.self) { Text($0) }
                 }.fixedSize()
                 Spacer()
-                Button("취소") { editing = false }.keyboardShortcut(.cancelAction)
+                if busy { ProgressView().controlSize(.small).accessibilityLabel(activity) }
+                Button("취소") { editing = false; error = "" }.keyboardShortcut(.cancelAction)
                 Button("저장 검토…") { approve = true }
-                    .keyboardShortcut(.return, modifiers: .command)
+                    .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
                     .help("저장할 내용 검토 (⌘↩)")
                     .disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.title.unicodeScalars.count > 300)
                     .confirmationDialog("\(project.name) · 로컬 작업 \(draft.id.isEmpty ? "등록" : "수정")", isPresented: $approve, titleVisibility: .visible) {
                         Button("저장 승인") { request("save", ["--approve"], edit: draft) }
                     } message: { Text("\(draft.title)\n상태: \(draft.status)\nMARU의 로컬 작업 기록만 변경합니다.") }
             }
-        }.disabled(busy)
+        }.padding(20).frame(width:460).disabled(busy).interactiveDismissDisabled()
     }
 
     private func taskList(_ rows: [ProjectTaskRow]) -> some View {
@@ -125,7 +156,18 @@ private struct ProjectTaskPanel: View {
         }
         let last = max(0, result.count - 1) / pageSize
         let current = min(page, last)
-        return VStack(alignment: .leading, spacing: 10) {
+        let closed = result.lazy.filter(\.closed).count
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing:16) {
+                WBMetric("조회 결과",value:"\(result.count) / \(rows.count)",symbol:"list.bullet")
+                WBMetric("미종료",value:"\(result.count - closed)건",symbol:"circle.dashed",tint:.indigo)
+                WBMetric("종료",value:"\(closed)건",symbol:"checkmark.circle",tint:.teal)
+            }
+            if !result.isEmpty {
+                ProgressView(value:Double(closed),total:Double(result.count)).tint(.teal)
+                    .accessibilityLabel("조회 결과 중 종료 비율")
+                    .accessibilityValue("\(result.count)건 중 \(closed)건")
+            }
             Picker("구분", selection: $kind) {
                 ForEach(["전체", "작업", "TODO"], id: \.self) { Text($0) }
             }.pickerStyle(.segmented).labelsHidden()
@@ -138,20 +180,9 @@ private struct ProjectTaskPanel: View {
                 }.labelsHidden().fixedSize()
                 ProjectSearchField(prompt: "제목·상태·경로 검색", text: $search)
             }
-            HStack {
-                Text("\(result.count)건 / 전체 \(rows.count)건").monospacedDigit().foregroundStyle(.secondary)
-                Spacer()
-                if last > 0 {
-                    Button("이전") { page = current - 1 }.disabled(current == 0)
-                    Text("\(current + 1) / \(last + 1)").monospacedDigit()
-                    Button("다음") { page = current + 1 }.disabled(current == last)
-                }
-            }
-            if result.isEmpty && !busy {
-                if !unfiltered {
-                    HStack {
-                        Text("조건에 맞는 작업이나 TODO가 없습니다.").foregroundStyle(.secondary)
-                        Spacer()
+            if !unfiltered || last > 0 {
+                HStack {
+                    if !unfiltered {
                         Button("검색 및 필터 초기화") {
                             kind = "전체"
                             source = "모든 출처"
@@ -159,19 +190,30 @@ private struct ProjectTaskPanel: View {
                             search = ""
                         }
                     }
-                } else {
-                    Label("표시할 작업이나 TODO가 없습니다.", systemImage: "checklist").foregroundStyle(.secondary)
+                    Spacer()
+                    if last > 0 {
+                        Button("이전") { page = current - 1 }.disabled(current == 0).accessibilityLabel("이전 페이지")
+                        Text("\(current + 1) / \(last + 1)").monospacedDigit()
+                        Button("다음") { page = current + 1 }.disabled(current == last).accessibilityLabel("다음 페이지")
+                    }
                 }
+            }
+            if result.isEmpty && !busy {
+                WBNotice(unfiltered ? "표시할 작업이나 TODO가 없습니다." : "조건에 맞는 작업이나 TODO가 없습니다.",symbol:"checklist")
             }
             ForEach(result.dropFirst(current * pageSize).prefix(pageSize)) { row in
                 Divider()
-                HStack {
-                    Image(systemName: row.closed ? "checkmark.circle" : "circle")
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("\(row.kind) · \(row.source) · \(row.status)").font(.caption).foregroundStyle(.secondary)
-                        Text(row.title)
-                        if !row.detail.isEmpty { Text(row.detail).font(.caption).foregroundStyle(.secondary) }
+                HStack(alignment:.top,spacing:12) {
+                    Image(systemName: row.closed ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(row.closed ? Color.teal : .indigo)
+                        .accessibilityLabel(row.closed ? "종료" : "미종료")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim:row.title).fontWeight(.medium)
+                        HStack {
+                            Text("\(row.kind) · \(row.source)").foregroundStyle(.secondary)
+                            Text(verbatim:row.status).foregroundStyle(row.closed ? Color.teal : .indigo)
+                        }.font(.caption)
+                        if !row.detail.isEmpty { Text(verbatim:row.detail).font(.caption).foregroundStyle(.secondary) }
                     }.textSelection(.enabled)
                     Spacer()
                     if row.source == "MARU" {
@@ -189,6 +231,7 @@ private struct ProjectTaskPanel: View {
     }
 
     private func begin(_ row: ProjectTaskRow, status: String) {
+        error = ""
         draft = ProjectTaskEdit(id: row.id, title: row.title, status: status, revision: local?.revision ?? "")
         editing = true
     }

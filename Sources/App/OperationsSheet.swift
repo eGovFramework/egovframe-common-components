@@ -182,10 +182,12 @@ struct OperationsSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(model.data?.title ?? "운영환경 설정").font(.title2.bold())
+                WBIcon(model.reviewing ? "checklist" : "slider.horizontal.3")
+                Text(model.data?.title ?? "운영환경 설정").font(.headline)
                 Spacer()
                 if model.reviewing {
-                    Text(name(model.target) + (model.canApprove ? " · 설치 미리보기" : " · 설치 승인 불가")).font(.headline)
+                    WBBadge(name(model.target) + (model.canApprove ? " · 설치 미리보기" : " · 설치 승인 불가"),
+                            symbol: model.canApprove ? "eye" : "exclamationmark.triangle", tint: model.canApprove ? .indigo : .orange)
                 } else {
                     Button("저장값 다시 불러오기", systemImage: "arrow.clockwise") {
                         replacingSelection(.reload)
@@ -198,6 +200,14 @@ struct OperationsSheet: View {
                     review(data)
                 } else {
                     editor(data)
+                }
+            } else if model.warning {
+                ContentUnavailableView {
+                    Label("설정을 불러오지 못했습니다", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text("아래 오류 내용을 확인한 뒤 저장값을 다시 불러오세요.")
+                } actions: {
+                    Button("다시 불러오기") { replacingSelection(.reload) }
                 }
             } else { Spacer() }
             Divider()
@@ -230,18 +240,18 @@ struct OperationsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if model.target != "mac" {
-                        Text("점검·미리보기·설치 시 기존 SSH 연결을 사용합니다.").font(.callout).foregroundStyle(.secondary)
+                        WBNotice("점검·미리보기·설치 시 기존 SSH 연결을 사용합니다.", symbol: "lock")
                     }
                     if let report = model.report { resources(report) }
-                    else { Text("대상 점검으로 자원과 도구 상태를 확인하세요.").foregroundStyle(.secondary) }
-                    Text("추천 구성").font(.headline)
+                    else { WBNotice("대상 점검으로 자원과 도구 상태를 확인하세요.", symbol: "stethoscope") }
+                    WBSectionTitle("추천 구성", symbol: "square.grid.2x2")
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                         ForEach(data.presets) { preset in
                             presetCard(preset, tools: data.tools)
                         }
                     }
                     HStack {
-                        Text("도구 선택").font(.headline)
+                        WBSectionTitle("도구 선택 · \(model.ids.count)/\(data.tools.count)", symbol: "checklist")
                         Spacer()
                         Button("선택 해제") { model.select([]) }.disabled(model.ids.isEmpty)
                     }
@@ -259,11 +269,16 @@ struct OperationsSheet: View {
     }
 
     private func resources(_ report: OperationsConfiguration.Report) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("총 메모리 \(report.memory) MiB   ·   디스크 여유 \(report.free) MiB").monospacedDigit()
-            Text(report.used.isEmpty ? "점검한 TCP 포트 충돌 없음" : "사용 중인 TCP 포트: " + report.used.map(String.init).joined(separator: ", "))
-                .foregroundStyle(report.used.isEmpty ? Color.secondary : .orange)
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 16) {
+                WBMetric("총 메모리", value: "\(report.memory) MiB", symbol: "memorychip")
+                WBMetric("디스크 여유", value: "\(report.free) MiB", symbol: "internaldrive")
+                WBMetric("준비된 도구", value: "\(report.tools.values.lazy.filter { $0.state == "ready" }.count)개", symbol: "shippingbox", tint: .teal)
+            }
+            WBNotice(report.used.isEmpty ? "점검한 TCP 포트 충돌 없음" : "사용 중인 TCP 포트: " + report.used.map(String.init).joined(separator: ", "),
+                     symbol: report.used.isEmpty ? "checkmark.circle" : "exclamationmark.triangle",
+                     tint: report.used.isEmpty ? .teal : .orange)
+        }.frame(maxWidth: .infinity, alignment: .leading).wbSurface()
     }
 
     private func presetCard(_ preset: OperationsConfiguration.Preset, tools: [OperationsConfiguration.Tool]) -> some View {
@@ -298,7 +313,8 @@ struct OperationsSheet: View {
                 if links, let url = URL(string: tool.url), url.scheme == "https" { Link("공식 사이트", destination: url) }
                 Spacer()
                 if let check {
-                    Text(check.label).foregroundStyle(check.state == "ready" ? Color.secondary : Color.orange)
+                    WBBadge(check.label, symbol: check.state == "ready" ? "checkmark.circle" : "exclamationmark.circle",
+                            tint: check.state == "ready" ? .teal : .orange)
                 } else if model.report != nil { Text("미점검").foregroundStyle(.secondary) }
             }
             Text(tool.detail)
@@ -312,12 +328,15 @@ struct OperationsSheet: View {
     private func review(_ data: OperationsConfiguration) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                WBSectionTitle("\(name(model.target)) · 선택한 도구 \(model.ids.count)개", symbol: "shippingbox")
                 Text(data.tools.filter { model.ids.contains($0.id) }.map(\.label).joined(separator: " · "))
                 if let report = model.report { resources(report) }
-                Divider()
-                if let preview = data.preview { Text(preview).textSelection(.enabled) }
-                Text("패키지만 준비합니다. Docker 이미지는 내려받기만 하며 로그인, 서비스 시작, 포트 개방, 기존 설정 덮어쓰기는 하지 않습니다.")
-                    .foregroundStyle(.secondary)
+                WBNotice("패키지만 준비합니다. Docker 이미지는 내려받기만 하며 로그인, 서비스 시작, 포트 개방, 기존 설정 덮어쓰기는 하지 않습니다.", symbol: "lock")
+                WBSectionTitle("변경 계획", symbol: "list.bullet.rectangle")
+                if let preview = data.preview {
+                    Text(verbatim: preview).font(.callout.monospaced()).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
         }
     }
@@ -363,7 +382,8 @@ struct OperationsSheet: View {
     }
 
     private var notice: some View {
-        Text(model.message).foregroundStyle(model.warning ? Color.orange : .primary)
+        WBNotice(model.message, symbol: model.warning ? "exclamationmark.triangle" : "info.circle",
+                 tint: model.warning ? .orange : .primary)
             .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
     }
 }

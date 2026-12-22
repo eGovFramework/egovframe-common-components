@@ -1,0 +1,78 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import MaruWorkbench
+
+// Render app views, not the desktop. Only the explicit review target writes images.
+@MainActor struct InterfaceReview {
+    private func capture<V: View>(_ name: String, size: CGSize, dark: Bool, _ content: V) async throws {
+        let view = NSHostingView(rootView: content.tint(.indigo).frame(width: size.width, height: size.height)
+            .background(Color(nsColor: .windowBackgroundColor)))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView = view
+        window.setFrameOrigin(NSPoint(x: -5000, y: -5000))
+        window.orderFrontRegardless()
+        // Let AppKit materialize list cells and SwiftUI preferences before capturing the backing store.
+        await Task.yield()
+        view.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let png = try #require(rep.representation(using: .png, properties: [:]))
+        let folder = URL(fileURLWithPath: "build/ui-review", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try png.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MARU_UI_REVIEW"] == "1"))
+    func review() async throws {
+        _ = NSApplication.shared
+        let suite = "WorkbenchReview-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = Model(), portfolio = Portfolio(), pins = WorkbenchPins(defaults: defaults)
+        pins.toggle(WorkPage.operations.rawValue)
+        pins.toggle(WorkPage.permissions.rawValue)
+        let root = "/Example/개발 프로젝트"
+        let projects = ["maru-workbench", "order-service", "공공 데이터 통계 대시보드 및 산출물 관리", "design-system", "gateway-api", "payments"].enumerated().map { index, name in
+            Inventory.Project(worktrees: [], worktreeError: false, id: name, group: ["personal", "si", "public"][index % 3],
+                              name: name, path: root + "/" + name, branch: index == 2 ? "feature/quarterly-report-and-handover" : "main",
+                              stack: [["Swift", "Python"], ["Java 21", "Spring Boot"], ["Java 17"]][index % 3],
+                              notes: index == 2 ? ["Java 버전 확인 필요"] : [], stackKey: nil, attention: index == 2)
+        }
+        portfolio.snapshot = Inventory(projects: projects, active: [:], watch: nil)
+        portfolio.favorites = [projects[0].id, projects[2].id]
+        portfolio.recent = []; portfolio.landing = [:]
+        model.report = "# 이 Mac\n\n09:30\n| 항목 | 상태 |\n| --- | --- |\n| SIP | 활성 |\n| FileVault | 조회 불가 |\n| Gatekeeper | 활성 |\n| macOS 수신 방화벽 | 비활성 |"
+        let artwork = try #require(NSImage(contentsOfFile: "Resources/AppIcon.icns"))
+        for compact in [false, true] {
+            let size = compact ? CGSize(width: 810, height: 540) : CGSize(width: 1120, height: 740)
+            let group = MenuGroup.owner(of: 18)
+            let browser = NavigationSplitView {
+                WorkbenchSidebar(model: model, portfolio: portfolio, pins: pins, artwork: artwork, open: { model.navigate($0, path: $1) })
+            } detail: {
+                VStack(alignment: .leading, spacing: 0) {
+                    WorkbenchPicker(title: group.title, routes: group.routes, labels: group.labels, selection: .constant(18))
+                        .padding(.horizontal, 20).padding(.vertical, 12)
+                    Divider()
+                    PortfolioBrowser(model: portfolio, root: root, selectionRoute: 18, navigate: { model.navigate($0, path: $1) }, create: { model.navigate(15) })
+                }
+            }
+            try await capture(compact ? "compact" : "projects", size: size, dark: compact, browser)
+        }
+        let project = projects[2]
+        let summary = ProjectSummary(tasks: 3, todos: 2, ready: 3, required: 4, commands: 2, pending: nil, warnings: [])
+        let detail = VStack(spacing: 0) {
+            ProjectHeader(project: project, route: 0, favorite: true, toggleFavorite: { portfolio.star(project.id) }, navigate: { model.navigate($0, path: $1) })
+            Divider()
+            Form { ProjectPulse(summary: summary, open: { model.navigate($0, path: project.path) }) }.formStyle(.grouped)
+        }
+        try await capture("detail", size: CGSize(width: 560, height: 420), dark: false, detail)
+        try await capture("security", size: CGSize(width: 560, height: 500), dark: false, Form { SystemProtection(model: model) }.formStyle(.grouped))
+        model.command = "환경 점검"
+        try await capture("search", size: CGSize(width: 540, height: 450), dark: true, WorkbenchPalette(model: model, pins: pins))
+    }
+}

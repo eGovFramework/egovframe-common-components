@@ -1,0 +1,89 @@
+import SwiftUI
+
+// A symbol is never the only description of a state or an action.
+struct WBIcon: View {
+    let symbol: String
+    let tint: Color
+    let size: CGFloat
+    init(_ symbol: String, tint: Color = .indigo, size: CGFloat = 32) {
+        self.symbol = symbol; self.tint = tint; self.size = size
+    }
+    var body: some View {
+        Image(systemName: symbol).font(.system(size: size * 0.48, weight: .medium))
+            .foregroundStyle(tint).frame(width: size, height: size)
+            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+struct WBBadge: View {
+    let text: String
+    let symbol: String?
+    let tint: Color
+    init(_ text: String, symbol: String? = nil, tint: Color = .secondary) {
+        self.text = text; self.symbol = symbol; self.tint = tint
+    }
+    var body: some View {
+        HStack(spacing: 4) {
+            if let symbol { Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true) }
+            Text(verbatim: text).lineLimit(1).truncationMode(.middle)
+        }.font(.caption.weight(.medium)).monospacedDigit().padding(.horizontal, 8).padding(.vertical, 3)
+            .background(tint.opacity(0.12), in: Capsule()).help(text)
+    }
+}
+
+struct WBNotice: View {
+    let text, symbol: String
+    let tint: Color
+    init(_ text: String, symbol: String = "info.circle", tint: Color = .secondary) {
+        self.text = text; self.symbol = symbol; self.tint = tint
+    }
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
+            Text(verbatim: text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }.font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct WBMetric: View {
+    let title, value, symbol: String
+    let tint: Color
+    init(_ title: String, value: String, symbol: String, tint: Color = .indigo) {
+        self.title = title; self.value = value; self.symbol = symbol; self.tint = tint
+    }
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 9) { WBIcon(symbol, tint: tint); labels }.fixedSize(horizontal: true, vertical: false)
+            labels
+        }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
+    }
+    private var labels: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: title).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: value).font(.headline.monospacedDigit()).lineLimit(2).truncationMode(.middle).help(value)
+        }
+    }
+}
+
+struct WBSectionTitle: View {
+    let title, symbol: String
+    let tint: Color
+    init(_ title: String, symbol: String, tint: Color = .indigo) {
+        self.title = title; self.symbol = symbol; self.tint = tint
+    }
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
+            Text(verbatim: title).font(.headline).textCase(nil)
+        }.accessibilityAddTraits(.isHeader)
+    }
+}
+
+extension View {
+    func wbSurface() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return padding(14).background(Color(nsColor: .controlBackgroundColor), in: shape)
+            .overlay(shape.strokeBorder(.separator.opacity(0.6), lineWidth: 0.75).allowsHitTesting(false))
+    }
+}

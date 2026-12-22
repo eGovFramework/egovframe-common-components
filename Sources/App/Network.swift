@@ -63,7 +63,7 @@ struct NetworkPanel: View {
                     Label("dotfiles 규격을 확인하세요. 제한 모드로 동작합니다.", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
-            } header: { Text("네트워크 진단 프로필") } footer: {
+            } header: { WBSectionTitle("네트워크 진단 프로필",symbol:"network") } footer: {
                 Text("이 화면의 진단 범위에만 적용됩니다. 프로필별로 최근 \(state.policy.retain)건을 비교합니다. 기존 보고서는 유지됩니다.")
             }
             .task(id: state.history.first?.path) {
@@ -85,8 +85,10 @@ struct NetworkPanel: View {
                     ForEach(entry.notes, id: \.self) { Label($0,systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                 }
                 Section("연결 진단") {
-                    LabeledContent("점검 시각",value:entry.date).monospacedDigit()
-                    LabeledContent("관측된 TCP 소켓", value: entry.values["TCP 소켓"] ?? "확인 불가")
+                    HStack(spacing:12) {
+                        WBMetric("점검 시각",value:entry.date,symbol:"clock")
+                        WBMetric("관측된 TCP 소켓",value:entry.values["TCP 소켓"] ?? "확인 불가",symbol:"point.3.connected.trianglepath.dotted",tint:.teal)
+                    }.padding(.vertical,4)
                     Text("점검 순간의 연결 수입니다. LuLu의 허용·차단 기록은 포함하지 않습니다.")
                         .font(.caption).foregroundStyle(.secondary)
                     if state.policy.github || state.policy.processNames {

@@ -112,12 +112,21 @@ struct RelayPanel: View {
         Group {
             Section {
                 if let status {
-                    LabeledContent(status.settings.enabled ? "협업 켜짐" : "협업 꺼짐", value: "최근 확인: \(relayDate(status.snapshot.at))")
+                    HStack(spacing: 12) {
+                        WBIcon("person.2.fill", tint: status.settings.enabled ? .teal : .secondary)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(status.settings.enabled ? "OMP 협업 켜짐" : "OMP 협업 꺼짐").font(.headline)
+                            Text("최근 확인 · \(relayDate(status.snapshot.at))").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        WBMetric("예비량", value: "\(status.settings.reserve)%", symbol: "gauge.with.dots.needle.50percent")
+                        WBMetric("자동 인계", value: status.settings.automatic ? "허용" : "꺼짐", symbol: "arrow.triangle.swap")
+                    }
                 }
                 if busy || (status == nil && error.isEmpty) {
                     ProgressView("협업 상태 확인 중…").controlSize(.small)
                 }
-                if !notice.isEmpty { Label(notice, systemImage: "checkmark.circle") }
+                if !notice.isEmpty { WBNotice(notice, symbol: "checkmark.circle", tint: .teal) }
                 if !error.isEmpty {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
                 }
@@ -210,24 +219,40 @@ struct RelayPanel: View {
             }
             LabeledContent("입력한 월 비용 합계", value: status.settings.monthly)
         } header: {
-            Text("구독과 사용량")
+            WBSectionTitle("구독과 사용량", symbol: "chart.bar")
         } footer: {
             Text("대화 한도 중 가장 낮은 잔여율입니다. 초기화 시각은 이 Mac 기준이며 결제 갱신일과 다릅니다.")
         }
     }
 
     @ViewBuilder private func checkpoints(_ status: RelayStatus) -> some View {
-        Section("작업 이어서 하기") {
-            if status.sessions.isEmpty { Text("저장된 체크포인트가 없습니다.").foregroundStyle(.secondary) }
-            else { ManagedTerminalChoice(selection: $terminalName) }
+        Section {
+            if status.sessions.isEmpty {
+                WBNotice(status.settings.checkpoint ? "저장된 체크포인트가 없습니다." : "체크포인트 저장이 꺼져 있습니다. 협업 설정에서 켤 수 있습니다.", symbol: "clock.arrow.circlepath")
+            } else {
+                ManagedTerminalChoice(selection: $terminalName)
+                if !status.settings.enabled {
+                    WBNotice("이어서 하려면 협업 설정에서 OMP 협업을 켜세요.", symbol: "power", tint: .orange)
+                }
+            }
             ForEach(status.sessions) { item in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(item.project).font(.headline).textSelection(.enabled)
-                    let name = status.snapshot.accounts.first { $0.id == item.provider }?.name ?? item.provider
-                    Text([item.label, name, relayDate(item.updated)].joined(separator: " · ")).foregroundStyle(.secondary)
-                    if project == item.project { Label("선택한 프로젝트", systemImage: "folder") }
-                    if !item.summary.isEmpty { Text(item.summary).textSelection(.enabled) }
-                    if item.state == "interrupted" { Label("이어서 하기 전에 완료 여부가 불분명한 작업을 확인하세요.", systemImage: "exclamationmark.triangle") }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if project == item.project {
+                                Label("선택한 프로젝트", systemImage: "folder.fill").font(.caption.bold()).foregroundStyle(.indigo)
+                            }
+                            Text(verbatim: item.project).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            let name = status.snapshot.accounts.first { $0.id == item.provider }?.name ?? item.provider
+                            Text("\(name) · \(relayDate(item.updated))").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        WBBadge(item.label, tint: item.state == "interrupted" ? .orange : item.state == "running" ? .teal : .secondary)
+                    }
+                    if !item.summary.isEmpty { Text(verbatim: item.summary).textSelection(.enabled) }
+                    if item.state == "interrupted" {
+                        WBNotice("이어서 하기 전에 완료 여부가 불분명한 작업을 확인하세요.", symbol: "exclamationmark.triangle", tint: .orange)
+                    }
                     HStack {
                         Button("터미널에서 이어서 하기…", systemImage: "terminal") {
                             if let terminalName {
@@ -242,9 +267,8 @@ struct RelayPanel: View {
                     }.buttonStyle(.bordered)
                 }.padding(.vertical, 4)
             }
-            if !status.settings.enabled && !status.sessions.isEmpty {
-                Text("이어서 하려면 협업 설정에서 OMP 협업을 켜세요.").foregroundStyle(.secondary)
-            }
+        } header: {
+            WBSectionTitle("작업 이어서 하기", symbol: "clock.arrow.circlepath")
         }
         .confirmationDialog(confirmation?.title ?? "", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
@@ -278,9 +302,6 @@ private struct RelayAccountSection: View {
         DisclosureGroup {
             LabeledContent("협업 허용", value: settings.providers.contains(account.id) ? "예" : "아니요")
             LabeledContent("월 비용", value: "\(settings.fees[account.id, default: 0].formatted())원")
-            if let remaining = account.remaining, remaining <= Double(settings.reserve) {
-                Label("예비량 이하 · 배정 제외", systemImage: "exclamationmark.circle")
-            }
             ForEach(account.windows.indices, id: \.self) { index in
                 window(account.windows[index])
             }
@@ -291,23 +312,34 @@ private struct RelayAccountSection: View {
             }
             if let metric { RelayMetricView(metric: metric) }
         } label: {
-            HStack(spacing: 14) {
-                Image(systemName: account.ready ? "checkmark.circle.fill" : "exclamationmark.triangle")
-                    .foregroundStyle(account.ready ? Color.accentColor : Color.orange)
+            HStack(alignment: .top, spacing: 12) {
+                WBIcon(account.ready ? "checkmark.circle.fill" : "exclamationmark.triangle",
+                       tint: account.ready ? .teal : .orange, size: 28)
                     .accessibilityLabel(account.ready ? "연결 가능" : "연결 확인 필요")
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(account.name + " · " + account.plan).font(.headline)
-                    Text(account.reset.map { relayDate($0) + " 초기화" } ?? account.reason)
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                Spacer()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(account.plan.isEmpty ? account.name : account.name + " · " + account.plan).font(.headline)
+                    if !account.reason.isEmpty && (!account.ready || account.reset == nil) {
+                        Text(account.reason).font(.callout).foregroundStyle(.secondary)
+                    }
+                    if let reset = account.reset {
+                        Text("\(relayDate(reset)) 초기화").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !settings.providers.contains(account.id) {
+                        Text("협업 허용 안 함").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
                 if let left = account.remaining {
-                    ProgressView(value: left, total: 100).frame(maxWidth: 128)
-                        .tint(left <= Double(settings.reserve) ? .orange : .accentColor)
-                        .accessibilityHidden(true)
-                    Text("\(relayNumber(left))% 남음").monospacedDigit().fixedSize()
-                } else if account.ready && account.id == "local" {
-                    Text("장비 자원 사용").foregroundStyle(.secondary)
+                    let low = left <= Double(settings.reserve)
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text("\(relayNumber(left))% 남음").monospacedDigit().fixedSize()
+                        ProgressView(value: left, total: 100).frame(width: 120)
+                            .tint(low ? .orange : .teal).accessibilityHidden(true)
+                        if low { Text("예비량 이하 · 배정 제외").font(.caption).foregroundStyle(.orange) }
+                    }
+                } else if account.ready {
+                    Text(account.id == "local" ? "장비 자원 사용" : "잔여량 미확인")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize()
                 }
             }.padding(.vertical, 4)
         }
@@ -388,10 +420,32 @@ private struct RelayPolicyForm: View {
         _draft = ViewState(initialValue: saved)
     }
 
+    private var providerIssue: String? {
+        guard draft.enabled else { return nil }
+        if draft.mode == "local" {
+            return draft.providers.contains("local") ? nil : "로컬 전용 모드에서는 Qwen4를 허용하세요."
+        }
+        if draft.providers.isEmpty { return "제공자를 하나 이상 선택하세요." }
+        if draft.providers == ["local"] && !draft.localHelp {
+            return "Qwen4 로컬 보조를 켜거나 다른 제공자를 허용하세요."
+        }
+        return nil
+    }
+
+    private var modeSummary: String {
+        switch draft.mode {
+        case "economy": "로컬 모델과 경량 모델을 먼저 사용합니다."
+        case "performance": "구독 모델 중 성능이 높은 모델을 우선합니다."
+        case "subscription": "구독 모델을 우선하며, 초기화 우선 사용을 켜면 다음 초기화 시각을 반영합니다."
+        case "local": "로컬 Qwen4만 사용합니다. 연결할 수 없어도 구독 모델로 전환하지 않습니다."
+        case "custom": "역할별로 우선 제공자를 지정합니다. 배정할 수 없으면 다른 후보를 찾습니다."
+        default: "남은 한도와 역할, 모델 성능을 함께 고려합니다."
+        }
+    }
+
     var body: some View {
-        Section("OMP 협업") {
+        Section {
             Toggle("MARU에서 OMP 협업 실행", isOn: $draft.enabled)
-            Text("MARU에서 관리하는 OMP에만 적용합니다. 다른 터미널의 기본 설정은 바꾸지 않습니다.").foregroundStyle(.secondary)
             Picker("운영 방식", selection: $draft.mode) {
                 Text("균형").tag("balanced")
                 Text("절약").tag("economy")
@@ -400,27 +454,50 @@ private struct RelayPolicyForm: View {
                 Text("로컬 전용").tag("local")
                 Text("사용자 지정").tag("custom")
             }
+            WBNotice(modeSummary, symbol: "arrow.triangle.branch")
+        } header: {
+            WBSectionTitle("OMP 협업", symbol: "person.2")
+        } footer: {
+            Text("MARU에서 관리하는 OMP에만 적용합니다. 다른 터미널의 기본 설정은 바꾸지 않습니다.")
+        }
+        Section {
             Toggle("한도 부족 시 자동 인계", isOn: $draft.automatic)
             Toggle("Qwen4 로컬 보조 허용", isOn: $draft.localHelp)
             Toggle("초기화가 가까운 한도 우선 사용", isOn: $draft.resetPriority)
             Stepper("예비량 \(draft.reserve)%", value: $draft.reserve, in: 5...50)
+            WBNotice("잔여량이 \(draft.reserve)% 이하이거나 확인되지 않은 구독은 배정에서 제외합니다.", symbol: "gauge.with.dots.needle.50percent")
             Stepper("동시 작업 최대 \(draft.concurrency)개", value: $draft.concurrency, in: 1...4)
+        } header: {
+            WBSectionTitle("한도와 인계", symbol: "arrow.triangle.swap")
+        }
+        Section {
             Toggle("작업 체크포인트를 이 Mac에 저장", isOn: $draft.checkpoint)
             Toggle("중요 변경 검토", isOn: $draft.review)
             Toggle("일반 인계 알림 줄이기", isOn: $draft.quiet)
+        } header: {
+            WBSectionTitle("작업 기록과 검토", symbol: "checklist")
         }
-        Section("허용할 제공자와 월 비용") {
+        Section {
             ForEach(accounts) { account in
-                Toggle(account.name, isOn: allowed(account.id))
-                RelayFeeField(name: account.name, initial: saved.fees[account.id, default: 0]) { amount in
-                    if let amount {
-                        draft.fees[account.id] = amount
-                        invalidFees.remove(account.id)
-                    } else { invalidFees.insert(account.id) }
+                HStack(spacing: 12) {
+                    Toggle(account.name, isOn: allowed(account.id)).toggleStyle(.checkbox)
+                        .accessibilityLabel("\(account.name) 협업 허용")
+                    Spacer(minLength: 0)
+                    VStack(alignment: .trailing, spacing: 4) {
+                        RelayFeeField(name: account.name, initial: saved.fees[account.id, default: 0]) { amount in
+                            if let amount {
+                                draft.fees[account.id] = amount
+                                invalidFees.remove(account.id)
+                            } else { invalidFees.insert(account.id) }
+                        }
+                    }.frame(maxWidth: 200)
                 }
             }
-            if invalidFees.isEmpty { LabeledContent("월 비용 합계", value: draft.monthly) }
-            Text("월 비용은 비교용 입력값입니다. 제공자의 결제 설정이나 사용 한도를 바꾸지 않습니다.").foregroundStyle(.secondary)
+            if invalidFees.isEmpty { LabeledContent("월 비용 합계", value: draft.monthly).monospacedDigit() }
+        } header: {
+            WBSectionTitle("허용할 제공자와 월 비용", symbol: "creditcard")
+        } footer: {
+            Text("월 비용은 비교용 입력값입니다. 제공자의 결제 설정이나 사용 한도를 바꾸지 않습니다.")
         }
         if draft.mode == "custom" { roleSection }
         saveSection
@@ -445,16 +522,27 @@ private struct RelayPolicyForm: View {
 
     private var saveSection:some View {
         Section {
-            if draft.enabled && draft.providers.isEmpty { Text("제공자를 하나 이상 선택하세요.").foregroundStyle(.orange) }
-            if draft.providers.contains(where: { $0 != "local" }) {
-                Text("구독 한도 안에서만 사용하세요. MARU는 제공자의 초과 결제 설정을 확인하거나 변경할 수 없습니다.")
+            if let providerIssue { WBNotice(providerIssue, symbol: "exclamationmark.triangle", tint: .orange) }
+            let cloud = draft.providers.contains(where: { $0 != "local" })
+            if cloud {
+                WBNotice("구독 한도 안에서만 사용하세요. MARU는 제공자의 초과 결제 설정을 확인하거나 변경할 수 없습니다.", symbol: "creditcard", tint: .orange)
             }
-            Button("설정 저장") {
-                if draft.providers.contains(where: { $0 != "local" }) { confirm = true }
-                else { save(draft) }
+            HStack {
+                if !invalidFees.isEmpty {
+                    WBNotice("월 비용을 확인하세요.", tint: .orange)
+                } else if draft != saved {
+                    WBNotice("저장하지 않은 변경 사항", symbol: "pencil", tint: .orange)
+                } else {
+                    WBNotice("저장된 설정", symbol: "checkmark.circle", tint: .teal)
+                }
+                Spacer()
+                Button(cloud ? "설정 저장…" : "설정 저장") {
+                    if cloud { confirm = true }
+                    else { save(draft) }
+                }
+                .buttonStyle(.borderedProminent).keyboardShortcut("s", modifiers: .command)
+                .disabled(draft == saved || !invalidFees.isEmpty || providerIssue != nil)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(draft == saved || !invalidFees.isEmpty || (draft.enabled && draft.providers.isEmpty))
             .confirmationDialog("추가 결제를 껐나요?", isPresented: $confirm, titleVisibility: .visible) {
                 Button("확인했습니다. 구독 범위로 저장") { save(draft) }
                 Button("취소", role: .cancel) {}
@@ -489,9 +577,13 @@ private struct RelayFeeField: View {
     private var amount: Int? { text.allSatisfy(\.isNumber) ? Int(text) : nil }
 
     var body: some View {
-        TextField("월 비용(원)", text: $text).multilineTextAlignment(.trailing)
-            .accessibilityLabel("\(name) 월 비용, 원")
-            .onChange(of: text) { _, _ in change(amount) }
+        HStack {
+            TextField("월 비용", text: $text).labelsHidden().multilineTextAlignment(.trailing)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("\(name) 월 비용, 원")
+                .onChange(of: text) { _, _ in change(amount) }
+            Text("원").foregroundStyle(.secondary)
+        }
         if amount == nil { Text("0 이상의 정수를 입력하세요.").foregroundStyle(.orange) }
     }
 }
@@ -500,9 +592,8 @@ private struct RelayPreview: View {
     let status: RelayStatus
 
     var body: some View {
-        Section("저장된 설정의 역할별 후보") {
-            Text(status.settings.enabled ? "최근 확인한 한도와 모델 기준입니다. 실제 실행 시 달라질 수 있습니다." : "협업이 꺼져 있습니다. 아래는 실행 전 예상 순서입니다.")
-                .foregroundStyle(.secondary)
+        Section {
+            WBNotice(status.settings.enabled ? "최근 확인한 한도와 모델 기준입니다. 실제 실행 시 달라질 수 있습니다." : "협업이 꺼져 있습니다. 아래는 실행 전 예상 순서입니다.")
             ForEach(relayRoles, id: \.0) { role in
                 let choices = status.routes[role.0, default: []]
                 if let first = choices.first {
@@ -514,10 +605,23 @@ private struct RelayPreview: View {
                             }
                         }
                     } label: {
-                        LabeledContent(role.1, value: first.model)
+                        HStack(spacing: 12) {
+                            Text(role.1).font(.headline).frame(width: 64, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: first.model).font(.callout.monospaced()).fixedSize(horizontal: false, vertical: true)
+                                Text(choices.count > 1 ? "대체 후보 \(choices.count - 1)개" : "대체 후보 없음")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                     }
-                } else { LabeledContent(role.1, value: "사용 가능한 후보 없음") }
+                } else {
+                    LabeledContent(role.1) {
+                        WBNotice("사용 가능한 후보 없음", symbol: "exclamationmark.circle", tint: .orange)
+                    }
+                }
             }
+        } header: {
+            WBSectionTitle("저장된 설정의 역할별 후보", symbol: "list.number")
         }
     }
 }

@@ -323,16 +323,24 @@ struct MenuGroup: Identifiable {
     }
     static func matches(_ term:String) -> [Int] {
         let words = term.split(whereSeparator:\.isWhitespace).map(String.init)
-        return searchIndex.compactMap { entry in
-            words.allSatisfy { entry.text.localizedCaseInsensitiveContains($0) } ? entry.route : nil
+        var direct = [Int](), related = [Int]()
+        for entry in searchIndex {
+            if words.allSatisfy({ entry.title.localizedCaseInsensitiveContains($0) }) {
+                direct.append(entry.route)
+            } else if words.allSatisfy({ entry.text.localizedCaseInsensitiveContains($0) }) {
+                related.append(entry.route)
+            }
         }
+        direct.append(contentsOf:related)
+        return direct
     }
-    private static let searchIndex:[(route:Int,text:String)] = {
-        var entries = [(15,keywords[15] ?? "새 프로젝트")]
+    private static let searchIndex:[(route:Int,title:String,text:String)] = {
+        var entries = [(15,"새 프로젝트",keywords[15] ?? "새 프로젝트")]
         for group in all {
             for (route,label) in group.destinations {
                 let aliases = keywords[route] ?? EnvironmentTab.at(route)?.keywords ?? ""
-                entries.append((route,[group.title,label,pages[route],aliases].joined(separator:" ")))
+                let title = label + " " + pages[route]
+                entries.append((route,title,[group.title,title,aliases].joined(separator:" ")))
             }
         }
         return entries
@@ -350,7 +358,7 @@ struct Board:View {
  }()
  @ObservedObject var m:Model
  @ObservedObject var locations:Locations
- @FocusState private var searchFocused:Bool
+ @StateObject private var pins = WorkbenchPins()
  @StateObject var standards=Standards()
  @StateObject var execution=Standards()
  @StateObject var production=Standards()
@@ -431,74 +439,6 @@ struct Board:View {
  func jump(_ route:Int) {
     if selected != route {m.navigate(route)}
  }
- var sidebar:some View {
-    List(selection:Binding<Int?>(get:{group.id},set:{ if let id=$0 {jump(id)} })) {
-        Section("작업 공간") { sidebarRows(MenuGroup.all.prefix(4)) }
-        Section("이 Mac") { sidebarRows(MenuGroup.all.dropFirst(4)) }
-    }.listStyle(.sidebar)
-     .safeAreaInset(edge:.bottom,spacing:0) {
-        VStack(spacing:0) {
-            Divider()
-            SettingsLink { Label("설정…",systemImage:"gearshape") }
-                .buttonStyle(.plain).help("설정 (⌘,)")
-                .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18).padding(.vertical,12)
-        }
-     }.navigationSplitViewColumnWidth(min:158,ideal:184,max:240)
- }
- func sidebarRows(_ items:ArraySlice<MenuGroup>) -> some View {
-    ForEach(items.indices,id:\.self) { index in
-        let item=items[index]
-        Label(item.title,systemImage:item.symbol)
-            .badge(item.id == 8 ? m.attention.count : 0)
-            .tag(item.id)
-            .help(item.title + " (⌘\(index + 1))")
-    }
- }
- var commandPalette:some View {
-    let hits = m.searchRoutes
-    let target = hits.indices.contains(m.cursor) ? hits[m.cursor] : hits.first
-    return VStack(alignment:.leading,spacing:12) {
-        HStack {
-            Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-            TextField("작업 또는 도구 검색",text:$m.command)
-                .font(.title3).textFieldStyle(.plain).focused($searchFocused)
-                .onAppear { searchFocused=true }
-                .onKeyPress(.upArrow) { m.moveCursor(-1); return .handled }
-                .onKeyPress(.downArrow) { m.moveCursor(1); return .handled }
-                .onSubmit { if let route=target {m.navigate(route)} }
-            if !m.command.isEmpty {
-                Button("검색어 지우기",systemImage:"xmark.circle.fill"){m.command="";searchFocused=true}
-                    .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
-            }
-            Button("닫기"){m.palette=false}.keyboardShortcut(.cancelAction)
-        }
-        Divider()
-        if hits.isEmpty {
-            ContentUnavailableView.search(text:m.command)
-        } else {
-        Text(m.command.isEmpty ? "최근 화면 및 주요 작업" : "검색 결과 \(hits.count)개")
-            .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-        ScrollViewReader { proxy in
-        ScrollView {
-            LazyVStack(spacing:2) {
-                ForEach(hits,id:\.self) { route in
-                    Button {m.navigate(route)} label:{
-                        HStack {
-                            Label(route == 15 ? "새 프로젝트" : pages[route],systemImage:icons[route])
-                            Spacer()
-                            Text(ToolArea.containing(route)?.title ?? MenuGroup.owner(of:route).title).foregroundStyle(.secondary)
-                            if route == target { Image(systemName:"return").accessibilityHidden(true) }
-                        }.padding(9).contentShape(Rectangle())
-                         .background(Color.accentColor.opacity(route == target ? 0.12 : 0),in:RoundedRectangle(cornerRadius:8))
-                    }.buttonStyle(.plain).id(route)
-                     .accessibilityAddTraits(route == target ? .isSelected : [])
-                }
-            }
-        }.onChange(of:target) { _,id in if let id { proxy.scrollTo(id) } }
-        }
-        }
-    }.padding(20).frame(width:500,height:420)
- }
  func reload(_ route:Int, manual:Bool = false, from oldRoute:Int? = nil) {
     if manual { WorkbenchCache.shared.invalidate() }
     if ProjectSection.contains(route) {
@@ -557,22 +497,30 @@ struct Board:View {
  }
  var body:some View {
     NavigationSplitView{
-        sidebar
+        WorkbenchSidebar(model:m,portfolio:portfolio,pins:pins,artwork:Self.artwork,open:openProject)
     } detail:{
         VStack(spacing:0) {
             if !ProjectSection.contains(selected) || m.projectPath == nil {
-                VStack(spacing:4) { header }.padding(.horizontal,20).padding(.vertical,10)
+                VStack(alignment:.leading,spacing:10) { header }
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                    .padding(.horizontal,20).padding(.vertical,12)
+                    .background(.bar)
                 Divider()
             }
         if selected == 18 || ProjectSection.contains(selected) {
             projectContent
         } else {
         Form{
-            if [1,2,4].contains(selected) && !m.error.isEmpty {Label(m.error,systemImage:"exclamationmark.triangle")}
+            if [2,4].contains(selected) && !m.error.isEmpty {
+                WBNotice(m.error,symbol:"exclamationmark.triangle",tint:.orange)
+                Button("Mac 다시 점검",systemImage:"arrow.clockwise"){m.refresh()}.disabled(m.busy)
+            }
             content
         }.formStyle(.grouped).environment(\.workbenchRefresh,m.studioRefresh).id(selected)
         }
-        }.navigationTitle(group.title).onChange(of:selected){old,page in
+        }.navigationTitle(pages[selected])
+        .navigationSubtitle(MenuGroup.context(selected))
+        .onChange(of:selected){old,page in
             PerformanceMonitor.shared.beginScreen(pages[page])
             reload(page,from:old)
         }
@@ -589,6 +537,7 @@ struct Board:View {
                     Button("새로고침",systemImage:"arrow.clockwise"){reload(selected,manual:true)}
                         .keyboardShortcut("r").disabled(refreshBusy).help("현재 화면 새로고침 (⌘R)")
                 }
+                WBPinButton(pins:pins,route:selected)
                 Button("작업 검색",systemImage:"magnifyingglass"){m.showPalette()}.help("작업 검색 (⌘K)")
             }
         }
@@ -600,9 +549,10 @@ struct Board:View {
             m.creating=false
             if let name {portfolio.search=name;portfolio.scope="all";portfolio.refresh()}
         }
-        } else {commandPalette}
+        } else {WorkbenchPalette(model:m,pins:pins)}
     }
     .frame(minWidth:810,minHeight:540)
+    .tint(.indigo)
     .sheet(isPresented:$m.setup){ recoverySheet }
     .task {
         guard !m.checkedSetup else {return}
@@ -646,7 +596,7 @@ struct Board:View {
  @Environment(\.openWindow) var open
  private var presenting:Bool { m.creating || m.palette || m.setup }
  var body:some Scene {
-    Window("MARU WorkBench",id:"main"){Board(m:m,locations:locations)}.defaultSize(width:930,height:710)
+    Window("MARU WorkBench",id:"main"){Board(m:m,locations:locations)}.defaultSize(width:1120,height:780)
         .commands {
             SidebarCommands()
             CommandMenu("이동") {

@@ -8,8 +8,8 @@ struct DocumentExportButton: View {
 
     var body: some View {
         Button(action: chooseFolder) {
-            if exporting { ProgressView().controlSize(.small) }
-            else { Label("내보내기…", systemImage: "square.and.arrow.up") }
+            if exporting { ProgressView("내보내는 중").controlSize(.small) }
+            else { Label("\(documents.count)개 내보내기…", systemImage: "square.and.arrow.up") }
         }
         .disabled(exporting || documents.isEmpty)
         .help("Markdown · DOCX · XLSX · PDF · HWPX 및 SHA-256 목록과 ZIP을 새 폴더에 저장합니다.")
@@ -24,7 +24,8 @@ struct DocumentExportButton: View {
         picker.canChooseDirectories = true
         picker.canCreateDirectories = true
         picker.prompt = "내보내기"
-        picker.message = "문서 \(documents.count)개를 새 폴더에 저장합니다.\nMarkdown · DOCX · XLSX · PDF · HWPX · ZIP · SHA256SUMS.txt"
+        picker.title = "문서 내보내기 · 저장 위치 선택"
+        picker.message = "현재 편집본 \(documents.count)개를 새 폴더에 저장합니다. 기밀·개인정보와 공유 권한을 확인하세요.\nMarkdown · DOCX · XLSX · PDF · HWPX · ZIP · SHA256SUMS.txt"
         guard picker.runModal() == .OK, let folder = picker.url else { return }
         exporting = true
         Task { [documents] in

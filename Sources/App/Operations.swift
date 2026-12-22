@@ -185,9 +185,11 @@ private struct OperationsSummary<Content: View>: View {
             if ops.total > 0 {
                 ProgressView("패키지 처리 · \(ops.completed) / \(ops.total)개 완료",value:Double(ops.completed),total:Double(ops.total))
             } else if ops.busy { ProgressView("처리 중…").controlSize(.small) }
-            if !ops.notice.isEmpty { Text(ops.notice).textSelection(.enabled) }
+            if !ops.notice.isEmpty { WBNotice(ops.notice, tint: .primary).textSelection(.enabled) }
             if !ops.error.isEmpty {
-                Label(ops.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
+                SecurityWarning(ops.error)
+                Button("상태 다시 확인", systemImage: "arrow.clockwise") { ops.load() }
+                    .disabled(ops.busy)
             }
         }.task(id:phase == .active && ops.plan?.changing == true && !ops.busy) {
             if phase == .active { await ops.watchChanges() }
@@ -201,6 +203,8 @@ private struct OperationsSummary<Content: View>: View {
 
 struct OperationsPanel: View {
     @ObservedObject var ops: Operations
+    private enum Scope { case all, available, selected }
+    @ViewState private var scope = Scope.all
     var body: some View {
         OperationsSummary(ops:ops) {
             Picker("설치 프로필",selection:Binding(get:{ops.profile},set:{ops.load($0)})) {
@@ -208,7 +212,15 @@ struct OperationsPanel: View {
                 Text("실행환경").tag("si")
                 Text("운영환경").tag("public")
             }.pickerStyle(.segmented).disabled(ops.busy)
-            Text("설치 후보만 바뀌며 네트워크와 업무 프로필은 유지됩니다.").font(.callout).foregroundStyle(.secondary)
+            .onChange(of: ops.profile) { _, _ in scope = .all }
+            WBNotice("설치 후보만 바뀌며 네트워크와 업무 프로필은 유지됩니다.")
+            if let plan = ops.plan, plan.profile == ops.profile {
+                HStack(spacing: 16) {
+                    WBMetric("설치 가능", value: "\(plan.rows.lazy.filter(\.install).count)개", symbol: "shippingbox")
+                    WBMetric("제거 가능", value: "\(plan.rows.lazy.filter(\.remove).count)개", symbol: "archivebox", tint: .secondary)
+                    WBMetric("설정 백업", value: "\(plan.backups.count)개", symbol: "externaldrive", tint: .teal)
+                }
+            }
         }
         if let plan = ops.plan, plan.profile == ops.profile {
             Group {
@@ -239,6 +251,10 @@ struct OperationsPanel: View {
                         }
                     }
                 }
+                let pending = plan.batches.filter { !$0.pending.isEmpty || !$0.retry.isEmpty }
+                if !pending.isEmpty {
+                    Section("확인할 작업 · \(pending.count)건") { batches(pending) }
+                }
                 packages(plan)
                 Section("터미널 설정") {
                     Button("현재 설정 백업",systemImage:"externaldrive.badge.plus") { ops.run(["backup"]) }
@@ -256,37 +272,47 @@ struct OperationsPanel: View {
                         }
                     }
                 }
-                if !plan.batches.isEmpty {
-                    Section("최근 작업") {
-                        ForEach(plan.batches) { batch in
-                            HStack {
-                                VStack(alignment:.leading) {
-                                    Text(batch.summary)
-                                    Text(batch.id).font(.caption).foregroundStyle(.secondary)
-                                    if !batch.pending.isEmpty { Text("확인 필요 · " + batch.pending).foregroundStyle(.orange) }
-                                }
-                                Spacer()
-                                if !batch.retry.isEmpty {
-                                    Button("재시도 항목 선택") {
-                                        ops.selected = Set(batch.retry)
-                                        ops.notice = "설치 목록에서 확인하세요 · " + batch.retry.joined(separator:", ")
-                                    }.disabled(ops.removing).help(batch.retry.joined(separator:", "))
-                                }
-                                if batch.undo {
-                                    Button("설치 되돌리기…") {
-                                        ops.ask("설치 되돌리기",batch.owned.joined(separator:", ") + "\n이 설치 기록과 일치하는 항목만 역순으로 제거합니다.",["undo",batch.id])
-                                    }
-                                }
-                            }
+                if pending.count < plan.batches.count {
+                    Section {
+                        DisclosureGroup("최근 작업 · \(plan.batches.count - pending.count)건") {
+                            batches(plan.batches.filter { $0.pending.isEmpty && $0.retry.isEmpty })
                         }
                     }
                 }
             }.disabled(ops.busy || plan.changing == true)
         }
     }
+
+    private func batches(_ records: [InstallPlan.Batch]) -> some View {
+        ForEach(records) { batch in
+            VStack(alignment: .leading, spacing: 6) {
+                Text(batch.summary).fontWeight(.medium)
+                Text(batch.id).font(.caption.monospaced()).foregroundStyle(.secondary)
+                if !batch.pending.isEmpty { SecurityWarning("확인 필요 · " + batch.pending) }
+                if batch.undo || !batch.retry.isEmpty {
+                    HStack {
+                        if !batch.retry.isEmpty {
+                            Button("재시도 항목 선택") {
+                                ops.selected = Set(batch.retry)
+                                scope = .selected
+                                ops.notice = "설치 목록에서 확인하세요 · " + batch.retry.joined(separator:", ")
+                            }.disabled(ops.removing).help(batch.retry.joined(separator:", "))
+                        }
+                        if batch.undo {
+                            Button("설치 되돌리기…") {
+                                ops.ask("설치 되돌리기",batch.owned.joined(separator:", ") + "\n이 설치 기록과 일치하는 항목만 역순으로 제거합니다.",["undo",batch.id])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @ViewBuilder func packages(_ plan: InstallPlan) -> some View {
         let available = plan.rows.filter { ops.removing ? $0.remove : $0.install }
-        let chosen = available.filter { ops.selected.contains($0.id) }.map(\.id)
+        let chosen = available.filter { ops.selected.contains($0.id) }
+        let visible = scope == .all ? plan.rows : (scope == .available ? available : chosen)
         let verb = ops.removing ? "제거" : "설치"
         Section("변경 계획") {
             HStack {
@@ -294,7 +320,7 @@ struct OperationsPanel: View {
                     Text("설치").tag(false)
                     Text("제거").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).frame(width:150)
-                    .onChange(of:ops.removing) { _,_ in ops.selected.removeAll() }
+                    .onChange(of:ops.removing) { _,_ in ops.selected.removeAll(); scope = .all }
                 Spacer()
                 if !ops.removing {
                     Button("기본 항목 선택") {
@@ -303,7 +329,19 @@ struct OperationsPanel: View {
                 }
                 Button("선택 해제") { ops.selected.removeAll() }.disabled(chosen.isEmpty)
             }
-            ForEach(plan.rows) { row in
+            Picker("표시할 패키지", selection: $scope) {
+                Text("전체 \(plan.rows.count)").tag(Scope.all)
+                Text("\(verb) 가능 \(available.count)").tag(Scope.available)
+                Text("선택 \(chosen.count)").tag(Scope.selected)
+            }.pickerStyle(.segmented).labelsHidden()
+            if visible.isEmpty {
+                HStack {
+                    Text(scope == .selected ? "선택한 패키지가 없습니다." : "표시할 패키지가 없습니다.")
+                        .foregroundStyle(.secondary)
+                    if scope != .all { Button("전체 보기") { scope = .all } }
+                }
+            }
+            ForEach(visible) { row in
                 HStack {
                     Toggle(row.id,isOn:Binding(get:{ops.selected.contains(row.id)},set:{ on in
                         if on { ops.selected.insert(row.id) } else { ops.selected.remove(row.id) }
@@ -311,19 +349,19 @@ struct OperationsPanel: View {
                     Text(row.kind).help(row.target).font(.caption).foregroundStyle(.secondary)
                     if row.suggested == false { Text("선택").font(.caption).foregroundStyle(.secondary) }
                     Spacer()
-                    Text(row.status).foregroundStyle(row.install ? Color.accentColor : .secondary)
+                    Text(row.status).foregroundStyle((ops.removing ? row.remove : row.install) ? Color.indigo : .secondary)
                 }
             }
             HStack {
-                Text("외부 설치는 유지합니다.").foregroundStyle(.secondary)
+                WBNotice("외부 설치는 유지합니다.", symbol: "lock")
                 Spacer()
                 Button("\(chosen.count)개 \(verb)…") {
-                    let items = ops.removing ? Array(chosen.reversed()) : chosen
+                    var paths = chosen.map(\.target)
+                    if ops.removing { paths.reverse() }
                     let caution = ops.removing ? "실행 중인 앱을 닫으세요. 제거한 항목은 다시 설치해야 합니다." : "Homebrew 의존성도 바뀔 수 있습니다. 실패 시 이번에 설치한 항목의 제거를 시도합니다."
-                    let paths = items.compactMap { item in plan.rows.first{$0.id==item}?.target }
                     ops.ask(verb,paths.joined(separator:"\n") + "\n" + caution,
-                            ["apply",plan.profile,plan.token,ops.removing ? "remove":"install"] + chosen)
-                }.buttonStyle(.borderedProminent).disabled(chosen.isEmpty)
+                            ["apply",plan.profile,plan.token,ops.removing ? "remove":"install"] + chosen.map(\.id))
+                }.buttonStyle(.borderedProminent).tint(ops.removing ? Color.red : .indigo).disabled(chosen.isEmpty)
             }
         }
     }
@@ -334,17 +372,36 @@ struct AppMaintenance:View {
     @ObservedObject var model:Model
     @ViewState private var backups:[String]? = nil
     @ViewState private var failed=false
+    @ViewState private var retry = 0
+    private struct BackupRequest: Equatable {
+        let busy: Bool
+        let retry: Int
+    }
     var body:some View {
         OperationsSummary(ops:ops) {
             let info=Bundle.main.infoDictionary
-            LabeledContent("MARU WorkBench",value:(info?["CFBundleShortVersionString"] as? String ?? "—")+" · 빌드 "+(info?["CFBundleVersion"] as? String ?? "—"))
+            HStack(spacing: 16) {
+                WBMetric("MARU WorkBench", value: info?["CFBundleShortVersionString"] as? String ?? "—", symbol: "macwindow")
+                WBMetric("빌드", value: info?["CFBundleVersion"] as? String ?? "—", symbol: "hammer", tint: .secondary)
+                if let backups, !failed {
+                    WBMetric("이전 설치본", value: "\(backups.count)개", symbol: "clock.arrow.circlepath", tint: .teal)
+                }
+            }
         }
         if let plan=ops.plan {
             Section {
                 PlanWarnings(messages:plan.errors)
                 Button("GitHub 원격 확인",systemImage:"arrow.triangle.2.circlepath") { ops.run(["fetch",ops.profile]) }
                 if let repo = plan.repos.first(where: { $0.id == "maru-workbench" }) {
-                    LabeledContent(repo.id,value:String(repo.head.prefix(7)) + " · " + repo.status)
+                    HStack(spacing: 12) {
+                        WBIcon("arrow.triangle.branch")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(repo.id).font(.headline)
+                            Text(repo.status).textSelection(.enabled)
+                        }
+                        Spacer()
+                        Text(repo.head.prefix(7)).font(.callout.monospaced()).textSelection(.enabled)
+                    }
                     if repo.update {
                         Button("업데이트…") {
                             ops.ask("저장소 업데이트",repo.id + "\n" + repo.head.prefix(7) + " → " + repo.remote.prefix(7),
@@ -366,7 +423,11 @@ struct AppMaintenance:View {
         }
         Section("이전 버전 복원") {
             if failed {
-                Text("백업 목록을 확인하지 못했습니다. ⌘R로 다시 확인하세요.").foregroundStyle(.orange)
+                HStack {
+                    SecurityWarning("백업 목록을 확인하지 못했습니다.")
+                    Spacer()
+                    Button("다시 확인") { retry += 1 }
+                }
             } else if let backups {
                 if backups.isEmpty {
                     Text("보관한 이전 설치본이 없습니다.").foregroundStyle(.secondary)
@@ -384,8 +445,10 @@ struct AppMaintenance:View {
             } else if !ops.busy {
                 ProgressView("백업 확인 중…").controlSize(.small)
             }
-        }.disabled(ops.busy || ops.plan?.changing == true).task(id:ops.busy) {
+        }.disabled(ops.busy || ops.plan?.changing == true).task(id: BackupRequest(busy: ops.busy, retry: retry)) {
             guard !ops.busy else { return }
+            failed = false
+            backups = nil
             do {
                 let versions = try await Task.detached {
                     try JSONDecoder().decode([String].self,from:queryData("ops",["versions"]))

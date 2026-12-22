@@ -5,6 +5,16 @@ import CoreImage.CIFilterBuiltins
 private struct SpaceList: Decodable, Equatable {
     struct Agent: Decodable, Identifiable, Equatable {
         let id, name, kind, state:String
+        var status: String {
+            switch state {
+            case "working": "작업 중"
+            case "idle": "입력 대기"
+            case "done": "완료"
+            case "blocked": "확인 필요"
+            case "unknown": "상태 미확인"
+            default: state
+            }
+        }
     }
     struct Project: Decodable, Identifiable, Equatable {
         let id, name, group, path, space, permission:String
@@ -148,30 +158,50 @@ private struct MobileControls:View {
         let result = NSImage(size:rep.size); result.addRepresentation(rep); return result
     }
     var body:some View {
-        Section("모바일 채팅 · Tailscale") {
-            HStack {
-                VStack(alignment:.leading,spacing:6) {
-                    if share.running {
-                        if share.stopping { Text("연결 종료 중…") }
-                        else if share.url.isEmpty { ProgressView("보안 주소 확인 중…").controlSize(.small) }
-                        else {
-                            Text(share.url).textSelection(.enabled).font(.callout.monospaced())
-                            Button("주소 복사") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(share.url,forType:.string) }
-                            Text("휴대폰에서 QR을 열고 ‘홈 화면에 추가’를 선택하세요.").foregroundStyle(.secondary)
+        Section {
+            HStack(spacing: 12) {
+                WBIcon("iphone", tint: share.running ? .teal : .secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(share.stopping ? "공유 종료 중…" : !share.running ? "공유 꺼짐" : share.url.isEmpty ? "연결 준비 중" : "공유 중")
+                        .font(.headline)
+                    Text("같은 Tailscale 계정의 기기에서 별도 로그인 없이 개인 프로젝트의 AI 도구를 사용합니다.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                if share.running {
+                    Button(role: .destructive) { share.stop() } label: {
+                        Label("공유 중지", systemImage: "stop.fill")
+                    }.disabled(share.stopping).fixedSize()
+                } else {
+                    Button("모바일 연결…", systemImage: "link") { asking = true }.fixedSize()
+                }
+            }
+            if share.running && !share.stopping {
+                if share.url.isEmpty {
+                    ProgressView("보안 주소 확인 중…").controlSize(.small)
+                } else {
+                    HStack(spacing: 16) {
+                        if let image = code(share.url) {
+                            Image(nsImage:image).interpolation(.none).resizable().frame(width:112,height:112)
+                                .padding(12).background(.white).accessibilityLabel("모바일 채팅 연결 QR 코드")
                         }
-                    } else {
-                        Text("내 계정으로 Tailscale에 연결된 기기에서 개인 프로젝트의 AI 도구를 사용합니다.")
-                        Text("별도 로그인 없이 연결 · 앱 종료 시 공유 중지").foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(verbatim: share.url).textSelection(.enabled).font(.callout.monospaced())
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("주소 복사", systemImage: "doc.on.doc") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(share.url,forType:.string)
+                            }
+                            WBNotice("휴대폰에서 주소를 열고 ‘홈 화면에 추가’를 선택하세요.")
+                        }
                     }
                 }
-                Spacer()
-                if !share.url.isEmpty, let image = code(share.url) {
-                    Image(nsImage:image).interpolation(.none).resizable().frame(width:112,height:112).padding(12).background(.white)
-                }
-                if share.running { Button("공유 중지",role:.destructive){share.stop()}.disabled(share.stopping) }
-                else { Button("모바일 연결…"){asking=true} }
             }
-            if !share.issue.isEmpty { Text(share.issue).foregroundStyle(.orange).textSelection(.enabled) }
+            if !share.issue.isEmpty { WBNotice(share.issue, symbol: "exclamationmark.triangle", tint: .orange).textSelection(.enabled) }
+        } header: {
+            WBSectionTitle("모바일 채팅 · Tailscale", symbol: "iphone")
+        } footer: {
+            Text("앱 종료 시 공유가 중지됩니다. 공유를 중지해도 Herdr 작업은 유지됩니다.")
         }.confirmationDialog("이 Mac에서 모바일 채팅을 시작할까요?",isPresented:$asking,titleVisibility:.visible) {
             Button("공유 시작"){share.start()}
         } message: {
@@ -182,15 +212,21 @@ private struct MobileControls:View {
 
 private struct SpaceAgents:View {
     let project:SpaceList.Project
-    private static let states = ["working":"작업 중","idle":"입력 대기","done":"완료","blocked":"확인 필요","unknown":"상태 미확인"]
     var body:some View {
         if !project.spaceAgents.isEmpty {
-            DisclosureGroup("Agents · 이 공간 \(project.spaceAgents.count)개") {
+            DisclosureGroup {
                 ForEach(project.spaceAgents) { agent in
                     HStack {
                         Label(agent.name,systemImage:"terminal").lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Text(Self.states[agent.state] ?? agent.state).foregroundStyle(.secondary)
+                        WBBadge(agent.status, tint: agent.state == "blocked" ? .orange : agent.state == "working" ? .teal : .secondary)
+                    }
+                }
+            } label: {
+                HStack {
+                    Text("이 공간의 에이전트 \(project.spaceAgents.count)개")
+                    if project.spaceAgents.contains(where: { $0.state == "blocked" }) {
+                        WBBadge("확인 필요", symbol: "exclamationmark.circle", tint: .orange)
                     }
                 }
             }
@@ -205,13 +241,14 @@ struct ManagedHerdr:View {
     @Environment(\.scenePhase) private var phase
     @ObservedObject private var model = HerdrModel.shared
     var body:some View {
-        Section("관리형 Herdr") {
+        Section {
             let project = model.list?.projects.first(where:{$0.path==path})
-            HStack {
+            HStack(spacing: 12) {
+                WBIcon("rectangle.3.group")
                 if let project {
                     VStack(alignment:.leading,spacing:4) {
-                        Text(project.space.isEmpty ? "실행할 때 프로젝트 공간을 만듭니다.":"Space · \(project.space)")
-                        Text("프로젝트 전체 \(project.running)개 실행 · \(project.working)개 작업 중").foregroundStyle(.secondary)
+                        Text(project.space.isEmpty ? "실행할 때 프로젝트 공간을 만듭니다.":"공간 · \(project.space)").font(.headline)
+                        Text("프로젝트 전체 \(project.running)개 실행 · \(project.working)개 작업 중").font(.callout).foregroundStyle(.secondary)
                     }
                 } else if path.isEmpty {
                     Text("위에서 프로젝트를 선택하세요.").foregroundStyle(.secondary)
@@ -220,19 +257,29 @@ struct ManagedHerdr:View {
                 } else if model.issue.isEmpty {
                     ProgressView("공간 확인 중…").controlSize(.small)
                 }
-                Spacer()
-                Button("Spaces · Agents"){openSpaces(path)}.disabled(project == nil)
-                Button("관리형 Herdr 실행") {
-                    if let terminal, let project {model.update(["open",project.id,terminal])}
-                }.buttonStyle(.borderedProminent).disabled(terminal == nil || project == nil)
+                Spacer(minLength: 0)
+                ViewThatFits(in: .horizontal) {
+                    HStack { actions(project) }
+                    VStack(alignment: .trailing, spacing: 8) { actions(project) }
+                }
             }
             if let project {SpaceAgents(project:project)}
-            if !model.issue.isEmpty {Text(model.issue).foregroundStyle(.orange)}
+            if !model.issue.isEmpty { WBNotice(model.issue, symbol: "exclamationmark.triangle", tint: .orange) }
             if !model.activity.isEmpty {ProgressView(model.activity).controlSize(.small)}
+        } header: {
+            WBSectionTitle("관리형 Herdr", symbol: "rectangle.3.group")
         }.disabled(!model.activity.isEmpty)
         .task(id:phase == .active && !path.isEmpty) {
             if phase == .active && !path.isEmpty {await model.observe()}
         }
+    }
+
+    @ViewBuilder private func actions(_ project: SpaceList.Project?) -> some View {
+        Button("공간과 에이전트", systemImage: "arrow.right") { openSpaces(path) }
+            .disabled(project == nil).fixedSize()
+        Button("관리형 Herdr 실행", systemImage: "play.fill") {
+            if let terminal, let project { model.update(["open",project.id,terminal]) }
+        }.buttonStyle(.borderedProminent).disabled(terminal == nil || project == nil).fixedSize()
     }
 }
 
@@ -248,43 +295,61 @@ struct HerdrPanel:View {
     private var selected:SpaceList.Project? { projects.first { $0.path == selection } }
     private var missing:Int { projects.filter { $0.space.isEmpty }.count }
     var body:some View {
-        Section("프로젝트와 공간") {
-            HStack {
-                Label(model.list?.online == true ? "Herdr 연결됨":"Herdr 공간",systemImage:"rectangle.3.group")
-                Spacer()
-                Text("프로젝트 \(projects.count)개 · 에이전트 \(projects.reduce(0){$0+$1.running})개 실행").monospacedDigit()
-                Button("목록 새로고침",systemImage:"arrow.clockwise"){model.dismiss(); model.update()}.labelStyle(.iconOnly)
+        Section {
+            HStack(spacing: 12) {
+                if let list = model.list {
+                    WBMetric("Herdr", value: list.online ? "연결됨" : "연결 안 됨", symbol: "rectangle.3.group", tint: list.online ? .teal : .orange)
+                    WBMetric("프로젝트", value: "\(projects.count)개", symbol: "folder")
+                    WBMetric("실행 중", value: "\(projects.reduce(0){$0+$1.running})개", symbol: "terminal", tint: .teal)
+                } else if model.issue.isEmpty {
+                    ProgressView("공간 확인 중…").controlSize(.small)
+                } else {
+                    WBNotice("공간 상태 미확인", tint: .orange)
+                }
+                Spacer(minLength: 0)
+                Button("목록 새로고침",systemImage:"arrow.clockwise"){model.dismiss(); model.update()}
+                    .labelStyle(.iconOnly).help("공간 목록 새로고침")
             }
-            if let message=model.list?.message, !message.isEmpty { Text(message).foregroundStyle(.secondary) }
+            if let message=model.list?.message, !message.isEmpty { WBNotice(message) }
             if !model.issue.isEmpty { HStack { Text(model.issue).foregroundStyle(.orange).textSelection(.enabled); Spacer(); Button("닫기"){model.dismiss()} } }
             if !model.activity.isEmpty { ProgressView(model.activity).controlSize(.small) }
-            Toggle("프로젝트 목록에 Herdr 에이전트 수 표시",isOn:$tracking)
             HStack {
-                Picker("저장소",selection:$selection) {
-                    Text("프로젝트 선택").tag("")
-                    ForEach(projects) { p in Text(p.label+" · \(p.running)개 실행").tag(p.path) }
-                }
-                Button("미연결 \(missing)개 동기화…"){action=["sync"]}.disabled(missing==0)
+                Toggle("프로젝트 목록에 에이전트 수 표시",isOn:$tracking)
+                Spacer()
+                Button("미연결 \(missing)개 동기화…", systemImage: "arrow.triangle.2.circlepath"){action=["sync"]}.disabled(missing==0)
             }
+            Picker("저장소",selection:$selection) {
+                Text("프로젝트 선택").tag("")
+                ForEach(projects) { p in Text(p.label+" · \(p.running)개 실행").tag(p.path) }
+            }.font(.headline)
             if let p = selected {
-                Text(verbatim:p.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(verbatim:p.path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                ManagedTerminalChoice(selection:$terminal)
                 HStack {
-                    Text(p.space.isEmpty ? "미연결":"공간 \(p.space) · \(p.working)개 작업 중")
+                    WBNotice(p.space.isEmpty ? "실행 시 공간을 만듭니다." : "공간 \(p.space) · \(p.working)개 작업 중",
+                             symbol: "rectangle.3.group", tint: p.space.isEmpty ? .secondary : .teal)
                     Spacer()
-                    Button("관리형 Herdr 실행"){ if let terminal { model.update(["open",p.id,terminal]) } }.disabled(terminal==nil)
+                    Button("관리형 Herdr 실행", systemImage: "play.fill"){ if let terminal { model.update(["open",p.id,terminal]) } }
+                        .buttonStyle(.borderedProminent).disabled(terminal==nil).fixedSize()
                 }
                 SpaceAgents(project:p)
-                ManagedTerminalChoice(selection:$terminal)
                 if p.group=="personal" {
-                    HStack {
-                        Text("채팅용 에이전트 · \(p.permission)")
-                        Spacer()
-                        ForEach(["omp","claude","codex"],id:\.self) { kind in
-                            Button(kind=="omp" ? "OMP 시작…":kind.capitalized+" 시작…"){action=["start",p.id,kind,p.permission,p.predictions ? "on":"off"]}
-                        }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("채팅용 에이전트 · \(p.permission)",systemImage: "lock.shield").font(.headline)
+                        HStack {
+                            ForEach(["omp","claude","codex"],id:\.self) { kind in
+                                Button(kind=="omp" ? "OMP 시작…":kind.capitalized+" 시작…"){action=["start",p.id,kind,p.permission,p.predictions ? "on":"off"]}
+                            }
+                        }.buttonStyle(.bordered)
                     }
+                } else {
+                    WBNotice("채팅용 에이전트와 작업 기억은 개인 프로젝트에서만 사용할 수 있습니다.", symbol: "lock")
                 }
+            } else if model.list != nil {
+                WBNotice(projects.isEmpty ? "프로젝트 모음에서 저장소를 등록하세요." : "저장소를 선택해 공간을 열거나 에이전트를 시작하세요.", symbol: "folder")
             }
+        } header: {
+            WBSectionTitle("프로젝트와 공간", symbol: "rectangle.3.group")
         }.disabled(!model.activity.isEmpty)
         .task(id:phase) {
             if model.list == nil && phase != .active { model.update() }
@@ -298,9 +363,12 @@ struct HerdrPanel:View {
         .confirmationDialog(action.first=="sync" ? "미연결 프로젝트의 공간을 만들까요?":"새 채팅 에이전트를 시작할까요?",isPresented:Binding(get:{!action.isEmpty},set:{if !$0 { action=[] }}),titleVisibility:.visible,presenting:action.isEmpty ? nil:action) { args in
             Button(args.first=="sync" ? "공간 동기화":"시작"){model.update(args)}
         } message:{ args in
-            Text(args.first=="sync" ? "저장소마다 터미널을 시작하므로 메모리와 셸 초기화 자원을 사용합니다. 기존 공간을 닫지 않습니다.":"\(args[2]) · \(args[3])\n전체 허용은 파일 삭제와 명령 실행도 자동 승인합니다. 모델 사용량이 차감될 수 있고, 입력 및 프로젝트 자료가 제공자에게 전달될 수 있습니다.")
-            if args.first=="start", args[2]=="omp", args[4]=="on" {
-                Text("다음 요청 추천을 위해 답변마다 대화 전체를 모델에 한 번 더 전송합니다.")
+            if args.first == "sync" {
+                Text("저장소마다 터미널을 시작하므로 메모리와 셸 초기화 자원을 사용합니다. 기존 공간을 닫지 않습니다.")
+            } else {
+                let warning = args[2] == "omp" && args[4] == "on" ? "\n다음 요청 추천을 위해 답변마다 대화 전체를 모델에 한 번 더 전송합니다." : ""
+                let name = projects.first { $0.id == args[1] }?.label ?? args[1]
+                Text("\(name) · \(args[2]) · \(args[3])\n전체 허용은 파일 삭제와 명령 실행도 자동 승인합니다. 모델 사용량이 차감될 수 있고, 입력 및 프로젝트 자료가 제공자에게 전달될 수 있습니다.\(warning)")
             }
         }
         if let p=selected, p.group=="personal" { SpaceComposer(project:p).id(p.id) }
@@ -342,7 +410,8 @@ private struct SpaceComposer:View {
     @FocusState private var focused:Bool
     private var ready:Bool { project.agents.contains { $0.id==agent && ["idle","done"].contains($0.state) } }
     var body:some View {
-        Section("이 프로젝트의 작업 기억") {
+        if !project.agents.isEmpty { chat }
+        Section {
             HStack {
                 if let memory {
                     Toggle("요청과 다음 추천 기억",isOn:Binding(get:{memory.enabled},set:{on in
@@ -352,48 +421,60 @@ private struct SpaceComposer:View {
                 Spacer()
                 Button("기억 새로고침",systemImage:"arrow.clockwise"){Task {await recall("status")}}.labelStyle(.iconOnly)
             }
-            Text("최근 요청과 추천을 이 Mac에 저장하고, 직접 전송한 추천을 비슷한 상황에 우선 제안합니다. 민감한 내용은 입력하지 마세요.").foregroundStyle(.secondary).font(.caption)
+            WBNotice("켜면 최근 요청과 추천을 이 Mac에 저장하고, 직접 전송한 추천을 비슷한 상황에 우선 제안합니다. 민감한 내용은 입력하지 마세요.", symbol: "internaldrive")
             if !memoryIssue.isEmpty {Text(memoryIssue).foregroundStyle(.orange)}
             if let memory, !memory.items.isEmpty {
-                Text("복원은 입력창만 채웁니다. 완료 미확인 요청은 실행 여부를 먼저 확인하세요.").font(.caption)
-                ForEach(memory.items){item in
-                    HStack {
-                        VStack(alignment:.leading){
-                            Text((item.state=="next" ? "다음 추천":"완료 미확인")+" · "+item.agent.suffix(4)+" · "+Date(timeIntervalSince1970:item.at).formatted()).font(.caption).foregroundStyle(.secondary)
-                            Text(verbatim:item.text).lineLimit(3).textSelection(.enabled)
+                DisclosureGroup("저장된 요청과 추천 \(memory.items.count)개 · 입력창에 복원") {
+                    WBNotice("복원은 입력창만 채웁니다. 완료 미확인 요청은 실행 여부를 먼저 확인하세요.", tint: .orange)
+                    ForEach(memory.items){item in
+                        HStack {
+                            VStack(alignment:.leading, spacing: 4){
+                                Text((item.state=="next" ? "다음 추천":"완료 미확인")+" · "+item.agent.suffix(4)+" · "+Date(timeIntervalSince1970:item.at).formatted()).font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim:item.text).lineLimit(3).textSelection(.enabled)
+                            }
+                            Spacer()
+                            Button("입력창에 복원"){draft=item.text;focused=true}.disabled(!ready || !draft.isEmpty)
+                                .accessibilityLabel("\(Date(timeIntervalSince1970:item.at).formatted()) 항목 입력창에 복원")
                         }
-                        Spacer()
-                        Button("입력창에 복원"){draft=item.text;focused=true}.disabled(!ready || !draft.isEmpty)
                     }
                 }
             }
+        } header: {
+            WBSectionTitle("이 프로젝트의 작업 기억", symbol: "clock.arrow.circlepath")
         }.disabled(recalling || sending)
         .task {await recall("status")}
         .confirmationDialog("기억을 끄고 이 프로젝트의 기록을 지울까요?",isPresented:$deleting,titleVisibility:.visible) {
             Button("끄고 기록 삭제",role:.destructive){Task {await recall("disable")}}
         }
-        if !project.agents.isEmpty { chat }
     }
     private var chat:some View {
-        Section("Herdr 채팅") {
+        Section {
             Picker("에이전트",selection:$agent) {
-                ForEach(project.agents){a in Text(a.name+" · "+a.state).tag(a.id)}
+                ForEach(project.agents){a in Text(a.name+" · "+a.status).tag(a.id)}
             }.disabled(sending)
             .onChange(of:project.agents.map(\.id),initial:true){_,ids in if !ids.contains(agent){ agent=ids.first ?? "" } }
             .onChange(of:agent){_,_ in previous=""; draft=""; reply=""; suggestions=[]; issue="" }
             if !reply.isEmpty { ScrollView { Text(verbatim:reply).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }.frame(maxHeight:200) }
-            if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
-            HStack {
+            if !issue.isEmpty { WBNotice(issue, symbol: "exclamationmark.triangle", tint: .orange) }
+            let length = draft.count
+            if length > 4000 {
+                WBNotice("요청은 4,000자 이내로 입력하세요. 현재 \(length.formatted())자", tint: .orange)
+            }
+            HStack(alignment: .bottom) {
                 TextField("요청 입력 · @파일 또는 /작업",text:$draft,axis:.vertical).lineLimit(1...6).focused($focused)
                     .onKeyPress(.tab){ guard let first=suggestions.first else {return .ignored}; accept(first); return .handled }
-                Button(sending ? "대기 중…":"보내기"){send()}.keyboardShortcut(.return,modifiers:.command)
-                    .disabled(!ready || sending || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || draft.count>4000)
+                Button(sending ? "대기 중…":"보내기", systemImage: "paperplane.fill"){send()}.keyboardShortcut(.return,modifiers:.command)
+                    .buttonStyle(.borderedProminent).fixedSize()
+                    .disabled(!ready || sending || length > 4000 || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }.disabled(sending)
             .task(id:[draft,reply,agent,String(ready),String(sending),String(project.predictions)]) { await complete() }
             if !suggestions.isEmpty {
                 ForEach(suggestions,id:\.self){item in Button { accept(item) } label:{Label(item,systemImage:"arrow.turn.down.right").lineLimit(2)}.buttonStyle(.plain).foregroundStyle(.secondary)}
             }
-            Text("Tab으로 추천 수락 · ⌘↩ 전송 · 승인과 질문은 Mac의 Herdr에서 확인하세요.").font(.caption).foregroundStyle(.secondary)
+        } header: {
+            WBSectionTitle("Herdr 채팅 · \(project.name)", symbol: "bubble.left.and.bubble.right")
+        } footer: {
+            Text("Tab으로 추천 수락 · ⌘↩ 전송 · 승인과 질문은 Mac의 Herdr에서 확인하세요.")
         }
     }
     private func accept(_ item:String){draft=item; suggestions=[]; focused=true}

@@ -88,9 +88,9 @@ struct Feedback: View {
     var body: some View {
         if w.busy { ProgressView(w.activity).controlSize(.small) }
         if !w.failure.isEmpty {
-            Label(w.failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
+            WBNotice(w.failure, symbol: "exclamationmark.triangle", tint: .orange)
         }
-        if !w.note.isEmpty { Label(w.note, systemImage: "checkmark.circle").textSelection(.enabled) }
+        if !w.note.isEmpty { WBNotice(w.note, symbol: "checkmark.circle", tint: .teal) }
     }
 }
 
@@ -230,8 +230,12 @@ private struct PackageView: View {
     var body: some View {
         Section {
             HStack {
+                Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                 TextField("패키지 검색", text: $search, prompt: Text("이름, 출처 또는 경로"))
-                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden().textFieldStyle(.roundedBorder)
+                if !search.isEmpty || filter != "전체" {
+                    Button("필터 해제") { search = ""; filter = "전체" }
+                }
                 Picker("정렬", selection: $sort) {
                     ForEach(["이름","필수 우선","상태","출처"], id: \.self) { Text($0) }
                 }.fixedSize()
@@ -250,7 +254,7 @@ private struct PackageView: View {
             if let report, !report.warning.isEmpty {
                 Label(report.warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
-        } header: { Text("패키지 관리") } footer: {
+        } header: { WBSectionTitle("패키지 관리",symbol:"shippingbox") } footer: {
             Text("설치와 제거는 이 Mac의 모든 환경에 적용됩니다. 제공 버전은 ‘업데이트 확인’을 누를 때만 조회합니다.")
         }
         .onAppear { if report == nil { run("list") } }
@@ -286,9 +290,10 @@ private struct PackageView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(tool.id).font(.headline).textSelection(.enabled)
-                Text(tool.required ? "필수" : tool.id == "git-lfs" ? "조건부" : "선택")
-                    .font(.caption).foregroundStyle(.secondary)
-                if tool.outdated { Text("업데이트 가능").font(.callout).foregroundStyle(Color.accentColor) }
+                if tool.required { WBBadge("필수",tint:.indigo) }
+                else if tool.id == "git-lfs" { WBBadge("조건부") }
+                else { Text("선택").font(.caption).foregroundStyle(.secondary) }
+                if tool.outdated { WBBadge("업데이트 가능",symbol:"arrow.up.circle",tint:.orange) }
                 Spacer()
                 if ["herdr","omp"].contains(tool.id) && tool.state == "installed" {
                     Button("실행", systemImage: "terminal") { w.perform("open", terminal.arguments(for: tool.id)) }

@@ -162,7 +162,7 @@ private struct CheckLine: View {
                 Text(row.status)
             } icon: {
                 Image(systemName:neutral ? "circle.dashed" : (ready ? "checkmark.circle.fill" : "exclamationmark.circle"))
-                    .foregroundStyle(neutral ? Color.secondary : (ready ? Color.green : Color.orange))
+                    .foregroundStyle(neutral ? Color.secondary : (ready ? Color.teal : Color.orange))
             }.fixedSize()
         }
         .accessibilityElement(children:.combine)
@@ -240,7 +240,7 @@ private struct CheckList: View {
         ForEach(["필수 항목","조건부 필수","선택 항목"],id:\.self) { section in
             let items = rows.filter { $0.section == section }
             if !items.isEmpty {
-                Section(section) {
+                Section("\(section) · \(items.count)") {
                     ForEach(items,id:\.key) { row in
                         HStack(alignment:.firstTextBaseline) {
                             if install != nil && row.installable {
@@ -310,6 +310,19 @@ struct EnvironmentTab {
     }
 }
 
+private struct CheckFeedback: View {
+    @ObservedObject var model: Standards
+
+    var body: some View {
+        if model.busy {
+            ProgressView("상태 확인 중").controlSize(.small)
+        } else if !model.error.isEmpty {
+            SecurityWarning(model.error)
+            Button("다시 점검", systemImage: "arrow.clockwise") { model.load(force: true) }
+        }
+    }
+}
+
 struct EnvironmentPanel: View {
     let tab: EnvironmentTab
     @ObservedObject var model: Standards
@@ -330,8 +343,7 @@ struct EnvironmentPanel: View {
                     } else {
                         Text(tab.profile == "si" ? "이 Mac · eGovFrame 5.0 웹 MVC 기준" : "이 Mac · 운영 도구와 직접 확인 기록")
                     }
-                    if model.busy { ProgressView("상태 확인 중").controlSize(.small) }
-                    if !model.error.isEmpty { Text(model.error).foregroundStyle(.orange) }
+                    CheckFeedback(model: model)
                     if let data=model.report, data.profile == tab.profile, tab.kind != .packages && tab.kind != .runtime {
                         ScopeButton(model:model,data:data)
                     }
@@ -339,9 +351,14 @@ struct EnvironmentPanel: View {
                     if tab.kind == .runtime { Button("이 Mac의 언어 런타임 관리…") { navigate(11,tab.profile) } }
                 }
                 if let data=model.report, data.profile == tab.profile {
-                    if let notice=data.notice { Text(notice).foregroundStyle(.orange) }
+                    if let notice = data.notice { SecurityWarning(notice) }
                     let source = tab.kind == .extras ? data.rows : data.dashboard
-                    CheckList(model:model,data:data,rows:source.filter(tab.includes),navigate:navigate,tab:tab.kind)
+                    let rows = source.filter(tab.includes)
+                    if rows.isEmpty {
+                        WBNotice("현재 범위에 해당하는 점검 항목이 없습니다.")
+                    } else {
+                        CheckList(model:model,data:data,rows:rows,navigate:navigate,tab:tab.kind)
+                    }
                 }
             }
             if tab.kind == .database || tab.kind == .containers {
@@ -362,11 +379,10 @@ struct OperationsCategory: View {
     let navigate: (Int,String)->Void
     var body: some View {
         Section {
-            Text(id == "backup" ? "백업 제품을 선택하거나 외부 백업의 복구 시험 결과를 직접 확인하세요." :
-                 "저장된 장비와 도구의 최근 점검 기록입니다. 구성에서 대상을 선택해 다시 확인하세요.")
-                .foregroundStyle(.secondary)
-            if model.busy { ProgressView("상태 확인 중").controlSize(.small) }
-            if !model.error.isEmpty { Text(model.error).foregroundStyle(.orange) }
+            WBNotice(id == "backup" ? "백업 제품을 선택하거나 외부 백업의 복구 시험 결과를 직접 확인하세요." :
+                     "저장된 장비와 도구의 최근 점검 기록입니다. 구성에서 대상을 선택해 다시 확인하세요.",
+                     symbol: id == "backup" ? "externaldrive" : "clock")
+            CheckFeedback(model: model)
             if id == "backup", let data=model.report, data.profile == "public" {
                 ScopeButton(model:model,data:data)
             }
@@ -389,6 +405,8 @@ struct JarPanel: View {
         @Published var files:[Jar]?
         @Published var error=""
         @Published var search=""
+        @Published var issuesOnly = false
+        @Published var retry = 0
     }
     @StateObject private var inventory=Inventory()
     nonisolated private static func read() async throws -> [Jar] {
@@ -399,9 +417,15 @@ struct JarPanel: View {
     }
     var body: some View {
         Section("이 Mac · Maven 로컬 저장소") {
-            Text("~/.m2/repository에서 JAR 파일과 클래스, 버전을 확인합니다. 미설치는 이 캐시 기준이며 프로젝트 적용·배포 여부는 별도입니다.").foregroundStyle(.secondary)
-            TextField("라이브러리 또는 파일명 검색",text:$inventory.search)
-        }.task(id:refresh) {
+            WBNotice("~/.m2/repository에서 JAR 파일과 클래스, 버전을 확인합니다. 미설치는 이 캐시 기준이며 프로젝트 적용·배포 여부는 별도입니다.", symbol: "internaldrive")
+            HStack {
+                TextField("라이브러리 또는 파일명 검색",text:$inventory.search).textFieldStyle(.roundedBorder)
+                if let files = inventory.files {
+                    Toggle("점검 필요 \(files.lazy.filter { $0.state != "ready" }.count)건", isOn: $inventory.issuesOnly)
+                        .toggleStyle(.checkbox).fixedSize()
+                }
+            }
+        }.task(id: [refresh, inventory.retry]) {
             inventory.files=nil; inventory.error=""
             do {
                 let result=try await Self.read()
@@ -410,9 +434,19 @@ struct JarPanel: View {
         }
         if let files=inventory.files {
             let search=inventory.search
-            let matches=files.filter { search.isEmpty || ($0.label+" "+$0.filename).localizedCaseInsensitiveContains(search) }
+            let matches = files.filter {
+                (!inventory.issuesOnly || $0.state != "ready") &&
+                    (search.isEmpty || $0.label.localizedCaseInsensitiveContains(search) || $0.filename.localizedCaseInsensitiveContains(search))
+            }
             Section("라이브러리 · \(matches.count)건") {
-                if matches.isEmpty { Text("일치하는 항목이 없습니다.") }
+                if matches.isEmpty {
+                    HStack {
+                        Text("일치하는 항목이 없습니다.")
+                        if !search.isEmpty || inventory.issuesOnly {
+                            Button("전체 보기") { inventory.search = ""; inventory.issuesOnly = false }
+                        }
+                    }
+                }
                 ForEach(matches) { jar in
                     VStack(alignment:.leading,spacing:4) {
                         HStack {
@@ -426,7 +460,10 @@ struct JarPanel: View {
                 }
             }
         } else if inventory.error.isEmpty { ProgressView("JAR 확인 중") }
-        else { Text(inventory.error).foregroundStyle(.orange) }
+        else {
+            SecurityWarning(inventory.error)
+            Button("다시 확인", systemImage: "arrow.clockwise") { inventory.retry += 1 }
+        }
     }
 }
 
@@ -469,12 +506,23 @@ private struct DashboardChecks: View {
         let required = items.lazy.filter(\.required)
         let total = required.count
         let ready = required.filter { $0.state == "ready" }.count
-        return VStack(alignment:.leading,spacing:6) {
-            ProgressView(value:Double(ready),total:Double(max(total,1))) {
-                Text(ready == total ? "필수 항목 모두 확인" : "필수 항목 \(total-ready)개 점검 필요")
-                    .font(.headline)
-            } currentValueLabel: {
-                Text("\(ready)/\(total) 확인").monospacedDigit()
+        let issues = items.lazy.filter(CheckFilter.issues.accepts).count
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 16) {
+                WBMetric("필수 확인", value: total == 0 ? "해당 없음" : "\(ready)/\(total)", symbol: "checklist",
+                         tint: total == 0 ? .secondary : ready == total ? .teal : .orange)
+                WBMetric("필수 점검 필요", value: "\(total - ready)개", symbol: "exclamationmark.circle",
+                         tint: ready == total ? .secondary : .orange)
+                Spacer()
+                Button(filter == .issues ? "전체 보기" : "점검 필요 \(issues)개 보기") {
+                    search = ""
+                    filter = filter == .issues ? .all : .issues
+                }.disabled(issues == 0 && filter != .issues)
+            }
+            if total > 0 {
+                ProgressView(value: Double(ready), total: Double(total))
+                    .tint(ready == total ? .teal : .indigo)
+                    .accessibilityLabel("필수 항목 확인률")
             }
             Text((data.source=="dotfiles" ? "chezmoi-dotfiles":"앱 내장 기준 포함")+" · "+data.revision)
                 .font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -566,14 +614,13 @@ struct StandardsPanel: View {
                   "public":"모니터링·소통·백업·보안 기능을 확인합니다. 서버는 자동 조회하지 않습니다.",
                   "llm":"기존 SSH 연결로 추론 엔진, 모델과 이미지 입력 상태를 확인합니다."][model.profile] ?? "")
                 .foregroundStyle(.secondary)
-            if model.busy { ProgressView("상태 확인 중").controlSize(.small) }
-            if !model.error.isEmpty { Text(model.error).foregroundStyle(.orange).textSelection(.enabled) }
+            CheckFeedback(model: model)
             if model.profile == "llm" || model.profile == "personal" {
                 Button("Home · Brain 도구 복원…",systemImage:"server.rack") { navigate(28,model.profile) }
             }
         }.disabled(model.busy)
         if let data = model.report, data.profile == model.profile {
-            if let notice = data.notice { Text(notice).foregroundStyle(.orange).textSelection(.enabled) }
+            if let notice = data.notice { SecurityWarning(notice) }
             DashboardChecks(model:model,data:data,navigate:navigate,install:install).id(data.profile)
         }
     }
@@ -621,7 +668,10 @@ struct StandardsHistory: View {
         Section("점검 기록") {
             Text("이 Mac에 저장한 점검표를 최신순으로 표시합니다. 필수 집계는 세부 항목 기준입니다. 서버에는 접속하지 않습니다.")
                 .foregroundStyle(.secondary)
-            if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+            if !error.isEmpty {
+                SecurityWarning(error)
+                Button("기록 다시 확인", systemImage: "arrow.clockwise") { refresh += 1 }
+            }
             else if entries == nil { ProgressView("기록 확인 중") }
             else if entries?.isEmpty == true { Text("환경 점검에서 점검표를 저장하면 여기에 표시됩니다.") }
         }
@@ -642,7 +692,8 @@ struct StandardsHistory: View {
             Section(entry.id) {
                 if let json=entry.json, let revision=entry.revision, let ready=entry.ready, let total=entry.required {
                     HStack {
-                        Text("필수 \(ready)/\(total) · 기준 "+revision).monospacedDigit()
+                        WBBadge("필수 \(ready)/\(total)", symbol: "checklist", tint: ready == total ? .teal : .orange)
+                        Text("기준 " + revision).font(.caption.monospaced()).foregroundStyle(.secondary)
                         Spacer()
                         Button("JSON 보기") { reveal(json) }
                         if let markdown=entry.markdown { Button("Markdown 보기") { reveal(markdown) } }
