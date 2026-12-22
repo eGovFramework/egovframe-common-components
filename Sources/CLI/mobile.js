@@ -45,6 +45,7 @@ function options(id, items, selected, empty, label) {
     select.replaceChildren(...values.map(([key, name]) => new Option(name, key)));
   }
   select.value = selected?.id || "";
+  select.title = select.selectedOptions[0]?.textContent || "";
 }
 
 function selectTarget(projectId, agentId) {
@@ -83,19 +84,28 @@ function render() {
   $("start").disabled = Boolean(busy) || !online || !project;
   $("memory").disabled = $("start").disabled;
   input.disabled = $("file").disabled = $("snippet").disabled = !active;
-  $("send").disabled = !active || !input.value.trim() || command(input.value);
+  $("send").disabled = composing || !active || !input.value.trim() || command(input.value);
+  const remaining = input.maxLength - input.value.length;
+  $("remaining").hidden = remaining > 200;
+  if (remaining <= 200) $("remaining").textContent = `${remaining}자 남음`;
   if (!active) dismiss();
   const status = busy || (!online ? "연결 끊김 · 새로고침해 주세요" : !project ? "개인 프로젝트 없음" :
     !agent ? "에이전트를 실행해 주세요" : active ? "대화 가능" : agent.state === "working" ? "작업 중 · 잠시 기다려 주세요" :
     `${stateLabel(agent.state)} · Mac에서 직접 확인해 주세요`);
-  const counts = project && online ? ` · 실행 ${project.running}개 · 작업 중 ${project.working}개` : "";
+  const counts = project && online ? `실행 ${project.running}개 · 작업 중 ${project.working}개` : "";
   if ($("activity").textContent !== status) $("activity").textContent = status;
   if ($("counts").textContent !== counts) $("counts").textContent = counts;
   $("status").className = active ? "ready" : busy || agent?.state === "working" ? "" : "blocked";
   $("welcome").hidden = Boolean(thread?.messages.childElementCount);
+  if ($("welcome").hidden) return;
   $("title").textContent = project?.name || "프로젝트 대화";
-  $("guide").textContent = active ? `${agent.name}에게 무엇을 물어볼까요?` : status;
+  $("guide").textContent = active ? `${agent.name}에게 무엇을 물어볼까요?` :
+    !busy && online && !project ? "Mac에서 개인 프로젝트를 추가한 뒤 새로고침하세요." : status;
   $("examples").hidden = !active || Boolean(input.value);
+  const launch = online && project && !agent;
+  $("nextAction").hidden = Boolean(busy || (online && agent));
+  $("nextAction").textContent = launch ? "에이전트 실행" : "새로고침";
+  $("nextAction").disabled = launch ? $("start").disabled : $("refresh").disabled;
 }
 
 function forgetSuggestions(projectId) {
@@ -151,11 +161,14 @@ function lock(label) {
 $("project").onchange = event => selectTarget(event.target.value);
 $("agent").onchange = event => selectTarget(project.id, event.target.value);
 $("refresh").onclick = () => refresh();
+$("nextAction").onclick = () => $(online && project && !agent ? "start" : "refresh").click();
 let memoryRequest;
 async function recall(action) {
   memoryRequest?.abort();
   const request = memoryRequest = new AbortController();
   $("toggleMemory").disabled = true;
+  $("toggleMemory").textContent = "확인 중…";
+  $("toggleMemory").classList.remove("destructive");
   if (action !== "status") {
     // Even if the response is lost, the Mac may have deleted the history.
     forgetSuggestions(project.id);
@@ -170,7 +183,9 @@ async function recall(action) {
     for (const task of items) {
       const button = document.createElement("button");
       const when = new Date(task.at * 1000).toLocaleString("ko-KR", {dateStyle:"short", timeStyle:"short"});
-      button.textContent = `${task.state === "pending" ? "완료 미확인" : "다음 추천"} · ${task.agent.slice(-4)} · ${when}\n${task.text}`;
+      const meta = document.createElement("span");
+      meta.textContent = `${task.state === "pending" ? "완료 미확인" : "다음 추천"} · ${task.agent.slice(-4)} · ${when}`;
+      button.append(meta, task.text);
       button.disabled = !ready();
       button.onclick = () => {
         if (input.value && !confirm("작성 중인 내용을 교체할까요?")) return;
@@ -182,12 +197,18 @@ async function recall(action) {
       $("tasks").append(button);
     }
     $("toggleMemory").textContent = enabled ? "끄고 기록 삭제" : "기억 켜기";
+    $("toggleMemory").classList.toggle("destructive", enabled);
     $("toggleMemory").disabled = false;
     $("toggleMemory").onclick = () => {
       if (!enabled || confirm("이 프로젝트의 저장된 요청과 추천 이력을 지울까요?")) recall(enabled ? "disable" : "enable");
     };
   } catch (error) {
-    if (request === memoryRequest) $("memoryState").textContent = error.message;
+    if (request === memoryRequest) {
+      $("memoryState").textContent = error.message;
+      $("toggleMemory").textContent = "다시 확인";
+      $("toggleMemory").disabled = false;
+      $("toggleMemory").onclick = () => recall("status");
+    }
   }
 }
 $("memory").onclick = () => {
@@ -215,10 +236,11 @@ $("start").onclick = () => {
   dismiss();
   refreshing?.abort();
   refreshing = null;
-  $("destination").textContent = `${project.name} · ${project.permission}` +
-    (project.permission === "전체 허용" ? " — 파일 삭제와 명령 실행도 자동 승인됩니다." : "");
+  $("destination").textContent = `${project.name} · ${project.permission}`;
+  $("permissionWarning").hidden = project.permission !== "전체 허용";
   showPredictionWarning();
   $("launch").showModal();
+  $("launch").scrollTop = 0;
 };
 $("cancel").onclick = () => $("launch").close();
 $("launch").onclose = render;
@@ -418,24 +440,26 @@ function trigger(symbol) {
 }
 $("file").onclick = () => trigger("@");
 $("snippet").onclick = () => trigger("/");
-for (const [, title, text] of snippets.slice(0, 3)) {
-  const button = document.createElement("button");
-  button.textContent = title;
+$("examples").querySelectorAll("button").forEach((button, index) => {
+  const [, title, text] = snippets[index];
+  button.append(title);
+  button.title = text;
+  button.setAttribute("aria-label", `${title} 문구 입력`);
   button.onclick = () => replace(0, 0, text);
-  $("examples").append(button);
-}
-input.oncompositionstart = () => {
+});
+input.addEventListener("compositionstart", () => {
   composing = true;
+  $("send").disabled = true;
   dismiss();
-};
+});
 input.oninput = event => {
   if (composing || event.isComposing) render();
   else changed();
 };
-input.oncompositionend = () => {
+input.addEventListener("compositionend", () => {
   composing = false;
   changed();
-};
+});
 input.onclick = complete;
 document.addEventListener("pointerdown", event => {
   if (!event.target.closest(".composer")) dismiss();
@@ -457,7 +481,7 @@ input.onkeydown = event => {
   } else if (key === "Enter" && !event.shiftKey &&
              (event.ctrlKey || event.metaKey || matchMedia("(pointer: fine)").matches)) {
     event.preventDefault();
-    if (!token) send();
+    if (!token && !event.repeat) send();
   } else if (["ArrowLeft", "ArrowRight", "Home", "End", "ArrowUp", "ArrowDown"].includes(key)) dismiss();
 };
 

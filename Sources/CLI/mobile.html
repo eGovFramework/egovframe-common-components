@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
-  <meta name="theme-color" content="#25295c">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1b1d27">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="MARU">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -19,9 +20,11 @@
 <body>
   <header>
     <div class="bar">
-      <h1><img class="mark" src="/icon-192.png" alt="" width="32" height="32">MARU</h1>
+      <h1><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18V6l7 8 7-8v12"/></svg>MARU</h1>
       <span class="scope">개인 프로젝트</span>
-      <button id="memory" disabled>작업 기억</button>
+      <button id="memory" aria-haspopup="dialog" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></svg>작업 기억
+      </button>
       <button id="refresh" aria-label="상태 새로고침" title="상태 새로고침">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>
       </button>
@@ -29,16 +32,23 @@
     <div class="targets">
       <label>프로젝트<select id="project" disabled><option>불러오는 중…</option></select></label>
       <label>에이전트<select id="agent" disabled><option>선택 대기</option></select></label>
-      <button id="start" disabled>+ 실행</button>
+      <button id="start" aria-label="새 에이전트 실행" aria-haspopup="dialog" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>실행
+      </button>
     </div>
     <div id="status" role="status"><span id="activity">연결 확인 중…</span><span id="counts"></span></div>
   </header>
-  <main id="conversation" aria-label="대화">
+  <main id="conversation" aria-label="대화" tabindex="0">
     <section id="welcome">
-      <img class="mark" src="/icon-192.png" alt="" width="56" height="56">
+      <svg class="chat" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9l-5 3v-4a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3ZM8 9h8m-8 4h5"/></svg>
       <h2 id="title">프로젝트 대화</h2>
-      <p id="guide">이 탭에서 주고받은 메시지만 표시합니다.</p>
-      <div id="examples" hidden></div>
+      <p id="guide">Mac에 연결하는 중입니다.</p>
+      <div id="examples" role="group" aria-label="입력창에 요청 문구 넣기" hidden>
+        <button><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5h7l2 3h9v11zM8 13h8"/></svg></button>
+        <button><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6m-14-11 2 2 4-4"/></svg></button>
+        <button><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v7L4 20h16l-6-10V3M8 14h8"/></svg></button>
+      </div>
+      <button id="nextAction" hidden></button>
     </section>
     <div id="messages" role="log" aria-label="메시지"></div>
   </main>
@@ -50,11 +60,13 @@
         <div id="choices" role="listbox" aria-label="자동 완성"></div>
       </div>
       <div id="suggestions" role="group" aria-label="다음 요청 추천" hidden></div>
-      <textarea id="text" rows="2" maxlength="4000" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="enter" aria-label="메시지" aria-autocomplete="list" aria-controls="choices" aria-describedby="notice" placeholder="메시지를 입력하세요" disabled></textarea>
+      <textarea id="text" rows="2" maxlength="4000" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="enter" aria-label="메시지" aria-autocomplete="list" aria-controls="choices" aria-describedby="notice keys" placeholder="메시지를 입력하세요" disabled></textarea>
       <div class="bar">
         <button id="file" disabled><b>@</b> 파일</button>
         <button id="snippet" disabled><b>/</b> 문구</button>
-        <button id="send" aria-label="전송" title="전송" disabled>
+        <span id="keys">Enter 전송 · Shift + Enter 줄바꿈</span>
+        <output id="remaining" aria-live="off" hidden></output>
+        <button id="send" aria-label="전송" title="전송" aria-keyshortcuts="Control+Enter Meta+Enter" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
         </button>
       </div>
@@ -63,22 +75,28 @@
   </footer>
   <dialog id="recall" aria-labelledby="recallTitle">
     <h2 id="recallTitle">프로젝트 작업 기억</h2>
-    <p id="memoryName"></p>
-    <p>켜면 최근 요청과 다음 추천을 Mac에 저장합니다. 직접 전송한 추천은 비슷한 상황에서 우선 제안합니다. 비밀이나 개인정보는 입력하지 마세요.</p>
-    <p id="memoryState" role="status"></p>
-    <div id="tasks"></div>
-    <div class="bar"><button id="closeRecall">닫기</button><button id="toggleMemory" disabled>켜기</button></div>
+    <div class="details">
+      <p id="memoryName" class="context"></p>
+      <p>켜면 최근 요청과 다음 추천을 Mac에 저장합니다. 직접 전송한 추천은 비슷한 상황에서 우선 제안합니다.</p>
+      <p class="warning">비밀이나 개인정보는 입력하지 마세요.</p>
+      <p id="memoryState" role="status"></p>
+      <div id="tasks"></div>
+    </div>
+    <div class="bar"><button id="closeRecall" autofocus>닫기</button><button id="toggleMemory" disabled>켜기</button></div>
   </dialog>
   <dialog id="launch" aria-labelledby="launchTitle">
     <h2 id="launchTitle">새 에이전트 실행</h2>
-    <p id="destination"></p>
-    <label>에이전트 종류<select id="kind">
-      <option value="omp">OMP</option>
-      <option value="claude">Claude</option>
-      <option value="codex">Codex</option>
-    </select></label>
-    <p>Mac에서 새 세션을 시작합니다. 요청과 프로젝트 내용이 모델 제공자에게 전달될 수 있으며, 사용량이 차감될 수 있습니다. 메시지는 직접 전송하세요.</p>
-    <p id="predictionWarning" hidden>다음 요청 추천을 위해 답변마다 대화 전체를 모델에 한 번 더 전송합니다.</p>
+    <div class="details">
+      <p id="destination" class="context"></p>
+      <p id="permissionWarning" class="warning" hidden>파일 삭제와 명령 실행도 자동 승인됩니다.</p>
+      <label>에이전트 종류<select id="kind">
+        <option value="omp">OMP</option>
+        <option value="claude">Claude</option>
+        <option value="codex">Codex</option>
+      </select></label>
+      <p>Mac에서 새 세션을 시작합니다. 요청과 프로젝트 내용이 모델 제공자에게 전달될 수 있으며, 사용량이 차감될 수 있습니다. 메시지는 직접 전송하세요.</p>
+      <p id="predictionWarning" class="warning" role="status" hidden>다음 요청 추천을 위해 답변마다 대화 전체를 모델에 한 번 더 전송합니다.</p>
+    </div>
     <div class="bar"><button id="cancel">취소</button><button id="confirm">실행하기</button></div>
   </dialog>
 </body>

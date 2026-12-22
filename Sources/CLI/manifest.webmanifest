@@ -3,12 +3,12 @@
   "name": "MARU WorkBench · Herdr",
   "short_name": "MARU",
   "lang": "ko",
-  "description": "이 Mac의 Herdr 프로젝트와 AI 에이전트 대화",
+  "description": "Mac의 개인 프로젝트를 선택하고 AI 에이전트와 대화하세요.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#f6f7fa",
-  "theme_color": "#006655",
+  "background_color": "#f6f7fb",
+  "theme_color": "#ffffff",
   "icons": [
     {"src":"/icon-192.png","sizes":"192x192","type":"image/png"},
     {"src":"/icon-512.png","sizes":"512x512","type":"image/png"}
