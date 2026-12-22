@@ -432,7 +432,7 @@ maru av disable
 "$MARU" github inherit agents-workbench
 ```
 
-MARU 자체는 기본 경로인 `~/Developer/personal/maru-workbench`에서 관리합니다. **비공개 main에 푸시**는 이 저장소만 대상으로 하며 gh 계정, 공개 범위, push 주소, 현재 브랜치와 미커밋 변경을 확인합니다. 강제 푸시는 사용하지 않습니다.
+MARU 자체는 기본 경로인 `~/Developer/personal/maru-workbench`에서 관리합니다. 푸시는 **관리 → 필수 저장소 → Push…**에서 실행합니다. 승인 전에 저장소·브랜치, 게시할 커밋과 파일, 이 Mac에만 남는 스테이징·미스테이징·미추적 파일을 구분해 보여 줍니다. `.github` 같은 숨김 경로도 표시하며 Git 제외 대상은 추가하지 않습니다. 일부만 커밋한 상태에서도 커밋한 내용만 푸시할 수 있고, 완료 후 원격 커밋 일치와 남은 변경을 따로 표시합니다. 강제 푸시는 사용하지 않습니다.
 
 [설치와 제거 설계](docs/lifecycle.md)
 

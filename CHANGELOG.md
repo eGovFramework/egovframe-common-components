@@ -4,6 +4,9 @@ Git 커밋과 GitHub Release에서 확인한 내용만 적습니다.
 
 ## 미배포
 
+- 관리형 OMP 세션에서 에이전트가 쓴 변경만 골라 승인 후 커밋할 수 있습니다. 차단 주체와 이유, 새 커밋과 원격 일치 여부를 구분해 표시합니다.
+- 필수 저장소의 푸시 확인에 게시할 커밋·파일과 이 Mac에만 남는 스테이징·미스테이징·미추적 파일을 표시합니다. 일부만 커밋한 상태에서도 푸시할 수 있습니다.
+- Git 계정 화면의 **비공개 main에 푸시**를 필수 저장소의 푸시로 통합합니다.
 - `make ci`, `make test`, `make package`, `make check`, `make upgrade-check`, `make venv` 명령을 제공합니다.
 - 앱 버전을 `Resources/Info.plist` 한 곳에서 관리합니다.
 - 소스를 `Sources`, `Resources`, `Tests`, `scripts`로 나눕니다. 설치본의 구조와 업데이트 방법은 그대로입니다.

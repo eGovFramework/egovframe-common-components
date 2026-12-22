@@ -162,6 +162,26 @@ def connected(name):
     return Path(item['path']) if item['status'] == 'ready' else None
 
 
+def local_changes(lines):
+    """Split porcelain rows. One file can be both staged and modified again."""
+    return dict(staged=[x[0] + ' ' + x[3:] for x in lines if x[0] not in ' ?'],
+                unstaged=[x[1] + ' ' + x[3:] for x in lines if x[1] not in ' ?'],
+                untracked=[x[3:] for x in lines if x.startswith('??')])
+
+
+def describe(title, rows):
+    shown = rows[:100] + ([f'외 {len(rows) - 100}개'] if len(rows) > 100 else [])
+    return '\n'.join([f'{title} {len(rows)}개', *('  ' + row for row in shown)])
+
+
+def leftover(changes):
+    if not changes:
+        return '커밋하지 않은 변경 없음'
+    parts = local_changes(changes)
+    return (f"커밋하지 않은 파일 {len(changes)}개는 이 Mac에만 있음(스테이징 {len(parts['staged'])}"
+            f" · 미스테이징 {len(parts['unstaged'])} · 미추적 {len(parts['untracked'])})")
+
+
 def inspect(name):
     try:
         item = resolve(name)
@@ -169,12 +189,13 @@ def inspect(name):
     except (ValueError, OSError, RuntimeError):
         return dict(name=name, path='', status='blocked', message='저장소 또는 연결 설정을 확인하세요.',
                     saved=True, origin='', alternatives=[], branch='', latest='', dirty=False, tracking='',
-                    ahead=0, behind=0, changes=[], actions=['adopt', 'reset'])
+                    ahead=0, behind=0, changes=[], **local_changes([]), actions=['adopt', 'reset'])
 
 
 def details(item):
     actions = ['adopt'] + (['reset'] if item['saved'] else [])
-    item.update(branch='', latest='', dirty=False, tracking='', ahead=0, behind=0, changes=[], actions=actions)
+    item.update(branch='', latest='', dirty=False, tracking='', ahead=0, behind=0, changes=[],
+                **local_changes([]), actions=actions)
     if item['status'] != 'ready':
         actions.extend(['clone', 'clone-ssh'])
         return item
@@ -184,7 +205,7 @@ def details(item):
     changes = git(path, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none').splitlines()
     head = git(path, 'rev-parse', '--verify', 'HEAD', optional=True)
     item.update(branch=branch, tracking=tracking.removeprefix('refs/remotes/'), changes=changes,
-                dirty=bool(changes), latest=git(path, 'log', '-1', '--format=%h · %cs · %s', optional=True))
+                **local_changes(changes), dirty=bool(changes), latest=git(path, 'log', '-1', '--format=%h · %cs · %s', optional=True))
     if head and tracking:
         ahead, behind = git(path, 'rev-list', '--left-right', '--count', 'HEAD...@{upstream}').split()
         item.update(ahead=int(ahead), behind=int(behind))
@@ -198,16 +219,21 @@ def details(item):
         item['message'] = '진행 중인 Git 작업을 마쳐 주세요.'
     else:
         actions.append('fetch')
-        if changes:
-            item['message'] = '미커밋 변경을 먼저 정리하세요.'
-        elif tracking != 'refs/remotes/origin/' + branch:
+        if tracking != 'refs/remotes/origin/' + branch:
             item['message'] = '동일한 이름의 origin 추적 브랜치가 필요합니다.'
         elif item['ahead'] and item['behind']:
             item['message'] = '브랜치가 갈라졌습니다. 직접 병합하세요.'
         elif item['behind']:
-            actions.append('pull')
+            if changes:
+                item['message'] = '미커밋 변경을 먼저 정리하세요.'
+            else:
+                actions.append('pull')
         elif item['ahead']:
             actions.append('push')
+            if changes:
+                item['message'] = '커밋한 내용만 푸시할 수 있습니다. ' + leftover(changes)
+        elif changes:
+            item['message'] = '푸시할 커밋이 없습니다. ' + leftover(changes)
     return item
 
 
@@ -240,6 +266,28 @@ def access(urls, branch=''):
         if remote:
             return target, login, remote.split()[0]
     raise ValueError('저장소 접근 권한, 브랜치와 인증을 확인하세요.')
+
+
+def publication(path, name, item, tip):
+    """What a push sends, and what stays behind. Ignored files are never listed or added."""
+    visibility = ''
+    if name == 'maru-workbench':
+        visibility = run('gh', 'repo', 'view', OWNER + '/' + name, '--json', 'visibility', '--jq', '.visibility',
+                         optional=True, network=True)
+        require(visibility in ('', 'PRIVATE'), '비공개 저장소가 아닙니다. 공개 범위를 확인하세요.')
+    commits = git(path, 'log', '--format=%h %s', tip + '..HEAD').splitlines()
+    files = git(path, 'diff', '--name-status', '--no-renames', '--no-ext-diff', tip, 'HEAD').splitlines()
+    copies = git(path, 'worktree', 'list', '--porcelain').count('\nworktree ')
+    lines = [describe('게시할 커밋', commits),
+             describe('게시할 파일(원격 대비)', [row.replace('\t', ' ') for row in files]),
+             '푸시에 포함되지 않는 로컬 변경' if item['changes'] else '커밋하지 않은 변경 없음']
+    lines += [describe(title, item[key]) for title, key in
+              (('스테이징', 'staged'), ('미스테이징', 'unstaged'), ('미추적', 'untracked')) if item[key]]
+    if copies:
+        lines.append(f'다른 작업 사본 {copies}개의 변경은 확인하거나 포함하지 않음')
+    if name == 'maru-workbench':
+        lines.insert(0, '공개 범위 · ' + ('비공개' if visibility else '확인 불가 · 게시 전에 직접 확인하세요'))
+    return '\n\n' + '\n'.join(lines)
 
 
 def review(name, action, value=''):
@@ -278,6 +326,8 @@ def review(name, action, value=''):
             label = {'pull': 'pull --ff-only', 'push': 'push', 'fetch': 'fetch'}[action]
             summary = (f'{label} · {login} · {branch}\n{url}\n{path}\n로컬 {head[:10]} · 원격 {tip[:10]}'
                        f" · 앞섬 {item['ahead']} · 뒤처짐 {item['behind']} · 변경 {len(item['changes'])}개")
+            if action == 'push':
+                summary += publication(path, name, item, tip)
             info.extend([head, tip, item['changes']])
     token = hashlib.sha256(json.dumps([info, summary]).encode()).hexdigest()
     return dict(summary=summary, token=token), path, url, tip, branch, head
@@ -302,7 +352,7 @@ def apply(name, action, token, value=''):
     else:
         require(verify(path, name) == url and git(path, 'rev-parse', 'HEAD') == head and
                 git(path, 'branch', '--show-current') == branch, '저장소 변경을 확인하세요.')
-        if action != 'fetch':
+        if action == 'pull':
             require(not git(path, 'status', '--porcelain', '--ignore-submodules=none'), '미커밋 변경을 확인하세요.')
         ref = 'refs/heads/' + branch
         if action == 'fetch':
@@ -313,6 +363,10 @@ def apply(name, action, token, value=''):
             git(path, 'merge', '--ff-only', '--no-overwrite-ignore', tip)
         else:
             git(path, 'push', '--no-follow-tags', '--recurse-submodules=no', 'origin', head + ':' + ref, network=True)
+            remote = git(path, 'ls-remote', 'origin', ref, optional=True, network=True).split()
+            require(remote[:1] == [head], '푸시 명령은 끝났지만 원격 커밋 일치를 확인하지 못했습니다. Fetch로 다시 확인하세요.')
+            changes = git(path, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none').splitlines()
+            return dict(message=f'원격 커밋 일치 · {branch} {head[:10]}\n{leftover(changes)}')
     return dict(message='지정 경로 해제 · 저장소 파일은 유지됨' if action == 'reset' else f'{name} · {action} 완료')
 
 

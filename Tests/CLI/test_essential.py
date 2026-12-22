@@ -105,6 +105,97 @@ class EssentialTests(unittest.TestCase):
         self.assertEqual((item['ahead'], item['behind']), (1, 1))
         self.assertFalse({'pull', 'push'}.intersection(item['actions']))
 
+    def test_partial_commit_push_lists_scope_and_confirms_remote(self):
+        path = self.repo(e.DEFAULT / self.name)
+        bare = self.home / 'remote'
+        e.git(self.home, 'init', '-q', '--bare', bare / (self.name + '.git'))
+        real = e.run
+        visibility = 'PRIVATE'
+        after_push = None
+
+        def run(*args, **options):
+            if args[0] == 'gh':
+                return visibility if args[1] == 'repo' else 'test'
+            if options.get('network'):
+                args = (*args[:3], '-c', 'protocol.file.allow=always', '-c',
+                        f'url.{bare}/.insteadOf={e.HTTPS}{e.OWNER}/', *args[3:])
+            result = real(*args, **options)
+            if 'push' in args and after_push:
+                after_push()
+            return result
+
+        with patch.object(e, 'run', run):
+            for name in ('staged', 'both', 'plain'):
+                (path / name).write_text('base\n')
+            (path / '.gitignore').write_text('out/\n')
+            e.git(path, 'add', '.')
+            e.git(path, 'commit', '-qm', 'base')
+            e.git(path, 'push', 'origin', 'main', network=True)
+            e.git(path, 'fetch', 'origin', network=True)
+            e.git(path, 'branch', '--set-upstream-to=origin/main')
+            tip = e.git(path, 'rev-parse', 'HEAD')
+
+            (path / 'src.py').write_text('x\n')
+            e.git(path, 'add', 'src.py')
+            e.git(path, 'commit', '-qm', '소스만 커밋')
+            for name in ('staged', 'both'):
+                (path / name).write_text('staged\n')
+            e.git(path, 'add', 'staged', 'both')
+            for name in ('both', '.gitignore'):
+                (path / name).write_text('out/\nedited\n')
+            (path / '.github/workflows').mkdir(parents=True)
+            (path / '.github/workflows/한글 ci.yml').write_text('on: push\n')
+            (path / 'out').mkdir()
+            (path / 'out/app.zip').write_text('artifact')
+            other = self.home / 'other copy'
+            e.git(path, 'worktree', 'add', '-q', '-b', 'other', other)
+            (other / 'other-only').touch()
+
+            item = e.inspect(self.name)
+            self.assertEqual((item['staged'], item['unstaged'], item['untracked']),
+                             (['M both', 'M staged'], ['M .gitignore', 'M both'], ['".github/workflows/한글 ci.yml"']))
+            self.assertIn('push', item['actions'])
+            plan = e.review(self.name, 'push')[0]
+            sent, kept = plan['summary'].split('푸시에 포함되지 않는 로컬 변경')
+            self.assertIn('소스만 커밋', sent)
+            self.assertIn('게시할 파일(원격 대비) 1개\n  A src.py', sent)
+            for text in ('스테이징 2개', '미스테이징 2개', '미추적 1개', '.github/workflows/한글 ci.yml', '다른 작업 사본 1개'):
+                self.assertIn(text, kept)
+            for text in ('app.zip', 'other-only'):
+                self.assertNotIn(text, plan['summary'])
+
+            (path / 'late').touch()
+            with self.assertRaisesRegex(ValueError, '검토 후'):
+                e.apply(self.name, 'push', plan['token'])
+            (path / 'late').unlink()
+            before = e.git(path, 'status', '--porcelain')
+            message = e.apply(self.name, 'push', plan['token'])['message']
+            head = e.git(path, 'rev-parse', 'HEAD')
+            self.assertIn('원격 커밋 일치 · main ' + head[:10], message)
+            self.assertIn('커밋하지 않은 파일 4개', message)
+            self.assertEqual(e.git(path, 'status', '--porcelain'), before)
+            self.assertEqual(e.git(bare / (self.name + '.git'), 'ls-tree', '-r', '--name-only', 'main').splitlines(),
+                             ['.gitignore', 'both', 'plain', 'src.py', 'staged'])
+            item = e.inspect(self.name)
+            self.assertNotIn('push', item['actions'])
+            self.assertIn('푸시할 커밋이 없습니다', item['message'])
+
+            # Commit one leftover file: only that file is offered next.
+            e.git(path, 'add', '.github')
+            e.git(path, 'commit', '-qm', 'CI', '--', '.github')
+            plan = e.review(self.name, 'push')[0]
+            self.assertIn('게시할 파일(원격 대비) 1개\n  A .github/workflows/한글 ci.yml', plan['summary'])
+
+            def after_push():
+                e.git(bare / (self.name + '.git'), 'update-ref', 'refs/heads/main', tip)
+            with self.assertRaisesRegex(ValueError, '원격 커밋 일치를 확인하지 못했습니다'):
+                e.apply(self.name, 'push', plan['token'])
+            after_push = None
+            visibility = 'PUBLIC'
+            e.git(path, 'update-ref', 'refs/remotes/origin/main', tip)
+            with self.assertRaisesRegex(ValueError, '비공개 저장소가 아닙니다'):
+                e.review(self.name, 'push')
+
 
 if __name__ == '__main__':
     unittest.main()

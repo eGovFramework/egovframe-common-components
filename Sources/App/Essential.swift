@@ -6,7 +6,7 @@ private struct EssentialStatus: Decodable {
         let name, path, origin, branch, latest, status, message, tracking: String
         let saved, dirty: Bool
         let ahead, behind: Int
-        let alternatives, actions, changes: [String]
+        let alternatives, actions, staged, unstaged, untracked: [String]
         var id: String { name }
         var title: String { name == "agents-workbench" ? "agent-workbench" : name }
         var ready: Bool { status == "ready" }
@@ -331,8 +331,14 @@ struct EssentialPanel: View {
             else { Text("\(repo.tracking) 대비 ↑\(repo.ahead) ↓\(repo.behind)").help("마지막 Fetch 기준 · 앞섬 / 뒤처짐") }
         }.font(.callout.monospaced()).textSelection(.enabled)
         if !repo.latest.isEmpty { pathText(repo.latest) }
-        if !repo.changes.isEmpty {
-            DisclosureGroup("로컬 변경 보기") { pathText(repo.changes.joined(separator:"\n")) }
+        if repo.dirty {
+            DisclosureGroup("커밋하지 않은 변경 · 푸시에 포함되지 않음") {
+                VStack(alignment:.leading,spacing:8) {
+                    changes("스테이징",repo.staged)
+                    changes("미스테이징",repo.unstaged)
+                    changes("미추적",repo.untracked)
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            }
         }
         HStack {
             Button("Finder") { setup.open(repo) }
@@ -347,6 +353,13 @@ struct EssentialPanel: View {
                     }.disabled(!repo.actions.contains(action))
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func changes(_ title: String, _ files: [String]) -> some View {
+        if !files.isEmpty {
+            Text("\(title) \(files.count)개").font(.callout.weight(.medium))
+            pathText(files.joined(separator:"\n"))
         }
     }
 

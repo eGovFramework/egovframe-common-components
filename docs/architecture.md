@@ -35,6 +35,8 @@ SwiftUI 앱이 번들 안의 `maru` CLI를 호출하고, CLI는 명령에 맞는
 | 세션 권한 | `SessionPermissions.swift`, `session_permissions.py` | 기본값 `ask`, 실행기별 인자 |
 | Herdr와 모바일 채팅 | `HerdrPanel.swift`, `spaces.py`, `herdr_spaces.py`, `mobile_server.py`, `mobile.js` | 루프백 수신, 소유자 확인, CSRF |
 | 협업과 자동 전환 | `RelayPanel.swift`, `relay.py`, `relay_session.ts` | 한도 판정, 인계와 복구 |
+| 관리 세션의 선택 커밋 | `relay_commit.ts` | 허용 호출 형식, 승인과 취소, 새 커밋·원격 대조 |
+| 필수 저장소와 푸시 | `Essential.swift`, `essential.py` | 게시 범위와 로컬 잔여 변경 구분, 원격 대조 |
 | 설치·복구 | `ops.py`, `workbench.py`, `scripts/install.command` | 설치 소유권, 백업과 되돌리기 |
 | 빌드와 배포 | 루트의 `build.sh`, `scripts/package.sh`, `Resources/Info.plist` | 번들 구성, 서명, 버전 |
 

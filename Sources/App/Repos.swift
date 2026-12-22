@@ -119,13 +119,15 @@ private struct GitIdentityPanel:View {
                 Button("저장소별 기본값 적용") { model.load(["protect",repo.id]) }
                 Text("비어 있는 값만 설정합니다. pull.ff=only · push.default=simple · user.useConfigOnly=true").font(.caption).foregroundStyle(.secondary)
             }
-            if repo.id=="maru-workbench" {
-                Button(repo.initial ? "GitHub 비공개 저장소로 최초 게시…" : "비공개 main에 푸시…") { model.confirm=true }
+            if repo.id=="maru-workbench" && repo.initial {
+                Button("GitHub 비공개 저장소로 최초 게시…") { model.confirm=true }
                     .disabled(model.account.isEmpty)
                     .confirmationDialog("leejongyoung/maru-workbench의 비공개 상태를 확인한 뒤 로컬 main을 게시할까요?",isPresented:$model.confirm,titleVisibility:.visible) {
-                        Button(repo.initial ? "비공개로 생성 및 게시" : "main 푸시"){model.load([repo.initial ? "publish-private":"push-private"])}
+                        Button("비공개로 생성 및 게시"){model.load(["publish-private"])}
                         Button("취소",role:.cancel){}
                     }
+            } else {
+                Text("푸시는 관리 → 필수 저장소에서 게시할 커밋과 남는 로컬 변경을 확인한 뒤 실행합니다.").font(.caption).foregroundStyle(.secondary)
             }
         }.disabled(model.busy)
     }
