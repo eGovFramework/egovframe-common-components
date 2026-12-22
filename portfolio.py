@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import unicodedata
 import runtime
 import workbench as w
 
@@ -86,13 +87,8 @@ def branch(folder):
     local = head[16:]
     if not re.fullmatch("[a-zA-Z0-9._/-]{1,150}",local):
         return local[:150]
-    # Local refs only. No checkout, status filters, hooks or credential prompts.
-    cmd = ["/usr/bin/git","-c","core.fsmonitor=false","-c","core.hooksPath=/dev/null",
-           "-C",str(folder),"for-each-ref","--format=%(upstream:track,nobracket)",head[5:]]
     try:
-        proc = subprocess.run(cmd,capture_output=True,text=True,timeout=3,stdin=subprocess.DEVNULL,
-                              env=dict(HOME=str(w.HOME),PATH="/usr/bin:/bin",GIT_OPTIONAL_LOCKS="0",
-                                       GIT_NO_LAZY_FETCH="1",GIT_ALLOW_PROTOCOL="",LC_ALL="C"))
+        proc = local_git(folder,"for-each-ref","--format=%(upstream:track,nobracket)",head[5:])
         if proc.returncode:
             return local+" · 비교 불가"
         difference = proc.stdout.strip().replace("ahead ","앞섬 ").replace("behind ","뒤처짐 ").replace("gone","추적 브랜치 없음")
@@ -101,10 +97,76 @@ def branch(folder):
         return local+" · 비교 불가"
 
 
+def local_git(folder,*args):
+    # Read local Git metadata without network access, optional locks or repository hooks.
+    cmd = ["/usr/bin/git","-c","core.fsmonitor=false","-c","core.hooksPath=/dev/null",
+           "-C",str(folder),*args]
+    return subprocess.run(cmd,capture_output=True,text=True,errors="replace",timeout=3,
+                          stdin=subprocess.DEVNULL,env=dict(HOME=str(w.HOME),PATH="/usr/bin:/bin",
+                          GIT_OPTIONAL_LOCKS="0",GIT_NO_LAZY_FETCH="1",GIT_ALLOW_PROTOCOL="",LC_ALL="C"))
+
+
+def path_key(path):
+    # macOS Git may precompose a path supplied in decomposed form by Foundation.
+    return unicodedata.normalize("NFC",str(path))
+
+
+def worktrees(folder):
+    proc = local_git(folder,"worktree","list","--porcelain","-z")
+    if proc.returncode:
+        raise ValueError("워크트리 조회 실패")
+    rows = []
+    for record in proc.stdout.split("\0\0"):
+        if not record:
+            continue
+        fields = {}
+        for line in record.split("\0"):
+            key,_,value = line.partition(" ")
+            fields[key] = value
+        path = fields.get("worktree","")
+        if not Path(path).is_absolute() or "bare" in fields:
+            continue
+        ref = fields.get("branch","")
+        head = fields.get("HEAD","")
+        label = ref[11:] if ref.startswith("refs/heads/") else (
+            "분리된 HEAD" if "detached" in fields else "브랜치 미확인")
+        rows.append(dict(path=path,branch=label,primary=path_key(path)==path_key(folder),
+                         commit=head[:8] if head.strip("0") else "",
+                         locked="locked" in fields,prunable="prunable" in fields))
+    if not any(t["primary"] for t in rows):
+        raise ValueError("기본 워크트리 확인 필요")
+    return rows
+
+
+def grouped(projects):
+    # Collapse only direct siblings whose own gitfile points back to this checkout.
+    candidates = {path_key(row["path"]):row["path"] for row in projects}
+    linked = set()
+    for row in projects:
+        root = Path(row["path"])
+        for tree in row["worktrees"]:
+            path = Path(tree["path"])
+            if tree["primary"] or tree["prunable"] or path_key(path.parent) != path_key(root.parent) or path_key(path) not in candidates:
+                continue
+            try:
+                target = runtime.read(path/".git").rstrip("\n")
+                if target.startswith("gitdir: ") and path_key((path/target[8:]).resolve().parent) == path_key(root/".git/worktrees"):
+                    linked.add(candidates[path_key(path)])
+            except (OSError,RuntimeError,ValueError):
+                continue
+    return [row for row in projects if row["path"] not in linked]
+
+
 def describe(pair,active):
     group,folder = pair
     item = dict(id=group+"/"+folder.name,group=group,name=folder.name,path=str(folder),
-                stack=[],branch="",notes=[],attention=False)
+                stack=[],branch="",notes=[],attention=False,worktrees=[],worktreeError=False)
+    git = folder/".git"
+    if git.is_dir() and not git.is_symlink():
+        try:
+            item["worktrees"] = worktrees(folder)
+        except (OSError,ValueError,subprocess.TimeoutExpired):
+            item["worktreeError"] = True
     try:
         item["branch"] = branch(folder)
         stack = {value for key,value in MARKERS.items() if (folder/key).is_file()}
@@ -137,4 +199,4 @@ def inventory(groups):
     folders = list(candidates(groups))
     with ThreadPoolExecutor(max_workers=4) as pool:
         projects = list(pool.map(lambda p:describe(p,active),folders))
-    return dict(projects=projects,active=active)
+    return dict(projects=grouped(projects),active=active)

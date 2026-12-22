@@ -2,7 +2,28 @@ import SwiftUI
 import AppKit
 
 struct Inventory: Decodable {
+    struct Worktree: Identifiable,Decodable {
+        let path, branch, commit: String
+        let primary, locked, prunable: Bool
+        var id: String { path }
+        var directory: URL { URL(fileURLWithPath:path,isDirectory:true) }
+        var summary: String {
+            [primary ? "기본" : "",commit,locked ? "잠김" : "",prunable ? "경로 확인 필요" : ""]
+                .filter { !$0.isEmpty }.joined(separator:" · ")
+        }
+    }
     struct Project: Identifiable,Decodable {
+        let worktrees: [Worktree]
+        let worktreeError: Bool
+        var linkedCount: Int { worktrees.filter { !$0.primary }.count }
+        func matches(_ text: String) -> Bool {
+            text.isEmpty || ([name,branch]+stack).contains { $0.localizedCaseInsensitiveContains(text) }
+                || worktrees.contains { tree in
+                    tree.branch.localizedCaseInsensitiveContains(text)
+                        || tree.commit.localizedCaseInsensitiveContains(text)
+                        || tree.directory.lastPathComponent.localizedCaseInsensitiveContains(text)
+                }
+        }
         let id, group, name, path, branch: String
         let stack, notes: [String]
         let attention: Bool
@@ -34,8 +55,7 @@ struct Inventory: Decodable {
         let rows = (snapshot?.projects ?? []).filter { item in
             let filter = scope == "all" || scope == item.group ||
                 (scope == "star" && favorites.contains(item.id)) || (scope == "check" && item.attention)
-            let text = ([item.name,item.branch]+item.stack).joined(separator:" ")
-            return filter && (search.isEmpty || text.localizedCaseInsensitiveContains(search))
+            return filter && item.matches(search)
         }
         return rows.sorted { a,b in
             if favorites.contains(a.id) != favorites.contains(b.id) { return favorites.contains(a.id) }
@@ -80,7 +100,7 @@ struct PortfolioPanel:View {
             HStack(spacing:12) {
                 HStack {
                     Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-                    TextField("이름, 브랜치 또는 기술 검색",text:$model.search).textFieldStyle(.plain)
+                    TextField("프로젝트, 워크트리, 브랜치 또는 기술 검색",text:$model.search).textFieldStyle(.plain)
                     if !model.search.isEmpty {
                         Button("지우기",systemImage:"xmark.circle.fill"){model.search=""}
                             .labelStyle(.iconOnly).buttonStyle(.plain)
@@ -136,6 +156,9 @@ private struct ProjectRow:View {
     var expanded:Bool {model.expanded == item.path}
     var favorite:Bool {model.favorites.contains(item.id)}
     @ViewBuilder var actions:some View {
+        if !item.worktrees.isEmpty {
+            Button(expanded ? "상세 접기" : "워크트리 보기") { model.expanded = expanded ? nil : item.path }
+        }
         Button("개발 시작…"){navigate(16,item.path)}
         Button("Finder에서 열기"){NSWorkspace.shared.open(item.url)}
         Button(favorite ? "즐겨찾기 해제":"즐겨찾기에 추가"){model.star(item.id)}
@@ -161,11 +184,19 @@ private struct ProjectRow:View {
                                 if favorite {Image(systemName:"star.fill").foregroundStyle(.orange).font(.caption).accessibilityLabel("즐겨찾기")}
                                 if item.attention {Image(systemName:"exclamationmark.triangle").foregroundStyle(.orange).accessibilityLabel("버전 확인 필요")}
                             }
-                            Text(([item.scope]+item.stack.prefix(3)).joined(separator:" · ")).foregroundStyle(.secondary).font(.callout).lineLimit(1)
+                            HStack(spacing:8) {
+                                Text(([item.scope]+item.stack.prefix(3)).joined(separator:" · ")).lineLimit(1)
+                                if item.linkedCount > 0 {
+                                    Label("워크트리 +\(item.linkedCount)",systemImage:"square.stack.3d.up")
+                                        .fixedSize().help("기본 폴더 외에 연결된 워크트리")
+                                }
+                            }.foregroundStyle(.secondary).font(.callout)
                         }
                         Spacer()
                         Label(item.branch,systemImage:"arrow.triangle.branch").font(.callout).foregroundStyle(.secondary)
                             .lineLimit(1).truncationMode(.middle).frame(maxWidth:170,alignment:.trailing)
+                        Image(systemName:expanded ? "chevron.down":"chevron.right")
+                            .font(.caption).foregroundStyle(.tertiary)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).help(item.path)
                 Button("개발 시작",systemImage:"play.fill"){navigate(16,item.path)}
@@ -175,10 +206,67 @@ private struct ProjectRow:View {
             }
             if expanded {
                 VStack(alignment:.leading,spacing:6) {
-                    Text(item.path).textSelection(.enabled).foregroundStyle(.secondary)
+                    if item.worktrees.isEmpty {
+                        Text(item.path).textSelection(.enabled).foregroundStyle(.secondary)
+                        if item.worktreeError {
+                            Label("워크트리를 읽지 못했습니다. 저장소 권한을 확인하고 새로고침하세요.",systemImage:"exclamationmark.triangle")
+                                .foregroundStyle(.orange).font(.callout)
+                        }
+                    } else {
+                        Divider()
+                        Text("Git 워크트리 · \(item.worktrees.count)개").font(.subheadline.weight(.semibold))
+                        ForEach(item.worktrees) { tree in
+                            WorktreeRow(tree:tree)
+                        }
+                    }
                     ForEach(Array(item.notes.enumerated()),id:\.offset){entry in Text(entry.element).font(.callout.monospaced())}
                 }.padding(.leading,40).padding(.bottom,6)
             }
         }.padding(.vertical,8).contextMenu {actions}
+    }
+}
+
+private final class WorktreeFeedback: ObservableObject {
+    @Published var failed = false
+}
+
+private struct WorktreeRow: View {
+    let tree: Inventory.Worktree
+    @StateObject private var feedback = WorktreeFeedback()
+
+    private func openFolder() {
+        let folder = tree.directory
+        guard let info = try? folder.resourceValues(forKeys:[.isDirectoryKey,.isPackageKey,.isSymbolicLinkKey]),
+              info.isDirectory == true, info.isPackage != true, info.isSymbolicLink != true,
+              FileManager.default.fileExists(atPath:folder.appendingPathComponent(".git").path)
+        else { feedback.failed = true; return }
+        feedback.failed = !NSWorkspace.shared.open(folder)
+    }
+
+    var body: some View {
+        HStack(spacing:10) {
+            Image(systemName:tree.primary ? "folder.fill":"arrow.triangle.branch")
+                .foregroundStyle(tree.primary ? Color.accentColor : Color.secondary)
+            VStack(alignment:.leading,spacing:3) {
+                HStack {
+                    Text(tree.branch).lineLimit(1).truncationMode(.middle).help(tree.branch)
+                    Text(tree.summary).font(.caption.monospacedDigit())
+                        .foregroundStyle(tree.prunable ? Color.orange : Color.secondary)
+                }
+                Text((tree.path as NSString).abbreviatingWithTildeInPath)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .truncationMode(.middle).help(tree.path).textSelection(.enabled)
+                if feedback.failed {
+                    Text("폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.").foregroundStyle(.orange).font(.caption)
+                }
+            }
+            Spacer(minLength:2)
+            Button("경로 복사",systemImage:"doc.on.doc") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(tree.path,forType:.string)
+            }.help("경로 복사").accessibilityLabel(tree.branch+" 경로 복사")
+            Button("Finder에서 열기",systemImage:"folder",action:openFolder)
+                .disabled(tree.prunable).help("Finder에서 열기").accessibilityLabel(tree.branch+" 폴더 열기")
+        }.buttonStyle(.borderless).labelStyle(.iconOnly).padding(.vertical,3)
     }
 }

@@ -62,3 +62,50 @@ class Inventory(unittest.TestCase):
     def test_branch(self):
         p.w.run("/usr/bin/git","init","-b","main",self.project)
         self.assertEqual(p.branch(self.project),"main")
+
+    def test_project_worktrees(self):
+        def git(*args):
+            p.w.run("/usr/bin/git", "-C", self.project, "-c", "user.name=Test",
+                    "-c", "user.email=test@example.invalid", *args)
+
+        git("init","-b","main")
+        git("commit","--allow-empty","-m","initial")
+        sibling = self.project.parent/"기능 개발"
+        detached = self.home/"outside"/"detached"
+        missing = self.home/"missing"
+        git("worktree","add","-b","feature/login",sibling)
+        git("worktree","lock","--reason","keep",sibling)
+        git("worktree","add","--detach",detached)
+        git("worktree","add","-b","stale",missing)
+        missing.rename(self.home/"moved")
+        with patch.object(p.runtime,"current",return_value={}):
+            projects = p.inventory(["si"])["projects"]
+        self.assertEqual([x["path"] for x in projects],[str(self.project)])
+        trees = {t["path"]:t for t in projects[0]["worktrees"]}
+        self.assertEqual(len(trees),4)
+        self.assertTrue(trees[str(self.project)]["primary"])
+        self.assertEqual(trees[str(sibling)]["branch"],"feature/login")
+        self.assertTrue(trees[str(sibling)]["locked"])
+        self.assertEqual(trees[str(detached)]["branch"],"분리된 HEAD")
+        self.assertTrue(trees[str(missing)]["prunable"])
+        self.assertTrue((self.home/"moved"/".git").exists())
+
+    def test_decomposed_project_root(self):
+        import unicodedata
+        folder = self.home/unicodedata.normalize("NFD","한글 프로젝트")/"si"
+        folder.mkdir(parents=True)
+        main = folder/"sample"
+        p.w.run("/usr/bin/git","init","-b","main",main)
+        p.w.run("/usr/bin/git","-C",main,"-c","user.name=Test","-c","user.email=test@example.invalid",
+                "commit","--allow-empty","-m","first")
+        p.w.run("/usr/bin/git","-C",main,"worktree","add","-b","feature/example",folder/"별도 작업")
+        rows = p.grouped([p.describe(("si",d),{}) for d in folder.iterdir()])
+        self.assertEqual(len(rows),1)
+        self.assertEqual(len(rows[0]["worktrees"]),2)
+
+    def test_worktree_failure_is_local(self):
+        (self.project/".git").mkdir()
+        with patch.object(p.runtime,"current",return_value={}):
+            row = p.inventory(["si"])["projects"][0]
+        self.assertTrue(row["worktreeError"])
+        self.assertEqual(row["worktrees"],[])

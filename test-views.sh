@@ -234,8 +234,21 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         model.select("security",project)
         try await wait(model)
         precondition(model.rows.contains{$0.title=="보고서"},model.message)
+        for args in [["-c","user.name=Test","-c","user.email=test@example.invalid","commit","--allow-empty","-m","first"],["worktree","add","-b","feature/login",custom+"/si/별도 작업"]] {
+            let git = Process()
+            git.executableURL = URL(fileURLWithPath:"/usr/bin/git")
+            git.arguments = ["-C",project,"-c","core.hooksPath=/dev/null"] + args
+            git.environment = ["HOME":home,"PATH":"/usr/bin:/bin"]
+            try git.run()
+            git.waitUntilExit()
+            precondition(git.terminationStatus == 0)
+        }
         let inventory = try JSONDecoder().decode(Inventory.self,from:Data(query("studio",["inventory"]).utf8))
-        precondition(Set(inventory.projects.map{$0.path}) == [custom+"/si/new-api",project])
+        precondition(Set(inventory.projects.map{$0.path}) == [custom+"/si/new-api",project],String(describing:inventory.projects.map{$0.name+" "+String($0.worktrees.count)}))
+        let parent = inventory.projects.first{$0.path == project}!
+        precondition(parent.linkedCount == 1 && parent.worktrees.first?.primary == true)
+        precondition(parent.matches("feature/login") && parent.matches("별도 작업"))
+        print("Project worktree grouping and search PASS")
         location.update(["reset"])
         for _ in 0..<500 where location.busy {try await Task.sleep(nanoseconds:10_000_000)}
         precondition(location.current?.root == home+"/Developer" && FileManager.default.fileExists(atPath:project))
