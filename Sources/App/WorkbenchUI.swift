@@ -46,6 +46,26 @@ struct WBNotice: View {
     }
 }
 
+/// Retry a read only. A failed edit, send or install must never be replayed here.
+struct WBRecovery: View {
+    let title: String
+    let detail: String
+    let reload: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            WBIcon("exclamationmark.triangle", tint: .orange)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(verbatim: title).font(.headline)
+                Text(verbatim: detail).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Button("다시 조회", systemImage: "arrow.clockwise", action: reload)
+                .fixedSize().accessibilityLabel(title + " · 다시 조회")
+        }.padding(.vertical, 5)
+    }
+}
+
 struct WBMetric: View {
     let title, value, symbol: String
     let tint: Color

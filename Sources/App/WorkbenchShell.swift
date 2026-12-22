@@ -85,14 +85,34 @@ struct WorkbenchSidebar: View {
         }
     }
 
-    private var favorites: [Inventory.Project] {
-        guard !portfolio.favorites.isEmpty, let snapshot = portfolio.snapshot else { return [] }
-        return snapshot.projects.filter { portfolio.favorites.contains($0.id) }
+    private func projectLink(_ project: Inventory.Project, favorite: Bool) -> some View {
+        Button { open(portfolio.startPage(project),project.path) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: favorite ? "star.fill" : "clock").font(.caption)
+                    .foregroundStyle(secondaryInk).frame(width: 18).accessibilityHidden(true)
+                Text(verbatim: project.name).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 2)
+                if project.path == model.projectPath {
+                    Image(systemName:"checkmark").font(.caption).accessibilityLabel("현재 프로젝트")
+                } else {
+                    Text(project.scope).font(.caption2).foregroundStyle(secondaryInk)
+                }
+            }.frame(minHeight: 24).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(ink).help(project.path)
+            .listRowSeparator(.hidden).selectionDisabled()
+            .contextMenu {
+                Button(favorite ? "즐겨찾기 해제" : "즐겨찾기 추가") { portfolio.star(project.id) }
+                Divider()
+                ForEach(ProjectSection.routes, id: \.self) { route in
+                    Button(pages[route], systemImage: icons[route]) { open(route,project.path) }
+                }
+            }
     }
 
     var body: some View {
         let selected = model.tab ?? 18
-        let starred = favorites
+        let starred = portfolio.starredProjects
+        let recent = portfolio.recentProjects
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(nsImage: artwork).resizable().frame(width: 38, height: 38).accessibilityHidden(true)
@@ -137,19 +157,13 @@ struct WorkbenchSidebar: View {
                 }
                 if !starred.isEmpty {
                     Section {
-                        ForEach(starred) { project in
-                            Button { open(portfolio.startPage(project),project.path) } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "star.fill").font(.caption).foregroundStyle(secondaryInk).frame(width: 18)
-                                    Text(verbatim: project.name).lineLimit(1).truncationMode(.middle)
-                                    Spacer(minLength: 2)
-                                    Text(project.scope).font(.caption2).foregroundStyle(secondaryInk)
-                                }.contentShape(Rectangle())
-                            }.buttonStyle(.plain).foregroundStyle(ink).help(project.path)
-                                .listRowSeparator(.hidden).selectionDisabled()
-                                .contextMenu { Button("즐겨찾기 해제") { portfolio.star(project.id) } }
-                        }
+                        ForEach(starred) { project in projectLink(project, favorite: true) }
                     } header: { section("즐겨찾는 프로젝트") }
+                }
+                if !recent.isEmpty {
+                    Section {
+                        ForEach(recent) { project in projectLink(project, favorite: false) }
+                    } header: { section("최근 프로젝트") }
                 }
             }.listStyle(.inset).scrollContentBackground(.hidden)
             Divider()
@@ -228,6 +242,6 @@ struct WorkbenchPalette: View {
                 Text("↑↓ 선택"); Text("↩ 열기"); Text("Esc 닫기"); Spacer()
                 Label("사이드바에 고정", systemImage: "pin")
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 18).padding(.vertical, 12)
-        }.frame(width: 540, height: 450)
+        }.frame(width: 540, height: 450).background(Color(nsColor:.windowBackgroundColor))
     }
 }

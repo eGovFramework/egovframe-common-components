@@ -130,8 +130,7 @@ struct RemoteBrowser: View {
                 if loading { ProgressView().controlSize(.small).accessibilityLabel("호스트 불러오는 중") }
             }
             if !hostError.isEmpty {
-                WBNotice(hostError,symbol:"exclamationmark.triangle",tint:.orange)
-                Button("호스트 다시 확인",systemImage:"arrow.clockwise") { refresh += 1 }.disabled(loading)
+                WBRecovery(title:"원격 호스트 확인 필요",detail:hostError) { refresh += 1 }.disabled(loading)
             }
         }
         .onWorkbenchRefresh {
@@ -232,13 +231,15 @@ private struct RemoteCatalog: View {
             }
             Section {
                 if rows.isEmpty && !pages.rows.isEmpty { WBNotice("불러온 목록과 일치하는 저장소가 없습니다. 검색 조건을 바꿔 보세요.",symbol:"magnifyingglass") }
-                else if rows.isEmpty && pages.page > 1 && pages.error.isEmpty && !pages.busy && !pages.more {
-                    WBNotice("접근 가능한 저장소가 없습니다. Git 계정의 호스트와 권한을 확인하세요.",symbol:"lock")
-                }
                 ForEach(rows) { row in
                     repositoryButton(row)
                 }
-                pages.footer { Task { await load() } }
+                if pages.rows.isEmpty && pages.page > 1 && pages.error.isEmpty && !pages.busy && !pages.more {
+                    if !pages.notice.isEmpty { WBNotice(pages.notice) }
+                    WBNotice("접근 가능한 저장소가 없습니다. Git 계정의 호스트와 권한을 확인하세요.",symbol:"lock")
+                } else {
+                    pages.footer { Task { await load() } }
+                }
             }.task(id:revision) {
                 if pages.revision != revision || (pages.page == 1 && pages.error.isEmpty) { await load() }
             }

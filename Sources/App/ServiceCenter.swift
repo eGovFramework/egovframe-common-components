@@ -155,7 +155,7 @@ private struct ServiceSection: View {
                 Text("이 Mac").bold()
                 if let checked { Text(checked,style:.time).foregroundStyle(.secondary) }
                 Spacer()
-                if busy { ProgressView().controlSize(.small).accessibilityLabel("서비스 확인 중") }
+                if busy { ProgressView().controlSize(.small).accessibilityLabel("서비스 처리 중") }
                 if backup {
                     tools
                     Menu("모니터링") {
@@ -169,9 +169,13 @@ private struct ServiceSection: View {
                 }
                 Button("콘솔 로그") { openApp("Console") }
             }.controlSize(.small)
+            if busy && checked == nil {
+                WBNotice("\(title) 상태 확인 중…",symbol:"clock")
+            } else if !busy && issue.isEmpty && checked != nil && items.isEmpty {
+                WBNotice("조회된 항목이 없습니다. 선택한 환경과 설치 상태를 확인하세요.",symbol:"tray")
+            }
             if !issue.isEmpty {
-                WBNotice(issue,symbol:"exclamationmark.triangle",tint:.orange)
-                Button("상태 다시 확인",systemImage:"arrow.clockwise"){refresh()}
+                WBRecovery(title:"서비스 확인 필요",detail:issue){refresh()}
             }
             if !notice.isEmpty { WBNotice(notice) }
             rows(items)

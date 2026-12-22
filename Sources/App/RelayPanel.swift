@@ -128,7 +128,12 @@ struct RelayPanel: View {
                 }
                 if !notice.isEmpty { WBNotice(notice, symbol: "checkmark.circle", tint: .teal) }
                 if !error.isEmpty {
-                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
+                    if status == nil {
+                        WBRecovery(title: route == 61 ? "사용량을 확인할 수 없습니다" : "협업 설정을 확인할 수 없습니다",
+                                   detail: error) { Task { await request("dashboard") } }
+                    } else {
+                        SecurityWarning(error)
+                    }
                 }
             }
             .task(id: route) {

@@ -3,6 +3,46 @@ import Testing
 @testable import MaruWorkbench
 
 struct ProjectFlowTests {
+    @Test func environmentChangesPreserveCommonToolsAndFallBackForMissingOnes() {
+        for group in [[3,30,36],[11,31,37],[47,29,35],[13,33,38],[14,34,39],[49,51,56]] {
+            for source in group {
+                for (area, expected) in zip(ToolArea.tools, group) {
+                    #expect(area.destination(from: source) == expected)
+                }
+            }
+        }
+        #expect(ToolArea.execution.destination(from: 48) == 32)
+        #expect(ToolArea.development.destination(from: 32) == 48)
+        #expect(ToolArea.operations.destination(from: 32) == ToolArea.operations.overview)
+        #expect(ToolArea.execution.destination(from: 55) == ToolArea.execution.overview)
+        #expect(ToolArea.development.destination(from: 50) == ToolArea.development.overview)
+    }
+
+    @Test @MainActor func sidebarAndSortFollowInventoryChangesWithoutLosingFilters() {
+        func project(_ name: String, attention: Bool = false) -> Inventory.Project {
+            Inventory.Project(worktrees: [], worktreeError: false, id: name, group: "personal", name: name,
+                              path: "/example/" + name, branch: "main", stack: [], notes: [], stackKey: nil, attention: attention)
+        }
+        let a = project("api-2"), b = project("api-10", attention: true), c = project("web")
+        let model = Portfolio()
+        model.snapshot = Inventory(projects: [a, b, c], active: [:], watch: nil)
+        model.recent = [c.path, "/missing", a.path]
+        model.favorites = [c.id]
+        #expect(model.starredProjects == [c])
+        #expect(model.recentProjects == [a])
+        #expect(model.matches == [c, a, b])
+        model.search = "api"
+        model.ordering = .attention
+        #expect(model.matches == [b, a])
+        model.ordering = .name
+        #expect(model.matches == [a, b])
+        model.favorites = [a.id]
+        #expect(model.recentProjects == [c])
+        model.snapshot = Inventory(projects: [b], active: [:], watch: nil)
+        #expect(model.starredProjects.isEmpty && model.recentProjects.isEmpty)
+        #expect(model.matches == [b])
+    }
+
     @Test @MainActor func pinsSurviveRelaunchWithoutProjectPathsOrInvalidDestinations() throws {
         let suite = "WorkbenchPins-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

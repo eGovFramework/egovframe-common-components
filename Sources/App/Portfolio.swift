@@ -218,9 +218,31 @@ private final class InventoryObserver {
     @Published var favorites = Set(UserDefaults.standard.stringArray(forKey:"favoriteProjects") ?? []) {
         didSet { invalidateOrder() }
     }
+    enum Ordering: String, CaseIterable {
+        case recent = "즐겨찾기 · 최근 사용 순"
+        case name = "이름순"
+        case attention = "버전 확인 우선"
+    }
+    @Published var ordering = Ordering.recent {
+        didSet { orderedRows = nil; filteredRows = nil }
+    }
+    private var shortcuts: (stars: [Inventory.Project], recent: [Inventory.Project])?
+    private func sidebarProjects() -> (stars: [Inventory.Project], recent: [Inventory.Project]) {
+        if let shortcuts { return shortcuts }
+        guard let snapshot, !favorites.isEmpty || !recent.isEmpty else { return ([], []) }
+        let stars = favorites.isEmpty ? [] : snapshot.projects.filter { favorites.contains($0.id) }
+        let latest = recent.prefix(3).compactMap { path in
+            snapshot.projects.first { $0.path == path && !favorites.contains($0.id) }
+        }
+        shortcuts = (stars,latest)
+        return (stars,latest)
+    }
+    var starredProjects: [Inventory.Project] { sidebarProjects().stars }
+    var recentProjects: [Inventory.Project] { sidebarProjects().recent }
     private var orderedRows: [Inventory.Project]?
     private var filteredRows: [Inventory.Project]?
     private func invalidateOrder() {
+        shortcuts = nil
         orderedRows = nil
         filteredRows = nil
     }
@@ -229,11 +251,21 @@ private final class InventoryObserver {
     private func ordered() -> [Inventory.Project] {
         if let orderedRows { return orderedRows }
         let rows = (snapshot?.projects ?? []).sorted { a,b in
-            let star = favorites.contains(a.id)
-            if star != favorites.contains(b.id) { return star }
-            let left = recent.firstIndex(of:a.path) ?? Int.max
-            let right = recent.firstIndex(of:b.path) ?? Int.max
-            if left != right {return left < right}
+            switch ordering {
+            case .recent:
+                let star = favorites.contains(a.id)
+                if star != favorites.contains(b.id) { return star }
+                let left = recent.firstIndex(of:a.path) ?? Int.max
+                let right = recent.firstIndex(of:b.path) ?? Int.max
+                if left != right { return left < right }
+            case .attention:
+                if a.attention != b.attention { return a.attention }
+            case .name: break
+            }
+            if ordering != .recent {
+                let byName = a.name.localizedStandardCompare(b.name)
+                if byName != .orderedSame { return byName == .orderedAscending }
+            }
             return a.id.localizedStandardCompare(b.id) == .orderedAscending
         }
         orderedRows = rows
@@ -495,11 +527,17 @@ struct PortfolioBrowser:View {
                 Spacer()
                 if model.busy && !items.isEmpty {
                     ProgressView("프로젝트 업데이트 중").controlSize(.small)
-                } else if !items.isEmpty {
-                    Label("즐겨찾기 · 최근 사용 순",systemImage:"arrow.up.arrow.down").fixedSize()
+                } else if model.snapshot != nil {
+                    Menu {
+                        Picker("정렬",selection:$model.ordering) {
+                            ForEach(Portfolio.Ordering.allCases,id:\.self) { order in Text(order.rawValue).tag(order) }
+                        }.pickerStyle(.inline)
+                    } label: {
+                        Label(model.ordering.rawValue,systemImage:"arrow.up.arrow.down")
+                    }.menuStyle(.borderlessButton).fixedSize().help("프로젝트 정렬 변경")
                 }
             }.font(.callout).foregroundStyle(.secondary).padding(.horizontal,20).padding(.vertical,10)
-        }
+        }.background(Color(nsColor:.controlBackgroundColor))
     }
 }
 

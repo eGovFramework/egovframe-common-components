@@ -75,17 +75,28 @@ struct OfficePanel: View {
                 if office.busy {ProgressView().controlSize(.small).accessibilityLabel("계정 조회 중")}
                 Button("인터넷 계정 설정…",systemImage:"gearshape"){office.settings()}
             }
-            if !office.error.isEmpty {Label(office.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
+            if !office.error.isEmpty {
+                WBRecovery(title:"계정 확인 필요",detail:office.error) { office.load() }.disabled(office.busy)
+            }
             if let data=office.data {
-                if !data.notice.isEmpty {Label(data.notice,systemImage:"info.circle").foregroundStyle(.secondary)}
+                if !data.notice.isEmpty { WBNotice(data.notice) }
                 if !data.accounts.isEmpty {
                     HStack {
                         TextField("계정 또는 서비스 검색",text:$office.search)
                             .labelsHidden().textFieldStyle(.roundedBorder)
                         Toggle("활성 서비스만",isOn:$office.activeOnly).toggleStyle(.checkbox).fixedSize()
                     }
-                } else if data.notice.isEmpty {
-                    Text("등록된 인터넷 계정이 없습니다.").foregroundStyle(.secondary)
+                } else if !office.busy {
+                    HStack(spacing:12) {
+                        WBIcon("person.crop.circle.badge.plus",size:38)
+                        VStack(alignment:.leading,spacing:4) {
+                            Text("표시할 계정이 없습니다").font(.headline)
+                            Text("인터넷 계정 설정에서 계정을 추가하거나 접근을 허용한 뒤 다시 조회하세요.")
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        }
+                        Spacer()
+                        Button("다시 조회",systemImage:"arrow.clockwise"){office.load()}.fixedSize()
+                    }.padding(.vertical,6)
                 }
             }
         } footer: {

@@ -501,10 +501,10 @@ struct Board:View {
     } detail:{
         VStack(spacing:0) {
             if !ProjectSection.contains(selected) || m.projectPath == nil {
-                VStack(alignment:.leading,spacing:10) { header }
+                VStack(alignment:.leading,spacing:6) { header }
                     .frame(maxWidth:.infinity,alignment:.leading)
-                    .padding(.horizontal,20).padding(.vertical,12)
-                    .background(.bar)
+                    .padding(.horizontal,16).padding(.vertical,9)
+                    .background(Color(nsColor:.windowBackgroundColor))
                 Divider()
             }
         if selected == 18 || ProjectSection.contains(selected) {
@@ -518,7 +518,8 @@ struct Board:View {
             content
         }.formStyle(.grouped).environment(\.workbenchRefresh,m.studioRefresh).id(selected)
         }
-        }.navigationTitle(pages[selected])
+        }.background(Color(nsColor:.windowBackgroundColor))
+        .navigationTitle(pages[selected])
         .navigationSubtitle(MenuGroup.context(selected))
         .onChange(of:selected){old,page in
             PerformanceMonitor.shared.beginScreen(pages[page])

@@ -329,7 +329,10 @@ struct SecurityReports:View {
             }
         }
         if !history.text.isEmpty {
-            if history.raw { Text(verbatim:history.text).font(.callout.monospaced()).textSelection(.enabled) }
+            if history.raw {
+                Text(verbatim:history.text).font(.callout.monospaced()).textSelection(.enabled)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+            }
             else { ReportDocument(text:history.text).equatable() }
         }
     }
@@ -368,32 +371,43 @@ struct ReportDocument:View, Equatable {
     var body:some View {
         let blocks=Self.parse(text)
         Section {
-            ForEach(blocks.indices,id:\.self) { index in
-                switch blocks[index] {
-                case let .title(value,level):
-                    Text(value).font(level == 1 ? .title3.bold() : .headline).padding(.top,4)
-                        .accessibilityAddTraits(.isHeader)
-                case let .code(value): DisclosureGroup("진단 세부 정보") {Text(verbatim:value).font(.callout.monospaced())}
-                case let .row(parts,heading):
-                    HStack {
-                        ForEach(parts.indices,id:\.self) { i in
-                            Group {
-                                if Self.warning(parts[i]) { SecurityWarning(parts[i]) }
-                                else { Text(verbatim: parts[i]) }
-                            }
-                            .font(heading ? .caption.bold() : .body)
-                            .monospacedDigit()
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: i == 0 ? .leading : .trailing)
-                        }
-                    }
-                case let .paragraph(line):
-                    if Self.warning(line) {
-                        SecurityWarning(line.hasPrefix("> ") || line.hasPrefix("- ") ? String(line.dropFirst(2)) : line)
-                    } else if line.hasPrefix("- ") { Text("• "+line.dropFirst(2)) }
-                    else { Text(verbatim:line).foregroundStyle(.secondary) }
+            LazyVStack(alignment:.leading,spacing:9) {
+                ForEach(blocks.indices,id:\.self) { index in
+                    block(blocks[index])
                 }
+            }.padding(.vertical,8).textSelection(.enabled)
+        }
+    }
+
+    @ViewBuilder private func block(_ block:Block) -> some View {
+        switch block {
+        case let .title(value,level):
+            if level > 1 { Divider().padding(.top,6) }
+            Text(verbatim:value).font(level == 1 ? .title3.bold() : .headline)
+                .accessibilityAddTraits(.isHeader)
+        case let .code(value):
+            DisclosureGroup("진단 세부 정보") {
+                Text(verbatim:value).font(.callout.monospaced()).frame(maxWidth:.infinity,alignment:.leading)
             }
-        }.textSelection(.enabled)
+        case let .row(parts,heading):
+            HStack(alignment:.firstTextBaseline,spacing:12) {
+                ForEach(parts.indices,id:\.self) { i in
+                    Group {
+                        if Self.warning(parts[i]) { SecurityWarning(parts[i]) }
+                        else { Text(verbatim:parts[i]) }
+                    }
+                    .font(heading ? .caption.bold() : .body).monospacedDigit()
+                    .fixedSize(horizontal:false,vertical:true)
+                    .frame(maxWidth:.infinity,alignment:i == 0 ? .leading : .trailing)
+                }
+            }.padding(.horizontal,8).padding(.vertical,heading ? 6 : 2)
+                .background(Color.secondary.opacity(heading ? 0.1 : 0),in:RoundedRectangle(cornerRadius:6))
+                .accessibilityElement(children:.combine)
+        case let .paragraph(line):
+            if Self.warning(line) {
+                SecurityWarning(line.hasPrefix("> ") || line.hasPrefix("- ") ? String(line.dropFirst(2)) : line)
+            } else if line.hasPrefix("- ") { Text(verbatim:"• "+line.dropFirst(2)) }
+            else { Text(verbatim:line).foregroundStyle(.secondary) }
+        }
     }
 }

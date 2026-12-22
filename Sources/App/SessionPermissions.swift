@@ -78,7 +78,11 @@ struct SessionPermissions: View {
                 scope(report.defaultMode, title: "기본값 · " + Self.titles[report.defaultMode]!)
             }
             if busy { ProgressView("권한 확인 중…").controlSize(.small) }
-            if !issue.isEmpty { WBNotice(issue, symbol: "exclamationmark.triangle", tint: .orange).textSelection(.enabled) }
+            if !issue.isEmpty {
+                WBRecovery(title: "세션 권한 확인 필요", detail: issue) {
+                    Task { await load(["status"]) }
+                }
+            }
             WBNotice("이미 열린 세션은 권한이 바뀌지 않습니다. 권한을 낮출 때는 기존 세션도 종료하세요.", symbol: "exclamationmark.circle", tint: .orange)
         } header: {
             WBSectionTitle("Mac 및 모바일 · 새 세션", symbol: "lock.shield")

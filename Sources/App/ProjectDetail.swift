@@ -64,31 +64,27 @@ struct ProjectHeader:View {
     }
 
     var body:some View {
-        VStack(alignment:.leading,spacing:12) {
-            HStack(spacing:8) {
+        VStack(alignment:.leading,spacing:8) {
+            HStack(spacing:10) {
                 Button("프로젝트 목록",systemImage:"chevron.left"){ navigate(18,nil) }
-                    .buttonStyle(.link).help("프로젝트 목록으로 돌아가기 (⌘O)")
-                Image(systemName:"chevron.right").font(.caption2).accessibilityHidden(true)
-                Text(project.scope)
-                Spacer()
-                Button(favorite ? "즐겨찾기 해제":"즐겨찾기",systemImage:favorite ? "star.fill":"star",action:toggleFavorite)
-                    .foregroundStyle(favorite ? Color.orange : Color.secondary)
-                    .buttonStyle(.plain).help(favorite ? "즐겨찾기 해제":"즐겨찾기 추가")
-            }.font(.callout).foregroundStyle(.secondary)
-            HStack(spacing:12) {
-                WBIcon("folder.fill",size:38)
+                    .labelStyle(.iconOnly).help("프로젝트 목록으로 돌아가기 (⌘O)")
                 VStack(alignment:.leading,spacing:4) {
-                    Text(verbatim:project.name).font(.title3.bold()).lineLimit(1).truncationMode(.middle)
+                    Text(verbatim:project.name).font(.title3.bold()).lineLimit(2).truncationMode(.middle)
                         .help(project.path).accessibilityAddTraits(.isHeader)
-                    if !project.branch.isEmpty {
-                        Label(project.branch,systemImage:"arrow.triangle.branch")
-                            .lineLimit(1).truncationMode(.middle).help(project.branch).textSelection(.enabled)
-                            .font(.callout).foregroundStyle(.secondary)
-                    } else {
-                        Text((project.path as NSString).abbreviatingWithTildeInPath)
-                            .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    }
+                    HStack(spacing:8) {
+                        Text(project.scope).fixedSize()
+                        if !project.branch.isEmpty {
+                            Label(project.branch,systemImage:"arrow.triangle.branch")
+                                .lineLimit(1).truncationMode(.middle).help(project.branch).textSelection(.enabled)
+                        } else {
+                            Text(verbatim:(project.path as NSString).abbreviatingWithTildeInPath)
+                                .lineLimit(1).truncationMode(.middle).help(project.path)
+                        }
+                    }.font(.callout).foregroundStyle(.secondary)
                 }.frame(minWidth:140,maxWidth:.infinity,alignment:.leading)
+                Button(favorite ? "즐겨찾기 해제":"즐겨찾기",systemImage:favorite ? "star.fill":"star",action:toggleFavorite)
+                    .labelStyle(.iconOnly).foregroundStyle(favorite ? Color.orange : Color.secondary)
+                    .help(favorite ? "즐겨찾기 해제":"즐겨찾기 추가")
                 Button("Herdr 공간",systemImage:"rectangle.3.group"){open(WorkPage.spaces.rawValue)}
                     .labelStyle(.iconOnly).help("이 프로젝트의 Herdr 공간과 에이전트 열기")
                 ViewThatFits(in:.horizontal) {
@@ -101,7 +97,8 @@ struct ProjectHeader:View {
             WorkbenchPicker(title:"프로젝트 상세",routes:ProjectSection.routes,
                             labels:Self.sectionLabels,selection:Binding(get:{route},set:open))
                 .frame(maxWidth:.infinity,alignment:.leading)
-        }.padding(.horizontal,20).padding(.vertical,12)
+        }.padding(.horizontal,16).padding(.vertical,10)
+            .background(Color(nsColor:.windowBackgroundColor))
     }
 }
 

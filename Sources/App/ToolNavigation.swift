@@ -51,6 +51,25 @@ struct ToolArea: Identifiable {
     static let operations = ToolArea(id:"public",title:"운영환경",routes:[WorkPage.operations.rawValue,36,37,35,38,39,WorkPage.monitor.rawValue,WorkPage.notify.rawValue,WorkPage.backup.rawValue,WorkPage.operationsLog.rawValue])
     static let llm = ToolArea(id:"llm",title:"로컬 LLM 환경",routes:[WorkPage.llm.rawValue,40,41,42,WorkPage.llmLog.rawValue])
     static let tools = [development,execution,operations]
+    private static func kind(_ route: Int) -> EnvironmentTab.Kind? {
+        switch route {
+        case 3: .packages
+        case 11: .runtime
+        case 13: .database
+        case 14: .containers
+        case WorkPage.services.rawValue: .services
+        case WorkPage.jars.rawValue: .jars
+        default: EnvironmentTab.at(route)?.kind
+        }
+    }
+
+    func destination(from current: Int) -> Int {
+        if routes.contains(current) { return current }
+        // Every environment ends with its own inspection history.
+        if Self.tools.contains(where: { $0.routes.last == current }) { return routes.last ?? overview }
+        guard let kind = Self.kind(current) else { return overview }
+        return routes.first { Self.kind($0) == kind } ?? overview
+    }
     static func containing(_ route:Int) -> ToolArea? { (tools + [llm]).first{$0.routes.contains(route)} }
 }
 
@@ -102,30 +121,23 @@ struct WorkbenchPicker: View {
         }.buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
     }
 
-    private func tabs(_ count: Int, showIcons: Bool) -> some View {
+    private func row(_ range: Range<Int>, icons: Bool = false) -> some View {
         HStack(spacing: 2) {
-            ForEach(0..<count, id: \.self) { i in tab(i, showIcon: showIcons) }
-            if count < routes.count {
-                if let i = routes.firstIndex(of: selection), i >= count { tab(i, showIcon: showIcons) }
-                Menu {
-                    ForEach(routes.indices, id: \.self) { i in
-                        Button(labels[i], systemImage: routes[i] == selection ? "checkmark" : icons[routes[i]]) {
-                            selection = routes[i]
-                        }
-                    }
-                } label: { Label("전체", systemImage: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton).fixedSize().padding(.leading, 6)
-                    .accessibilityLabel(title + " 전체 보기")
-            }
+            ForEach(range, id: \.self) { i in tab(i, showIcon: icons) }
         }.fixedSize()
     }
 
-
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            tabs(routes.count, showIcons: true)
-            tabs(routes.count, showIcons: false)
-            if routes.count > 3 { tabs(3, showIcons: false) }
+            row(routes.indices, icons: true)
+            row(routes.indices)
+            if routes.count > 3 {
+                let split = (routes.count + 1) / 2
+                VStack(alignment: .leading, spacing: 2) {
+                    row(0..<split)
+                    row(split..<routes.count)
+                }.fixedSize()
+            }
             Picker(title, selection: $selection) {
                 ForEach(routes.indices, id: \.self) { i in
                     Label(labels[i], systemImage: icons[routes[i]]).tag(routes[i])
@@ -194,8 +206,11 @@ extension Board {
         if let area = ToolArea.containing(selected) {
             if area.id != "llm" {
                 HStack(spacing:12) {
-                    Text("기준 환경").font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                    Picker("기준 환경",selection:Binding(get:{area.overview},set:jump)) {
+                    WBSectionTitle("기준 환경",symbol:"slider.horizontal.3")
+                    Picker("기준 환경",selection:Binding(get:{area.overview},set:{ target in
+                        guard target != area.overview, let next = ToolArea.containing(target) else { return }
+                        jump(next.destination(from:selected))
+                    })) {
                         ForEach(ToolArea.tools) { item in Text(item.title).tag(item.overview) }
                     }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 }

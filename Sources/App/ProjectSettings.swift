@@ -74,7 +74,7 @@ struct ProjectSettings:View {
                 WBNotice(locations.error,symbol:"exclamationmark.triangle",tint:.orange)
                 Button("다시 확인"){locations.update()}
             }
-        }.formStyle(.grouped).frame(minWidth:480,idealWidth:520,minHeight:260,idealHeight:300).disabled(locations.busy)
+        }.formStyle(.grouped).frame(width:540,height:locations.error.isEmpty ? 230 : 330).disabled(locations.busy)
          .onAppear {locations.update()}
     }
 }
@@ -179,7 +179,8 @@ struct NewProject:View {
                 Button("생성 내용 확인…"){draft.plan()}.keyboardShortcut(.defaultAction)
                     .disabled(!draft.valid || locations.current == nil || locations.busy)
             }
-        }.padding(24).frame(width:480).disabled(draft.busy).interactiveDismissDisabled(draft.busy)
+        }.padding(24).frame(width:480).background(Color(nsColor:.windowBackgroundColor))
+         .disabled(draft.busy).interactiveDismissDisabled(draft.busy)
          .confirmationDialog("이 위치에 프로젝트를 만들까요?",isPresented:$draft.confirmation,titleVisibility:.visible){
             Button("생성"){draft.create {done($0)}}
             Button("취소",role:.cancel){}
