@@ -13,7 +13,7 @@ struct StudioPage {
         StudioPage(key:"containers",title:"컨테이너",icon:"shippingbox.fill",hint:"OrbStack과 Docker Desktop의 로컬 소켓만 사용합니다. 원격 컨텍스트와 Compose 파일은 실행하지 않습니다.",folder:true),
         StudioPage(key:"projects",title:"프로젝트",icon:"folder.badge.plus",hint:"새 프로젝트 이름을 입력하고 업무 영역과 언어를 선택하세요. 선택한 기존 폴더는 조회만 합니다.",folder:true,input:true),
         StudioPage(key:"terminal",title:"터미널과 테마",icon:"terminal",hint:"Ghostty에서 선택한 폴더를 엽니다. 색상 변경 전 기존 설정을 자동 백업합니다.",folder:true),
-        StudioPage(key:"access",title:"SSH 및 연결 도구",icon:"key",hint:"SSH 설정은 파일에서만 점검합니다. VPN·DNS·방화벽 권한과 규칙은 각 앱에서 관리합니다."),
+        StudioPage(key:"access",title:"SSH 및 연결 도구",icon:"key",hint:"공개키 지문을 대조하고 대체 키 인증 후 기존 키를 회수합니다. VPN·DNS·방화벽 권한과 규칙은 각 앱에서 관리합니다."),
         StudioPage(key:"fleet",title:"기기 및 로컬 AI",icon:"desktopcomputer",hint:"등록 장치와 Splash를 확인합니다. 질문은 승인 후 로컬 중계기로만 보냅니다.",folder:true,input:true,placeholder:"Brain에 보낼 질문"),
         StudioPage(key:"agents",title:"에이전트 실행",icon:"person.2",hint:"신뢰하는 Git 프로젝트를 선택하세요. 작업별 워크트리를 만들고 단계마다 결과와 변경 사항을 검토합니다.",folder:true,input:true,placeholder:"작업 목표 또는 지시 사항"),
         StudioPage(key:"delivery",title:"파일 반입",icon:"building.columns",hint:"반입할 파일은 전용 폴더에서만 선택하세요.",folder:true,input:true,placeholder:"승인된 SHA-256"),
@@ -140,6 +140,7 @@ struct StudioPanel: View {
     let initialFolder: String?
     @StateObject private var model = StudioModel()
     var body: some View {
+        if page.key == "access" || page.key == "fleet" { AccessSection(scope:page.key).id(page.key) }
         if page.key == "fleet" { LocalAISection(studio:model).disabled(model.busy) }
         Section {
             DisclosureGroup("사용 안내") {Text(page.hint).foregroundStyle(.secondary)}
@@ -209,7 +210,14 @@ struct AIEndpoint: Decodable {
             Text("기본 포트 8080 · 개인 프로필에서 /v1/models만 조회합니다.").font(.caption).foregroundStyle(.secondary)
             DisclosureGroup("API 키",isExpanded:$ai.showKey) {
                 SecureField("이 주소의 API 키",text:$ai.key)
-                Button("키체인에 저장…") {ai.confirmKey = true}.disabled(ai.key.isEmpty || ai.address.isEmpty)
+                HStack {
+                    Button("등록 여부 확인") {ai.run("key-status",studio)}.disabled(ai.address.isEmpty)
+                    Button("키체인에서 삭제…",role:.destructive) {ai.forget = true}.disabled(ai.address.isEmpty)
+                        .confirmationDialog("이 Mac의 API 키만 삭제합니다. 서버에서 발급한 키는 계속 유효합니다.",isPresented:$ai.forget,titleVisibility:.visible) {
+                            Button("로컬 키 삭제",role:.destructive) {ai.run("forget",studio)}
+                        } message: {Text(ai.address)}
+                }
+                Button("인증 확인 후 키체인에 저장…") {ai.confirmKey = true}.disabled(ai.key.isEmpty || ai.address.isEmpty)
                     .confirmationDialog("이 주소의 기존 키가 있으면 교체합니다.",isPresented:$ai.confirmKey,titleVisibility:.visible) {
                         Button("저장") {ai.run("key",studio)}
                         Button("취소",role:.cancel) {}
@@ -238,12 +246,15 @@ struct AIEndpoint: Decodable {
     @Published var message = ""
     @Published var showKey = false
     @Published var confirmKey = false
+    @Published var forget = false
+    private struct KeyStatus:Decodable {let present:Bool}
     private struct KeyTarget:Decodable {let service,base:String}
     private struct Added:Decodable {let selector:String}
 
     func run(_ action:String,_ studio:StudioModel) {
         guard !busy else {return}
-        let payload:[String:Any] = ["address":address,"model":model,"auth":endpoint?.auth ?? false]
+        let candidate = action=="key" ? key : ""
+        let payload:[String:Any] = ["candidate":candidate,"address":address,"model":model,"auth":endpoint?.auth ?? false]
         guard let data = try? JSONSerialization.data(withJSONObject:payload) else {return}
         let input = String(decoding:data,as:UTF8.self)
         busy = true
@@ -261,9 +272,20 @@ struct AIEndpoint: Decodable {
                     model = checked.models.first ?? ""
                     showKey = false
                     key = ""
+                case "key-status":
+                    let result = try JSONDecoder().decode(KeyStatus.self,from:out)
+                    message = result.present ? "키체인 항목 있음 · 유효성은 연결 확인으로 검사하세요." : "키체인 항목을 찾지 못했습니다."
+                case "forget":
+                    let target = try JSONDecoder().decode(KeyTarget.self,from:out)
+                    try await Task.detached {
+                        try Self.erase(target)
+                        _ = try query("ai",["forgotten"],input:input)
+                    }.value
+                    key = ""
+                    message = "로컬 키 삭제 완료 · 서버의 키 폐기는 서비스 관리자에서 진행하세요."
                 case "key":
                     let target = try JSONDecoder().decode(KeyTarget.self,from:out)
-                    let secret = Data(key.utf8)
+                    let secret = Data(candidate.utf8)
                     key = ""
                     try await Task.detached {try Self.store(target,secret)}.value
                     message = "키체인에 저장했습니다. 연결을 다시 확인하세요."
@@ -278,6 +300,13 @@ struct AIEndpoint: Decodable {
                 if message.contains("API 키") || message.contains("401") || message.contains("403") {showKey = true}
             }
         }
+    }
+
+    private nonisolated static func erase(_ target:KeyTarget) throws {
+        let item:[String:Any] = [kSecClass as String:kSecClassGenericPassword,
+                                 kSecAttrAccount as String:NSUserName(),kSecAttrService as String:target.service]
+        let result = SecItemDelete(item as CFDictionary)
+        guard result == errSecSuccess else {throw NSError(domain:NSOSStatusErrorDomain,code:Int(result))}
     }
 
     private nonisolated static func store(_ target:KeyTarget,_ data:Data) throws {

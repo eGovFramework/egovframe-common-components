@@ -76,6 +76,8 @@ def refresh(device,folder):
 
 
 def token():
+    import ssh_manage
+    ssh_manage.tunnel_guard()
     p = subprocess.run(["/usr/bin/security","find-generic-password","-s","local.maru.brain",
                         "-a",os.environ.get("USER",w.HOME.name),"-w"],capture_output=True,timeout=30)
     require(p.returncode==0 and p.stdout.strip(),"키체인에 local.maru.brain 항목을 등록하세요.")

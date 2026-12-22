@@ -87,3 +87,21 @@ class Endpoints(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'오프라인'):
                 ai.check('localhost')
             listing.assert_not_called()
+
+    def test_validate_before_storage(self):
+        for code in (401,403,500):
+            with patch.object(ai,'listing',return_value=(code,None)), self.assertRaises(ValueError):
+                ai.check('localhost','candidate')
+        with patch.object(ai,'listing',side_effect=[(401,None),(200,{'data':[{'id':'test'}]})]),patch.object(ai,'key') as old:
+            self.assertEqual(ai.check('localhost','candidate')['models'],['test'])
+            old.assert_not_called()
+
+    def test_prevent_peer_address_reuse(self):
+        base=ai.address('100.100.0.2')
+        peer={'ID':'first','Online':True,'HostName':'mini','TailscaleIPs':['100.100.0.2']}
+        response={'BackendState':'Running','Self':{'TailscaleIPs':[]},'Peer':{'a':peer}}
+        with patch.object(ai.subprocess,'run',side_effect=lambda *a,**kw:ai.subprocess.CompletedProcess([],0,json.dumps(response))):
+            ai.allowed(base,bind=True)
+            peer['ID']='different'
+            with self.assertRaisesRegex(ValueError,'기기 ID'):
+                ai.allowed(base)

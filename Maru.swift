@@ -6,7 +6,7 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
     p.arguments = [command]+extra
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-    let detail = ["ai","ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline"].contains(command)
+    let detail = ["ssh","ai","ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline"].contains(command)
     if detail { p.standardError = pipe }
     p.standardOutput = pipe
     let request = Pipe()
@@ -275,7 +275,7 @@ struct Board:View {
             }
         }
         DisclosureGroup("명령어 위치"){ForEach(tools,id:\.self){r in LabeledContent(r[0]){Text(r[1]).font(.body.monospaced()).textSelection(.enabled)}}}
-    case 6: GitHubPanel(model:gh)
+    case 6: GitHubPanel(model:gh); AccessSection(scope:"github")
     case 5:
         RepoPanel(r:repos,i:0)
         RepoPanel(r:repos,i:1)

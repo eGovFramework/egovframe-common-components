@@ -18,6 +18,14 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         throw NSError(domain:"MARUTest",code:1)
     }
     @MainActor static func main() async throws {
+        let access = AccessModel()
+        let snapshot = try JSONDecoder().decode(SSHResult.self,from:Data(query("ssh",["list"]).utf8))
+        precondition(snapshot.local != nil && snapshot.tunnel != nil)
+        access.target = "old"
+        access.remote = ["old"]
+        access.resetRemote()
+        precondition(access.target.isEmpty && access.remote.isEmpty)
+        print("SSH inventory and revocation selection reset PASS")
         let linked = try JSONDecoder().decode(AIEndpoint.self,from:Data(#"{"base":"http://127.0.0.1:8080/v1","device":"local","models":["model"],"auth":true}"#.utf8))
         precondition(linked.models == ["model"] && linked.auth)
         precondition(Model.fleetLabel(#"{"rows":[{"title":"omp · local"}]}"#) == "omp · local 등록")
@@ -196,7 +204,7 @@ SWIFT
 for key in fleet agents delivery security knowledge control; do
     "$cli" studio "$key" status > "$temp/$key.json"
 done
-swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" Repos.swift Workspace.swift Antivirus.swift Network.swift Office.swift Operations.swift Runtime.swift Portfolio.swift Baseline.swift ProjectSettings.swift -o "$temp/routes"
+swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" Repos.swift Workspace.swift Antivirus.swift Network.swift Office.swift Operations.swift Runtime.swift Access.swift Portfolio.swift Baseline.swift ProjectSettings.swift -o "$temp/routes"
 mkdir "$temp/home"
 export MARU_TEST_HOME="$(cd "$temp/home" && pwd -P)"
 export MARU_TEST_CLI="$cli"

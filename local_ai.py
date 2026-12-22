@@ -33,7 +33,11 @@ def address(value):
     return f"{url.scheme}://{host}:{port}/v1"
 
 
-def allowed(base):
+def binding(base):
+    return HOME/".config/maru/ai-peers"/(ops.digest(base)+".json")
+
+
+def allowed(base,bind=False):
     profile,policy = network.read_profile()
     require(profile=="personal" and policy.get("valid"),"유효한 개인 프로필에서만 연결할 수 있습니다.")
     file = HOME/".config/maru/fleet.json"
@@ -43,6 +47,9 @@ def allowed(base):
         require(not cfg.get("offline"),"기기 오프라인 모드입니다.")
     host = urlsplit(base).hostname
     if host==LOOP:
+        if base=="http://127.0.0.1:18765/v1":
+            import ssh_manage
+            ssh_manage.tunnel_guard()
         return "이 Mac"
     cmd = Path("/usr/local/bin/tailscale")
     if not cmd.exists():
@@ -55,6 +62,13 @@ def allowed(base):
     require(host not in data["Self"]["TailscaleIPs"],"이 Mac의 주소입니다. 로컬 서버에는 127.0.0.1을 사용하세요.")
     for peer in data["Peer"].values():
         if host in peer.get("TailscaleIPs",[]) and peer.get("Online") is True:
+            path=binding(base)
+            if path.exists() or path.is_symlink():
+                require(peer.get("ID") and json.loads(runtime.read(path))==peer["ID"],
+                        "Tailscale 기기 ID가 변경되었습니다. 기존 키를 사용하지 않습니다.")
+            if bind:
+                require(peer.get("ID"),"기기 ID 확인 필요")
+                runtime.write(path,json.dumps(peer["ID"]))
             return peer["HostName"]
     raise ValueError("온라인 Tailscale 기기에서 주소를 찾지 못했습니다.")
 
@@ -91,13 +105,15 @@ def listing(base,secret=None):
         client.close()
 
 
-def check(value):
+def check(value,candidate=None):
     base = address(value)
     device = allowed(base)
     status,data = listing(base)
     auth = status in (401,403)
+    if candidate is not None:
+        require(auth and re.fullmatch("[!-~]{1,4096}",candidate),"인증이 필요하지 않거나 키 형식이 잘못되었습니다.")
     if auth:
-        status,data = listing(base,key(base))
+        status,data = listing(base,candidate if candidate is not None else key(base))
     require(status==200,f"모델 목록 요청 실패 · HTTP {status}")
     require(isinstance(data,dict) and isinstance(data.get("data"),list),"OpenAI 모델 목록 형식 확인 필요")
     models = sorted({item["id"] for item in data["data"] if isinstance(item,dict)
@@ -132,8 +148,10 @@ def provider(base):
     return "maru-"+base.split("://")[1].split("/")[0].replace(".","-").replace(":","-")
 
 
-def entry(base,models,auth):
+def entry(base,models,auth,legacy=False):
     credential = '!/usr/bin/security find-generic-password -s '+service(base)+' -a "$(/usr/bin/id -un)" -w'
+    if not legacy:
+        credential='!"$HOME/.local/bin/maru" ai guard '+base+' >/dev/null && '+credential[1:]
     return dict(baseUrl=base,api="openai-completions",apiKey=credential if auth else "maru-local",
                 models=[dict(id=m,name=m,input=["text"]) for m in models])
 
@@ -142,7 +160,7 @@ def owned(name,item):
     try:
         base = address(item["baseUrl"])
         models = [m["id"] for m in item["models"]]
-        return name==provider(base) and item==entry(base,models,item["apiKey"]!="maru-local")
+        return name==provider(base) and any(item==entry(base,models,item["apiKey"]!="maru-local",legacy) for legacy in (False,True))
     except (ValueError,KeyError,TypeError,AttributeError):
         return False
 
@@ -190,8 +208,11 @@ def panel(page):
 
 
 def main(args):
+    if len(args)==2 and args[0]=="guard":
+        allowed(address(args[1]))
+        return True
     require(len(args)==1,"maru ai check | add | key")
-    data = json.loads(sys.stdin.read(4096))
+    data = json.loads(sys.stdin.read(16384))
     base = address(data["address"])
     if args==["check"]:
         return check(base)
@@ -199,7 +220,24 @@ def main(args):
         with w.package_change():
             return register(base,data["model"],data["auth"])
     if args==["key"]:
-        allowed(base)
+        require(bool(data.get("candidate")),"API 키를 입력하세요.")
+        allowed(base,bind=True)
+        check(base,data["candidate"])
+        return dict(service=service(base),base=base)
+    if args==["key-status"]:
+        result=subprocess.run(["/usr/bin/security","find-generic-password","-s",service(base),"-a",HOME.name],
+                              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
+        return dict(present=result.returncode==0,base=base)
+    if args==["forgotten"]:
+        result=subprocess.run(["/usr/bin/security","find-generic-password","-s",service(base),"-a",HOME.name],
+                              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
+        require(result.returncode==44,"키체인 삭제 결과를 확인하세요.")
+        if binding(base).is_file():
+            binding(base).unlink()
+        return dict(removed=True)
+    if args==["forget"]:
+        require(all(v.get("baseUrl")!=base for v in catalog()[1]["providers"].values() if isinstance(v,dict)),
+                "omp 연결을 먼저 제거하세요.")
         return dict(service=service(base),base=base)
     raise ValueError("maru ai check | add | key")
 
