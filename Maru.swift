@@ -181,12 +181,12 @@ struct MenuGroup: Identifiable {
         .init("프로젝트","folder",[18,12,22,24],["목록","Java 점검","파일 반입","문서"]),
         .init("개발 환경","hammer",[3,11,16,13,14],["패키지","런타임","터미널","데이터베이스","컨테이너"]),
         .init("Git","arrow.triangle.branch",[6,5],["계정 및 인증","저장소 연결"]),
-        .init("에이전트","person.2",[7,21,20],["Herdr · OMP","워크트리","기기 및 로컬 AI"]),
+        .init("에이전트","person.2",[7,21,20,26],["Herdr · OMP","워크트리","기기 및 로컬 AI","토큰 최적화"]),
         .init("연결","network",[2,17,9],["네트워크","SSH 및 앱","업무 계정"]),
         .init("보안","lock.shield",[1,8,23,4],["시스템","백신","공급망","보고서"]),
         .init("관리","slider.horizontal.3",[19,10,25],["환경 기준","설치 및 복원","조직 정책"])
     ]
-    static let keywords = [3:"Homebrew brew", 8:"ClamAV", 9:"Outlook Proton Google",
+    static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 서버 복구", 3:"Homebrew brew", 8:"ClamAV", 9:"Outlook Proton Google",
         11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 환경 진단", 10:"설치 제거 복원 업데이트", 6:"로그인 인증 GitHub", 7:"작업 시작", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM"]
     static func results(_ input:String)->[Int] {
         let term = input.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -255,7 +255,7 @@ struct Board:View {
             if index==11 { runtimes.folder=nil }
             m.tab=index
         }
-    case 12...17,20...25:
+    case 12...17,20...26:
         if let page = StudioPage.at(selected) { StudioPanel(page:page,refresh:m.studioRefresh,initialFolder:m.projectPath) }
     case 11: RuntimePanel(model:runtimes)
     case 10: OperationsPanel(ops:ops)
@@ -358,7 +358,7 @@ struct Board:View {
     case 11: runtimes.load()
     case 18: portfolio.refresh()
     case 19: standards.load()
-    case 12...17,20...25:
+    case 12...17,20...26:
         if manual { m.studioRefresh += 1 }
     default:
         if manual { m.refresh() }

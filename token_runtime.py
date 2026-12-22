@@ -1,0 +1,232 @@
+"""User-only, standalone installer. Also runs via ssh python3 -I -B - on a restored Mac."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HOME = Path.home()
+ROOT = HOME/'.local/share/maru-tools'
+BIN = ROOT/'bin'
+VERSIONS = {'rtk':'1.4.0','context-mode':'2.2.23','qmd':'2.9.0','codegraph':'1.6.7','omp':'19.8.9','node':'24.24.0'}
+NPM = {
+    'context-mode': ('context-mode','gEYxWwYneMwzwPyooGuDniTEVZIvM8eBlGOtaANLxwUoEze0+CeKFvUruGGhfxTSTcjDSFTagoGx88Tx0tQ5tQ=='),
+    'qmd': ('@tobilu/qmd','N17hfztXcM1/LlXpNgPKzyI3C+2+EoZO21YUTwR92YifF6guMK4Qfg/xzsSSWWLjLgZ1deRGvhv8sVxoakAqeQ=='),
+    'codegraph': ('@colbymchenry/codegraph','A3k8VPDF8T5bpVHuLVzpWvBgl3Hh4avvWlFYo6jY7CAEZ7Qcx1fFVvN/aFkPAEIRpFlkr7fs0v3R6yHRx0bNgw==')}
+SHA = {'node':'a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14',
+       'rtk':'a8914701b8b7406924b48f2427e819c79fc6e0a56c7f4ef871301cf4fe1b56cc',
+       'omp':'7b297508471e12078e72c4abd7acf020f106075f8f2d3b28504a3d95a6211678'}
+LOCAL = ('rtk','context-mode','qmd')
+ROLES = {'brain':('rtk',),'home':LOCAL+('codegraph','omp')}
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def run(*args, timeout=30):
+    # No project environment, user npm credentials or lifecycle hooks for installation.
+    env = dict(HOME=str(HOME),PATH=f'{ROOT}/node/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin',
+               LANG='en_US.UTF-8',CODEGRAPH_TELEMETRY='0',NPM_CONFIG_USERCONFIG='/dev/null',
+               NPM_CONFIG_REGISTRY='https://registry.npmjs.org/',NODE_LLAMA_CPP_SKIP_DOWNLOAD='true')
+    r = subprocess.run(args,cwd=HOME,env=env,stdin=subprocess.DEVNULL,capture_output=True,
+                       text=True,errors='replace',timeout=timeout)
+    check(r.returncode==0,f'{Path(args[0]).name} 실행 실패 ({r.returncode})')
+    return r.stdout.strip()
+
+
+def digest(file,algorithm='sha256'):
+    h=hashlib.new(algorithm)
+    with file.open('rb') as stream:
+        for chunk in iter(lambda:stream.read(1024*1024),b''):
+            h.update(chunk)
+    return h
+
+
+def download(tool,path):
+    version=VERSIONS[tool]
+    if tool in NPM:
+        package,expected=NPM[tool]
+        url=f'https://registry.npmjs.org/{package}/-/{package.split("/")[-1]}-{version}.tgz'
+    elif tool=='rtk':
+        url=f'https://github.com/rtk-ai/rtk/releases/download/v{version}/rtk-oss-aarch64-apple-darwin.tar.gz'
+    elif tool=='omp':
+        url=f'https://github.com/can1357/oh-my-pi/releases/download/v{version}/omp-darwin-arm64'
+    else:
+        url=f'https://nodejs.org/dist/v{version}/node-v{version}-darwin-arm64.tar.gz'
+    run('/usr/bin/curl','-q','-fsSL','--proto','=https','--proto-redir','=https','--max-time','180','-o',path,url,timeout=185)
+    valid=(digest(path,'sha512').digest()==base64.b64decode(expected) if tool in NPM else digest(path).hexdigest()==SHA[tool])
+    check(valid,tool+' 다운로드 해시 불일치')
+
+
+def version(path):
+    out=run(path,'--version',timeout=12)
+    match=re.search(r'\b(\d+\.\d+\.\d+)\b',out.lstrip('v'))
+    check(match,'버전 확인 실패')
+    return match[1]
+
+
+def executable(tool):
+    for directory in (BIN,HOME/'.local/bin',Path('/opt/homebrew/bin'),Path('/usr/local/bin'),HOME/'.local/share/mise/shims'):
+        path=directory/tool
+        if path.is_file() and os.access(path,os.X_OK):
+            return path
+    return None
+
+
+def private_dir(path):
+    check(path.resolve()==path,'연결된 설치 경로는 사용할 수 없습니다.')
+    path.mkdir(mode=0o700,parents=True,exist_ok=True)
+    check(path.stat().st_uid==os.getuid() and not path.stat().st_mode & 0o022,'설치 경로 소유자·권한 확인 필요')
+
+
+def node():
+    folder=ROOT/'node'
+    if not folder.exists():
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+            source=Path(temp)/'node.tgz'
+            download('node',source)
+            stage=Path(temp)/'node'
+            stage.mkdir()
+            run('/usr/bin/tar','-xzf',source,'--strip-components=1','-C',stage)
+            check(version(stage/'bin/node')==VERSIONS['node'],'Node 버전 확인 필요')
+            stage.rename(folder)
+    check(folder.resolve()==folder and version(folder/'bin/node')==VERSIONS['node'],'전용 Node 경로 또는 버전 확인 필요')
+
+
+def upgradeable(tool,version):
+    dest=BIN/tool
+    old=ROOT/(tool+'-'+version)
+    return (tuple(map(int,version.split('.')))<tuple(map(int,VERSIONS[tool].split('.'))) and
+            dest.is_symlink() and dest.readlink()==Path('..')/old.name/tool and
+            (old/tool).resolve()==old/tool and (old/tool).is_file())
+
+
+def install(tool):
+    check(platform.system()=='Darwin' and platform.machine()=='arm64','Apple Silicon Mac 전용입니다.')
+    check(tool in ROLES['home'],'지원하지 않는 도구')
+    private_dir(ROOT)
+    private_dir(BIN)
+    dest=BIN/tool
+    slot=ROOT/(tool+'-'+VERSIONS[tool])
+    previous=None
+    if os.path.lexists(dest):
+        check(dest.is_symlink() and dest.resolve().parent.parent==ROOT and dest.resolve().name==tool,tool+' 기존 설치 보호')
+        current=version(dest)
+        if current==VERSIONS[tool] and dest.readlink()==Path('..')/slot.name/tool:
+            return dest
+        check(upgradeable(tool,current),tool+' 기존 설치 보호')
+        previous=dest.readlink()
+    check(not os.path.lexists(slot),tool+' 기존 설치 폴더 확인 필요')
+    if tool in NPM:
+        node()
+    with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+        source=Path(temp)/'package.tgz'
+        download(tool,source)
+        stage=Path(temp)/'install'
+        stage.mkdir()
+        binary=stage/tool
+        if tool in NPM:
+            run(ROOT/'node/bin/npm','install','--prefix',stage,'--ignore-scripts','--no-audit','--no-fund',
+                '--no-save',source,timeout=300)
+            binary.write_text('#!/bin/sh\nexport PATH="$HOME/.local/share/maru-tools/node/bin:$PATH"\n'
+                              'export CODEGRAPH_TELEMETRY=0 NODE_LLAMA_CPP_SKIP_DOWNLOAD=true\n'
+                              f'exec "$HOME/.local/share/maru-tools/{slot.name}/node_modules/.bin/{tool}" "$@"\n')
+        elif tool=='rtk':
+            run('/usr/bin/tar','-xzf',source,'-C',stage,'rtk','LICENSE')
+        else:
+            source.rename(binary)
+        binary.chmod(0o700)
+        stage.rename(slot)
+        try:
+            check(version(slot/tool)==VERSIONS[tool],tool+' 버전 불일치')
+            link=Path('..')/slot.name/tool
+            if previous is None:
+                dest.symlink_to(link)
+            else:
+                pending=Path(temp)/'new-link'
+                pending.symlink_to(link)
+                check(dest.readlink()==previous,'도구 경로 변경 감지')
+                pending.replace(dest)
+        except (OSError,ValueError,subprocess.TimeoutExpired):
+            shutil.rmtree(slot)
+            raise
+    return dest
+
+
+def health(role):
+    host='127.0.0.1'
+    if role=='home':
+        tailscale=executable('tailscale') or Path('/Applications/Tailscale.app/Contents/MacOS/Tailscale')
+        peers=json.loads(run(tailscale,'status','--json'))['Peer'].values()
+        candidates=[v for v in peers if v.get('Online') and re.fullmatch('(?:maru-)?brain(?:-server)?',v['HostName'],re.I)]
+        check(len(candidates)==1,'Tailscale의 온라인 Brain-Server 이름과 중복 여부를 확인하세요.')
+        import ipaddress
+        host=str(ipaddress.IPv4Address(candidates[0]['TailscaleIPs'][0]))
+        check(ipaddress.IPv4Address(host) in ipaddress.ip_network('100.64.0.0/10'),'Brain 주소 확인 필요')
+    result=run('/usr/bin/curl','-q','--noproxy','*','--max-time','5','--max-filesize','8192','-fsS',f'http://{host}:8080/health')
+    check(json.loads(result).get('status')=='ok','Brain health 응답 확인 필요')
+    return 'Brain /health 정상' if role=='brain' else 'Home → Brain /health 정상'
+
+
+def home_profile(tools):
+    # An opt-in profile: no changes to running agents, logins or the default profile.
+    folder=HOME/'.omp/profiles/maru-home/agent'
+    private_dir(folder)
+    path=folder/'mcp.json'
+    data={'mcpServers':{'codegraph':dict(command=str(tools['codegraph']),args=['serve','--mcp','--no-telemetry']),
+                        'context-mode':dict(command=str(tools['context-mode']),args=[])}}
+    if path.exists():
+        check(not path.is_symlink() and json.loads(path.read_text())==data,'기존 maru-home 프로필을 보존했습니다. 직접 확인하세요.')
+    else:
+        with path.open('x') as f:
+            json.dump(data,f,indent=2)
+
+
+def server(role,apply):
+    check(role in ROLES and os.getuid()!=0,'서버 사용자 계정으로 실행하세요.')
+    expected={'home':'agents','brain':'cortex'}[role]
+    check(run('/usr/bin/id','-un')==expected,role+' 서비스 계정 불일치')
+    lines=[]
+    tools={}
+    for key in ROLES[role]:
+        path=executable(key)
+        if not path and apply:
+            path=install(key)
+        if path:
+            tools[key]=path
+        lines.append(key+' '+(version(path) if path else '미설치'))
+    if role=='home':
+        if apply:
+            home_profile(tools)
+        lines.append('OMP maru-home 프로필 '+('있음' if (HOME/'.omp/profiles/maru-home/agent/mcp.json').is_file() else '없음'))
+    else:
+        for label in ('local.qwen4-korean','local.brain-live.server','local.brain-auto.server'):
+            result=subprocess.run(['/bin/launchctl','list',label],capture_output=True,text=True,timeout=5)
+            lines.append(label+(' 실행 중' if '\"PID\"' in result.stdout else ' 확인 필요'))
+    labels={'home':['local.hermes-gateway','local.knowledge-search','local.appm.brain-relay'],
+            'brain':['local.appm.brain-ops']}[role]
+    for label in labels:
+        result=subprocess.run(['/bin/launchctl','print','system/'+label],capture_output=True,text=True,timeout=5)
+        lines.append(label+(' 실행 중' if re.search(r'(?m)^\s*state = running$',result.stdout) else ' 확인 필요'))
+    try:
+        lines.append(health(role))
+    except (OSError,ValueError,KeyError,subprocess.TimeoutExpired) as e:
+        lines.append('Brain 연결 미확인 · '+(str(e) if type(e)==ValueError else '네트워크 및 서비스 확인 필요'))
+    return '\n'.join(lines)
+
+
+if __name__=='__main__':
+    os.umask(0o077)
+    try:
+        check(len(sys.argv)==3 and sys.argv[2] in ('check','setup'),'역할과 작업을 확인하세요.')
+        print(server(sys.argv[1],sys.argv[2]=='setup'))
+    except (OSError,ValueError,subprocess.TimeoutExpired) as error:
+        sys.exit(str(error) if type(error)==ValueError else '경로·권한·네트워크 또는 제한 시간 확인 필요')

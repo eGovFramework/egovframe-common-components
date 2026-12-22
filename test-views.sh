@@ -148,15 +148,15 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         draft.name = "../invalid"
         precondition(!draft.valid)
         let groups = MenuGroup.all
-        precondition(groups.count == 7 && groups.flatMap{$0.routes}.sorted() == pages.indices.filter{![0,15,26].contains($0)})
+        precondition(groups.count == 7 && groups.flatMap{$0.routes}.sorted() == pages.indices.filter{![0,15,27].contains($0)})
         precondition(groups.allSatisfy{$0.labels.count == $0.routes.count && $0.routes.first == $0.id})
         precondition(MenuGroup.matches("clamav") == [8] && MenuGroup.matches("SSH") == [17])
         precondition(MenuGroup.matches("자바없는메뉴").isEmpty)
-        for id in pages.indices where ![0,26].contains(id) {
+        for id in pages.indices where ![0,27].contains(id) {
             precondition(MenuGroup.matches(pages[id]).contains(id))
-            precondition((StudioPage.at(id) != nil) == ((12...17).contains(id) || (20...25).contains(id)))
+            precondition((StudioPage.at(id) != nil) == ((12...17).contains(id) || (20...26).contains(id)))
         }
-        precondition(pages.count==icons.count && pages.count==27)
+        precondition(pages.count==icons.count && MenuGroup.matches("QMD")==[26])
         for (index,key) in routes.enumerated() {
             let route = StudioPage.at(20+index)!
             precondition(route.key == key && route.title == pages[20+index] && route.icon == icons[20+index])

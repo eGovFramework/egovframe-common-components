@@ -18,6 +18,6 @@ if [[ -n "${MARU_NOTARY_PROFILE:-}" ]]; then
     xcrun stapler validate "$stage/$name/MARU WorkBench.app"
 fi
 if [[ "$version" == *-* ]]; then cp install-preview.command "$stage/$name/"; fi
-cp install.command docs/install.md docs/studio.md docs/ax.md "$stage/$name/"
+cp install.command docs/install.md docs/studio.md docs/ax.md docs/server-recovery.md "$stage/$name/"
 ditto -c -k --keepParent "$stage/$name" "build/$name.zip"
 (cd build && shasum -a 256 "$name.zip" > "$name.zip.sha256")

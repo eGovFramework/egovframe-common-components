@@ -604,6 +604,9 @@ PAGES['knowledge'] = ax_knowledge.panel
 import ax_control
 PAGES['control'] = ax_control.panel
 
+import token_tools
+PAGES['tokens'] = token_tools.panel
+
 
 def main(args):
     if len(args)==2 and args[0]=="container-file":
@@ -619,6 +622,7 @@ def main(args):
     parser.add_argument("verb",choices=["status","plan","apply"],nargs="?",default="status")
     parser.add_argument("params",nargs="*")
     parser.add_argument("--section",choices=("docker","files","kube"),default="docker")
+    parser.add_argument("--tab",choices=("tools","agents","index","servers"),default="tools")
     parser.add_argument("--service",default="")
     parser.add_argument("--tag",default="")
     parser.add_argument("--namespace",default="default")
@@ -636,6 +640,7 @@ def main(args):
     page = Page(a.page,folder,a.name if a.verb!="status" else "")
     page.section,page.service,page.tag,page.namespace = a.section,a.service,a.tag,a.namespace
     page.compact = a.compact
+    page.tab = a.tab
     page.request = a.params[0] if a.params else ""
     if a.page=="projects" and a.verb!="status":
         require(a.name,"새 프로젝트 이름을 입력하세요.")

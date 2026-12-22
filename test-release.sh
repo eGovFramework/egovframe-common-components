@@ -18,7 +18,7 @@ app="$HOME/Applications/MARU WorkBench.app"
 codesign --verify --strict "$app"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$ver"
 cli="$HOME/.local/bin/maru"
-for page in java database containers projects terminal access fleet agents delivery security knowledge control; do
+for page in java database containers projects terminal access fleet agents delivery security knowledge control tokens; do
     "$cli" studio "$page" | /usr/bin/python3 -I -c 'import sys,json;assert json.load(sys.stdin)["rows"]'
 done
 for lang in java node python; do

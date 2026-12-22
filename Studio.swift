@@ -20,9 +20,10 @@ struct StudioPage {
         StudioPage(key:"security",title:"공급망 및 보고서",icon:"shield.checkered",hint:"승인한 작업 폴더를 로컬에서 검사합니다. 보안 도구 설치와 검사 실행을 분리하며 원문은 외부로 전송하지 않습니다.",folder:true,input:false,placeholder:""),
         StudioPage(key:"knowledge",title:"지식 및 산출물",icon:"books.vertical",hint:"README와 docs의 Markdown을 로컬에서 검색합니다. 산출물과 인수인계 자료는 별도 폴더에 저장합니다.",folder:true,input:true,placeholder:"검색어 또는 새 ADR 제목"),
         StudioPage(key:"control",title:"조직 정책 및 감사",icon:"person.badge.shield.checkmark",hint:"등록된 계정으로만 자체 호스팅 서버를 조회합니다. 정책은 다른 승인자가 검토한 뒤 배포합니다.",folder:false,input:true,placeholder:"정책 번호 또는 personal · si · public"),
+        StudioPage(key:"tokens",title:"토큰 최적화",icon:"text.magnifyingglass",hint:"도구를 설치한 뒤 에이전트별로 연결하세요. 문서 검색은 프로젝트를 선택하고 인덱스를 만든 뒤 사용합니다. 서버 설정은 별도 승인합니다.",folder:true,input:true,placeholder:"문서 검색어"),
     ]
     static func at(_ index:Int) -> StudioPage? {
-        guard (12...17).contains(index) || (20...25).contains(index) else { return nil }
+        guard (12...17).contains(index) || (20...26).contains(index) else { return nil }
         let offset = index >= 20 ? index-14 : index-12
         return items.indices.contains(offset) ? items[offset] : nil
     }
@@ -47,12 +48,13 @@ private struct StudioResult: Decodable {
     @Published var preview = ""
     @Published var confirming = false
     @Published var section = "docker"
+    @Published var tokenTab = "tools"
     @Published var service = ""
     @Published var tag = ""
     @Published var namespace = "default"
     @Published var search = ""
     @Published var editing: String?
-    var deleting: Bool { pending.count > 2 && Self.removesContainer(pending[2]) }
+    var deleting: Bool { pending.count > 2 && (Self.removesContainer(pending[2]) || pending[2]=="qmd-remove") }
     static func removesContainer(_ id:String) -> Bool {
         id.hasPrefix("OrbStack-rm-") || id.hasPrefix("Docker-rm-")
     }
@@ -61,6 +63,12 @@ private struct StudioResult: Decodable {
     private var page = ""
     private var generation = 0
     var options:[String] {
+        if page == "tokens" {
+            var flags = ["--tab",tokenTab]
+            if let folder, ["agents","index"].contains(tokenTab) { flags += ["--folder",folder] }
+            if tokenTab == "index" && !name.isEmpty { flags.append("--stdin") }
+            return flags
+        }
         if page == "containers" {
             var flags = ["--section",section]
             if let folder { flags += ["--folder",folder] }
@@ -75,6 +83,7 @@ private struct StudioResult: Decodable {
             generation += 1
             preview = ""
             page = key
+            tokenTab = "tools"
             section = key == "containers" && initial != nil ? "files" : "docker"
             service = ""; tag = ""; search = ""; namespace = "default"; editing = nil
             folder = initial
@@ -165,6 +174,16 @@ struct StudioPanel: View {
         if page.key == "fleet" { LocalAISection(studio:model).disabled(model.busy) }
         Section {
             DisclosureGroup("사용 안내") {Text(page.hint).foregroundStyle(.secondary)}
+            if page.key == "tokens" {
+                Picker("토큰 최적화",selection:Binding(get:{model.tokenTab},set:{ tab in
+                    model.tokenTab=tab; model.name=""; model.load()
+                })) {
+                    Text("도구·통계").tag("tools")
+                    Text("연결·복원").tag("agents")
+                    Text("인덱스").tag("index")
+                    Text("서버").tag("servers")
+                }.pickerStyle(.segmented).labelsHidden()
+            }
             if page.key == "containers" {
                 Picker("관리 대상",selection:Binding(get:{model.section},set:{ section in
                     model.section = section; model.search = ""; model.load()
@@ -174,7 +193,8 @@ struct StudioPanel: View {
                     Text("Kubernetes").tag("kube")
                 }.pickerStyle(.segmented)
             }
-            if page.folder && (page.key != "containers" || model.section != "docker") {
+            if page.folder && (page.key != "containers" || model.section != "docker") &&
+                (page.key != "tokens" || ["agents","index"].contains(model.tokenTab)) {
                 HStack {
                     Button(page.key=="fleet" ? "기록 또는 프로젝트 선택…" : "프로젝트 선택…") { model.pick() }
                     if let path = model.folder {
@@ -184,7 +204,7 @@ struct StudioPanel: View {
                 }
             }
             if page.key == "containers" { ContainerOptions(model:model) }
-            if page.input && page.key != "fleet" {
+            if page.input && page.key != "fleet" && (page.key != "tokens" || model.tokenTab=="index") {
                 TextField(page.placeholder,text:$model.name).textFieldStyle(.roundedBorder)
             }
             if model.busy { ProgressView().controlSize(.small) }
