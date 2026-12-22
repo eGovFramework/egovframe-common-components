@@ -124,7 +124,7 @@ bash test-release.sh
 - 개발환경: [eGovFrame 5.0 시작 가이드](https://www.egovframe.go.kr/docs/5.0/getting-started)의 개발 도구용 JDK 21과 Maven 캐시의 JUnit을 점검한다. 특정 편집기는 요구하지 않는다.
 - 실행환경: 웹 MVC 기준 JDK 17 이상, eGovFrame RTE와 Spring MVC가 필수다. mise에서 활성 Java가 없으면 macOS 기본 JDK를 확인한다. Maven 캐시는 라이브러리 준비 근거이지 배포 증명이 아니다. **적용 범위·제품 선택**에서 WAS와 DB는 사용할 때만 필수로 집계한다. 기본값은 웹 서비스 사용, DB 해당 없음이다. 개발·빌드 도구와 데이터 접근 방식은 선택이다.
 - 운영환경: 시스템 로그·서비스·HTTP 도구에 더해 [모니터링·소통](https://www.egovframe.go.kr/home/sub.do?menuNo=17), 백업·복원, 보안 기능을 필수로 본다. 특정 제품은 강제하지 않는다. 로그 통합, 원격 접속, 배포, 인증서는 선택이다. 설치와 실제 작동을 구분한다. **직접 확인 · 외부 포함**은 사용자가 실제로 확인한 항목만 기록하며 30일 뒤 만료된다. 자동 검증이나 기관 인증이 아니다.
-- 로컬 LLM 환경: **Brain 서버 점검**은 개인 네트워크 프로필과 기존 SSH 신뢰 설정에서만 조회한다. Apple Silicon, Splash, 실행 중인 Qwen4, 최적화 작업대, API 응답이 필수다. 작업대는 기동 서비스·실행 인자·Brain Auto·Brain Live의 상태를 하나로 집계한다. 이미지 입력, MARU Trend, Tailscale은 선택이다. Tailscale을 통한 연결에는 해당 경로가 필요하다. 목록만 볼 때는 접속하지 않는다. 연결 실패는 미확인으로 표시하며 점검표 저장 시 다시 조회한다.
+- 로컬 LLM 환경: 탭 선택·새로고침·점검표 저장 시 개인 네트워크 프로필과 기존 SSH 신뢰 설정으로 조회한다. Apple Silicon, Splash, 실행 중인 Qwen4, 이미지 입력용 mmproj, 최적화 작업대, API 응답이 필수다. 텍스트 전용 모델의 일반 요건이 아니라 현재 이미지 입력 구성 기준이다. 공개 헤드라인을 한국어로 번역하고 한 문장으로 요약하는 MARU Trend와 Tailscale은 선택이다. 연결할 수 없을 때는 누락이 아니라 미확인으로 표시한다.
 
 점검표 저장을 누르면 ~/Library/Application Support/MARU WorkBench/standards 아래 프로필 폴더에 JSON 파일이 생긴다. 이전에 같은 프로필로 저장한 결과와 변경점을 비교한다. 파일에는 기준 식별자, 프로필, 허용된 도구 이름, 필수 여부와 판정이 있다. 조직 밖으로 내보내기 전 소프트웨어 목록 공개 정책을 확인한다. 원본 CLI 응답에는 상세 정보와 저장 경로가 있으므로 공유에는 저장된 파일만 사용한다.
 
@@ -138,9 +138,9 @@ maru baseline llm probe
 
 앱 자체는 Apple 공증 전 로컬 서명 빌드다. 개발 환경 점검 결과는 제품 실행, 계정 권한, 기관 보안 요건의 충족을 보증하지 않는다.
 
-### 로컬 LLM 환경 → 모델·LoRA 보관함
+### 로컬 LLM 환경 → Qwen4 35B A3B · GGUF → 구성 → 모델·LoRA 보관함
 
-- 모델과 이미지 입력 파일은 별도 승인으로 **실행 중인 Brain**에서 하나씩 받는다. `~/Library/Application Support/MARU WorkBench/model-library/`에 저장하며 원격 전송 해시와 로컬 파일을 다시 읽은 SHA-256이 일치해야 게시한다. 기존 백업은 덮어쓰지 않는다. 서버와 별개의 사본이지만 이 Mac의 분실에도 대비하려면 외장 저장소에 복사한다.
+- 모델과 이미지 입력 파일은 별도 승인으로 **실행 중인 로컬 LLM**에서 하나씩 받는다. `~/Library/Application Support/MARU WorkBench/model-library/`에 저장하며 원격 전송 해시와 로컬 파일을 다시 읽은 SHA-256이 일치해야 게시한다. 기존 백업은 덮어쓰지 않는다. 이 Mac의 분실에도 대비하려면 외장 저장소에 복사한다.
 - Qwen4 항목에서 별도 LoRA 인자·파일 감지 여부를 확인한다. 이미 병합된 가중치나 닫힌 파일까지 판별하지는 않는다. 이미지 입력용 mmproj는 LoRA가 아니다.
 - 공개 Hugging Face PEFT 저장소와 리비전을 입력하면 설정과 단일 safetensors 합계 512 MiB 이하인 LoRA만 받을 수 있다. 커밋과 파일 해시를 확인한다. 가중치와 원본 설정은 유지하고 수정한 배율을 `adapter_config.scaled.json`에 저장한다. 원본과 다른 폴더에 이 파일을 `adapter_config.json`으로 복사하고 가중치를 함께 두면 별도 설정으로 쓸 수 있다. 호환성·라이선스를 먼저 확인한다. 서버 배포·모델 전환·재시작은 하지 않는다.
 

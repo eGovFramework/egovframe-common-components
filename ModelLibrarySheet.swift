@@ -32,7 +32,7 @@ struct ModelLibrarySheet: View {
         let request: Request
         let preview: String
         var isBackup: Bool { request.id != nil }
-        var title: String { isBackup ? "Brain 파일 백업" : "LoRA 다운로드" }
+        var title: String { isBackup ? "로컬 LLM 파일 백업" : "LoRA 다운로드" }
     }
     private enum Action: String {
         case status, plan, backup
@@ -41,9 +41,9 @@ struct ModelLibrarySheet: View {
         var progress: String {
             switch self {
             case .status: "이 Mac의 보관함을 읽는 중…"
-            case .plan: "SSH로 Brain 파일과 용량 확인 중…"
+            case .plan: "SSH로 로컬 LLM 파일과 용량 확인 중…"
             case .adapterPlan: "Hugging Face에서 파일 정보 확인 중…"
-            case .backup: "Brain 파일 백업 및 SHA-256 대조 중 · 수십 분이 걸릴 수 있습니다."
+            case .backup: "로컬 LLM 파일 백업 및 SHA-256 대조 중 · 수십 분이 걸릴 수 있습니다."
             case .download: "LoRA 다운로드 및 검증 중…"
             case .edit: "로컬 프리셋 저장 중…"
             }
@@ -107,7 +107,7 @@ struct ModelLibrarySheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("모델 보관함").font(.title2.bold())
+                Text("Qwen4 · 모델·LoRA 보관함").font(.title2.bold())
                 Spacer()
                 if !model.editing {
                     Button("로컬 목록 새로고침", systemImage: "arrow.clockwise") { model.run(.status) }
@@ -147,8 +147,8 @@ struct ModelLibrarySheet: View {
             if !data.links {
                 Text("현재 네트워크 정책에서는 백업과 다운로드를 사용할 수 없습니다. 로컬 파일과 프리셋은 관리할 수 있습니다.").foregroundStyle(.orange)
             }
-            Section("Brain · GGUF 개별 백업") {
-                Text("백업 계획과 전송 시 Brain에 접속합니다. 다시 받으려면 Finder에서 백업과 .sha256 파일을 함께 옮기고 목록을 새로고침하세요.").foregroundStyle(.secondary)
+            Section("로컬 LLM · GGUF 개별 백업") {
+                Text("백업 계획과 전송 시 SSH로 연결합니다. 다시 받으려면 Finder에서 백업과 .sha256 파일을 함께 옮기고 목록을 새로고침하세요.").foregroundStyle(.secondary)
                 ForEach(data.models) { item in
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
@@ -171,7 +171,7 @@ struct ModelLibrarySheet: View {
                 }
             }
             Section("Hugging Face · 공개 PEFT LoRA") {
-                Text("설정과 단일 safetensors 합계 512 MiB 이하 · 별도 LoRA는 Brain 서버 점검에서 확인합니다. 병합 여부나 모델 호환성은 판별하지 않습니다.").foregroundStyle(.secondary)
+                Text("설정과 단일 safetensors 합계 512 MiB 이하 · 별도 LoRA 감지 결과는 Qwen4 항목에서 확인하세요. 병합 여부나 모델 호환성은 판별하지 않습니다.").foregroundStyle(.secondary)
                 TextField("저장소", text: $model.repo, prompt: Text("owner/name"))
                 TextField("리비전", text: $model.revision, prompt: Text("main"))
                 Button("다운로드 계획…") {
@@ -227,7 +227,7 @@ struct ModelLibrarySheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text(review.title + " 계획").font(.headline)
-                Text(review.isBackup ? "파일명과 용량을 확인하세요. 전송 후 Brain 원본과 백업의 SHA-256을 대조합니다." : "저장소와 리비전, 공식 해시 및 용량을 확인하세요. 다운로드만 하며 서버에 적용하지 않습니다.")
+                Text(review.isBackup ? "파일명과 용량을 확인하세요. 전송 후 원본과 백업의 SHA-256을 대조합니다." : "저장소와 리비전, 공식 해시 및 용량을 확인하세요. 다운로드만 하며 서버에 적용하지 않습니다.")
                 Text(review.preview).font(.body.monospaced()).textSelection(.enabled)
                 if let data = model.data { LabeledContent("보관 위치", value: data.folder).textSelection(.enabled) }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(18)

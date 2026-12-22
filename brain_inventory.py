@@ -12,9 +12,9 @@ MODEL='Qwen4-35B-A3B-Heretic-Q4_K_S-f16head.gguf'
 PROJECTOR='mmproj-Qwen4-35B-A3B-Heretic-BF16.gguf'
 JOBS={'launchd':'local.qwen4-korean','brain-live':'local.brain-live.server',
       'brain-auto':'local.brain-auto.server','trend':'local.maru.trend.brain'}
-SERVICES={'brain-live':(18764,'brain-live/brain_live.py','Brain Live · 안정성 관측'),
-          'brain-auto':(18765,'brain-auto/auto_server.py','Brain Auto · 문맥 압축·라우팅'),
-          'trend':(18767,'maru-trend/brain.py','MARU Trend · 추론 추이')}
+SERVICES={'brain-live':(18764,'brain-live/brain_live.py','안정성 관측'),
+          'brain-auto':(18765,'brain-auto/auto_server.py','문맥 압축·라우팅'),
+          'trend':(18767,'maru-trend/brain.py','공개 기사 제목의 한국어 번역·한 문장 요약')}
 EVIDENCE={
     **{key:dict(ready=f'{label} {port} 수신 중',different=label+' 정지 또는 실행 경로·포트 불일치',
                 missing=label+' 미등록 또는 구성 없음') for key,(port,_,label) in SERVICES.items()},
@@ -32,12 +32,12 @@ EVIDENCE={
 
 def evidence(states):
     if not isinstance(states,dict) or states.keys()!=EVIDENCE.keys():
-        raise ValueError('Brain 점검 항목 확인 필요')
+        raise ValueError('로컬 LLM 점검 항목 확인 필요')
     rows={}
     for key,labels in EVIDENCE.items():
         state=states[key]
         if not isinstance(state,str) or (state!='unknown' and state not in labels):
-            raise ValueError('Brain 점검 상태 확인 필요')
+            raise ValueError('로컬 LLM 점검 상태 확인 필요')
         rows[key]=(state,labels.get(state,'조회 불가'))
     lora=rows.pop('lora')
     state,detail=rows['qwen4']

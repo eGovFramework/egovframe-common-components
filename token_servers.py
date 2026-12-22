@@ -34,7 +34,7 @@ def connection(role):
     cfg=target(role)
     if cfg:
         devices=[d for d in ssh.peers() if d['host'].lower()==f'maru-{role}-server' and d['online']]
-        require(len(devices)==1,role+' Tailscale 기기 연결 확인 필요')
+        require(len(devices)==1,('로컬 LLM' if role=='brain' else role)+' Tailscale 기기 연결 확인 필요')
         ip=ipaddress.IPv4Address(devices[0]['ip'])
         require(ip in ipaddress.ip_network('100.64.0.0/10'),'Tailscale 주소 확인 필요')
         user='agents' if role=='home' else 'cortex'
@@ -54,15 +54,15 @@ def inventory():
         source=Path(__file__).with_name('brain_inventory.py').read_bytes()
         result=subprocess.run(args,input=source,capture_output=True,timeout=30)
     except subprocess.TimeoutExpired:
-        raise ValueError('Brain 조회 시간 초과') from None
+        raise ValueError('로컬 LLM 조회 시간 초과') from None
     except (OSError,KeyError,TypeError,AttributeError,subprocess.CalledProcessError):
-        raise ValueError('Brain SSH 설정과 Tailscale 연결을 확인하세요.') from None
-    require(result.returncode==0,'Brain SSH 조회 실패 · 연결, 호스트 지문과 공개키를 확인하세요.')
-    require(len(result.stdout)<=4096,'Brain 점검 응답 크기 확인 필요')
+        raise ValueError('로컬 LLM SSH 설정과 Tailscale 연결을 확인하세요.') from None
+    require(result.returncode==0,'로컬 LLM SSH 조회 실패 · 연결, 호스트 지문과 공개키를 확인하세요.')
+    require(len(result.stdout)<=4096,'로컬 LLM 점검 응답 크기 확인 필요')
     try:
         states=json.loads(result.stdout)
     except (ValueError,RecursionError):
-        raise ValueError('Brain 점검 응답 형식 확인 필요') from None
+        raise ValueError('로컬 LLM 점검 응답 형식 확인 필요') from None
     return brain_inventory.evidence(states)
 
 

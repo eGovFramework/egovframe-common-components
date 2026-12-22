@@ -105,7 +105,7 @@ def transfer(key,token=None):
             proc.stdin.write(source.encode())
             proc.stdin.close()
             line=proc.stdout.readline(256)
-            require(line.endswith(b'\n'),'실행 중인 Brain 모델 파일과 SSH 연결을 확인하세요.')
+            require(line.endswith(b'\n'),'실행 중인 로컬 LLM 모델 파일과 SSH 연결을 확인하세요.')
             info=json.loads(line)
             require(isinstance(info,list) and len(info)==4 and all(type(n) is int and n>=0 for n in info)
                     and 4<info[2]<=LIMIT,'모델 파일 정보를 확인하세요.')
@@ -116,7 +116,7 @@ def transfer(key,token=None):
             stamp=str(issued)+':'+ops.digest([key,args,name,info,issued])
             if token is None:
                 require(proc.wait(timeout=10)==0,'모델 확인에 실패했습니다.')
-                return dict(token=stamp,preview=f'Brain → 이 Mac · {name}\n{size:,}바이트 · SHA-256 대조 후 보관합니다. 서버 원본은 그대로 유지합니다.')
+                return dict(token=stamp,preview=f'로컬 LLM → 이 Mac · {name}\n{size:,}바이트 · SHA-256 대조 후 보관합니다. 원본은 그대로 유지합니다.')
             require(0<=now-issued<=600 and token==stamp,'파일이 바뀌었거나 승인이 만료됐습니다. 다시 확인하세요.')
             with tempfile.NamedTemporaryFile(dir=ROOT,prefix='.gguf-') as out:
                 digest=stream(proc.stdout,out,size)
