@@ -220,7 +220,8 @@ struct Board:View {
  @StateObject var ops=Operations()
  @StateObject var office=OfficeModel()
  @StateObject var av=Antivirus()
- @StateObject var w=Workspace()
+ @StateObject var packages=Workspace()
+ @StateObject var agents=Workspace()
  @StateObject var gh=GitHubModel()
  var selected:Int {m.tab ?? 18}
  var date:String {m.report.components(separatedBy:"\n").dropFirst(2).first ?? "점검 대기"}
@@ -260,9 +261,9 @@ struct Board:View {
     case 10: OperationsPanel(ops:ops)
     case 9: OfficePanel(office:office)
     case 8: AntivirusPanel(av:av){jump(3)}
-    case 7: TaskPanel(w:w)
+    case 7: TaskPanel(w:agents).disabled(packages.busy)
     case 3:
-        ToolPanel(w:w,m:m)
+        ToolPanel(w:packages,m:m).disabled(agents.busy)
         if m.loadingReadiness { ProgressView("저장소 확인 중") }
         else if m.readiness.isEmpty { Text("저장소 상태를 확인할 수 없습니다.") }
         ForEach(m.readiness.components(separatedBy:"@").filter{!$0.isEmpty},id:\.self){group in
@@ -346,7 +347,7 @@ struct Board:View {
     switch route {
     case 3:
         m.loadReadiness()
-        w.perform("packages",["list"])
+        packages.perform("packages",["list"])
         if manual { m.refresh() }
     case 5: repos.reload()
     case 6: gh.load()

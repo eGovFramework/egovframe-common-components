@@ -55,15 +55,14 @@ struct NetworkPanel: View {
                     Label("dotfiles 규격을 확인하세요. 제한 모드로 동작합니다.", systemImage: "exclamationmark.triangle")
                 }
             }
+            if state.policy.processNames, let app = ["/Applications/LuLu.app", NSHomeDirectory()+"/Applications/LuLu.app"]
+                .map({URL(fileURLWithPath:$0)}).first(where:{FileManager.default.fileExists(atPath:$0.path)}) {
+                Section("LuLu 연결 정책") { LuLuControls(app:app) }
+            }
             if let entry = state.history.first {
                 Section("VPN · DNS · 방화벽") {
                     ForEach(services, id: \.self) { service in
                         LabeledContent(service, value: entry.values[service] ?? "확인 불가")
-                    }
-                    if let monitor = ["/Applications/LuLu.app", NSHomeDirectory() + "/Applications/LuLu.app"]
-                        .map({ URL(fileURLWithPath: $0).appendingPathComponent("Contents/Resources/Netiquette.app") })
-                        .first(where: { FileManager.default.fileExists(atPath:$0.path) }), state.policy.processNames {
-                        LuLuControls(monitor:monitor)
                     }
                     LabeledContent("DNS 유형", value: entry.values["DNS 유형"] ?? "확인 불가")
                     LabeledContent("기본 경로", value: "IPv4  " + (entry.values["IPv4"] ?? "—") + "   ·   IPv6  " + (entry.values["IPv6"] ?? "—"))
@@ -129,13 +128,16 @@ struct LuLuPolicy: Codable, Equatable {
         .appendingPathComponent("Library/Application Support/MARU WorkBench/network/lulu-policy.json")
     static let preferences = URL(fileURLWithPath:"/Library/Objective-See/LuLu/preferences.plist")
 
-    static func read(_ file: URL = location) throws -> Self {
+    static func prepareForEditing(_ file: URL = location) throws {
         if !FileManager.default.fileExists(atPath:file.path) {
             try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted,.sortedKeys]
             try encoder.encode(Self(newConnections:.allow,createRules:false)).write(to:file,options:.withoutOverwriting)
         }
+    }
+
+    static func read(_ file: URL = location) throws -> Self {
         let data = try Data(contentsOf:file)
         guard let fields = try JSONSerialization.jsonObject(with:data) as? [String:Any], fields.count == 2
         else { throw CocoaError(.fileReadCorruptFile) }
@@ -148,66 +150,110 @@ struct LuLuPolicy: Codable, Equatable {
             " → 새 규칙 생성 " + (createRules ? "예" : "아니요")
     }
 
-    func matches(_ file: URL = preferences) throws -> Bool {
+    enum Status: String {
+        case matched = "설정 일치"
+        case different = "설정 다름"
+        case disabled = "방화벽 꺼짐"
+        case blocking = "차단 모드"
+        case unavailable = "설정 확인 불가"
+    }
+
+    func status(_ file: URL = preferences) -> Status {
         struct Settings: Decodable {
             let disabled, blockMode, passiveMode: Bool
             let passiveModeAction, passiveModeRules: Int?
         }
-        let s = try PropertyListDecoder().decode(Settings.self,from:Data(contentsOf:file))
-        guard !s.disabled && !s.blockMode else { return false }
-        if newConnections == .ask { return !s.passiveMode }
-        return s.passiveMode && s.passiveModeAction == (newConnections == .allow ? 0 : 1)
-            && (s.passiveModeRules ?? 0) == (createRules ? 1 : 0)
+        guard let data = try? Data(contentsOf:file),
+              let s = try? PropertyListDecoder().decode(Settings.self,from:data) else { return .unavailable }
+        if s.disabled { return .disabled }
+        if s.blockMode { return .blocking }
+        if !s.passiveMode { return newConnections == .ask ? .matched : .different }
+        guard let action = s.passiveModeAction, (0...1).contains(action),
+              (0...1).contains(s.passiveModeRules ?? 0) else { return .unavailable }
+        return newConnections != .ask && action == (newConnections == .allow ? 0 : 1)
+            && (s.passiveModeRules ?? 0) == (createRules ? 1 : 0) ? .matched : .different
     }
 }
 
-final class LuLuDraft: ObservableObject {
-    @Published var notice = ""
-    @Published var pending = false
+@MainActor final class LuLuDraft: ObservableObject {
+    @Published var status: LuLuPolicy.Status?
+    @Published var detail = ""
+    @Published var error = ""
+
+    func refresh(policyFile: URL = LuLuPolicy.location, preferences: URL = LuLuPolicy.preferences) {
+        error = ""
+        guard FileManager.default.fileExists(atPath:policyFile.path) else {
+            status = nil
+            detail = "비교할 정책이 없습니다. 정책 파일 편집을 누르면 기본 파일을 만듭니다."
+            return
+        }
+        guard let policy = try? LuLuPolicy.read(policyFile) else {
+            status = nil
+            detail = "정책 파일을 읽을 수 없습니다. newConnections는 allow, ask, block 중 하나로, createRules는 true 또는 false로 저장하세요."
+            return
+        }
+        let result = policy.status(preferences)
+        status = result
+        switch result {
+        case .disabled: detail = "LuLu가 비활성화되어 연결 정책이 적용되지 않습니다."
+        case .blocking: detail = "차단 모드가 우선합니다. LuLu 설정에서 현재 모드를 확인하세요."
+        case .unavailable: detail = "LuLu의 저장된 설정을 확인할 수 없습니다. 앱을 열고 초기 설정을 확인하세요."
+        case .different: detail = "LuLu 설정 → 모드에서 직접 변경하세요. " + policy.instruction
+        case .matched:
+            if policy.newConnections == .ask { detail = "새 연결이 있을 때 허용 여부를 묻습니다." }
+            else {
+                detail = (policy.newConnections == .allow ? "미등록 앱도 경고 없이 연결됩니다." : "미등록 앱의 연결을 경고 없이 차단합니다.")
+                    + (policy.createRules ? " 새 규칙을 자동 저장합니다." : " 새 규칙은 저장하지 않습니다.")
+            }
+        }
+    }
 }
 
 struct LuLuControls: View {
-    let monitor: URL
+    let app: URL
     @StateObject private var draft = LuLuDraft()
-    private func check(openSettings: Bool) {
-        do {
-            let policy = try LuLuPolicy.read()
-            if (try? policy.matches()) == true {
-                draft.notice = "LuLu 설정 일치 · " + policy.instruction
-                draft.pending = false
-                return
-            }
-            draft.pending = true
-            draft.notice = "LuLu 설정의 모드에서 직접 선택하세요. " + policy.instruction + " 후 다시 확인하세요."
-            if openSettings {
-                let app = monitor.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-                if !NSWorkspace.shared.open(app) { draft.notice += " 메뉴 막대에서 LuLu 설정을 여세요." }
-            }
-        } catch { draft.notice = "정책 파일을 확인하세요. " + error.localizedDescription }
-    }
-    var body: some View {
-        VStack(alignment:.leading,spacing:7) {
-            HStack {
-                Button("LuLu 네트워크 모니터 열기") { NSWorkspace.shared.open(monitor) }
-                Button("기본 정책 적용하기…") { check(openSettings:true) }
-                Button("정책 파일 편집…") {
-                    do {
-                        if !FileManager.default.fileExists(atPath:LuLuPolicy.location.path) { _ = try LuLuPolicy.read() }
-                        let editor = URL(fileURLWithPath:"/System/Applications/TextEdit.app")
-                        NSWorkspace.shared.open([LuLuPolicy.location],withApplicationAt:editor,configuration:.init()) { _, error in
-                            if let error { DispatchQueue.main.async { draft.notice = error.localizedDescription } }
-                        }
-                        draft.notice = "newConnections에 allow, ask, block 중 하나를 입력하세요. createRules는 true 또는 false입니다."
-                    } catch { draft.notice = error.localizedDescription }
-                }.help(LuLuPolicy.location.path)
-            }
-            if !draft.notice.isEmpty { Text(draft.notice).font(.callout).textSelection(.enabled) }
-            if draft.pending { Button("적용 상태 다시 확인") { check(openSettings:false) } }
-            Text("Netiquette에서 현재 연결을 확인하고 LuLu 규칙에서 앱별로 차단하세요. 기본 정책은 미등록 앱의 연결도 경고 없이 허용합니다. 정책이 다르면 LuLu 설정에서 직접 변경합니다.")
-                .foregroundStyle(.secondary).font(.callout)
-        }.onAppear { if FileManager.default.fileExists(atPath:LuLuPolicy.location.path) { check(openSettings:false) } }
-        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
-            if draft.pending { check(openSettings:false) }
+    private var monitor: URL { app.appendingPathComponent("Contents/Resources/Netiquette.app") }
+
+    private func editPolicy() {
+        do { try LuLuPolicy.prepareForEditing() }
+        catch { draft.error = error.localizedDescription; return }
+        let editor = URL(fileURLWithPath:"/System/Applications/TextEdit.app")
+        NSWorkspace.shared.open([LuLuPolicy.location],withApplicationAt:editor,configuration:.init()) { _, error in
+            if let error { DispatchQueue.main.async { draft.error = error.localizedDescription } }
         }
+    }
+
+    private var actions: some View {
+        Group {
+            Button("연결 모니터",systemImage:"waveform.path.ecg") {
+                if !NSWorkspace.shared.open(monitor) { draft.error = "Netiquette를 열 수 없습니다." }
+            }.help("Netiquette에서 현재 연결 보기")
+            Button(draft.status == .different ? "기본 정책 적용하기…" : "LuLu 설정 열기…") {
+                if !NSWorkspace.shared.open(app) { draft.error = "메뉴 막대에서 LuLu 설정을 여세요." }
+            }
+            .help("LuLu 설정에서 안내에 따라 정책을 직접 적용합니다.")
+            Button("정책 파일 편집…",action:editPolicy).help(LuLuPolicy.location.path)
+        }
+    }
+
+    var body: some View {
+        HStack {
+            Label(draft.status?.rawValue ?? "정책 파일 확인 필요",
+                  systemImage:draft.status == .matched ? "checkmark.circle" : "exclamationmark.triangle")
+                .foregroundStyle(draft.status == .matched ? Color.primary : Color.orange)
+            Spacer()
+            Button("다시 확인",systemImage:"arrow.clockwise") { draft.refresh() }
+                .buttonStyle(.borderless)
+        }
+        Text(draft.detail).font(.callout).textSelection(.enabled)
+        ViewThatFits(in:.horizontal) {
+            HStack { actions }.fixedSize()
+            VStack(alignment:.leading) { actions }
+        }
+        if !draft.error.isEmpty { Text(draft.error).foregroundStyle(.orange) }
+        Text("Netiquette에서 연결을 확인하고 LuLu 규칙에서 앱별로 관리하세요. 정책 파일은 비교 기준이며 실제 설정은 LuLu에서 변경합니다.")
+            .foregroundStyle(.secondary).font(.callout)
+            .onAppear { draft.refresh() }
+            .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in draft.refresh() }
     }
 }

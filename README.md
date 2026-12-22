@@ -131,12 +131,12 @@ MARU는 두 저장소를 연결하고 로컬 상태를 조회합니다. 복제 �
 
 ## 터미널과 연결 정책
 
-**에이전트 → Herdr OMP → agent-workbench**에서 터미널을 선택합니다. **공통 테마 적용**은 현재 `~/.config/ghostty/themes/Maru`의 ANSI 16색과 배경, 글자, 선택 영역, 커서 색상을 읽어 Menlo 14pt로 저장합니다. 색상 변경 후 다시 적용하세요. 일반 창의 기본 프로필은 유지합니다. 터미널의 색상 지원과 글꼴 렌더링에 따라 표시가 달라질 수 있습니다. CLI에서도 `maru open herdr terminal` 또는 `maru open omp ghostty`로 엽니다.
+**개발환경 → 패키지 관리**와 **에이전트 → Herdr OMP → agent-workbench**는 마지막에 선택한 실행 터미널을 공유합니다. Herdr와 OMP를 어느 화면에서 열든 이 선택을 따릅니다. **공통 테마 적용**은 현재 `~/.config/ghostty/themes/Maru`의 ANSI 16색과 배경, 글자, 선택 영역, 커서 색상을 읽어 Menlo 14pt로 저장합니다. 색상 변경 후 다시 적용하세요. 일반 창의 기본 프로필은 유지합니다. 터미널의 색상 지원과 글꼴 렌더링에 따라 표시가 달라질 수 있습니다. CLI에서도 `maru open herdr terminal` 또는 `maru open omp ghostty`로 엽니다.
 
 **연결 → 네트워크**에서 Netiquette로 현재 연결을 확인하고 LuLu의 규칙 창에서 앱별 허용과 차단을 관리합니다. 연결이 짧거나 차단되면 목록에 표시되지 않을 수 있습니다.
 
 - **정책 파일 편집**은 `~/Library/Application Support/MARU WorkBench/network/lulu-policy.json`을 엽니다. `newConnections`는 `allow`, `ask`, `block` 중 하나이며 `createRules`는 새 규칙을 자동 저장할지 정합니다.
-- **기본 정책 적용하기**는 파일을 읽어 LuLu의 저장된 설정과 비교합니다. 다르면 LuLu 설정의 모드에서 안내에 따라 선택한 뒤 MARU로 돌아와 확인합니다. LuLu의 시스템 파일과 규칙 목록은 직접 수정하지 않습니다.
+- MARU로 돌아오면 정책 파일과 LuLu가 저장한 설정을 다시 비교합니다. 설정이 다르면 **기본 정책 적용하기**를 눌러 LuLu 설정의 모드에서 직접 선택합니다. 방화벽 꺼짐, 차단 모드, 판독 실패는 따로 표시합니다. LuLu의 시스템 파일과 규칙 목록은 직접 수정하지 않습니다.
 - 초기값은 `allow`와 `false`입니다. 기존 차단 규칙은 계속 적용되지만 새 앱도 경고 없이 외부에 연결할 수 있습니다. 다시 경고를 받으려면 `ask`를 저장하고 LuLu의 패시브 모드를 끄세요.
 
 ## 설치 및 운영

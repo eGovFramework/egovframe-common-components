@@ -20,17 +20,47 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
     @MainActor static func main() async throws {
         let homeURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:homeURL) }
+        for tool in ["herdr","omp"] {
+            precondition(LaunchTerminal.terminal.arguments(for:tool) == [tool,"terminal"])
+            precondition(LaunchTerminal.ghostty.arguments(for:tool) == [tool,"ghostty"])
+        }
+        let taskInput = TaskPanelDraft()
+        for name in ["","main","-task","My Task","한글","a/b","bad\n",String(repeating:"a",count:64)] {
+            taskInput.name = name
+            precondition(!taskInput.canStart)
+        }
+        for name in ["a","5-test",String(repeating:"x",count:63)] {
+            taskInput.name = name
+            precondition(taskInput.canStart)
+        }
         let policyFile = homeURL.appendingPathComponent("lulu-policy.json")
         let prefs = homeURL.appendingPathComponent("preferences.plist")
+        let policyDraft = LuLuDraft()
+        policyDraft.refresh(policyFile:policyFile,preferences:prefs)
+        precondition(policyDraft.status == nil && !FileManager.default.fileExists(atPath:policyFile.path))
+        try LuLuPolicy.prepareForEditing(policyFile)
         let desired = try LuLuPolicy.read(policyFile)
         precondition(desired.newConnections == .allow && !desired.createRules)
         for action in [0,1] {
             let values: [String:Any] = ["disabled":false,"blockMode":false,"passiveMode":true,"passiveModeRules":0,"passiveModeAction":action]
             try PropertyListSerialization.data(fromPropertyList:values,format:.xml,options:0).write(to:prefs)
-            let matches = try desired.matches(prefs)
-            precondition(matches == (action == 0))
+            precondition(desired.status(prefs) == (action == 0 ? .matched : .different))
         }
+        for (disabled,blocking,status) in [(true,false,LuLuPolicy.Status.disabled),(false,true,.blocking),(false,false,.different)] {
+            let settings = ["disabled":disabled,"blockMode":blocking,"passiveMode":false]
+            try PropertyListSerialization.data(fromPropertyList:settings,format:.xml,options:0).write(to:prefs)
+            policyDraft.refresh(policyFile:policyFile,preferences:prefs)
+            precondition(policyDraft.status == status)
+        }
+        try JSONEncoder().encode(LuLuPolicy(newConnections:.ask,createRules:false)).write(to:policyFile)
+        policyDraft.refresh(policyFile:policyFile,preferences:prefs)
+        precondition(policyDraft.status == .matched)
+        try FileManager.default.removeItem(at:prefs)
+        policyDraft.refresh(policyFile:policyFile,preferences:prefs)
+        precondition(policyDraft.status == .unavailable)
         try Data("{}".utf8).write(to:policyFile)
+        policyDraft.refresh(policyFile:policyFile,preferences:prefs)
+        precondition(policyDraft.status == nil)
         precondition((try? LuLuPolicy.read(policyFile)) == nil)
         let source = homeURL.appendingPathComponent(".config/ghostty/themes/Maru")
         try FileManager.default.createDirectory(at:source.deletingLastPathComponent(),withIntermediateDirectories:true)

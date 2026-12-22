@@ -16,11 +16,19 @@ struct WorkList: Decodable { let tasks: [WorkItem] }
     @Published var tools = [ManagedTool]()
     @Published var items = [WorkItem]()
     @Published var busy = false
+    @Published var activity = ""
     @Published var loaded = false
     @Published var note = ""
     @Published var failure = ""
     func perform(_ command: String, _ args: [String] = [], then: @escaping () -> Void = {}) {
         guard !busy else { return }
+        switch command {
+        case "packages": activity = args == ["list"] ? "설치 상태 확인 중…" : (args.last ?? "")+" 패키지 변경 중…"
+        case "tasks": activity = "작업 목록 불러오는 중…"
+        case "start": activity = "브랜치와 워크트리 만드는 중…"
+        case "open": activity = (args.first ?? "")+" 실행 중…"
+        default: activity = "처리 중…"
+        }
         busy = true
         failure = ""
         note = ""
@@ -50,7 +58,7 @@ struct WorkList: Decodable { let tasks: [WorkItem] }
 struct Feedback: View {
     @ObservedObject var w: Workspace
     var body: some View {
-        if w.busy { ProgressView("처리 중…").controlSize(.small) }
+        if w.busy { ProgressView(w.activity).controlSize(.small) }
         if !w.failure.isEmpty {
             Label(w.failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
         }
@@ -64,7 +72,23 @@ final class ToolPanelDraft: ObservableObject {
     @Published var action = ""
 }
 
+enum LaunchTerminal: String, CaseIterable {
+    case ghostty, terminal
+    var label: String { self == .ghostty ? "Ghostty" : "macOS 터미널" }
+    func arguments(for tool: String) -> [String] { [tool, rawValue] }
+}
+
+struct TerminalChoice: View {
+    @Binding var selection: LaunchTerminal
+    var body: some View {
+        Picker("실행 터미널",selection:$selection) {
+            ForEach(LaunchTerminal.allCases,id: \.self) { Text($0.label).tag($0) }
+        }.pickerStyle(.segmented).fixedSize()
+    }
+}
+
 struct ToolPanel: View {
+    @AppStorage("workspaceTerminal") private var terminal = LaunchTerminal.ghostty
     @ObservedObject var w: Workspace
     @ObservedObject var m: Model
     @StateObject private var draft = ToolPanelDraft()
@@ -76,7 +100,8 @@ struct ToolPanel: View {
     }
     var body: some View {
         Section("패키지 관리") {
-            Feedback(w: w)
+            Feedback(w:w)
+            TerminalChoice(selection:$terminal).disabled(w.busy)
             ForEach(w.tools) { tool in
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
@@ -89,7 +114,9 @@ struct ToolPanel: View {
                     Spacer()
                     if ["gh","chezmoi","git"].contains(tool.id) { Label("필수",systemImage:"lock").foregroundStyle(.secondary) }
                     if ["herdr","omp"].contains(tool.id) && ["MARU 관리","외부 관리"].contains(tool.status) {
-                        Button("실행",systemImage:"terminal"){w.perform("open",[tool.id])}.accessibilityLabel(tool.id+" 실행")
+                        Button("실행",systemImage:"terminal"){w.perform("open",terminal.arguments(for:tool.id))}
+                            .help(terminal.label+"에서 "+tool.id+" 열기")
+                            .accessibilityLabel(terminal.label+"에서 "+tool.id+" 실행")
                     }
                     if tool.id=="omp" && tool.status=="설치 기록 확인 필요" {
                         Button("기록 복구…"){request("repair",tool.id)}
@@ -127,12 +154,23 @@ final class TaskPanelDraft: ObservableObject {
     @Published var agent = true
     @Published var confirm = false
     @Published var limit = 20
+    var nameError: String? {
+        if name.isEmpty { return nil }
+        if name == "main" { return "기본 브랜치 main은 사용할 수 없습니다." }
+        if name.utf8.count > 63 { return "작업 이름은 63자까지 입력할 수 있습니다." }
+        if name.hasPrefix("-") { return "영문 소문자 또는 숫자로 시작하세요." }
+        if !name.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }) {
+            return "영문 소문자, 숫자, 하이픈만 입력하세요."
+        }
+        return nil
+    }
+    var canStart: Bool { !name.isEmpty && nameError == nil }
 }
 
 struct TaskPanel: View {
     @ObservedObject var w: Workspace
     @StateObject private var draft = TaskPanelDraft()
-    @AppStorage("workspaceTerminal") private var terminal = "ghostty"
+    @AppStorage("workspaceTerminal") private var terminal = LaunchTerminal.ghostty
     var matches: [WorkItem] {
         w.items.filter { item in
             (draft.filter == "전체" || draft.filter == item.label ||
@@ -143,28 +181,25 @@ struct TaskPanel: View {
     var body: some View {
         Section("agent-workbench") {
             HStack {
-                Picker("터미널", selection:$terminal) {
-                    Text("Ghostty").tag("ghostty")
-                    Text("기본 터미널").tag("terminal")
-                }.pickerStyle(.segmented).fixedSize()
+                TerminalChoice(selection:$terminal)
                 Spacer()
                 Button("공통 테마 적용") {
                     w.note = ""; w.failure = ""
                     do {
                         try MaruTheme.apply()
-                        w.note = "새 MARU 창에 Maru 색상과 Menlo 14pt를 적용했습니다."
+                        w.note = "두 터미널의 새 창에 Maru 색상과 Menlo 14pt를 적용합니다."
                     } catch { w.failure = error.localizedDescription }
                 }
             }.disabled(w.busy)
             HStack {
-                Button("Herdr 열기", systemImage: "rectangle.split.2x1") { w.perform("open", ["herdr",terminal]) }
-                Button("OMP 열기", systemImage: "terminal") { w.perform("open", ["omp",terminal]) }
+                Button("Herdr 열기", systemImage: "rectangle.split.2x1") { w.perform("open", terminal.arguments(for:"herdr")) }
+                Button("OMP 열기", systemImage: "terminal") { w.perform("open", terminal.arguments(for:"omp")) }
                 Spacer()
-                Button("작업 불러오기", systemImage: "arrow.clockwise") { w.perform("tasks", ["--all"]) }.keyboardShortcut("r")
+                Button(w.loaded ? "작업 새로고침" : "작업 불러오기", systemImage: "arrow.clockwise") { w.perform("tasks", ["--all"]) }.keyboardShortcut("r").help("연결한 저장소의 scripts/task를 실행합니다 (⌘R)")
             }.disabled(w.busy)
-            Text("공통 테마는 MARU에서 여는 새 창에만 사용합니다. 색상을 변경한 뒤 다시 적용하세요. 목록 조회와 새 작업 생성은 해당 저장소의 scripts/task를 실행합니다.")
+            Text("터미널 선택은 패키지 관리와 공유합니다. 테마는 MARU에서 새로 여는 두 터미널에 적용됩니다.")
                 .font(.callout).foregroundStyle(.secondary)
-            Feedback(w: w)
+            Feedback(w:w)
         }
         Section("새 작업") {
             TextField("작업 이름", text: $draft.name, prompt: Text("예시  py-card-merge"))
@@ -172,10 +207,14 @@ struct TaskPanel: View {
                 Toggle("OMP 함께 시작", isOn: $draft.agent).toggleStyle(.checkbox)
                 Spacer()
                 Button("Herdr에서 시작…") { draft.confirm = true }.buttonStyle(.borderedProminent)
-                    .disabled(w.busy || draft.name.isEmpty)
+                    .disabled(w.busy || !draft.canStart)
             }
-            Text("Herdr를 먼저 열어 주세요. 영문 소문자, 숫자, 하이픈으로 이름을 지정합니다.")
-                .font(.callout).foregroundStyle(.secondary)
+            if let error = draft.nameError {
+                Label(error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).font(.callout)
+            } else {
+                Text("Herdr를 먼저 여세요. 새 작업은 연결한 저장소의 scripts/task로 만듭니다.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }.confirmationDialog("새 브랜치와 워크트리를 만들까요?", isPresented: $draft.confirm, titleVisibility: .visible) {
             Button("작업 시작") { w.perform("start", [draft.name] + (draft.agent ? ["--omp"] : [])) { draft.name = "" } }
             Button("취소", role: .cancel) {}
