@@ -60,6 +60,24 @@ class LocalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 w.open_tool("omp","unknown")
 
+    def test_profile_runs_both_tools_in_shell(self):
+        folder = w.STATE.parent/"terminal"
+        folder.mkdir()
+        (folder/"Maru.plist").write_bytes(w.plistlib.dumps({"name":"test"}))
+        root = self.root/"project ' $(false)"
+        root.mkdir()
+        for name in ("herdr","omp"):
+            tool = self.root/"bin"/name
+            tool.write_text("#!/bin/sh\npwd\n")
+            tool.chmod(0o755)
+            with patch.object(w,"repo",return_value=root), patch.object(w,"run") as launch, patch.object(w,"focus_herdr"):
+                w.open_tool(name,"terminal")
+                profile = w.plistlib.loads(launch.call_args.args[-1].read_bytes())
+            self.assertFalse(profile["RunCommandAsShell"])
+            self.assertTrue(profile["CommandString"].startswith("/usr/bin/env "))
+            result = subprocess.run(["/bin/zsh","-f","-c",profile["CommandString"]],check=True,capture_output=True,text=True)
+            self.assertEqual(result.stdout.strip(),str(root))
+
     def test_required(self):
         for name in w.REQUIRED:
             (self.root/"Brewfile").write_text(f'brew "{name}"\n')

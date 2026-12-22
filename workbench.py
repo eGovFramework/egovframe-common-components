@@ -316,17 +316,18 @@ def open_tool(name, terminal, selector=None):
         run("/usr/bin/open","-na",ghostty,"--args",*flags,"--working-directory="+str(root),"-e",*command)
     else:
         folder.mkdir(parents=True,exist_ok=True)
-        launch = "exec "+shlex.join(command)
+        launch = shlex.join(command)
         source = folder/"Maru.plist"
         themed = source.is_file()
         target = folder/(name+(".terminal" if themed else ".command"))
         with tempfile.NamedTemporaryFile(dir=folder,delete=False) as temp:
             if themed:
                 profile = plistlib.loads(source.read_bytes())
-                profile.update(name="MARU "+name,CommandString=launch,RunCommandAsShell=True)
+                # Run inside the login shell so quoted paths survive Terminal profile import.
+                profile.update(name="MARU "+name,CommandString=launch,RunCommandAsShell=False)
                 plistlib.dump(profile,temp)
             else:
-                temp.write(("#!/bin/sh\n"+launch+"\n").encode())
+                temp.write(("#!/bin/sh\nexec "+launch+"\n").encode())
                 os.fchmod(temp.fileno(),0o700)
         os.replace(temp.name,target)
         run("/usr/bin/open","-a","/System/Applications/Utilities/Terminal.app",target)
