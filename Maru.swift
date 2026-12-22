@@ -164,8 +164,8 @@ func query(_ command:String,_ extra:[String]=[],input:String? = nil, progress:(@
         }
     }
 }
-let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업","백신 검사","업무 및 복구","설치 및 운영","개발 런타임"] + StudioPage.items.prefix(6).map{$0.title} + ["프로젝트 모음","환경 기준 점검"] + StudioPage.items.dropFirst(6).map{$0.title} + ["AX 작업 공간","AI 비서 연동"]
-let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase","shippingbox","chevron.left.forwardslash.chevron.right"] + StudioPage.items.prefix(6).map{$0.icon} + ["square.grid.2x2","checklist"] + StudioPage.items.dropFirst(6).map{$0.icon} + ["rectangle.3.group","bubble.left.and.bubble.right"]
+let pages = ["개요","보안 설정","네트워크","개발 도구","점검 보고서","저장소","GitHub 및 Git","에이전트 작업","백신 검사","업무 및 복구","설치 및 운영","개발 런타임"] + StudioPage.items.prefix(6).map{$0.title} + ["프로젝트 모음","환경 기준 점검"] + StudioPage.items.dropFirst(6).map{$0.title} + ["AX 작업 공간","AI 비서 연동"] + EnvironmentTab.items.map(\.label)
+let icons = ["rectangle.grid.2x2","lock.shield","network","hammer","doc.text","folder.badge.gearshape","arrow.triangle.branch","list.bullet.rectangle","shield.lefthalf.filled","briefcase","shippingbox","chevron.left.forwardslash.chevron.right"] + StudioPage.items.prefix(6).map{$0.icon} + ["square.grid.2x2","checklist"] + StudioPage.items.dropFirst(6).map{$0.icon} + ["rectangle.3.group","bubble.left.and.bubble.right"] + EnvironmentTab.items.map(\.icon)
 struct MenuGroup: Identifiable {
     let title, symbol:String
     let routes:[Int]
@@ -177,9 +177,16 @@ struct MenuGroup: Identifiable {
         self.routes=routes
         self.labels=labels
     }
+    private static func environment(_ profile:String,_ title:String,_ icon:String) -> MenuGroup {
+        let tabs = EnvironmentTab.items.enumerated().filter { $0.element.profile == profile }
+        return MenuGroup(title,icon,tabs.map { EnvironmentTab.start + $0.offset },tabs.map { $0.element.label })
+    }
     static let all:[MenuGroup] = [
         .init("프로젝트","folder",[18,12,22,24],["목록","Java 점검","파일 반입","문서"]),
         .init("개발 환경","hammer",[3,11,16,13,14],["패키지","런타임","터미널","데이터베이스","컨테이너"]),
+        environment("si","실행환경","play.rectangle"),
+        environment("public","운영환경","server.rack"),
+        environment("llm","로컬 LLM 환경","cpu"),
         .init("Git","arrow.triangle.branch",[6,5],["계정 및 인증","저장소 연결"]),
         .init("에이전트","person.2",[7,21,20,26,28],["Herdr · OMP","워크트리","기기 및 로컬 AI","토큰 최적화","AI 비서 연동"]),
         .init("연결","network",[2,17,9],["네트워크","SSH 및 앱","업무 계정"]),
@@ -197,7 +204,7 @@ struct MenuGroup: Identifiable {
     static func matches(_ term:String) -> [Int] {
         let found:[Int] = all.flatMap { group in
             zip(group.routes, group.labels).compactMap { route, label in
-                let text = [group.title, label, pages[route], keywords[route] ?? ""].joined(separator:" ")
+                let text = [group.title, label, pages[route], keywords[route] ?? EnvironmentTab.at(route)?.keywords ?? ""].joined(separator:" ")
                 return text.localizedCaseInsensitiveContains(term) ? route : nil
             }
         }
@@ -215,6 +222,22 @@ struct Board:View {
  @ObservedObject var locations:Locations
  @Environment(\.openSettings) private var openSettings
  @StateObject var standards=Standards()
+ @StateObject var execution=Standards()
+ @StateObject var production=Standards()
+ @StateObject var inference=Standards()
+ func checks(_ tab:EnvironmentTab) -> Standards {
+    switch tab.profile {
+    case "llm": return inference
+    case "public": return production
+    default: return execution
+    }
+ }
+ func manage(_ index:Int,_ profile:String) {
+    if index==10 { ops.profile=profile }
+    if index==28 { assistants.choice=profile }
+    if index==11 { runtimes.folder=nil }
+    m.navigate(index)
+ }
  @StateObject var assistants=AssistantModel()
  @StateObject var portfolio=Portfolio()
  @StateObject var repos=Repos()
@@ -253,11 +276,10 @@ struct Board:View {
     case 2: NetworkPanel(model:m)
     case 28: AssistantPanel(model:assistants)
     case 19:
-        StandardsPanel(model:standards) { index,profile in
-            if index==10 { ops.profile=profile }
-            if index==28 { assistants.choice=profile }
-            if index==11 { runtimes.folder=nil }
-            m.tab=index
+        StandardsPanel(model:standards,navigate:manage)
+    case EnvironmentTab.start...:
+        if let tab = EnvironmentTab.at(selected) {
+            EnvironmentPanel(tab:tab,model:checks(tab),refresh:m.studioRefresh,navigate:manage)
         }
     case 12...17,20...26:
         if let page = StudioPage.at(selected) { StudioPanel(page:page,refresh:m.studioRefresh,initialFolder:m.projectPath) }
@@ -347,7 +369,7 @@ struct Board:View {
         }
     }.padding(20).frame(width:500,height:420)
  }
- func reload(_ route:Int, manual:Bool = false) {
+ func reload(_ route:Int, manual:Bool = false, from oldRoute:Int? = nil) {
     switch route {
     case 3:
         m.loadReadiness()
@@ -362,6 +384,15 @@ struct Board:View {
     case 11: runtimes.load()
     case 18: portfolio.refresh()
     case 19: standards.load()
+    case EnvironmentTab.start...:
+        if let tab = EnvironmentTab.at(route) {
+            if manual { m.studioRefresh += 1 }
+            let model = checks(tab)
+            let sameEnvironment = oldRoute.flatMap(EnvironmentTab.at)?.profile == tab.profile
+            if tab.needsChecks && (!sameEnvironment || model.report == nil) {
+                model.load(tab.profile)
+            }
+        }
     case 28: assistants.run()
     case 12...17,20...26:
         if manual { m.studioRefresh += 1 }
@@ -395,9 +426,9 @@ struct Board:View {
             content
         }.formStyle(.grouped).id(selected)
         }
-        }.navigationTitle(group.title).onChange(of:selected){_,page in
+        }.navigationTitle(group.title).onChange(of:selected){old,page in
             if StudioPage.at(page) == nil { m.projectPath=nil }
-            reload(page)
+            reload(page,from:old)
         }
         .toolbar {
             ToolbarItemGroup {

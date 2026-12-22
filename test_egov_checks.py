@@ -70,6 +70,46 @@ class EgovChecks(unittest.TestCase):
             self.assertIn('Maven 캐시', detail)
             self.assertIn('구동 미확인', detail)
 
+    def test_inventory_missing_and_non_binary_artifacts(self):
+        for suffix in ('-sources.jar', '.jar.lastUpdated', '.pom'):
+            self.jar('org/springframework/spring-webmvc', '6.2.0', suffix)
+        rows = egov.jar_inventory()
+        self.assertEqual({row['label'] for row in rows},
+                         {'eGovFrame RTE', 'Spring MVC', 'MyBatis', 'JPA', 'JDBC', '내장 WAS'})
+        for row in rows:
+            self.assertEqual((row['state'], row['filename'], row['version']), ('missing', '', ''))
+
+    def test_inventory_lists_each_binary_and_keeps_compatible_summary(self):
+        artifact = 'org/springframework/spring-webmvc'
+        for version in ('5.3.39', '6.2.9', '6.2.10', '7.0.0-RC1', '7.0.0'):
+            self.jar(artifact, version)
+        (self.root/'.m2/repository'/artifact/'7.0.0/spring-webmvc-7.0.0.jar').write_bytes(b'')
+        rows = [row for row in egov.jar_inventory() if row['label'] == 'Spring MVC']
+        self.assertEqual({row['version']: row['state'] for row in rows},
+                         {'5.3.39': 'different', '6.2.9': 'ready', '6.2.10': 'ready',
+                          '7.0.0-RC1': 'unknown', '7.0.0': 'unknown'})
+        self.assertEqual(len({row['id'] for row in rows}), len(rows))
+        for row in rows:
+            self.assertEqual(row['filename'], 'spring-webmvc-'+row['version']+'.jar')
+        self.assertIn('6.2.10', egov.inspect(['spring-mvc'], {})['spring-mvc'][1])
+
+    def test_inventory_checks_each_rte_module_and_hides_untrusted_names(self):
+        base = 'org/egovframe/rte/'
+        entry = base+'ptl/mvc/EgovController'
+        self.jar(base+'egovframe-rte-ptl-mvc', '5.0.2', entry=entry)
+        self.jar(base+'org.egovframe.rte.ptl.mvc', '4.3.0', entry=entry)
+        self.jar(base+'egovframe-rte-fdl-cmmn', '5.0.2', entry=entry)
+        self.jar(base+'egovframe-rte-private-name', '5.0.2', entry=entry)
+        self.jar('org/mybatis/mybatis', '3.0-private-name', entry='org/apache/ibatis/session/SqlSession')
+        rows = egov.jar_inventory()
+        self.assertEqual({row['filename']: row['state'] for row in rows if row['filename']},
+                         {'egovframe-rte-ptl-mvc-5.0.2.jar': 'ready',
+                          'org.egovframe.rte.ptl.mvc-4.3.0.jar': 'different',
+                          'egovframe-rte-fdl-cmmn-5.0.2.jar': 'unknown'})
+        self.assertNotIn('private-name', str(rows))
+        self.assertNotIn('/', str(rows))
+        self.assertEqual(next(row['state'] for row in rows if row['label'] == 'MyBatis'), 'unknown')
+
     def test_jdbc_and_jpa_require_matching_classes_not_a_database_client(self):
         self.jar('org/postgresql/postgresql', '42.7.1')
         self.assertEqual(egov.inspect(['jdbc'], {})['jdbc'][0], 'unknown')

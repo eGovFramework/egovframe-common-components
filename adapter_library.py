@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import unicodedata
 from urllib.parse import quote, urljoin, urlsplit
 
 
@@ -121,6 +122,27 @@ def _identity(repo, sha):
     return hashlib.sha256(f'{repo}@{sha}'.encode()).hexdigest()
 
 
+DEFAULT_GROUP = 'Qwen4'
+
+
+def valid_group(name):
+    return (isinstance(name, str) and name.casefold() != DEFAULT_GROUP.casefold()
+            and re.fullmatch(r'[A-Za-z0-9가-힣][A-Za-z0-9가-힣 ._-]{0,63}', unicodedata.normalize('NFC', name))
+            and '..' not in name and not name.endswith((' ', '.')))
+
+
+def group_folder(root, group):
+    root = Path(root)
+    _check(not root.is_symlink(), '보관함 링크를 확인하세요.')
+    if group == DEFAULT_GROUP:
+        return root
+    _check(valid_group(group), '모델 이름을 확인하세요.')
+    folder = root / 'models' / group
+    _check(not folder.parent.is_symlink() and not folder.is_symlink() and folder.is_dir(),
+           '모델 폴더를 확인하세요.')
+    return folder
+
+
 def _folder(root):
     root = Path(root)
     folder = root / 'adapters'
@@ -219,7 +241,8 @@ def _weights(path):
 
 
 @_public
-def download(root, repo, revision, token):
+def download(root, repo, revision, token, group=DEFAULT_GROUP):
+    group_folder(root, group)
     _check(_hex(token, 64), '다운로드를 먼저 미리 보세요.')
     manifest, expected = _resolve(root, repo, revision)
     _check(token == expected, '다운로드 정보가 변경되었습니다. 다시 미리 보세요.')
@@ -231,7 +254,7 @@ def download(root, repo, revision, token):
         config = _fetch(stage, url, _CONFIG, manifest['files'][_CONFIG])
         _check(_object(config.read_bytes()).get('peft_type') == 'LORA', 'PEFT LoRA 설정이 아닙니다.')
         _weights(_fetch(stage, url, _WEIGHTS, manifest['files'][_WEIGHTS]))
-        manifest.update(scale=1.0, enabled=False)
+        manifest.update(scale=1.0, enabled=False, linked=group == DEFAULT_GROUP)
         (stage / 'preset.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
         stage.rename(folder / manifest['id'])
 
@@ -241,7 +264,12 @@ def _settings(scale, enabled):
            '배율은 0~2, 선택 값은 켜기 또는 끄기여야 합니다.')
 
 
-def _presets(folder):
+def _presets(root, group):
+    model = group_folder(root, group)
+    folder = _folder(root)
+    presets = model / 'presets'
+    if group != DEFAULT_GROUP:
+        _check(not presets.is_symlink(), '프리셋 폴더 링크를 확인하세요.')
     if not folder.exists():
         return
     for path in sorted(folder.iterdir()):
@@ -249,7 +277,8 @@ def _presets(folder):
             continue
         preset = path / 'preset.json'
         _check(not path.is_symlink() and path.is_dir() and not preset.is_symlink() and preset.is_file())
-        _check(preset.stat().st_size <= 8192)
+        info = preset.stat()
+        _check(info.st_nlink == 1 and info.st_size <= 8192)
         data = _object(preset.read_bytes())
         _repo(data.get('repo'))
         _check(_hex(data.get('revision'), 40) and data.get('id') == path.name == _identity(data['repo'], data['revision']))
@@ -261,16 +290,31 @@ def _presets(folder):
             src = path / name
             _check(isinstance(item, dict) and not src.is_symlink() and src.is_file())
             size = _size(item.get('size'))
-            _check(src.stat().st_size == size, 'LoRA 원본 크기가 변경되었습니다.')
+            info = src.stat()
+            _check(info.st_nlink == 1 and info.st_size == size, 'LoRA 원본 링크와 크기를 확인하세요.')
             total += size
+        # Original downloads predate groups and belong to Qwen4. Other groups
+        # store only their own overrides; the immutable weights stay shared.
+        if group != DEFAULT_GROUP:
+            preset = presets / path.name / 'preset.json'
+            _check(not preset.parent.is_symlink() and not preset.is_symlink())
+            data.update(scale=1.0, enabled=False, linked=preset.exists())
+            if data['linked']:
+                info = preset.stat()
+                _check(preset.is_file() and info.st_nlink == 1 and info.st_size <= 8192)
+                settings = _object(preset.read_bytes())
+                _settings(settings.get('scale'), settings.get('enabled'))
+                data.update(scale=settings['scale'], enabled=settings['enabled'])
+        _check(not (preset.parent / 'adapter_config.scaled.json').is_symlink())
+        _check(type(data.get('linked', True)) is bool)
         yield preset, data, _size(total)
 
 
 @_public
-def adapters(root):
+def adapters(root, group=DEFAULT_GROUP):
     return [dict(id=data['id'], repo=data['repo'], revision=data['revision'], bytes=size,
-                 scale=data['scale'], enabled=data['enabled'])
-            for _, data, size in _presets(_folder(root))]
+                 scale=data['scale'], enabled=data['enabled'], linked=data.get('linked', True))
+            for _, data, size in _presets(root, group)]
 
 
 def _scaled_config(folder, scale):
@@ -288,12 +332,14 @@ def _scaled_config(folder, scale):
 
 
 @_public
-def edit(root, id, scale, enabled):
+def edit(root, id, scale, enabled, group=DEFAULT_GROUP):
     _settings(scale, enabled)
-    records = list(_presets(_folder(root)))
+    records = list(_presets(root, group))
     selected = next((row for row in records if row[1]['id'] == id), None)
     _check(selected, '저장된 LoRA를 선택하세요.')
-    override = _scaled_config(selected[0].parent, scale)
+    override = _scaled_config(_folder(root) / id, scale)
+    selected[1]['linked'] = True
+    selected[0].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     changes = [row for row in records if enabled and row[1]['enabled'] and row is not selected]
     # Deselect first so an interrupted edit cannot activate two candidates.
     for path, data, _ in changes + [selected]:
@@ -306,5 +352,6 @@ def edit(root, id, scale, enabled):
                 config.write_text(override, encoding='utf-8')
                 config.replace(path.parent / config.name)
             updated = Path(tmp) / 'preset.json'
-            updated.write_text(json.dumps(data, indent=2), encoding='utf-8')
+            settings = data if group == DEFAULT_GROUP else dict(scale=data['scale'], enabled=data['enabled'])
+            updated.write_text(json.dumps(settings, indent=2), encoding='utf-8')
             updated.replace(path)

@@ -77,6 +77,54 @@ class AdapterLibrary(unittest.TestCase):
         with self.assertRaises(ValueError):
             a.plan(self.root, REPO, 'main')
 
+    def test_model_presets_share_originals_not_candidates_or_scales(self):
+        one = self.install()
+        a.edit(self.root, one['id'], 0.25, True)
+        original = self.root/'adapters'/one['id']
+        legacy = json.loads((original/'preset.json').read_bytes())
+        legacy.pop('linked', None)
+        (original/'preset.json').write_text(json.dumps(legacy))
+        before = {p.name: p.read_bytes() for p in original.iterdir()}
+        group = 'Local 7B'
+        folder = self.root/'models'/group
+        folder.mkdir(parents=True)
+        self.assertFalse(a.adapters(self.root, group)[0]['linked'])
+        self.meta['sha'] = '2' * 40
+        plan = a.plan(self.root, REPO, 'main')
+        a.download(self.root, REPO, 'main', plan['token'], group)
+        two = next(row for row in a.adapters(self.root) if row['id'] != one['id'])
+        self.assertFalse(two['linked'])
+        requests = self.requests.copy()
+        a.edit(self.root, one['id'], 2, True, group)
+        a.edit(self.root, two['id'], 0.5, True, group)
+        rows = {r['id']: r for r in a.adapters(self.root, group)}
+        self.assertEqual(rows[one['id']], dict(one, scale=2, enabled=False))
+        self.assertEqual(rows[two['id']], dict(two, linked=True, scale=0.5, enabled=True))
+        self.assertEqual([r for r in a.adapters(self.root) if r['enabled']], [dict(one, scale=0.25, enabled=True)])
+        self.assertEqual(before, {p.name: p.read_bytes() for p in original.iterdir()})
+        scaled = folder/'presets'/one['id']/'adapter_config.scaled.json'
+        self.assertEqual(json.loads(scaled.read_bytes())['lora_alpha'], 16)
+        self.assertEqual(requests, self.requests)
+
+    def test_group_preset_symlinks_never_receive_updates(self):
+        item = self.install()
+        folder = self.root/'models'/'Local'
+        folder.mkdir(parents=True)
+        outside = self.root/'outside'
+        outside.mkdir()
+        for link in (folder/'presets', folder/'presets'/item['id']):
+            link.parent.mkdir(exist_ok=True)
+            link.symlink_to(outside)
+            with self.assertRaises(ValueError):
+                a.edit(self.root, item['id'], 1, True, 'Local')
+            link.unlink()
+        preset = folder/'presets'/item['id']
+        preset.mkdir()
+        (preset/'adapter_config.scaled.json').symlink_to(outside/'scaled')
+        with self.assertRaises(ValueError):
+            a.edit(self.root, item['id'], 1, True, 'Local')
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_scale_uses_original_alpha_including_layer_overrides(self):
         self.files[CONFIG] = b'{"peft_type":"LORA","lora_alpha":16,"alpha_pattern":{"layer":4}}'
         self.metadata()

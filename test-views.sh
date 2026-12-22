@@ -272,8 +272,22 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         precondition(draft.kind == "java" && !draft.templates.contains("egov"))
         draft.name = "../invalid"
         precondition(!draft.valid)
+        for (fault,parent) in [("health","splash"),("mmproj","qwen4"),("brain-workbench","qwen4"),("trend","")] {
+            let rows = ["apple-silicon","splash","health","qwen4","mmproj","brain-workbench","trend","tailscale"].map {
+                EnvironmentCheck.Item(id:$0,category:"environment",state:$0 == fault ? "missing":"ready",
+                                      detail:"",label:nil,required:!["trend","tailscale"].contains($0),conditional:nil)
+            }
+            let report = EnvironmentCheck(rows:rows,settings:nil,source:"bundled",profile:"llm",revision:"",token:"",
+                                          saved:nil,previous:nil,notice:nil,probed:true,changes:[])
+            let required = report.dashboard.filter(\.required)
+            precondition(required.map(\.id) == ["apple-silicon","splash","qwen4"])
+            precondition(required.filter{$0.state != "ready"}.map(\.id) == (parent.isEmpty ? [] : [parent]))
+        }
         let groups = MenuGroup.all
-        precondition(groups.count == 7 && groups.flatMap{$0.routes}.sorted() == pages.indices.filter{![0,15,27].contains($0)})
+        precondition(groups.flatMap{$0.routes}.sorted() == pages.indices.filter{![0,15,27].contains($0)})
+        for term in ["eGovFrame JAR","mmproj","Splash API","MARU Trend"] {
+            precondition(MenuGroup.matches(term).contains { EnvironmentTab.at($0) != nil })
+        }
         precondition(groups.allSatisfy{$0.labels.count == $0.routes.count && $0.routes.first == $0.id})
         precondition(MenuGroup.matches("clamav") == [8] && MenuGroup.matches("SSH") == [17])
         precondition(MenuGroup.matches("자바없는메뉴").isEmpty)

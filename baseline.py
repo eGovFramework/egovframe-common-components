@@ -254,6 +254,9 @@ def audit(data,token=None):
 
 
 def main(args):
+    if args == ["si","jars"]:
+        import egov_checks
+        return egov_checks.jar_inventory()
     if len(args)==2 and args[1]=="scope":
         import environment_choices
         require(args[0] in ("si","public"),"제품 설정 대상이 아닙니다.")

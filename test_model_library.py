@@ -1,5 +1,7 @@
 import hashlib
 import io
+import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -17,6 +19,53 @@ class ModelLibrary(unittest.TestCase):
         root=patch.object(backup,'ROOT',self.root)
         root.start()
         self.addCleanup(root.stop)
+
+    def request(self,verb,group):
+        with patch.object(library.sys,'stdin',io.TextIOWrapper(io.BytesIO(json.dumps(dict(group=group)).encode()))):
+            return library.main([verb])
+
+    def test_offline_model_switch_classifies_only_local_gguf(self):
+        with patch.object(library.ops_transport,'network_allowed',return_value=False),patch.object(backup.token_servers,'connection') as ssh:
+            name='로컬 7B'
+            group=self.request('create',name)
+            folder=self.root/'models'/name
+            self.assertEqual(Path(group['modelFolder']),folder)
+            self.assertEqual(group['models'],[])
+            (folder/'local.gguf').write_bytes(b'GGUF1')
+            (folder/'Local-MMPROJ.GGUF').write_bytes(b'GGUF2')
+            (folder/'bad.gguf').write_bytes(b'not a model')
+            (folder/'alias.gguf').symlink_to(folder/'local.gguf')
+            outside=self.root/'outside.gguf'
+            outside.write_bytes(b'GGUF3')
+            os.link(outside,folder/'linked.gguf')
+            (folder/'nested.gguf').mkdir()
+            self.assertEqual(self.request('create','Second')['models'],[])
+            rows=self.request('select',name)['models']
+            self.assertEqual({r['filename']:r['projector'] for r in rows},{'local.gguf':False,'Local-MMPROJ.GGUF':True})
+            status=library.main(['status'])
+            self.assertEqual(status['models'],backup.items())
+            self.assertEqual(status['group'],'Qwen4')
+            self.assertCountEqual(status['groups'],['Qwen4',name,'Second'])
+            ssh.assert_not_called()
+
+    def test_model_names_cannot_escape_or_redirect_the_library(self):
+        for name in ['../escape','/tmp','a/b','a:b','Qwen4','qwen4','.hidden','a\\nb','a'*65]:
+            with self.subTest(name=name),self.assertRaises(ValueError):
+                self.request('create',name)
+        outside=self.root/'outside'
+        outside.mkdir()
+        models=self.root/'models'
+        models.symlink_to(outside)
+        with self.assertRaises(ValueError):
+            self.request('create','New')
+        models.unlink()
+        models.mkdir()
+        (models/'Link').symlink_to(outside)
+        for verb in ('select','create'):
+            with self.assertRaises(ValueError):
+                self.request(verb,'Link')
+        self.assertEqual(library.groups(self.root),['Qwen4'])
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_stream_rejects_corrupt_truncated_and_trailing_data(self):
         data=b'GGUF'+b'x'*backup.CHUNK

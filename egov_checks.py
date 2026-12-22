@@ -46,6 +46,27 @@ CLASSES = {
 }
 
 
+_JAR_LABELS = {
+    'rte': 'eGovFrame RTE', 'spring-mvc': 'Spring MVC', 'mybatis': 'MyBatis',
+    'jpa': 'JPA', 'jdbc': 'JDBC', 'embedded': '내장 WAS',
+}
+_RELEASE = re.compile(r'[0-9]{1,5}(?:\.[0-9]{1,5}){0,5}')
+_PRERELEASE = re.compile(_RELEASE.pattern+r'-(?:SNAPSHOT|RC[0-9]{1,3}|M[0-9]{1,3})')
+# Only public module coordinates may be echoed from wildcard matches.
+_RTE_MODULES = frozenset("""
+    ptl-mvc ptl-reactive psl-dataaccess psl-dataaccess-reactive psl-orm
+    fdl-cmmn fdl-crypto fdl-excel fdl-filehandling fdl-idgnr fdl-logging
+    fdl-property fdl-security fdl-string fdl-validator fdl-xml
+    fdl-access fdl-excel-poi fdl-reactive fdl-websocket psl-reactive
+    bat-core bat-support itm-integration itm-integration-webservice
+""".split())
+_RTE_PACKAGES = {
+    prefix+module.replace('-', separator): 'rte/'+module.replace('-', '/')
+    for module in _RTE_MODULES
+    for prefix, separator in (('egovframe-rte-', '-'), ('org.egovframe.rte.', '.'))
+}
+
+
 def _java(key, active):
     version = (active or {}).get('java')
     if key == 'jdk17' and not version:
@@ -65,46 +86,82 @@ def _java(key, active):
 def _has_class(jar, name):
     try:
         with ZipFile(jar) as archive:
-            if name == 'rte':
-                return any(entry.startswith('org/egovframe/rte/') and entry.endswith('.class')
+            if name.startswith('rte/'):
+                package = 'org/egovframe/'+name+'/'
+                return any(entry.startswith(package) and entry.endswith('.class')
                            for entry in archive.NameToInfo)
             return CLASSES[name]+'.class' in archive.NameToInfo
-    except (BadZipFile, UnicodeError):
+    except (BadZipFile, UnicodeError, OSError):
         return False
 
 
 def _versions(key):
     repo = HOME/'.m2/repository'
     for group, pattern, minimum, prefix in LIBRARIES[key]:
-        for artifact in (repo/group).glob(pattern):
+        for artifact in sorted((repo/group).glob(pattern)):
             name = artifact.name
             if key == 'rte':
-                name = 'rte'
-            elif key == 'jdbc' and pattern == 'ojdbc*':
+                name = _RTE_PACKAGES.get(name)
+                if not name:
+                    continue
+            elif pattern == 'ojdbc*':
                 if not re.fullmatch(r'ojdbc[0-9]{1,2}', name):
                     continue
                 name = 'ojdbc'
-            for version in artifact.glob('[0-9]*'):
-                jar = version/f'{artifact.name}-{version.name}.jar'
-                if jar.is_file() and jar.stat().st_size:
-                    label = {'rte': 'eGovFrame RTE', 'junit': 'JUnit'}.get(key, name)
-                    yield version.name, f'Maven 캐시 {label}', minimum, prefix, jar, name
+            for directory in sorted(artifact.glob('[0-9]*')):
+                label = directory.name
+                jar = directory/f'{artifact.name}-{label}.jar'
+                if not jar.is_file():
+                    continue
+                version = tuple(map(int, label.split('.'))) if _RELEASE.fullmatch(label) else ()
+                if key == 'junit':
+                    if not jar.stat().st_size:
+                        continue
+                elif not _has_class(jar, name):
+                    yield 'unknown', version, jar, 'JAR 형식 또는 필수 클래스 확인 불가'
+                    continue
+                if not version:
+                    yield 'unknown', (), jar, '정식 버전 확인 불가'
+                    continue
+                match = version >= minimum and version[:len(prefix)] == prefix
+                detail = 'Maven 캐시 · 구동 미확인' if match else '기준 버전 불일치 · 구동 미확인'
+                yield 'ready' if match else 'different', version, jar, detail
+
+
+def jar_inventory():
+    """One row per cached execution binary, or one absence per library family."""
+    rows = []
+    for key, label in _JAR_LABELS.items():
+        start = len(rows)
+        try:
+            for state, version, jar, detail in _versions(key):
+                artifact = jar.parent.parent.name
+                release = jar.parent.name
+                safe = version or _PRERELEASE.fullmatch(release)
+                identity = jar.name if safe else f'{artifact}:unknown:{len(rows)-start}'
+                rows.append(dict(id=identity, label=label, filename=jar.name if safe else '',
+                                 version=release if safe else '', state=state, detail=detail))
+        except OSError:
+            rows.append(dict(id=key, label=label, filename='', version='', state='unknown',
+                             detail='Maven 캐시 조회 불가'))
+        else:
+            if len(rows) == start:
+                rows.append(dict(id=key, label=label, filename='', version='', state='missing',
+                                 detail='Maven 캐시에서 JAR 미확인'))
+    return rows
 
 
 def _library(key):
     best = None
     unparsed = False
-    for label, source, minimum, prefix, jar, name in _versions(key):
-        if not re.fullmatch(r'[0-9]{1,5}(?:\.[0-9]{1,5}){0,5}', label):
+    for state, version, jar, _ in _versions(key):
+        if state == 'unknown':
             unparsed = True
             continue
-        version = tuple(map(int, label.split('.')))
-        compatible = version >= minimum and version[:len(prefix)] == prefix
+        compatible = state == 'ready'
         if best is None or (compatible, version) > best[:2]:
-            if key != 'junit' and not _has_class(jar, name):
-                unparsed = True
-                continue
-            best = compatible, version, f'{source} {label} · 구동 미확인'
+            label = {'rte': 'eGovFrame RTE', 'junit': 'JUnit'}.get(key, jar.parent.parent.name)
+            best = compatible, version, f'Maven 캐시 {label} {jar.parent.name} · 구동 미확인'
     if best:
         return ('ready' if best[0] else 'different'), best[2]
     if unparsed:
