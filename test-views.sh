@@ -206,7 +206,7 @@ SWIFT
 for key in fleet agents delivery security knowledge control; do
     "$cli" studio "$key" status > "$temp/$key.json"
 done
-swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" Repos.swift Workspace.swift Antivirus.swift Network.swift Office.swift Operations.swift Runtime.swift Access.swift Portfolio.swift Baseline.swift ProjectSettings.swift -o "$temp/routes"
+swiftc -parse-as-library -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/maru-cache" "$temp/Board.swift" "$temp/Studio.swift" Repos.swift Workspace.swift Antivirus.swift Network.swift Office.swift Operations.swift Runtime.swift ModelKey.swift Access.swift Portfolio.swift Baseline.swift ProjectSettings.swift -o "$temp/routes"
 mkdir "$temp/home"
 export MARU_TEST_HOME="$(cd "$temp/home" && pwd -P)"
 export MARU_TEST_CLI="$cli"

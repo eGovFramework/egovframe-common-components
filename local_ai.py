@@ -14,6 +14,7 @@ import network
 import ops
 import runtime
 import workbench as w
+import splash_auth
 from workbench import require
 
 HOME = w.HOME
@@ -62,6 +63,9 @@ def allowed(base,bind=False):
     require(host not in data["Self"]["TailscaleIPs"],"이 Mac의 주소입니다. 로컬 서버에는 127.0.0.1을 사용하세요.")
     for peer in data["Peer"].values():
         if host in peer.get("TailscaleIPs",[]) and peer.get("Online") is True:
+            config=splash_auth.match(base)
+            if config:
+                require(peer.get("ID")==config["node"] and peer["HostName"]==config["host"],"등록한 Brain이 아닙니다.")
             path=binding(base)
             if path.exists() or path.is_symlink():
                 require(peer.get("ID") and json.loads(runtime.read(path))==peer["ID"],
@@ -79,10 +83,16 @@ def service(base):
     return "local.maru.omp."+ops.digest(base)[:24]
 
 
+class AuthenticationNeeded(ValueError):
+    pass
+
+
 def key(base):
     result = subprocess.run(["/usr/bin/security","find-generic-password","-s",service(base),
                              "-a",HOME.name,"-w"],capture_output=True,timeout=30)
-    require(result.returncode==0 and result.stdout.strip(),"API 키가 필요합니다. 키체인 등록 후 다시 확인하세요.")
+    if result.returncode==44 or (not result.returncode and not result.stdout.strip()):
+        raise AuthenticationNeeded("API 키가 필요합니다. 직접 입력해 주세요.")
+    require(result.returncode==0,"키체인 접근을 허용하거나 API 키를 직접 입력하세요.")
     secret = result.stdout.decode().strip()
     require(re.fullmatch("[!-~]{1,4096}",secret),"키 형식 확인 필요")
     return secret
@@ -114,12 +124,76 @@ def check(value,candidate=None):
         require(auth and re.fullmatch("[!-~]{1,4096}",candidate),"인증이 필요하지 않거나 키 형식이 잘못되었습니다.")
     if auth:
         status,data = listing(base,candidate if candidate is not None else key(base))
+    if status in (401,403):
+        raise AuthenticationNeeded(f"API 키 인증 거부 · HTTP {status}")
     require(status==200,f"모델 목록 요청 실패 · HTTP {status}")
     require(isinstance(data,dict) and isinstance(data.get("data"),list),"OpenAI 모델 목록 형식 확인 필요")
     models = sorted({item["id"] for item in data["data"] if isinstance(item,dict)
                      and isinstance(item.get("id"),str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}",item["id"])})
     require(0<len(models)<=512,"사용 가능한 모델 ID가 없거나 512개를 초과합니다.")
     return dict(base=base,device=device,auth=auth,models=models)
+
+
+def connect(base,automatic):
+    try:
+        return check(base)
+    except AuthenticationNeeded:
+        config=splash_auth.match(base)
+        if not config or automatic is not True:
+            raise
+    try:
+        return splash_auth.import_verified(base,config)
+    except (OSError,ValueError,KeyError,subprocess.SubprocessError):
+        raise ValueError("Brain 자동 인증 실패 · SSH 연결과 키체인 권한을 확인하거나 API 키를 직접 입력하세요.") from None
+
+
+def completion(base,model,prompt,secret):
+    url=urlsplit(base)
+    client=(HTTPSConnection if url.scheme=="https" else HTTPConnection)(url.hostname,url.port,timeout=120)
+    headers={"Content-Type":"application/json"}
+    if secret:
+        headers["Authorization"]="Bearer "+secret
+    body=dict(model=model,messages=[dict(role="user",content=prompt)],stream=False,max_tokens=1024)
+    try:
+        client.request("POST","/v1/chat/completions",json.dumps(body).encode(),headers)
+        response=client.getresponse()
+        require(response.status==200,f"질문 전송 실패 · HTTP {response.status} · 다른 모델로 전송하지 않았습니다.")
+        raw=response.read(1048577)
+        require(len(raw)<=1048576,"모델 응답 크기 초과")
+        answer=json.loads(raw)["choices"][0]["message"]["content"]
+        require(isinstance(answer,str) and answer.strip(),"모델이 빈 답변을 반환했습니다.")
+        return answer
+    except (HTTPException,OSError):
+        raise ValueError("모델 응답을 받지 못했습니다. 전송 여부가 불확실해 자동 재시도하지 않습니다.") from None
+    except (TypeError,IndexError,KeyError,json.JSONDecodeError):
+        raise ValueError("모델 응답 형식을 확인하세요.") from None
+    finally:
+        client.close()
+
+
+def ask(base,data):
+    import portfolio
+    prompt=data["prompt"]
+    selected=data["model"]
+    require(data.get("confirmed")==base and isinstance(prompt,str) and prompt.strip() and
+            len(prompt.encode())<=8192,"대상을 확인하고 질문을 8 KiB 이내로 입력하세요.")
+    if data.get("folder"):
+        folder=Path(data["folder"]).resolve()
+        require(folder.is_dir() and folder.parent==portfolio.project_root()/"personal",
+                "개인 프로젝트를 선택하거나 작업 폴더를 해제하세요.")
+    result=check(base)
+    require(selected in result["models"] and result["auth"] is data["auth"],
+            "모델 목록 또는 인증 상태 변경 · 연결을 다시 확인하세요.")
+    if base=="http://127.0.0.1:18765/v1":
+        import ax_fleet
+        cfg=ax_fleet.validate(json.loads(runtime.read(ax_fleet.CONFIG)))
+        require(cfg.get("brain"),"Brain 중계기 등록을 확인하세요.")
+        answer=ax_fleet.infer(dict(cfg,model=selected),prompt)
+    else:
+        secret=key(base) if data["auth"] else None
+        allowed(base)
+        answer=completion(base,selected,prompt,secret)
+    return dict(model=selected,answer=answer)
 
 
 def catalog():
@@ -211,19 +285,21 @@ def main(args):
     if len(args)==2 and args[0]=="guard":
         allowed(address(args[1]))
         return True
-    require(len(args)==1,"maru ai check | add | key")
+    require(len(args)==1,"maru ai check | ask | add | key")
     data = json.loads(sys.stdin.read(16384))
-    base = address(data["address"])
+    base = splash_auth.resolve(data["address"])
     if args==["check"]:
-        return check(base)
+        return connect(base,data.get("automatic",True))
+    if args==["ask"]:
+        return ask(base,data)
     if args==["add"]:
         with w.package_change():
             return register(base,data["model"],data["auth"])
     if args==["key"]:
         require(bool(data.get("candidate")),"API 키를 입력하세요.")
         allowed(base,bind=True)
-        check(base,data["candidate"])
-        return dict(service=service(base),base=base)
+        result=check(base,data["candidate"])
+        return dict(result,service=service(base))
     if args==["key-status"]:
         result=subprocess.run(["/usr/bin/security","find-generic-password","-s",service(base),"-a",HOME.name],
                               stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
@@ -239,7 +315,7 @@ def main(args):
         require(all(v.get("baseUrl")!=base for v in catalog()[1]["providers"].values() if isinstance(v,dict)),
                 "omp 연결을 먼저 제거하세요.")
         return dict(service=service(base),base=base)
-    raise ValueError("maru ai check | add | key")
+    raise ValueError("maru ai check | ask | add | key")
 
 
 if __name__=="__main__":

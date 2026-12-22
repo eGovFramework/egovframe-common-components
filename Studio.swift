@@ -14,7 +14,7 @@ struct StudioPage {
         StudioPage(key:"projects",title:"프로젝트",icon:"folder.badge.plus",hint:"새 프로젝트 이름을 입력하고 업무 영역과 언어를 선택하세요. 선택한 기존 폴더는 조회만 합니다.",folder:true,input:true),
         StudioPage(key:"terminal",title:"터미널과 테마",icon:"terminal",hint:"Ghostty에서 선택한 폴더를 엽니다. 색상 변경 전 기존 설정을 자동 백업합니다.",folder:true),
         StudioPage(key:"access",title:"SSH 및 연결 도구",icon:"key",hint:"공개키 지문을 대조하고 대체 키 인증 후 기존 키를 회수합니다. VPN·DNS·방화벽 권한과 규칙은 각 앱에서 관리합니다."),
-        StudioPage(key:"fleet",title:"기기 및 로컬 AI",icon:"desktopcomputer",hint:"등록 장치와 Splash를 확인합니다. 질문은 승인 후 로컬 중계기로만 보냅니다.",folder:true,input:true,placeholder:"Brain에 보낼 질문"),
+        StudioPage(key:"fleet",title:"기기 및 로컬 AI",icon:"desktopcomputer",hint:"연결 후 모델을 고르세요. 승인한 질문만 선택한 서버에 보냅니다.",folder:true,input:true,placeholder:"Brain에 보낼 질문"),
         StudioPage(key:"agents",title:"에이전트 실행",icon:"person.2",hint:"신뢰하는 Git 프로젝트를 선택하세요. 작업별 워크트리를 만들고 단계마다 결과와 변경 사항을 검토합니다.",folder:true,input:true,placeholder:"작업 목표 또는 지시 사항"),
         StudioPage(key:"delivery",title:"파일 반입",icon:"building.columns",hint:"반입할 파일은 전용 폴더에서만 선택하세요.",folder:true,input:true,placeholder:"승인된 SHA-256"),
         StudioPage(key:"security",title:"공급망 및 보고서",icon:"shield.checkered",hint:"승인한 작업 폴더를 로컬에서 검사합니다. 보안 도구 설치와 검사 실행을 분리하며 원문은 외부로 전송하지 않습니다.",folder:true,input:false,placeholder:""),
@@ -153,7 +153,7 @@ struct StudioPanel: View {
                     }
                 }
             }
-            if page.input {
+            if page.input && page.key != "fleet" {
                 TextField(page.placeholder,text:$model.name).textFieldStyle(.roundedBorder)
             }
             if model.busy { ProgressView().controlSize(.small) }
@@ -175,7 +175,7 @@ struct StudioPanel: View {
                     Text(row.detail).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                     if !row.buttons.isEmpty {
                         LazyVGrid(columns:[GridItem(.adaptive(minimum:140),alignment:.leading)],alignment:.leading) {
-                            ForEach(row.buttons) { button in
+                            ForEach(row.buttons.filter{page.key != "fleet" || $0.id != "ask"}) { button in
                                 Button(button.label) { model.plan(button.id) }
                             }
                         }.buttonStyle(.bordered)
@@ -191,24 +191,26 @@ struct AIEndpoint: Decodable {
     let base,device:String
     let models:[String]
     let auth:Bool
+    let source:String?
 }
 
 @MainActor private struct LocalAISection:View {
     @ObservedObject var studio:StudioModel
     @StateObject private var ai = AIRegistration()
     var body:some View {
-        Section("omp에 로컬 모델 추가") {
+        Section("Brain 및 로컬 모델") {
             HStack {
-                TextField("Tailscale IP 또는 127.0.0.1:포트",text:$ai.address)
+                TextField("Brain IP 또는 로컬 모델 주소",text:$ai.address)
                     .textFieldStyle(.roundedBorder)
                     .onChange(of:ai.address) { _,_ in
-                        ai.endpoint = nil; ai.model = ""; ai.message = ""; ai.key = ""; ai.showKey = false
+                        ai.answer = ""; ai.prompt = ""; ai.endpoint = nil; ai.model = ""; ai.message = ""; ai.key = ""; ai.showKey = false
                     }
                 Button("연결 확인") { ai.run("check",studio) }.disabled(ai.address.isEmpty)
                 if ai.busy {ProgressView().controlSize(.small)}
             }
-            Text("기본 포트 8080 · 개인 프로필에서 /v1/models만 조회합니다.").font(.caption).foregroundStyle(.secondary)
-            DisclosureGroup("API 키",isExpanded:$ai.showKey) {
+            Toggle("Brain SSH 자동 인증",isOn:$ai.automatic)
+            Text("기본 포트 8080 · 등록된 Brain에서만 키체인 인증 실패 시 SSH로 Splash 키를 확인합니다. 인증된 키는 이 Mac의 키체인에 저장됩니다.").font(.caption).foregroundStyle(.secondary)
+            DisclosureGroup("API 키 직접 입력 및 관리",isExpanded:$ai.showKey) {
                 SecureField("이 주소의 API 키",text:$ai.key)
                 HStack {
                     Button("등록 여부 확인") {ai.run("key-status",studio)}.disabled(ai.address.isEmpty)
@@ -228,8 +230,27 @@ struct AIEndpoint: Decodable {
                 Picker("모델",selection:$ai.model) {
                     ForEach(endpoint.models,id:\.self) {Text($0).tag($0)}
                 }
-                Text("omp 기본 프로필에 추가합니다. 현재 기본 모델은 유지됩니다.").font(.caption).foregroundStyle(.secondary)
-                Button("omp에 추가") {ai.run("add",studio)}.buttonStyle(.borderedProminent).disabled(ai.model.isEmpty)
+                .onChange(of:ai.model) { _,_ in ai.answer = "" }
+                TextField("Brain에 보낼 질문",text:$ai.prompt,axis:.vertical)
+                    .lineLimit(2...8).textFieldStyle(.roundedBorder)
+                HStack {
+                    Button("질문 전송…",systemImage:"paperplane") {ai.confirmAsk = true}
+                        .buttonStyle(.borderedProminent)
+                        .disabled(ai.model.isEmpty || ai.prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || ai.prompt.utf8.count > 8192)
+                        .confirmationDialog("선택한 모델에 질문을 보내시겠습니까?",isPresented:$ai.confirmAsk,titleVisibility:.visible) {
+                            Button("전송") {ai.run("ask",studio)}
+                            Button("취소",role:.cancel){}
+                        } message: { Text(endpoint.base+" · "+ai.model+"\n입력한 질문만 전송합니다.") }
+                    Text("\(ai.prompt.utf8.count) / 8192 B").font(.caption).foregroundStyle(.secondary)
+                }
+                if !ai.answer.isEmpty {
+                    Text(ai.model+" 응답").font(.headline)
+                    Text(ai.answer).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                }
+                Button("omp에 추가") {ai.run("add",studio)}.disabled(ai.model.isEmpty)
+            } else if studio.rows.contains(where:{$0.buttons.contains(where:{$0.id=="ask"})}) {
+                TextField("기존 중계기 모델에 보낼 질문",text:$studio.name).textFieldStyle(.roundedBorder)
+                Button("기존 중계기로 전송…"){studio.plan("ask")}.disabled(studio.name.isEmpty)
             }
             if !ai.message.isEmpty {Text(ai.message).textSelection(.enabled)}
         }.disabled(ai.busy).onDisappear {ai.key = ""}
@@ -245,30 +266,46 @@ struct AIEndpoint: Decodable {
     @Published var busy = false
     @Published var message = ""
     @Published var showKey = false
+    @Published var prompt = ""
+    @Published var answer = ""
+    @Published var confirmAsk = false
+    private struct Reply:Decodable {let model,answer:String}
+    @Published var automatic = true
     @Published var confirmKey = false
     @Published var forget = false
     private struct KeyStatus:Decodable {let present:Bool}
-    private struct KeyTarget:Decodable {let service,base:String}
     private struct Added:Decodable {let selector:String}
 
     func run(_ action:String,_ studio:StudioModel) {
         guard !busy else {return}
         let candidate = action=="key" ? key : ""
-        let payload:[String:Any] = ["candidate":candidate,"address":address,"model":model,"auth":endpoint?.auth ?? false]
+        var payload:[String:Any] = ["automatic":automatic,"candidate":candidate,"address":address,"model":model,"auth":endpoint?.auth ?? false]
+        if action=="ask" {
+            guard let endpoint, endpoint.models.contains(model), prompt.utf8.count<=8192 else {return}
+            payload["prompt"] = prompt
+            payload["confirmed"] = endpoint.base
+            payload["folder"] = studio.folder ?? ""
+        }
         guard let data = try? JSONSerialization.data(withJSONObject:payload) else {return}
         let input = String(decoding:data,as:UTF8.self)
         busy = true
         message = ""
-        endpoint = nil
+        if action != "add" && action != "ask" {endpoint = nil}
+        if action != "add" {answer = ""}
         Task {
             defer {busy = false}
             do {
                 let text = try await Task.detached {try query("ai",[action],input:input)}.value
                 let out = Data(text.utf8)
                 switch action {
+                case "ask":
+                    let result = try JSONDecoder().decode(Reply.self,from:out)
+                    if result.model == model {answer = result.answer}
                 case "check":
                     let checked = try JSONDecoder().decode(AIEndpoint.self,from:out)
                     endpoint = checked
+                    if checked.source=="ssh" {message = "SSH 인증 완료 · 검증한 Splash 키를 키체인에 저장했습니다."}
+                    else if checked.auth {message = "키체인으로 인증했습니다."}
                     model = checked.models.first ?? ""
                     showKey = false
                     key = ""
@@ -287,8 +324,11 @@ struct AIEndpoint: Decodable {
                     let target = try JSONDecoder().decode(KeyTarget.self,from:out)
                     let secret = Data(candidate.utf8)
                     key = ""
-                    try await Task.detached {try Self.store(target,secret)}.value
-                    message = "키체인에 저장했습니다. 연결을 다시 확인하세요."
+                    try await Task.detached {try ModelKey.store(target,secret)}.value
+                    let verified = try JSONDecoder().decode(AIEndpoint.self,from:out)
+                    endpoint = verified
+                    model = verified.models.first ?? ""
+                    message = "직접 입력한 키로 인증하고 저장했습니다."
                     showKey = false
                 default:
                     let result = try JSONDecoder().decode(Added.self,from:out)
@@ -297,7 +337,7 @@ struct AIEndpoint: Decodable {
                 }
             } catch {
                 message = error.localizedDescription
-                if message.contains("API 키") || message.contains("401") || message.contains("403") {showKey = true}
+                if action=="check" || message.contains("API 키") || message.contains("401") || message.contains("403") {showKey = true}
             }
         }
     }
@@ -307,17 +347,5 @@ struct AIEndpoint: Decodable {
                                  kSecAttrAccount as String:NSUserName(),kSecAttrService as String:target.service]
         let result = SecItemDelete(item as CFDictionary)
         guard result == errSecSuccess else {throw NSError(domain:NSOSStatusErrorDomain,code:Int(result))}
-    }
-
-    private nonisolated static func store(_ target:KeyTarget,_ data:Data) throws {
-        guard !data.isEmpty, data.count<=4096, data.allSatisfy({$0>=33 && $0<=126}) else {
-            throw NSError(domain:"MARU",code:1,userInfo:[NSLocalizedDescriptionKey:"API 키 형식을 확인하세요."])
-        }
-        let match:[String:Any] = [kSecClass as String:kSecClassGenericPassword,
-                                  kSecAttrAccount as String:NSUserName(),kSecAttrService as String:target.service]
-        let value:[String:Any] = [kSecValueData as String:data,kSecAttrLabel as String:"MARU · "+target.base]
-        var status = SecItemAdd(match.merging(value){_,v in v} as CFDictionary,nil)
-        if status == errSecDuplicateItem {status = SecItemUpdate(match as CFDictionary,value as CFDictionary)}
-        guard status == errSecSuccess else {throw NSError(domain:NSOSStatusErrorDomain,code:Int(status))}
     }
 }
