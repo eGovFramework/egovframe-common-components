@@ -333,7 +333,7 @@ struct ProjectSearchField: View {
 
 private struct PortfolioSearch:View {
     @ObservedObject var model:Portfolio
-    let navigate:(Int,String?)->Void
+    let select:(Inventory.Project)->Void
     @ViewState private var draft:String?
 
     private func apply() {
@@ -355,7 +355,7 @@ private struct PortfolioSearch:View {
             .onChange(of:model.search) { _,_ in draft = nil }
             .onSubmit {
                 apply()
-                if let item = model.matches.first { navigate(model.startPage(item),item.path) }
+                if let item = model.matches.first { select(item) }
             }
             .onDisappear { apply() }
     }
@@ -364,17 +364,22 @@ private struct PortfolioSearch:View {
 struct PortfolioPanel:View {
     @ObservedObject var model:Portfolio
     @ObservedObject var locations:Locations
+    let selectionRoute:Int
     let navigate:(Int,String?)->Void
     let create:()->Void
     @Environment(\.openSettings) private var openSettings
     @Environment(\.scenePhase) private var phase
+
+    private func select(_ item:Inventory.Project) {
+        navigate(selectionRoute == 18 ? model.startPage(item) : selectionRoute, item.path)
+    }
 
     var body:some View {
         let items=model.matches
         let filtered = model.scope != "all" || !model.search.isEmpty
         VStack(spacing:0) {
             HStack(spacing:12) {
-                PortfolioSearch(model:model,navigate:navigate)
+                PortfolioSearch(model:model,select:select)
                 Picker("필터",selection:$model.scope) {
                     Text("전체").tag("all")
                     Text("즐겨찾기").tag("star")
@@ -401,13 +406,18 @@ struct PortfolioPanel:View {
                 } description:{
                     Text(!model.error.isEmpty ? model.error : filtered ? "검색어나 필터를 변경해 보세요." : "프로젝트를 만들거나 기존 프로젝트가 있는 상위 폴더를 지정하세요.")
                 } actions:{
-                    if model.error.isEmpty && filtered {
+                    if !model.error.isEmpty {
+                        Button("다시 불러오기") { model.refresh() }.buttonStyle(.borderedProminent)
+                        Button("폴더 설정…") { openSettings() }
+                    } else if filtered {
                         Button("검색 및 필터 초기화"){model.search="";model.scope="all"}
+                    } else {
+                        Button("프로젝트 폴더 선택…") { openSettings() }
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
                 List(items) { item in
-                    ProjectRow(item:item,model:model,navigate:navigate,favorite:model.favorites.contains(item.id))
+                    ProjectRow(item:item,model:model,select:select,navigate:navigate,favorite:model.favorites.contains(item.id))
                 }.listStyle(.inset).environment(\.defaultMinListRowHeight,56)
             }
             Divider()
@@ -432,6 +442,7 @@ struct PortfolioPanel:View {
 private struct ProjectRow:View {
     let item:Inventory.Project
     let model:Portfolio
+    let select:(Inventory.Project)->Void
     let navigate:(Int,String?)->Void
     let favorite:Bool
     @ViewBuilder var actions:some View {
@@ -456,7 +467,7 @@ private struct ProjectRow:View {
     var body:some View {
         let linkedCount = item.linkedCount
         HStack(spacing:12) {
-            Button {navigate(model.startPage(item),item.path)} label:{
+            Button {select(item)} label:{
                 HStack(spacing:12) {
                     Image(systemName:"folder")
                         .font(.title2).foregroundStyle(Color.accentColor).frame(width:28)

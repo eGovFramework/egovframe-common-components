@@ -121,10 +121,13 @@ private func runCommand(_ p:Process,_ command:String,_ extra:[String],input:Stri
             creating = true
             return
         }
-        let keepProject = ProjectSection.contains(route) && ProjectSection.contains(tab ?? 18)
-        let target = Destination(route:route,path:path ?? (keepProject ? projectPath:nil))
+        // A contextual tool can hand the same project to the next screen. Global pages end the chain.
+        let contextual = ProjectSection.contains(route) || [3,7,11,13,14,16,20,23,26,27,61,62,
+            WorkPage.spaces.rawValue,WorkPage.permissions.rawValue].contains(route)
+        let target = Destination(route:route,path:path ?? (contextual ? projectPath:nil))
         if target != current {
-            previous = Array((previous + [current]).suffix(50))
+            if previous.count == 50 { previous.removeFirst() }
+            previous.append(current)
             upcoming = []
         }
         present(target)
@@ -664,7 +667,7 @@ struct Board:View {
             }
         }
     Settings {ProjectSettings(locations:locations)}
-    MenuBarExtra("MARU WorkBench",systemImage:"mountain.2"){
+    MenuBarExtra("MARU WorkBench",systemImage:"terminal"){
         Text(m.summary)
         Button("MARU WorkBench 열기"){open(id:"main");NSApp.activate(ignoringOtherApps:true)}
         Button("이 Mac 다시 점검"){m.refresh()}.disabled(m.busy)

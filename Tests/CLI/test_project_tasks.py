@@ -46,6 +46,25 @@ class ProjectTasks(unittest.TestCase):
         self.assertEqual(rows['상태 확인']['status'],'paused')
         self.assertEqual(rows['임시']['kind'],'TODO')
 
+    def test_spec_tasks_exclude_bundles_and_nested_repositories(self):
+        plan = self.folder/'specs/007-issue-7/tasks.md'
+        plan.parent.mkdir(parents=True)
+        plan.write_text('- [ ] T001 배포 준비\n- [x] T002 설치\n```\n- [ ] 예시\n```')
+        for child in ('Dependencies/private', 'other', 'Preview.app/Contents/Resources'):
+            folder = self.folder/child
+            folder.mkdir(parents=True)
+            (folder/'TODO.md').write_text('- [ ] 다른 작업')
+        (self.folder/'Dependencies/private/.git').mkdir()
+        (self.folder/'other/.git').write_text('gitdir: ../elsewhere')
+        for _ in range(2):
+            rows = t.local_tasks(self.folder)['rows']
+            self.assertEqual([(r['source'], r['title'], r['closed']) for r in rows],
+                             [('Spec Kit', 'T001 배포 준비', False), ('Spec Kit', 'T002 설치', True)])
+            self.assertEqual(rows[0]['detail'], 'specs/007-issue-7/tasks.md:1')
+        with patch.object(overview.project_check, 'inspect', return_value=dict(ready=1, required=1, commands=[])):
+            result = overview.summary(self.folder)
+        self.assertEqual((result['tasks'], result['todos'], result['pending']), (1, 0, ['T001 배포 준비']))
+
     def test_overview_index_updates_only_changed_files(self):
         first = self.folder/'main.py'
         first.write_text('secret = "not part of the match"\n# TODO: before')
@@ -54,7 +73,7 @@ class ProjectTasks(unittest.TestCase):
         blank = self.folder/'blank.swift'
         blank.write_text('let a = 1')
         (self.folder/'bad.py').write_bytes(b'\xff')
-        with patch.object(overview.project_check, 'inspect', return_value=dict(ready=1, required=1)):
+        with patch.object(overview.project_check, 'inspect', return_value=dict(ready=1, required=1, commands=[])):
             self.assertEqual(overview.summary(self.folder)['pending'], ['second', 'before'])
         with patch.object(t, '_parse', wraps=t._parse) as parse:
             rows = t.command(['list',str(self.folder)])['rows']

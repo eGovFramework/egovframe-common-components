@@ -47,7 +47,8 @@ def summary(folder):
         result['warnings'].append('작업 목록을 읽지 못했습니다.')
     try:
         checks = project_check.inspect(folder)
-        result.update(ready=checks['ready'], required=checks['required'])
+        result.update(ready=checks['ready'], required=checks['required'],
+                      commands=sum(item['available'] for item in checks['commands']))
     except (ValueError, OSError):
         result['warnings'].append('환경을 확인할 수 없습니다.')
     return result

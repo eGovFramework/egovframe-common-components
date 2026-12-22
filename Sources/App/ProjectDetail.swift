@@ -41,12 +41,8 @@ extension Board {
                     Button("취소"){m.navigate(18)}.keyboardShortcut(.cancelAction)
                 }.padding(.horizontal,20).padding(.top,12)
             }
-            PortfolioPanel(model:portfolio,locations:locations,navigate:{ route,path in
-                // A row click passes the saved start page; keep the screen being picked for.
-                // Any other menu choice is explicit and wins.
-                let start=portfolio.snapshot?.projects.first{$0.path==path}.map{portfolio.startPage($0)}
-                openProject(selected != 18 && route == start ? selected:route,path)
-            },create:{m.creating=true})
+            PortfolioPanel(model:portfolio,locations:locations,selectionRoute:selected,
+                           navigate:openProject,create:{m.creating=true})
         }
     }
 }
@@ -122,20 +118,10 @@ private struct ProjectDetail:View {
     }
 }
 
-private struct ProjectSummary:Decodable {
-    let tasks,todos,ready,required:Int?
-    let pending:[String]?
-    let warnings:[String]
-    var progress:String {
-        guard let ready, let required else {return "미확인"}
-        return required > 0 ? "\(ready) / \(required)":"해당 없음"
-    }
-}
-
 // Collapsible so returning users keep the overview uncluttered; the choice persists on this Mac.
 private struct ProjectGuide:View {
     let open:(Int)->Void
-    @AppStorage("projectGuideExpanded") private var expanded=true
+    @AppStorage("projectGuideExpanded") private var expanded=false
     private func step(_ title:String,_ detail:String,_ route:Int) -> some View {
         LabeledContent {
             Button(pages[route],systemImage:icons[route]){open(route)}.fixedSize()
@@ -163,40 +149,34 @@ private struct ProjectOverview:View {
     let open:(Int)->Void
     @ViewState private var summary:ProjectSummary?
     @ViewState private var error=""
-    private func summaryLink(_ title:String,_ id:Int,_ value:String?) -> some View {
-        Button {open(id)} label:{
-            HStack {
-                Label(title,systemImage:icons[id])
-                Spacer()
-                Text(value ?? (summary == nil && error.isEmpty ? "확인 중":"미확인"))
-                    .monospacedDigit().foregroundStyle(.secondary)
-                Image(systemName:"chevron.right").font(.caption).foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
-            }.contentShape(Rectangle())
-        }.buttonStyle(.plain)
-    }
+    @ViewState private var retry = 0
     var body:some View {
         Section {
             HStack {
-                Label(project.branch,systemImage:"arrow.triangle.branch").textSelection(.enabled)
+                if !project.branch.isEmpty {
+                    Label(project.branch,systemImage:"arrow.triangle.branch").lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled).help(project.branch)
+                }
                 Spacer()
                 if refreshing {ProgressView().controlSize(.small)}
                 Button("Finder에서 열기"){NSWorkspace.shared.open(project.url)}
             }
             if !project.stack.isEmpty {Text(project.stack.joined(separator:" · ")).foregroundStyle(.secondary)}
-            summaryLink("워크트리",21,project.worktreeError ? "미확인":"\(project.worktrees.count)개")
-            summaryLink("작업 및 TODO",ProjectSection.tasks,summary.map { value in
-                let tasks = value.tasks.map { "\($0)개" } ?? "미확인"
-                let todos = value.todos.map { "\($0)개" } ?? "미확인"
-                return "열린 작업 \(tasks) · 남은 TODO \(todos)"
-            })
-            summaryLink("필수 환경",12,summary?.progress)
-            Text("이 Mac에서 확인한 항목입니다. 원격 이슈와 PR은 작업 및 TODO에서 별도로 조회합니다.").font(.caption).foregroundStyle(.secondary)
-            if !error.isEmpty {Label(error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
+            if let summary {
+                ProjectPulse(summary:summary,open:open)
+                Text("이 Mac의 로컬 상태입니다. 명령 수는 실행 결과가 아닙니다. GitHub 이슈·PR은 작업 및 TODO에서 조회하세요.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if !error.isEmpty {
+                Label(error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+                Button("개요 다시 확인",systemImage:"arrow.clockwise"){retry += 1}
+            } else if !refreshing {
+                ProgressView("환경과 작업 확인 중").controlSize(.small)
+            }
             ForEach(summary?.warnings ?? [],id:\.self){Text($0).foregroundStyle(.orange)}
-        }.task(id:refreshing){
-            guard !refreshing else{return}
+        }.task(id:refreshing ? nil : retry){
+            summary=nil
             error=""
+            guard !refreshing else{return}
             let path=project.path
             do {
                 let result=try await Task.detached {
@@ -208,7 +188,12 @@ private struct ProjectOverview:View {
         ProjectGuide(open:open)
         if let pending=summary?.pending,!pending.isEmpty {
             Section("열린 항목") {
-                ForEach(pending.indices,id:\.self){i in Text(verbatim:pending[i]).lineLimit(2)}
+                ForEach(pending.indices,id:\.self){i in
+                    Label { Text(verbatim:pending[i]).lineLimit(2) } icon: {
+                        Image(systemName:"circle").foregroundStyle(.secondary).font(.caption)
+                    }
+                }
+                Button("작업 목록 열기"){open(ProjectSection.tasks)}.buttonStyle(.link)
             }
         }
         Section {
@@ -225,6 +210,7 @@ private struct ProjectOverview:View {
             Section("Git 워크트리") {
                 if project.worktreeError {Label("워크트리를 읽지 못했습니다. 저장소 권한을 확인하세요.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
                 ForEach(project.worktrees.prefix(3)){ WorktreeRow(tree:$0) }
+                Button("워크트리 관리"){open(21)}
             }
         }
         if !project.notes.isEmpty {

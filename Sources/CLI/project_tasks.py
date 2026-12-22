@@ -291,7 +291,7 @@ def scan(folder, notes):
         return _scan(folder, notes, {}, {})
     try:
         # Bump the key version for changes to parsing or cached record format.
-        name = hashlib.sha256(('v1:'+portfolio.path_key(folder)).encode()).hexdigest()+'.json'
+        name = hashlib.sha256(('v2:'+portfolio.path_key(folder)).encode()).hexdigest()+'.json'
         previous = _read_index(fd, name)
         current = {}
         result = _scan(folder, notes, previous, current)
@@ -320,16 +320,22 @@ def _scan(folder, notes, previous, current):
         return []
     for root, dirs, files, directory in os.fwalk(folder, onerror=inaccessible, follow_symlinks=False):
         rel = Path(root).relative_to(folder)
+        # Nested checkouts (including worktrees with a .git file) own their own tasks.
+        if rel.parts and ('.git' in dirs or '.git' in files):
+            dirs.clear()
+            continue
         visited += len(files)+len(dirs)
         if visited > 100000 or len(rel.parts) >= 48:
             notes.append('경로 검사 한도에 도달해 일부만 표시합니다.')
             break
         dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d.lower() not in SKIP
+                         and not d.lower().endswith(('.app', '.framework', '.xctest'))
                          and not (rel == Path('tasks') and (d == 'archive' or d.startswith('_'))))
         for name in sorted(files):
             if name.startswith('.'):
                 continue
-            markdown = name.lower() in ('readme.md', 'todo.md', 'progress.md')
+            spec = len(rel.parts) == 2 and rel.parts[0] == 'specs' and name == 'tasks.md'
+            markdown = spec or name.lower() in ('readme.md', 'todo.md', 'progress.md')
             if not markdown and name.rsplit('.', 1)[-1].lower() not in SOURCE and name not in ('Dockerfile','Makefile'):
                 continue
             if count >= 8000 or size >= 48*1024*1024 or len(rows)+len(tasks) >= 2500:
@@ -376,7 +382,8 @@ def _scan(folder, notes, previous, current):
                 if len(rows)+len(tasks) >= 2500:
                     break
                 location = f'{path}:{number}'
-                rows.append(row('line:'+location, source, title, '완료' if closed else '미완료', location, closed, 'TODO'))
+                rows.append(row('line:'+location, 'Spec Kit' if spec else source, title,
+                                '완료' if closed else '미완료', location, closed, '작업' if spec else 'TODO'))
                 if len(rows)+len(tasks) >= 2500:
                     notes.append('작업·TODO 2,500개까지 표시')
                     return list(tasks.values())+rows

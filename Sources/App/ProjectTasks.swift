@@ -131,7 +131,7 @@ private struct ProjectTaskPanel: View {
             }.pickerStyle(.segmented).labelsHidden()
             HStack {
                 Picker("출처", selection: $source) {
-                    ForEach(["모든 출처", "MARU", "agent-workbench", "체크리스트", "TODO", "FIXME", "HACK", "GitHub", "Issue", "PR"], id: \.self) { Text($0) }
+                    ForEach(["모든 출처", "MARU", "Spec Kit", "agent-workbench", "체크리스트", "TODO", "FIXME", "HACK", "GitHub", "Issue", "PR"], id: \.self) { Text($0) }
                 }.labelsHidden().fixedSize()
                 Picker("상태", selection: $state) {
                     ForEach(["모든 상태", "미종료", "종료"], id: \.self) { Text($0) }
@@ -218,6 +218,7 @@ private struct ProjectTaskPanel: View {
                     kind = "전체"
                     source = action == "save" ? "MARU" : "GitHub"
                     state = "모든 상태"
+                    search = ""
                 }
             } catch { self.error = error.localizedDescription }
         }
