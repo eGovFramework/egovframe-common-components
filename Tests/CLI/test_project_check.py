@@ -129,7 +129,7 @@ class ProjectCheckTests(unittest.TestCase):
         self.write('Makefile','build:\n\ttrue\ntest-cli:\n\ttrue\n')
         for name in ('App/Main.swift','CLI/tool.py','CLI/hook.ts','Helpers/run.c'):
             self.write('Sources/'+name,'')
-        self.write('Tests/CLI/test_tool.py','')
+        self.write('tests/CLI/test_tool.py','')
         report = pc.inspect(self.project,{})
         self.assertEqual(report['stack'],['Node.js','Python','Swift','C/C++'])
         rows = {r['label']:r for r in report['rows']}
@@ -149,7 +149,47 @@ class ProjectCheckTests(unittest.TestCase):
         self.assertEqual(pc.inspect(self.project,{})['stack'],[])
         (self.project/'Sources').rename(self.root/'moved')
         (self.project/'Sources').symlink_to(self.root/'moved')
-        self.assertEqual(pc.portfolio.source_files(self.project),[])
+        self.assertEqual(pc.portfolio.source_files(self.project),({},[]))
+
+    def test_manifest_makes_helper_scripts_optional(self):
+        self.write('Package.swift','// swift-tools-version: 5.9')
+        self.write('Sources/App/generate.py','')
+        self.write('Sources/App/hook.ts','')
+        rows = {r['label']:r for r in pc.inspect(self.project,{})['rows']}
+        self.assertEqual({k:rows[k]['required'] for k in ('Swift','Python','Node.js')},
+                         {'Swift':True,'Python':False,'Node.js':False})
+        self.write('CMakeLists.txt','project(demo)')
+        self.assertNotIn('Node.js',pc.inspect(self.project,{})['stack'])
+
+    def test_nested_dotnet_project_matches_inventory(self):
+        self.write('Sources/App/App.csproj','<Project/>')
+        report = pc.inspect(self.project,{})
+        self.assertIn('.NET',report['stack'])
+        self.assertEqual([c['command'] for c in report['commands']],
+                         ['dotnet build Sources/App/App.csproj','dotnet test Sources/App/App.csproj'])
+        self.write('Demo.sln','Microsoft Visual Studio Solution File')
+        self.assertEqual([c['command'] for c in pc.inspect(self.project,{})['commands']],['dotnet build','dotnet test'])
+
+    @unittest.skipIf(os.geteuid()==0,'root can read every folder')
+    def test_unreadable_source_folder_keeps_other_results(self):
+        self.write('package.json','{}')
+        self.write('Sources/App/Main.swift','')
+        private = self.write('Sources/Private/tool.py','').parent
+        private.chmod(0)
+        self.addCleanup(private.chmod,0o700)
+        report = pc.inspect(self.project,{})
+        self.assertEqual(report['stack'],['Node.js','Swift'])
+        self.assertEqual([(r['source'],r['state'],r['required']) for r in report['rows'] if r['label']=='소스 폴더'],
+                         [('Sources/Private','unknown',False)])
+        item = pc.portfolio.describe(('si',self.project),{})
+        self.assertFalse(item['attention'])
+        self.assertTrue({'Node','Swift'} <= set(item['stack']))
+
+    def test_missing_policy_explains_connection(self):
+        import studio
+        with patch.object(studio.w,'BASE',self.root), patch.object(studio.w,'repo',side_effect=ValueError()):
+            with self.assertRaisesRegex(ValueError,'chezmoi-dotfiles를 연결'):
+                pc.main([str(self.project)])
 
     def test_custom_xcode_and_unverified_version(self):
         self.write('Package.swift','// swift-tools-version: 6.0')

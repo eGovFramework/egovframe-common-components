@@ -4,34 +4,42 @@ VERSION = $(shell /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString'
 ARCHIVE = build/MARU-WorkBench-$(VERSION)-arm64.zip
 UNITTEST = PYTHONPATH="$(CURDIR)/Sources/CLI:$(CURDIR)/scripts:$(CURDIR)/Tests/CLI" $(PYTHON) -B -m unittest
 
-.PHONY: ci venv build test-cli test package check upgrade-check
+.PHONY: ci venv build test-cli test-build test package check upgrade-check
 ci:
 	bash scripts/check-tree.sh
-	$(UNITTEST) test_project_check test_project_tasks
+	$(UNITTEST) test_project_check test_project_tasks test_portfolio
 
 venv:
 	@if test -e .venv || test -L .venv; then test -f .venv/pyvenv.cfg && test -x .venv/bin/python || { echo '기존 .venv 경로를 확인하세요.' >&2; exit 1; }; else uv venv --no-project --python /usr/bin/python3 .venv; fi
 
 build:
-	@if dir=$$(Sources/CLI/repositories path chezmoi-dotfiles 2>/dev/null) && test -f "$$dir/docs/maru-install-v1.json"; then \
-		MARU_POLICY_DIR="$$dir/docs" ./build.sh; \
-	else \
-		echo '연결된 chezmoi-dotfiles의 설치 규격이 없어 규격 없이 빌드합니다.'; \
-		./build.sh; \
-	fi
+	@state=$$(Sources/CLI/repositories show chezmoi-dotfiles) || { echo 'chezmoi-dotfiles 연결을 복구한 뒤 다시 빌드하세요.' >&2; exit 1; }; \
+	case "$$state" in \
+	연결됨*) \
+		dir=$$(printf '%s\n' "$$state" | sed -n 2p); \
+		test -f "$$dir/docs/maru-install-v1.json" || { echo '연결된 chezmoi-dotfiles에 설치 규격이 없습니다. 저장소를 동기화하세요.' >&2; exit 1; }; \
+		MARU_POLICY_DIR="$$dir/docs" ./build.sh ;; \
+	*) \
+		echo 'chezmoi-dotfiles를 연결하지 않아 설치 규격 없이 빌드합니다. 일부 기능은 연결 후 사용할 수 있습니다.'; \
+		./build.sh ;; \
+	esac
 
 # 일부만 실행: make test-cli T="test_relay test_relay_policy"
 test-cli:
 	$(UNITTEST) $(or $(T),discover -s Tests/CLI)
 
-test: ci build
+# 모의 컴파일러로 빌드 실패·중단·동시 실행과 규격 연결 상태를 확인
+test-build:
+	bash Tests/Mac/test-build.sh
+
+test: ci test-build build
 	bash Tests/Mac/test-views.sh
 
 package:
 	scripts/package.sh
 	bash Tests/Mac/test-release.sh
 
-check: ci
+check: ci test-build
 	$(MAKE) package
 	bash Tests/Mac/test-views.sh
 

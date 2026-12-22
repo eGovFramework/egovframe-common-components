@@ -10,6 +10,24 @@ cp Sources/App/Studio.swift "$temp/Studio.swift"
 cat >> "$temp/Studio.swift" <<'SWIFT'
 
 @main struct ScreenTests {
+    private static func checkInventoryWatch() {
+        let watch = InventoryWatch(groups:["/work/si"],external:["/other/tool"],markers:["package.json"],
+                                   extensions:[".swift",".csproj"],home:"/home")
+        let created = UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsFile)
+        let removed = UInt32(kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemIsDir)
+        let modified = UInt32(kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)
+        for root in ["/work/si/app","/other/tool"] {
+            for file in ["main.swift","Sources/main.swift","Sources/App/Main.swift","Sources/App/App.csproj"] {
+                precondition(watch.relevant(root+"/"+file,flags:created))
+                precondition(!watch.relevant(root+"/"+file,flags:modified))
+            }
+            for folder in ["Sources","Sources/App"] { precondition(watch.relevant(root+"/"+folder,flags:removed)) }
+            for file in ["Sources/App/Deep/Main.swift","Sources/App/notes.txt","Sources/.build/Main.swift","Other/Main.swift"] {
+                precondition(!watch.relevant(root+"/"+file,flags:created))
+            }
+        }
+        print("Sources folder watch scope PASS")
+    }
     private static func checkDisplayCache() async throws {
         final class Clock: @unchecked Sendable { var now:TimeInterval = 0 }
         let clock = Clock()
@@ -266,6 +284,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         let routes = ["fleet","agents","delivery","security","knowledge","control"]
         precondition(Portfolio.updated(["a","b","c"],"b") == ["b","a","c"])
         precondition(Portfolio.updated(["a","b","c"],"d") == ["d","a","b"])
+        checkInventoryWatch()
         try await checkDisplayCache()
         let partial = Model()
         partial.refresh { command,_ in

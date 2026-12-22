@@ -24,10 +24,11 @@ make check
 
 | 명령 | 하는 일 |
 | --- | --- |
-| `make ci` | 파일 검사와 Python 프로젝트 점검·작업 테스트 |
-| `make build` | 앱 번들 생성. 연결한 설치 규격이 있으면 포함하고 없으면 규격 없이 빌드 |
+| `make ci` | 파일 검사와 Python 프로젝트 점검·작업·목록 테스트 |
+| `make build` | 앱 번들 생성. `chezmoi-dotfiles`를 연결하지 않았으면 규격 없이 빌드하고, 연결이 고장 났으면 중단 |
+| `make test-build` | 모의 컴파일러로 빌드 실패·중단·동시 실행 때 이전 앱이 보존되는지 확인 |
 | `make test-cli` | 전체 Python 테스트. `T="test_relay"`로 일부만 실행. `.venv`가 없으면 앱과 같은 `/usr/bin/python3` 사용 |
-| `make test` | `make ci`, 앱 빌드와 Mac Swift 화면 검사 |
+| `make test` | `make ci`, `make test-build`, 앱 빌드와 Mac Swift 화면 검사 |
 | `make package` | 앱과 ZIP·SHA-256을 `build/`에 만들고 `Tests/Mac/test-release.sh`로 임시 홈 설치 검증 |
 | `make check` | `make test`와 `make package` |
 | `make upgrade-check PREVIOUS=이전.zip` | 이전 ZIP에서의 업그레이드 검증 |

@@ -119,6 +119,15 @@ struct InventoryWatch: Decodable, Equatable, Sendable {
             return relative.hasPrefix("refs/heads/") || relative.hasPrefix("refs/remotes/") || relative.hasPrefix("reftable/")
         }
         if file == ".git" { return true }
+        if file == "Sources" { return structural }
+        if file.hasPrefix("Sources/") {
+            // Matches portfolio.source_files: Sources and its direct child folders.
+            let parts = file.dropFirst(8).split(separator:"/",omittingEmptySubsequences:false)
+            guard structural, let name = parts.last, !parts[0].hasPrefix(".") else { return false }
+            if parts.count == 1 { return true }
+            guard parts.count == 2, let dot = name.lastIndex(of:".") else { return false }
+            return extensions.contains(String(name[dot...]))
+        }
         if file.contains("/") {
             guard file.hasPrefix("gradle/") || file.hasPrefix(".mvn/") else { return false }
         }

@@ -4,10 +4,24 @@
 set -eu
 cd "$(dirname "$0")"
 output="$PWD/MARU WorkBench.app"
-# 임시 폴더에서 서명 확인까지 마친 뒤 교체한다. 실패하면 이전 빌드가 그대로 남는다.
 mkdir -p build
+# 잠금은 열린 파일 9번에 걸려 있어 이 스크립트가 강제 종료되어도 함께 풀린다.
+exec 9>build/.lock
+/usr/bin/python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null || { echo '다른 빌드가 진행 중입니다. 끝난 뒤 다시 실행하세요.' >&2; exit 1; }
+# 임시 폴더에서 서명 확인까지 마친 뒤 교체한다. 교체 중 실패하면 이전 앱을 되돌리고,
+# 강제 종료로 되돌리지 못했으면 다음 빌드가 시작할 때 되돌린다.
+restore() {
+    local previous
+    for previous in "$PWD"/build/stage.*/previous.app; do
+        if [[ -d "$previous" && ! -e "$output" ]]; then mv "$previous" "$output"; fi
+    done
+    rm -rf "$PWD"/build/stage.*
+}
+trap restore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+restore
 stage=$(mktemp -d "$PWD/build/stage.XXXXXX")
-trap 'rm -rf "$stage"' EXIT
 app="$stage/MARU WorkBench.app"
 c="$app/Contents"
 mkdir -p "$c"/{Resources,Helpers,MacOS}
@@ -43,5 +57,5 @@ else
     codesign --force --sign - "$app"
 fi
 codesign --verify --strict "$app"
-rm -rf "$output"
+if [[ -e "$output" ]]; then mv "$output" "$stage/previous.app"; fi
 mv "$app" "$output"

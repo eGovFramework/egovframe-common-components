@@ -103,18 +103,28 @@ def _markers(folder):
 
 
 def source_files(folder):
-    """Regular files in Sources and its direct child folders. Links and deeper levels are not followed."""
-    base = folder/"Sources"
-    found = []
-    if base.is_symlink() or not base.is_dir():
-        return found
-    folders = [base]
-    with os.scandir(base) as entries:
-        folders += [base/e.name for e in entries if not e.name.startswith(".") and e.is_dir(follow_symlinks=False)]
-    for path in folders:
-        with os.scandir(path) as entries:
-            found += [str((path/e.name).relative_to(folder)) for e in entries if e.is_file(follow_symlinks=False)]
-    return sorted(found)
+    """First file per extension in Sources and its direct child folders, plus unreadable folders.
+
+    Links and deeper levels are not followed. An unreadable folder never hides the others.
+    """
+    first,unreadable = {},[]
+    pending = ["Sources"] if not (folder/"Sources").is_symlink() and (folder/"Sources").is_dir() else []
+    while pending:
+        parent = pending.pop()
+        try:
+            with os.scandir(folder/parent) as entries:
+                for entry in entries:
+                    name = parent+"/"+entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if parent=="Sources" and not entry.name.startswith("."):
+                            pending.append(name)
+                        continue
+                    ext = os.path.splitext(entry.name)[1]
+                    if (ext not in first or name<first[ext]) and entry.is_file(follow_symlinks=False):
+                        first[ext] = name
+        except OSError:
+            unreadable.append(parent)
+    return first,sorted(unreadable)
 
 
 def _stack_key(folder,labels,versions,active):
@@ -345,8 +355,7 @@ def describe(pair,active,root=None,markers=None,cache=None):
         return item
     try:
         stack,versions = markers or _markers(folder)
-        extensions = {os.path.splitext(name)[1] for name in source_files(folder)}
-        stack |= {SOURCE_TYPES[ext] for ext in extensions & SOURCE_TYPES.keys()}
+        stack |= {SOURCE_TYPES[ext] for ext in source_files(folder)[0] if ext in SOURCE_TYPES}
         token = _stack_key(folder,stack,versions,active) if cache is not None else None
         saved = cache.get(token) if token else None
         if (isinstance(saved,dict) and all(isinstance(saved.get(k),list) and

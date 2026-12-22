@@ -141,10 +141,18 @@ def inspect(folder, active=None):
     def suffix(*extensions):
         return next((n for n in names if n.endswith(extensions)), '')
 
-    nested = portfolio.source_files(folder)
+    sources, unreadable = portfolio.source_files(folder)
+    for name in unreadable:
+        add('소스 폴더',name,'읽을 수 없어 소스 종류를 확인하지 못함 · 폴더 권한 확인 필요',required=False)
 
-    def source_file(*extensions):
-        return suffix(*extensions) or next((n for n in nested if n.endswith(extensions)), '')
+    def nested(*extensions):
+        return min((sources[e] for e in extensions if e in sources), default='')
+
+    # Without a root manifest, Sources is the only evidence of the toolchain.
+    # With one, a helper script there does not make another toolchain mandatory.
+    declared_root = bool(xcode or first('Package.swift','package.json','pom.xml','build.gradle','build.gradle.kts',
+                                        'go.mod','Cargo.toml','CMakeLists.txt','pyproject.toml','requirements.txt')
+                         or suffix('.sln','.slnx','.csproj','.fsproj','.vbproj','.pro'))
 
     @lru_cache(maxsize=1)
     def developer_dir():
@@ -273,12 +281,15 @@ def inspect(folder, active=None):
     optional = package.get('optionalDependencies')
     optional = optional if isinstance(optional,dict) else {}
     # A script bundled under Sources does not imply Node; TypeScript does.
-    node_source = first('package.json') or suffix('.js','.ts','.tsx','.jsx','.vue') or source_file('.ts','.tsx')
+    # Qt projects use .ts for XML translations.
+    node_root = first('package.json') or suffix('.js','.ts','.tsx','.jsx','.vue')
+    node_source = node_root or ('' if first('CMakeLists.txt') or suffix('.pro') else nested('.ts','.tsx'))
     if node_source or 'node' in pins:
         stack.append('Node.js')
         engines = package.get('engines')
         source = node_source
-        tool('node',source,'Node.js',version=engines.get('node','') if isinstance(engines,dict) else '',route=11)
+        tool('node',source,'Node.js',version=engines.get('node','') if isinstance(engines,dict) else '',
+             required=bool(node_root) or not declared_root,route=11)
         pm = re.fullmatch(r'(npm|pnpm|yarn|bun)(?:@([\d.]+)(?:\+.*)?)?',str(package.get('packageManager','')))
         locks = {'pnpm-lock.yaml':'pnpm','yarn.lock':'yarn','bun.lock':'bun','bun.lockb':'bun','package-lock.json':'npm'}
         lock = first(*locks)
@@ -327,12 +338,13 @@ def inspect(folder, active=None):
                         state = 'unknown'
             add(dep,source,detail,state,dep not in optional,16)
 
-    py = first('pyproject.toml','requirements.txt','setup.py','Pipfile','uv.lock','poetry.lock','pytest.ini') or source_file('.py')
+    py_root = first('pyproject.toml','requirements.txt','setup.py','Pipfile','uv.lock','poetry.lock','pytest.ini') or suffix('.py')
+    py = py_root or nested('.py')
     python_text = '\n'.join(read(n) for n in ('pyproject.toml','requirements.txt','Pipfile'))
     if py or 'python' in pins:
         stack.append('Python')
         version = match(r'''^\s*(?:requires-python|python)\s*=\s*["']([^"']+)''',python_text)
-        tool('python',py,'Python','python3',version,route=11)
+        tool('python',py,'Python','python3',version,required=bool(py_root) or not declared_root,route=11)
         venv = found('.venv/bin/python')
         add('가상환경',py or '.python-version','.venv 확인' if venv else '.venv 미감지','ready' if venv else 'configure',False,16)
         uv = first('uv.lock','uv.toml') or ('pyproject.toml' if '[tool.uv' in python_text else '')
@@ -355,14 +367,16 @@ def inspect(folder, active=None):
             command('빌드','pyproject.toml',python,'-m','build')
         if first('pytest.ini') or 'pytest' in python_text:
             command('테스트',first('pytest.ini') or py,python,'-m','pytest')
-        elif py not in nested and directory(folder,'tests') or suffix('_test.py') or any(n.startswith('test_') and n.endswith('.py') for n in files):
+        elif py_root and directory(folder,'tests') or suffix('_test.py') or any(n.startswith('test_') and n.endswith('.py') for n in files):
             command('테스트',py,python,'-m','unittest','discover',*(['-s','tests'] if directory(folder,'tests') else []))
 
-    swift = first('Package.swift') or source_file('.swift')
+    swift_root = first('Package.swift') or suffix('.swift')
+    swift = swift_root or nested('.swift')
     if swift or xcode or 'swift' in pins:
         stack.append('Swift')
         version = match(r'swift-tools-version:\s*([\d.]+)',read('Package.swift'))
-        tool('swift',swift or xcode,'Swift',version='>='+version if version else '',route=16)
+        tool('swift',swift or xcode,'Swift',version='>='+version if version else '',
+             required=bool(swift_root or xcode) or not declared_root,route=16)
         root = developer_dir()
         sdk = _mac_sdk(root)
         if xcode and not _apple_tool(root,'xcodebuild'):
@@ -400,18 +414,21 @@ def inspect(folder, active=None):
         for name,exe in (('clippy','cargo-clippy'),('rustfmt','rustfmt')):
             config = first(name+'.toml','.'+name+'.toml')
             tool(name,config or 'Rust',exe=exe,required=bool(config))
-    net = suffix('.sln','.slnx','.csproj','.fsproj','.vbproj') or first('global.json')
+    net_nested = nested('.sln') or nested('.csproj','.fsproj')
+    net = suffix('.sln','.slnx','.csproj','.fsproj','.vbproj') or net_nested or first('global.json')
     if net or 'dotnet' in pins:
         stack.append('.NET')
         sdk = obj('global.json').get('sdk')
         tool('dotnet',first('global.json') or net,'.NET SDK',version=sdk.get('version','') if isinstance(sdk,dict) else '')
         if net and net!='global.json':
             add('NuGet',net,'패키지 복원 상태 확인 필요',route=16)
-            command('빌드',net,'dotnet','build')
-            command('테스트',net,'dotnet','test')
+            target = [net] if net==net_nested else []
+            command('빌드',net,'dotnet','build',*target)
+            command('테스트',net,'dotnet','test',*target)
     cmake = read('CMakeLists.txt')
     make = first('Makefile','makefile','GNUmakefile')
-    cpp = first('CMakeLists.txt') or source_file('.c','.cpp','.cc','.cxx','.h','.hpp')
+    cpp_types = ('.c','.cpp','.cc','.cxx','.h','.hpp')
+    cpp = first('CMakeLists.txt') or suffix(*cpp_types) or nested(*cpp_types)
     if cpp:
         stack.append('C/C++')
         tool('clang',cpp,'Clang',required='clang' in cmake.lower(),route=16)
