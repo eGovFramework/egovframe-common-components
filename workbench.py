@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import shlex
+import plistlib
 import subprocess
 import sys
 import time
@@ -20,7 +22,8 @@ CELLAR = BREW.parent.parent / "Cellar"
 OMP = "github:can1357/oh-my-pi"
 LINK = HOME / ".local/bin/omp"
 PLUGINS = ("zsh-autosuggestions","zsh-syntax-highlighting")
-TOOLS = ("herdr", "mise", "omp", "starship", "clamav", "uv", "gh", "chezmoi", "git") + PLUGINS
+REQUIRED = ("gh", "chezmoi", "git")
+TOOLS = ("herdr", "mise", "omp", "starship", "clamav", "uv") + REQUIRED + PLUGINS
 os.umask(0o077)
 
 
@@ -105,7 +108,18 @@ def inspect(root, name):
     record = receipt(name)
     version = ""
     status = "설치 가능"
-    if record.exists():
+    if name in REQUIRED:
+        binary = install_target(name)
+        path = str(binary) if binary.is_file() else None
+        if not BREW.is_file():
+            status = "Homebrew 필요"
+        elif path or binary.is_symlink() or (CELLAR/name).exists():
+            status = "외부 관리"
+            if path and os.access(binary, os.X_OK) and CELLAR/name in binary.resolve().parents:
+                parts = binary.resolve().relative_to(CELLAR/name).parts
+                if len(parts)==3 and parts[1:]==("bin",name):
+                    version, status = parts[0], "Homebrew 관리"
+    elif record.exists():
         previous = json.loads(record.read_text())
         version = previous["version"]
         if (path and fingerprint(Path(path)) == previous["file"] and
@@ -160,11 +174,12 @@ def repair_omp():
 
 
 def change(root, action, name):
+    require(name not in REQUIRED or action in ("install","update"), "필수 도구는 제거할 수 없습니다.")
     current = inspect(root, name)
     if action=="repair":
         require(name=="omp" and current["status"]=="설치 기록 확인 필요" and current["declared"],"복구 대상이 아닙니다.")
         return repair_omp()
-    require(current["status"] == ("설치 가능" if action == "install" else "MARU 관리"),
+    require(current["status"] == ("설치 가능" if action == "install" else ("Homebrew 관리" if name in REQUIRED else "MARU 관리")),
             "현재 상태에서 변경할 수 없습니다. 목록을 새로고침하세요.")
     require(action == "remove" or current["declared"], "dotfiles 선언을 확인하세요.")
     if name == "omp":
@@ -208,6 +223,8 @@ def change(root, action, name):
                 require(file.is_file() and (CELLAR/name) in file.resolve().parents and
                         (name in PLUGINS or os.access(file,os.X_OK)), "설치 경로 확인 필요 · "+str(file))
             version = binary.resolve().relative_to(CELLAR / name).parts[0]
+    if name in REQUIRED:
+        return version
     record = receipt(name)
     if action == "remove":
         record.unlink()
@@ -271,7 +288,7 @@ def focus_herdr(binary, root):
         except ValueError:
             time.sleep(0.2)
     else:
-        raise ValueError("Herdr 서버가 응답하지 않습니다. Ghostty 창을 확인하세요.")
+        raise ValueError("Herdr 서버가 응답하지 않습니다. 터미널 창을 확인하세요.")
     for space in spaces:
         ident = space["workspace_id"]
         panes = json.loads(run(binary, "pane", "list", "--workspace", ident))["result"]["panes"]
@@ -282,35 +299,53 @@ def focus_herdr(binary, root):
         "--env", "PATH=" + os.environ["PATH"], "--focus")
 
 
+def open_tool(name, terminal, selector=None):
+    require(name in ("herdr","omp") and terminal in ("ghostty","terminal"),"실행 옵션을 확인하세요.")
+    binary = shutil.which(name)
+    require(binary, "개발 도구에서 " + name + " 설치 상태를 확인하세요.")
+    root = repo("agents-workbench")
+    folder = STATE.parent/"terminal"
+    command = ["/usr/bin/env", "-C", str(root), "PATH="+os.environ["PATH"], binary]
+    if selector:
+        command.extend(["--offline","--model",selector])
+    if terminal == "ghostty":
+        ghostty = Path("/Applications/Ghostty.app")
+        require((ghostty/"Contents/MacOS/ghostty").is_file(),"Ghostty가 필요합니다.")
+        config = folder/"Maru.conf"
+        flags = ["--config-file="+str(config)] if config.is_file() else []
+        run("/usr/bin/open","-na",ghostty,"--args",*flags,"--working-directory="+str(root),"-e",*command)
+    else:
+        folder.mkdir(parents=True,exist_ok=True)
+        launch = "exec "+shlex.join(command)
+        source = folder/"Maru.plist"
+        themed = source.is_file()
+        target = folder/(name+(".terminal" if themed else ".command"))
+        with tempfile.NamedTemporaryFile(dir=folder,delete=False) as temp:
+            if themed:
+                profile = plistlib.loads(source.read_bytes())
+                profile.update(name="MARU "+name,CommandString=launch,RunCommandAsShell=True)
+                plistlib.dump(profile,temp)
+            else:
+                temp.write(("#!/bin/sh\n"+launch+"\n").encode())
+                os.fchmod(temp.fileno(),0o700)
+        os.replace(temp.name,target)
+        run("/usr/bin/open","-a","/System/Applications/Utilities/Terminal.app",target)
+    if name == "herdr":
+        focus_herdr(binary,root)
+    return ("Ghostty" if terminal=="ghostty" else "기본 터미널")+"에 "+name+" 실행을 요청했습니다."
+
+
 def open_omp(selector=None):
-    binary=shutil.which("omp")
-    require(binary,"개발 도구에서 omp를 설치하세요.")
-    ghostty=Path("/Applications/Ghostty.app")
-    require((ghostty/"Contents/MacOS/ghostty").is_file(),"Ghostty가 필요합니다.")
-    root=repo("agents-workbench")
-    flags=["--offline","--model",selector] if selector else []
-    run("/usr/bin/open","-na",ghostty,"--args","--working-directory="+str(root),"-e",
-        "/usr/bin/env","-C",root,"PATH="+os.environ["PATH"],binary,*flags)
-    return "Ghostty에 omp 실행을 요청했습니다."
+    return open_tool("omp","ghostty",selector)
 
 
 def workspace(args):
-    if args==["open","omp"]:
-        print(open_omp())
+    if len(args) in (2,3) and args[0]=="open":
+        print(open_tool(args[1],args[2] if len(args)==3 else "ghostty"))
         return
     root = repo("agents-workbench")
     if args in (["tasks"], ["tasks", "--all"]):
         print(json.dumps(list_tasks(root, "--all" in args), ensure_ascii=False))
-    elif args==["open", "herdr"]:
-        binary = shutil.which(args[1])
-        require(binary, "개발 도구에서 " + args[1] + " 설치 상태를 확인하세요.")
-        ghostty = Path("/Applications/Ghostty.app/Contents/MacOS/ghostty")
-        require(ghostty.exists(), "Ghostty가 필요합니다.")
-        run("/usr/bin/open", "-na", ghostty.parents[2], "--args", "--working-directory=" + str(root), "-e",
-            "/usr/bin/env", "-C", root, "PATH=" + os.environ["PATH"], binary)
-        if args[1] == "herdr":
-            focus_herdr(binary, root)
-        print("Ghostty에 실행을 요청했습니다.")
     elif len(args) in (2, 3) and args[0] == "start":
         import re
         require(re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", args[1]), "영문 소문자, 숫자, 하이픈으로 입력하세요.")

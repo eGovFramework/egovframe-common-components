@@ -29,19 +29,47 @@ class LocalTests(unittest.TestCase):
 
     def fake_brew(self, brew, op, *args, **kwargs):
         self.assertEqual(brew, w.BREW)
-        link = self.root/"bin/herdr"
+        name = args[-1]
+        link = self.root/"bin"/name
         if op == "uses":
             return ""
         if op == "uninstall":
             shutil.rmtree(w.CELLAR / "herdr")
             link.unlink()
         else:
-            binary = w.CELLAR/"herdr"/op/"bin/herdr"
+            binary = w.CELLAR/name/op/"bin"/name
             binary.parent.mkdir(parents=True, exist_ok=True)
             binary.write_text("fixture")
             binary.chmod(0o755)
             link.unlink(missing_ok=True)
             link.symlink_to(binary)
+
+    def test_terminals(self):
+        folder = w.STATE.parent/"terminal"
+        folder.mkdir()
+        with patch.object(w,"run") as run, patch.object(w,"repo",return_value=self.root), patch.object(w.shutil,"which",return_value="/tmp/omp"), patch.object(w,"focus_herdr"):
+            w.open_tool("omp","terminal")
+            self.assertTrue((folder/"omp.command").is_file())
+            (folder/"Maru.plist").write_bytes(w.plistlib.dumps({"name":"test"}))
+            (folder/"Maru.conf").touch()
+            w.open_tool("herdr","terminal")
+            self.assertIn(str(self.root),w.plistlib.loads((folder/"herdr.terminal").read_bytes())["CommandString"])
+            with patch.object(Path,"is_file",return_value=True):
+                w.open_tool("omp","ghostty")
+            self.assertIn("--config-file="+str(folder/"Maru.conf"),run.call_args.args)
+            with self.assertRaises(ValueError):
+                w.open_tool("omp","unknown")
+
+    def test_required(self):
+        for name in w.REQUIRED:
+            (self.root/"Brewfile").write_text(f'brew "{name}"\n')
+            with patch.object(w, "run", self.fake_brew):
+                for op in ("install", "update"):
+                    w.change(self.root,op,name)
+                    self.assertEqual(w.inspect(self.root,name)["status"],"Homebrew 관리")
+                with self.assertRaisesRegex(ValueError,"필수"):
+                    w.change(self.root,"remove",name)
+                self.assertFalse(w.receipt(name).exists())
 
     def test_lifecycle(self):
         with patch.object(w, "repo", return_value=self.root), patch.object(w, "run", self.fake_brew):
@@ -52,7 +80,8 @@ class LocalTests(unittest.TestCase):
             self.assertFalse(w.receipt("herdr").exists())
 
     def test_foreign_and_changed(self):
-        link = self.root/"bin/herdr"
+        name = "herdr"
+        link = self.root/"bin"/name
         link.touch(mode=0o755)
         for action in ["install", "update", "remove"]:
             with self.assertRaises(ValueError):

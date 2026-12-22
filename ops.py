@@ -109,7 +109,7 @@ def plan(root,key):
         pending = status=="mise 필요" and any(r["id"]=="mise" and r["install"] for r in rows)
         target = cask_path(name) if name in CASKS else w.install_target(name)
         rows.append(dict(id=name,target=str(target),kind="앱" if name in CASKS else "CLI",status=status,
-                         install=status=="설치 가능" or pending,remove=status=="MARU 관리"))
+                         install=status=="설치 가능" or pending,remove=status=="MARU 관리" and name not in w.REQUIRED))
     receipts = {r["id"]:receipt_id(r["id"]) for r in rows if r["remove"]}
     return dict(profile=key,token=digest([str(root),key,rows,receipts]),rows=rows,bundled=bundled)
 
@@ -138,6 +138,8 @@ def undo(root,log,path):
             continue
         save(path,log)
     log["status"] = "복구 확인 필요" if log["installed"] else "되돌림 완료"
+    if any(n in w.REQUIRED for n in log.get("completed",[])):
+        log["status"] += " · 필수 도구 유지"
     save(path,log)
 
 
@@ -167,7 +169,7 @@ def apply(root,key,token,action,requested):
         save(path,log)
         try:
             change(root,action,name)
-            if action=="install":
+            if action=="install" and name not in w.REQUIRED:
                 log["installed"][name] = receipt_id(name)
             log["completed"].append(name)
             log["pending"]=""

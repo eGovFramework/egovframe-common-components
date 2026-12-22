@@ -18,6 +18,31 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         throw NSError(domain:"MARUTest",code:1)
     }
     @MainActor static func main() async throws {
+        let homeURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:homeURL) }
+        let policyFile = homeURL.appendingPathComponent("lulu-policy.json")
+        let prefs = homeURL.appendingPathComponent("preferences.plist")
+        let desired = try LuLuPolicy.read(policyFile)
+        precondition(desired.newConnections == .allow && !desired.createRules)
+        for action in [0,1] {
+            let values: [String:Any] = ["disabled":false,"blockMode":false,"passiveMode":true,"passiveModeRules":0,"passiveModeAction":action]
+            try PropertyListSerialization.data(fromPropertyList:values,format:.xml,options:0).write(to:prefs)
+            let matches = try desired.matches(prefs)
+            precondition(matches == (action == 0))
+        }
+        try Data("{}".utf8).write(to:policyFile)
+        precondition((try? LuLuPolicy.read(policyFile)) == nil)
+        let source = homeURL.appendingPathComponent(".config/ghostty/themes/Maru")
+        try FileManager.default.createDirectory(at:source.deletingLastPathComponent(),withIntermediateDirectories:true)
+        let keys = ["background","foreground","cursor-color","cursor-text","selection-background","selection-foreground"] + (0...15).map { "palette = "+String($0) }
+        try keys.map { $0+" = #141f27" }.joined(separator:"\n").write(to:source,atomically:true,encoding:.utf8)
+        try MaruTheme.apply(home:homeURL)
+        let dirURL = homeURL.appendingPathComponent("Library/Application Support/MARU WorkBench/terminal")
+        let profileData = try Data(contentsOf:dirURL.appendingPathComponent("Maru.plist"))
+        let settings = try PropertyListSerialization.propertyList(from:profileData,format:nil) as! [String:Any]
+        precondition(settings.keys.filter{$0.hasPrefix("ANSI")}.count == 16)
+        let overlay = try String(contentsOf:dirURL.appendingPathComponent("Maru.conf"),encoding:.utf8)
+        precondition(overlay.contains("palette = 15=#141f27") && overlay.contains("font-family = Menlo"))
         let wifi = try JSONDecoder().decode(SSHResult.self,from:Data(#"{"peers":[{"node":"wifi:demo","ip":"192.168.1.2","host":"demo","online":true,"port":2222},{"node":"peer","ip":"100.100.1.2","host":"mini","online":true}]}"#.utf8))
         precondition(wifi.peers?.first?.wireless == true && wifi.peers?.first?.port == 2222 && wifi.peers?.last?.wireless == false)
         let access = AccessModel()

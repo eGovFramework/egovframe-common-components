@@ -87,13 +87,16 @@ struct ToolPanel: View {
                             .foregroundStyle(.secondary).font(.callout)
                     }
                     Spacer()
-                    if tool.id=="omp" && ["MARU 관리","외부 관리"].contains(tool.status) {
-                        Button("실행",systemImage:"terminal"){w.perform("open",["omp"])}
+                    if ["gh","chezmoi","git"].contains(tool.id) { Label("필수",systemImage:"lock").foregroundStyle(.secondary) }
+                    if ["herdr","omp"].contains(tool.id) && ["MARU 관리","외부 관리"].contains(tool.status) {
+                        Button("실행",systemImage:"terminal"){w.perform("open",[tool.id])}.accessibilityLabel(tool.id+" 실행")
                     }
                     if tool.id=="omp" && tool.status=="설치 기록 확인 필요" {
                         Button("기록 복구…"){request("repair",tool.id)}
                     } else if tool.status == "설치 가능" {
                         Button("설치…") { request("install", tool.id) }
+                    } else if tool.status == "Homebrew 관리" {
+                        if tool.declared { Button("업데이트…") { request("update", tool.id) } }
                     } else if tool.status == "MARU 관리" {
                         if tool.declared { Button("업데이트…") { request("update", tool.id) } }
                         Button("제거…", role: .destructive) { request("remove", tool.id) }
@@ -102,7 +105,7 @@ struct ToolPanel: View {
                     }
                 }.disabled(w.busy)
             }
-            Text("chezmoi-dotfiles에 선언된 도구를 개별 설치합니다. 기존 설치는 외부 관리로 표시하며 변경하지 않습니다.")
+            Text("chezmoi-dotfiles에 선언된 도구를 개별 설치합니다. 필수 도구는 Homebrew 설치와 업데이트만 지원합니다. macOS 기본 Git은 유지됩니다.")
                 .font(.callout).foregroundStyle(.secondary)
         }.confirmationDialog("\(draft.name) \(verb)", isPresented: $draft.pending, titleVisibility: .visible) {
             Button(verb, role: draft.action == "remove" ? .destructive : nil) {
@@ -129,6 +132,7 @@ final class TaskPanelDraft: ObservableObject {
 struct TaskPanel: View {
     @ObservedObject var w: Workspace
     @StateObject private var draft = TaskPanelDraft()
+    @AppStorage("workspaceTerminal") private var terminal = "ghostty"
     var matches: [WorkItem] {
         w.items.filter { item in
             (draft.filter == "전체" || draft.filter == item.label ||
@@ -139,12 +143,26 @@ struct TaskPanel: View {
     var body: some View {
         Section("agent-workbench") {
             HStack {
-                Button("Herdr 열기", systemImage: "rectangle.split.2x1") { w.perform("open", ["herdr"]) }
-                Button("OMP 열기", systemImage: "terminal") { w.perform("open", ["omp"]) }
+                Picker("터미널", selection:$terminal) {
+                    Text("Ghostty").tag("ghostty")
+                    Text("기본 터미널").tag("terminal")
+                }.pickerStyle(.segmented).fixedSize()
+                Spacer()
+                Button("공통 테마 적용") {
+                    w.note = ""; w.failure = ""
+                    do {
+                        try MaruTheme.apply()
+                        w.note = "새 MARU 창에 Maru 색상과 Menlo 14pt를 적용했습니다."
+                    } catch { w.failure = error.localizedDescription }
+                }
+            }.disabled(w.busy)
+            HStack {
+                Button("Herdr 열기", systemImage: "rectangle.split.2x1") { w.perform("open", ["herdr",terminal]) }
+                Button("OMP 열기", systemImage: "terminal") { w.perform("open", ["omp",terminal]) }
                 Spacer()
                 Button("작업 불러오기", systemImage: "arrow.clockwise") { w.perform("tasks", ["--all"]) }.keyboardShortcut("r")
             }.disabled(w.busy)
-            Text("Ghostty에서 연결된 저장소를 엽니다. 목록 조회와 새 작업 생성은 해당 저장소의 scripts/task를 실행합니다.")
+            Text("공통 테마는 MARU에서 여는 새 창에만 사용합니다. 색상을 변경한 뒤 다시 적용하세요. 목록 조회와 새 작업 생성은 해당 저장소의 scripts/task를 실행합니다.")
                 .font(.callout).foregroundStyle(.secondary)
             Feedback(w: w)
         }
@@ -183,5 +201,45 @@ struct TaskPanel: View {
                 if rows.count > draft.limit { Button("더 보기") { draft.limit += 20 } }
             }
         }
+    }
+}
+
+enum MaruTheme {
+    static func apply(home: URL = FileManager.default.homeDirectoryForCurrentUser) throws {
+        let source = home.appendingPathComponent(".config/ghostty/themes/Maru")
+        let lines = try String(contentsOf:source,encoding:.utf8).components(separatedBy:.newlines)
+        var colors = [String:NSColor]()
+        var overlay = ["font-family = ", "font-family = Menlo", "font-size = 14", "background-opacity = 1"]
+        for line in lines {
+            let pair = line.components(separatedBy:"=").map { $0.trimmingCharacters(in:.whitespaces) }
+            guard let value = pair.last, value.count == 7, value.first == "#",
+                  let rgb = UInt32(value.dropFirst(),radix:16) else { continue }
+            let key: String
+            if pair.count == 3, pair[0] == "palette", let index = Int(pair[1]), (0...15).contains(index) {
+                key = "palette = \(index)"
+            } else if pair.count == 2, ["foreground","background","cursor-color","cursor-text","selection-background","selection-foreground"].contains(pair[0]) {
+                key = pair[0]
+            } else { continue }
+            colors[key] = NSColor(srgbRed:CGFloat(rgb >> 16)/255,green:CGFloat((rgb >> 8)&255)/255,blue:CGFloat(rgb&255)/255,alpha:1)
+            overlay.append(key + "=" + value)
+        }
+        guard colors.count == 22, let font = NSFont(name:"Menlo-Regular",size:14) else { throw CocoaError(.fileReadCorruptFile) }
+        var profile: [String:Any] = ["type":"Window Settings","ProfileCurrentVersion":2.09,
+            "Font":try NSKeyedArchiver.archivedData(withRootObject:font,requiringSecureCoding:true)]
+        var fields = ["BackgroundColor":"background","TextColor":"foreground","TextBoldColor":"foreground",
+                      "CursorColor":"cursor-color","SelectionColor":"selection-background"]
+        for (index,name) in ["Black","Red","Green","Yellow","Blue","Magenta","Cyan","White"].enumerated() {
+            fields["ANSI"+name+"Color"] = "palette = \(index)"
+            fields["ANSIBright"+name+"Color"] = "palette = \(index+8)"
+        }
+        for (field,key) in fields {
+            guard let color = colors[key] else { throw CocoaError(.fileReadCorruptFile) }
+            profile[field] = try NSKeyedArchiver.archivedData(withRootObject:color,requiringSecureCoding:true)
+        }
+        let dir = home.appendingPathComponent("Library/Application Support/MARU WorkBench/terminal")
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        let data = try PropertyListSerialization.data(fromPropertyList:profile,format:.xml,options:0)
+        try data.write(to:dir.appendingPathComponent("Maru.plist"),options:.atomic)
+        try overlay.joined(separator:"\n").write(to:dir.appendingPathComponent("Maru.conf"),atomically:true,encoding:.utf8)
     }
 }
