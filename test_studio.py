@@ -91,21 +91,6 @@ class Studio(unittest.TestCase):
             with self.assertRaises(ValueError):
                 s.scaffold("../escape","java")
 
-    def test_colors(self):
-        before = {k:"unrelated = true\n#123abc" for k in s.ops.FILES}
-        swap = {"#123abc":"#abc123"}
-        changed = s.theme_files(before,swap,False)
-        self.assertEqual(len(changed),3)
-        self.assertEqual({k:before[k] for k in changed},s.theme_files(changed,swap,True))
-        with self.assertRaises(ValueError):
-            s.theme_files(before,{"#123abc":"invalid"},False)
-
-    def test_recolor_rollback(self):
-        with patch.object(s.ops,"STATE",self.root),patch.object(s.ops,"snapshot",return_value={"x":"old"}),patch.object(s.ops,"backup"),patch.object(s.ops,"replace_text") as replace,patch.object(s.shutil,"which",return_value="/bin/fake"),patch.object(s.w,"run",side_effect=ValueError()):
-            with self.assertRaises(ValueError):
-                s.recolor({"x":"old"},{"x":"new"})
-            replace.assert_called_with("x","old")
-
     def test_ssh(self):
         (self.root/"config").write_text("# ForwardAgent yes\nHost private-name\n StrictHostKeyChecking=no\n Include /path\n")
         state = s.ssh_review(self.root)

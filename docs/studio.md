@@ -10,7 +10,7 @@
 | 데이터베이스 | PostgreSQL 17, MariaDB 11.4, Redis 설치 및 일시 실행 | Homebrew 사용자 서비스만 제어한다. 기본 포트 관측은 DB 접속 검증과 다르다 |
 | 컨테이너 | OrbStack 설치·실행, 로컬 Docker 컨테이너 시작·중지 | 일반 사용자 소켓의 앞 60건을 표시한다. Compose는 실행하지 않는다 |
 | 프로젝트 | Java·Maven, Node·pnpm, Python 시작 파일과 mise.toml 생성 | 프레임워크 의존성을 추가하기 전 팀 JDK 기준을 확인한다 |
-| 터미널과 테마 | Ghostty에서 Herdr·OMP 열기, 청자와 쪽빛 전환 | 기존 Maru 구성에 적용한다. 설치 및 운영에서 백업을 복원한다 |
+| 터미널 | Ghostty에서 프로젝트 열기, Herdr·OMP 실행 | 신뢰하는 작업 폴더인지 확인하고 실행한다 |
 | SSH 및 연결 도구 | SSH config 점검 및 앱 열기 | 연결 → 네트워크에서 이력과 GitHub 인증을 확인한다 |
 
 ## CLI

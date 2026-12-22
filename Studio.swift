@@ -12,7 +12,7 @@ struct StudioPage {
         StudioPage(key:"database",title:"데이터베이스",icon:"cylinder.split.1x2",hint:"기본 포트와 사용자 서비스를 확인합니다. 설치와 실행은 별도이며 데이터는 삭제하지 않습니다."),
         StudioPage(key:"containers",title:"컨테이너",icon:"shippingbox.fill",hint:"로컬 엔진만 사용합니다. 실행 중인 컨테이너는 중지한 뒤 삭제하세요. Compose와 Dockerfile은 신뢰하는 프로젝트에서만 실행하세요.",folder:true),
         StudioPage(key:"projects",title:"프로젝트",icon:"folder.badge.plus",hint:"새 프로젝트 이름을 입력하고 업무 영역과 언어를 선택하세요. 선택한 기존 폴더는 조회만 합니다.",folder:true,input:true),
-        StudioPage(key:"terminal",title:"터미널과 테마",icon:"terminal",hint:"Ghostty에서 선택한 폴더를 엽니다. 색상 변경 전 기존 설정을 자동 백업합니다.",folder:true),
+        StudioPage(key:"terminal",title:"터미널",icon:"terminal",hint:"Ghostty에서 선택한 폴더를 열거나 Herdr와 OMP를 실행합니다.",folder:true),
         StudioPage(key:"access",title:"SSH 및 연결 도구",icon:"key",hint:"공개키 지문을 대조하고 대체 키 인증 후 기존 키를 회수합니다. VPN·DNS·방화벽 권한과 규칙은 각 앱에서 관리합니다."),
         StudioPage(key:"fleet",title:"기기 및 로컬 AI",icon:"desktopcomputer",hint:"연결 후 모델을 고르세요. 승인한 질문만 선택한 서버에 보냅니다.",folder:true,input:true,placeholder:"Brain에 보낼 질문"),
         StudioPage(key:"agents",title:"에이전트 실행",icon:"person.2",hint:"신뢰하는 Git 프로젝트를 선택하세요. 작업별 워크트리를 만들고 단계마다 결과와 변경 사항을 검토합니다.",folder:true,input:true,placeholder:"작업 목표 또는 지시 사항"),

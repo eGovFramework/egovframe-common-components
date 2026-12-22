@@ -460,42 +460,6 @@ PAGES["projects"] = projects
 GHOST = Path("/Applications/Ghostty.app")
 
 
-def theme_files(snapshot,palette,reverse):
-    colors = re.compile("#[0-9a-f]{6}")
-    require(1<=len(palette)<=20 and len(set(palette.values()))==len(palette)
-            and not set(palette)&set(palette.values())
-            and all(colors.fullmatch(c) for c in list(palette)+list(palette.values())),"색상표 오류")
-    mapping = {v:k for k,v in palette.items()} if reverse else palette
-    files = {}
-    for key in ("ghostty/themes/Maru","herdr/config.toml","starship.toml"):
-        require(key in snapshot,"터미널 테마 설정을 먼저 준비하세요.")
-        text = snapshot[key]
-        updated = colors.sub(lambda m:mapping.get(m[0],m[0]),text)
-        if updated!=text:
-            files[key]=updated
-    return files
-
-
-def recolor(before,files):
-    ops.STATE.mkdir(parents=True,exist_ok=True)
-    require(before==ops.snapshot(),"설정이 변경되었습니다.")
-    backup = ops.backup()
-    changed = []
-    try:
-        for name,text in files.items():
-            ops.replace_text(name,text)
-            changed.append(name)
-        if shutil.which("herdr"):
-            w.run("herdr","config","check")
-        if GHOST.is_dir():
-            require(not w.run(GHOST/"Contents/MacOS/ghostty","+validate-config"),"Ghostty 설정 확인 필요")
-    except Exception:
-        for name in changed:
-            ops.replace_text(name,before[name])
-        raise
-    return "저장 완료 · 새 터미널에 적용 · 백업 "+backup
-
-
 def launch(folder,tool):
     cmd = ["/usr/bin/open","-na",GHOST,"--args","--working-directory="+str(folder)]
     if tool:
@@ -554,17 +518,6 @@ def terminal(page):
                             lambda value=tool:launch(folder,value))
     for tool in ("herdr","omp","starship"):
         page.row(tool,shutil.which(tool) or "개발 도구에서 설치하세요.")
-    before = ops.snapshot()
-    if not set(ops.FILES)<=set(before) or not re.search(r"(?m)^theme\s*=\s*Maru\s*$",before["ghostty/config.ghostty"]):
-        page.row("테마","dotfiles의 Maru 테마 파일과 Ghostty·Herdr·Starship 설정을 먼저 준비하세요.")
-        return
-    palette = policy()["indigo"]
-    page.row("마루 · 청자 / 쪽빛","배경과 강조색을 함께 변경합니다. 설치 및 운영에서 복원할 수 있습니다. dotfiles 재적용 시 기본 청자색으로 돌아갈 수 있습니다.")
-    for reverse,label in ((True,"청자"),(False,"쪽빛")):
-        changes = theme_files(before,palette,reverse)
-        if changes:
-            page.action("celadon" if reverse else "indigo",label,label+" 색상 적용 · " + ", ".join(changes),
-                        lambda files=changes:recolor(before,files),[before,changes])
 
 PAGES["terminal"] = terminal
 
