@@ -192,6 +192,7 @@ struct AIEndpoint: Decodable {
     let models:[String]
     let auth:Bool
     let source:String?
+    let registered:[String]?
 }
 
 @MainActor private struct LocalAISection:View {
@@ -247,7 +248,11 @@ struct AIEndpoint: Decodable {
                     Text(ai.model+" 응답").font(.headline)
                     Text(ai.answer).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                 }
-                Button("omp에 추가") {ai.run("add",studio)}.disabled(ai.model.isEmpty)
+                if ai.registered.contains(ai.model) {
+                    Button("선택한 모델로 omp 열기",systemImage:"terminal"){ai.run("open",studio)}
+                } else {
+                    Button("omp에 추가") {ai.run("add",studio)}.disabled(ai.model.isEmpty)
+                }
             } else if studio.rows.contains(where:{$0.buttons.contains(where:{$0.id=="ask"})}) {
                 TextField("기존 중계기 모델에 보낼 질문",text:$studio.name).textFieldStyle(.roundedBorder)
                 Button("기존 중계기로 전송…"){studio.plan("ask")}.disabled(studio.name.isEmpty)
@@ -270,6 +275,7 @@ struct AIEndpoint: Decodable {
     @Published var answer = ""
     @Published var confirmAsk = false
     private struct Reply:Decodable {let model,answer:String}
+    @Published var registered = Set<String>()
     @Published var automatic = true
     @Published var confirmKey = false
     @Published var forget = false
@@ -290,8 +296,8 @@ struct AIEndpoint: Decodable {
         let input = String(decoding:data,as:UTF8.self)
         busy = true
         message = ""
-        if action != "add" && action != "ask" {endpoint = nil}
-        if action != "add" {answer = ""}
+        if !["add","ask","open"].contains(action) {endpoint = nil}
+        if !["add","open"].contains(action) {answer = ""}
         Task {
             defer {busy = false}
             do {
@@ -304,6 +310,7 @@ struct AIEndpoint: Decodable {
                 case "check":
                     let checked = try JSONDecoder().decode(AIEndpoint.self,from:out)
                     endpoint = checked
+                    registered = Set(checked.registered ?? [])
                     if checked.source=="ssh" {message = "SSH 인증 완료 · 검증한 Splash 키를 키체인에 저장했습니다."}
                     else if checked.auth {message = "키체인으로 인증했습니다."}
                     model = checked.models.first ?? ""
@@ -327,11 +334,17 @@ struct AIEndpoint: Decodable {
                     try await Task.detached {try ModelKey.store(target,secret)}.value
                     let verified = try JSONDecoder().decode(AIEndpoint.self,from:out)
                     endpoint = verified
+                    registered = Set(verified.registered ?? [])
                     model = verified.models.first ?? ""
                     message = "직접 입력한 키로 인증하고 저장했습니다."
                     showKey = false
                 default:
                     let result = try JSONDecoder().decode(Added.self,from:out)
+                    if action=="open" {
+                        message = "Ghostty에 실행 요청 · "+result.selector
+                        return
+                    }
+                    registered.insert(model)
                     message = "등록 완료 · omp --model "+result.selector
                     studio.load()
                 }

@@ -239,6 +239,25 @@ def owned(name,item):
         return False
 
 
+def registered(base):
+    try:
+        item=catalog()[1]["providers"].get(provider(base))
+        if owned(provider(base),item) and item["baseUrl"]==base:
+            return [m["id"] for m in item["models"]]
+    except (ValueError,OSError):
+        pass
+    return []
+
+
+def open_model(base,model,auth):
+    require(model in registered(base),"선택한 모델을 omp에 먼저 추가하세요.")
+    current=check(base)
+    require(model in current["models"] and current["auth"] is auth,"연결 또는 모델이 변경되었습니다.")
+    selector=provider(base)+"/"+model
+    w.open_omp(selector)
+    return dict(selector=selector)
+
+
 def register(value,model,auth):
     current = check(value)
     base = current["base"]
@@ -285,11 +304,13 @@ def main(args):
     if len(args)==2 and args[0]=="guard":
         allowed(address(args[1]))
         return True
-    require(len(args)==1,"maru ai check | ask | add | key")
+    require(len(args)==1,"maru ai check | ask | add | open | key")
     data = json.loads(sys.stdin.read(16384))
     base = splash_auth.resolve(data["address"])
     if args==["check"]:
-        return connect(base,data.get("automatic",True))
+        return dict(connect(base,data.get("automatic",True)),registered=registered(base))
+    if args==["open"]:
+        return open_model(base,data["model"],data["auth"])
     if args==["ask"]:
         return ask(base,data)
     if args==["add"]:
@@ -299,7 +320,7 @@ def main(args):
         require(bool(data.get("candidate")),"API 키를 입력하세요.")
         allowed(base,bind=True)
         result=check(base,data["candidate"])
-        return dict(result,service=service(base))
+        return dict(result,service=service(base),registered=registered(base))
     if args==["key-status"]:
         result=subprocess.run(["/usr/bin/security","find-generic-password","-s",service(base),"-a",HOME.name],
                               stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
@@ -315,7 +336,7 @@ def main(args):
         require(all(v.get("baseUrl")!=base for v in catalog()[1]["providers"].values() if isinstance(v,dict)),
                 "omp 연결을 먼저 제거하세요.")
         return dict(service=service(base),base=base)
-    raise ValueError("maru ai check | ask | add | key")
+    raise ValueError("maru ai check | ask | add | open | key")
 
 
 if __name__=="__main__":

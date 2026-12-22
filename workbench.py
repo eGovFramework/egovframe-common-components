@@ -1,5 +1,8 @@
 """MARU's local package receipts and workbench adapter. No shell evaluation."""
 import fcntl
+import hashlib
+import tempfile
+import re
 from contextlib import contextmanager
 import json
 import os
@@ -128,16 +131,51 @@ def mise(*args):
     return run("mise", *args, env=env)
 
 
+def repair_omp():
+    record=receipt("omp")
+    require(record.is_file() and not record.is_symlink() and LINK.is_symlink() and
+            shutil.which("omp")==str(LINK) and LINK.is_file(),"기존 MARU 실행 경로를 확인하세요.")
+    previous=json.loads(record.read_text())
+    slot=previous.get("slot",previous["version"])
+    require(re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+",slot),"설치 버전을 확인하세요.")
+    folder=STATE/"mise/installs/github-can1357-oh-my-pi"/slot
+    path=LINK.resolve()
+    require(str(path)==previous["file"][0] and path in (folder/"omp",folder/"bin/omp"),
+            "다른 실행 파일로 연결돼 있어 기존 기록을 유지합니다.")
+    before=fingerprint(LINK)
+    release=json.loads(run("gh","api","--hostname","github.com","repos/can1357/oh-my-pi/releases/latest"))
+    version=release["tag_name"].removeprefix("v")
+    require(re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+",version),"릴리즈 버전을 확인하세요.")
+    digest=hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda:f.read(1048576),b""):
+            digest.update(block)
+    require(any(asset.get("name")=="omp-darwin-arm64" and asset.get("digest")=="sha256:"+digest.hexdigest()
+                for asset in release["assets"]) and before==fingerprint(LINK),
+            "최신 Apple Silicon 릴리즈와 파일이 다릅니다. 기존 기록을 유지했습니다.")
+    with tempfile.NamedTemporaryFile(dir=STATE,delete=False,mode="w") as f:
+        json.dump(dict(version=version,slot=slot,file=before),f)
+    Path(f.name).replace(record)
+    return version
+
+
 def change(root, action, name):
     current = inspect(root, name)
+    if action=="repair":
+        require(name=="omp" and current["status"]=="설치 기록 확인 필요" and current["declared"],"복구 대상이 아닙니다.")
+        return repair_omp()
     require(current["status"] == ("설치 가능" if action == "install" else "MARU 관리"),
             "현재 상태에서 변경할 수 없습니다. 목록을 새로고침하세요.")
     require(action == "remove" or current["declared"], "dotfiles 선언을 확인하세요.")
     if name == "omp":
         if action == "remove":
-            mise("uninstall", OMP + "@" + current["version"])
+            mise("uninstall", OMP + "@" + json.loads(receipt(name).read_text()).get("slot",current["version"]))
             LINK.unlink()
         else:
+            if action=="update":
+                latest=mise("latest",OMP)
+                require(tuple(map(int,latest.split(".")))>tuple(map(int,current["version"].split("."))),
+                        "현재 버전이 mise에서 제공하는 버전과 같거나 더 최신입니다.")
             mise("install", OMP + "@latest")
             folder = Path(mise("where", OMP + "@latest")).resolve()
             require((STATE / "mise/installs").resolve() in folder.parents, "mise 설치 경로 오류")
@@ -185,8 +223,8 @@ def packages(args):
     if args == ["list"]:
         print(json.dumps([inspect(root, n) for n in TOOLS], ensure_ascii=False))
         return
-    require(len(args) == 2 and args[0] in ("install", "update", "remove") and args[1] in TOOLS,
-            "maru packages list | install/update/remove <도구>")
+    require(len(args) == 2 and args[0] in ("install", "update", "remove","repair") and args[1] in TOOLS,
+            "maru packages list | install/update/remove <도구> | repair omp")
     action, name = args
     STATE.mkdir(parents=True, exist_ok=True)
     with package_change():
@@ -200,7 +238,7 @@ def packages(args):
                 event("failed")
                 raise
             event(version)
-            print(name, version, {"install":"설치", "update":"업데이트", "remove":"제거"}[action], "완료")
+            print(name, version, {"install":"설치", "update":"업데이트", "remove":"제거","repair":"기록 복구"}[action], "완료")
 
 
 def list_tasks(root, include_closed):
@@ -244,11 +282,26 @@ def focus_herdr(binary, root):
         "--env", "PATH=" + os.environ["PATH"], "--focus")
 
 
+def open_omp(selector=None):
+    binary=shutil.which("omp")
+    require(binary,"개발 도구에서 omp를 설치하세요.")
+    ghostty=Path("/Applications/Ghostty.app")
+    require((ghostty/"Contents/MacOS/ghostty").is_file(),"Ghostty가 필요합니다.")
+    root=repo("agents-workbench")
+    flags=["--offline","--model",selector] if selector else []
+    run("/usr/bin/open","-na",ghostty,"--args","--working-directory="+str(root),"-e",
+        "/usr/bin/env","-C",root,"PATH="+os.environ["PATH"],binary,*flags)
+    return "Ghostty에 omp 실행을 요청했습니다."
+
+
 def workspace(args):
+    if args==["open","omp"]:
+        print(open_omp())
+        return
     root = repo("agents-workbench")
     if args in (["tasks"], ["tasks", "--all"]):
         print(json.dumps(list_tasks(root, "--all" in args), ensure_ascii=False))
-    elif args in (["open", "herdr"], ["open", "omp"]):
+    elif args==["open", "herdr"]:
         binary = shutil.which(args[1])
         require(binary, "개발 도구에서 " + args[1] + " 설치 상태를 확인하세요.")
         ghostty = Path("/Applications/Ghostty.app/Contents/MacOS/ghostty")

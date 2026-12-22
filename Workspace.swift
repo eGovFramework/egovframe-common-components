@@ -68,7 +68,7 @@ struct ToolPanel: View {
     @ObservedObject var w: Workspace
     @ObservedObject var m: Model
     @StateObject private var draft = ToolPanelDraft()
-    var verb: String { ["install":"설치","update":"업데이트","remove":"제거"][draft.action] ?? "" }
+    var verb: String { ["install":"설치","update":"업데이트","remove":"제거","repair":"기록 복구"][draft.action] ?? "" }
     func request(_ operation: String, _ id: String) {
         draft.action = operation
         draft.name = id
@@ -87,7 +87,12 @@ struct ToolPanel: View {
                             .foregroundStyle(.secondary).font(.callout)
                     }
                     Spacer()
-                    if tool.status == "설치 가능" {
+                    if tool.id=="omp" && ["MARU 관리","외부 관리"].contains(tool.status) {
+                        Button("실행",systemImage:"terminal"){w.perform("open",["omp"])}
+                    }
+                    if tool.id=="omp" && tool.status=="설치 기록 확인 필요" {
+                        Button("기록 복구…"){request("repair",tool.id)}
+                    } else if tool.status == "설치 가능" {
                         Button("설치…") { request("install", tool.id) }
                     } else if tool.status == "MARU 관리" {
                         if tool.declared { Button("업데이트…") { request("update", tool.id) } }
@@ -105,7 +110,7 @@ struct ToolPanel: View {
             }
             Button("취소", role: .cancel) {}
         } message: {
-            Text(draft.action == "remove" ? "선택한 도구만 제거합니다. 사용자 설정과 프로젝트는 보존됩니다." :
+            Text(draft.action == "repair" ? "기존 MARU 경로와 공식 GitHub의 최신 Apple Silicon 파일 해시가 일치할 때만 기록을 복구합니다." : draft.action == "remove" ? "선택한 도구만 제거합니다. 사용자 설정과 프로젝트는 보존됩니다." :
                 (draft.name == "omp" ? "mise로 oh-my-pi를 받아 ~/.local/bin/omp에 연결합니다." :
                 (w.tools.first{$0.id == draft.name}?.target ?? "") + "\nHomebrew가 선택한 패키지와 필요한 의존성을 변경할 수 있습니다."))
         }
