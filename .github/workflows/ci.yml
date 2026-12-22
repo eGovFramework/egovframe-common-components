@@ -1,0 +1,22 @@
+name: Project checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 23 * * 0'
+permissions:
+  contents: read
+concurrency:
+  group: project-checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  project-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: make ci PYTHON=python3

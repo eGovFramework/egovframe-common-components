@@ -22,6 +22,29 @@ private struct ProjectInspection: Decodable {
             default: return .secondary
             }
         }
+        var needsAttention: Bool { state != "ready" && state != "na" }
+        var guidance: String {
+            switch label {
+            case "Swift", "Clang", "Make", "Xcode · macOS SDK":
+                if source.hasSuffix(".xcodeproj") {
+                    return "Xcode 설정 → Locations에서 사용할 Xcode를 선택한 뒤 다시 점검하세요."
+                }
+                return "터미널에서 xcode-select -p와 xcrun --show-sdk-path를 확인하세요. 도구가 없을 때만 xcode-select --install을 실행하세요."
+            case "가상환경":
+                return "프로젝트별로 패키지를 분리하려면 루트에서 uv venv를 실행하세요. 별도 환경을 쓰면 생략해도 됩니다."
+            case "CI/CD":
+                return "팀에서 자동 검사가 필요할 때만 워크플로를 추가하세요. 외부 CI의 실행 여부는 여기에서 확인하지 않습니다."
+            case "작업 지침":
+                return "빌드 방법과 주의사항을 루트의 AGENTS.md에 적으면 협업할 때 참고할 수 있습니다."
+            default:
+                switch state {
+                case "different": return "요구 버전과 현재 버전을 비교하고, 전역 설정보다 이 프로젝트의 버전을 먼저 조정하세요."
+                case "missing": return "이미 설치했다면 실행 경로를 확인하세요. 설치하거나 경로를 변경한 뒤 다시 점검하세요."
+                case "unknown": return "자동으로 판정하지 못했습니다. 선언과 실제 환경을 확인한 뒤 필요한 경우에만 변경하세요."
+                default: return "위 파일의 설정을 확인한 뒤 다시 점검하세요."
+                }
+            }
+        }
         var destination: String {
             switch route {
             case 3,10: return "패키지 관리"
@@ -108,7 +131,8 @@ private struct ProjectInspectionPanel: View {
     let navigate: (Int,String?) -> Void
     @StateObject private var model = ProjectCheckModel()
     @ViewState private var approval: ProjectInspection.Command?
-    @ViewState private var issuesOnly = false
+    private enum Filter { case all, required, optional }
+    @ViewState private var filter = Filter.all
 
     var body: some View {
         Section(tests ? "빌드·테스트" : "개발환경 체크리스트") {
@@ -128,12 +152,26 @@ private struct ProjectInspectionPanel: View {
                 if tests {
                     commands(report)
                 } else {
+                    let remaining = report.required - report.ready
+                    let optional = report.rows.filter { !$0.required && $0.needsAttention }.count
                     if report.required > 0 {
                         ProgressView("필수 \(report.ready)/\(report.required) 충족",value:Double(report.ready),total:Double(report.required))
                     } else { Text("필수 선언 없음") }
-                    Text("루트의 선언과 이 Mac의 설치 경로·홈 런타임을 비교합니다. 환경변수 값과 .env 내용은 표시하지 않으며 서비스에 연결하지 않습니다.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                    Toggle("미설치·불일치·설정 필요·미확인만",isOn:$issuesOnly)
+                    if remaining > 0 {
+                        Label("필수 \(remaining)개를 먼저 확인하세요. 미확인은 설치 실패를 뜻하지 않습니다.",systemImage:"exclamationmark.circle")
+                            .foregroundStyle(.orange)
+                    } else if report.required > 0 {
+                        Label("필수 환경이 준비됐습니다.",systemImage:"checkmark.circle").foregroundStyle(.green)
+                        Button("빌드·테스트 명령 보기") { navigate(ProjectSection.tests,path) }
+                    }
+                    Picker("점검 범위",selection:$filter) {
+                        Text("전체").tag(Filter.all)
+                        Text("필수 확인 \(remaining)").tag(Filter.required)
+                        Text("선택 확인 \(optional)").tag(Filter.optional)
+                    }.pickerStyle(.segmented).labelsHidden()
+                    DisclosureGroup("판정 기준과 개인 정보") {
+                        Text("선택 항목은 필수 충족률에 영향을 주지 않습니다. 루트의 선언과 이 Mac의 설치 경로·홈 런타임을 비교하며 실제 빌드는 따로 확인합니다. 환경변수 값과 .env 내용은 표시하지 않으며 서비스에 연결하지 않습니다.")
+                    }
                     checklist(report)
                 }
             }
@@ -151,12 +189,13 @@ private struct ProjectInspectionPanel: View {
     }
 
     @ViewBuilder private func checklist(_ report: ProjectInspection) -> some View {
-        let rows = report.rows.filter { !issuesOnly || ($0.state != "ready" && $0.state != "na") }
+        let rows = report.rows.filter { filter == .all || ($0.needsAttention && $0.required == (filter == .required)) }
         if rows.isEmpty {
             if report.rows.isEmpty {
                 Label("점검할 환경 선언이 없습니다.",systemImage:"checklist").foregroundStyle(.secondary)
             } else {
-                Label("확인이 필요한 항목이 없습니다.",systemImage:"checkmark.circle").foregroundStyle(.secondary)
+                Label("이 범위에 확인할 항목이 없습니다.",systemImage:"checkmark.circle").foregroundStyle(.secondary)
+                Button("전체 보기") { filter = .all }
             }
         }
         ForEach(["필수","선택","해당 없음"],id:\.self) { group in
@@ -176,9 +215,14 @@ private struct ProjectInspectionPanel: View {
                         }.textSelection(.enabled)
                         Spacer()
                         Text(row.status).foregroundStyle(row.color).fixedSize()
-                        if !row.destination.isEmpty {
-                            Button(row.destination) { navigate(row.route == 10 ? 3:row.route,path) }
+                        if row.needsAttention && !row.destination.isEmpty {
+                            Button(row.destination) { navigate(row.route == 10 ? 3 : row.route,path) }
                                 .controlSize(.small).fixedSize().accessibilityLabel(row.label+" · "+row.destination)
+                        }
+                    }
+                    if row.needsAttention {
+                        DisclosureGroup("\(row.label) 확인 방법") {
+                            Text(row.guidance).font(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                         }
                     }
                 }
@@ -194,7 +238,11 @@ private struct ProjectInspectionPanel: View {
         }
         if let result = model.result {
             Text("\(result.command) · \(result.status) · 종료 코드 \(result.code) · \(result.seconds.formatted())초")
-                .foregroundStyle(result.code == 0 ? Color.green : Color.orange).textSelection(.enabled)
+                .foregroundStyle(result.status == "성공" ? Color.green : Color.orange).textSelection(.enabled)
+            if result.status != "성공" {
+                Text("명령을 자동으로 다시 실행하지 않습니다. 프로젝트의 개발 터미널에서 위 명령과 실행 환경을 확인하세요.")
+                Button("개발 터미널 열기") { navigate(16,path) }
+            }
         }
         ForEach(report.commands) { item in
             HStack {

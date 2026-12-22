@@ -1,0 +1,104 @@
+# 개발, 검증과 릴리스
+
+[README](../README.md) · [구조](architecture.md) · [보안](../SECURITY.md) · [변경 기록](../CHANGELOG.md)
+
+## 준비물
+
+| 구분 | 항목 | 용도 |
+| --- | --- | --- |
+| 필수 | Apple Silicon Mac, macOS 14 이상 | 앱 빌드와 실행 |
+| 필수 | Xcode 또는 Command Line Tools의 Swift, Clang, macOS SDK | 앱과 도우미 빌드 |
+| 필수 | Git, make, `/usr/bin/python3` | 검사와 CLI |
+| Mac 화면 검사와 패키징에 필수 | 연결한 `chezmoi-dotfiles` 저장소의 설치 규격 | `make test`, `make package` |
+| 선택 | uv | `make venv` |
+| 선택 | GitHub CLI | 비공개 저장소 복제와 릴리스 |
+| 선택 | Developer ID 인증서, 공증 프로필 | 서명·공증 배포 |
+
+```sh
+gh repo clone leejongyoung/maru-workbench
+cd maru-workbench
+make check
+```
+
+## 명령
+
+| 명령 | 하는 일 |
+| --- | --- |
+| `make ci` | 파일 검사와 Python 프로젝트 점검·작업 테스트 |
+| `make test` | `make ci`와 Mac Swift 화면 검사 |
+| `make package` | 앱과 ZIP·SHA-256을 `build/`에 만들고 `test-release.sh`로 임시 홈 설치 검증 |
+| `make check` | `make test`와 `make package` |
+| `make upgrade-check PREVIOUS=이전.zip` | 이전 ZIP에서의 업그레이드 검증 |
+| `make venv` | uv로 저장소 로컬 가상환경 생성 |
+
+`make ci`와 `make test`는 전체 Python 테스트를 대신하지 않습니다. 변경한 모듈의 테스트를 함께 실행하세요.
+
+```sh
+/usr/bin/python3 -B -m unittest test_relay test_relay_policy
+```
+
+[자동 검사](../.github/workflows/ci.yml)는 기본 브랜치 변경, PR, 주간 일정과 수동 실행에서 Linux로 `make ci`를 실행합니다. 저장소 읽기만 허용하며 앱을 설치하거나 배포하지 않습니다. Swift 화면과 설치·복구는 Mac에서 별도로 검증합니다.
+
+## 변경 절차
+
+1. [AGENTS.md](../AGENTS.md)에 따라 CodeGraph로 호출부를 먼저 찾습니다. MCP를 사용할 수 없으면 저장소에서 `codegraph explore`를 실행합니다.
+2. 변경한 Python 모듈의 테스트와 관련 Swift 화면만 먼저 확인합니다.
+3. 사용자에게 보이는 변경은 [CHANGELOG.md](../CHANGELOG.md)의 **미배포** 항목에 적습니다.
+4. 비밀 값, 개인 경로, 보고서, 빌드 산출물은 커밋하지 않습니다.
+
+## 버그 재현
+
+[보고 양식](../.github/ISSUE_TEMPLATE/bug.md)을 사용합니다.
+
+- 임시 홈이나 새 샘플 프로젝트와 합성 자료로 먼저 재현합니다. 개인 설정, 세션, 프로젝트를 지워 재현하지 않습니다.
+- 앱 버전과 빌드 번호는 **관리 → 앱 관리** 또는 `Info.plist`에서 확인합니다.
+- 화면 문제는 이동 경로와 누른 순서를, CLI 문제는 명령과 종료 코드를 적습니다.
+- 느림은 **관리 → 앱 관리 → 성능 진단**의 화면 전환 시간과 외부 명령 완료 시간을 구분해 적습니다.
+- 환경 문제는 [프로젝트 진단](../README.md#프로젝트-진단)의 상태값을 적습니다. 원문 출력에는 경로가 포함될 수 있으므로 필요한 항목만 옮깁니다.
+
+## 사용성 검증 기준
+
+화면이나 흐름을 바꾸면 해당 화면에서 아래를 확인합니다. 확인하지 못한 항목은 **미검증**으로 남깁니다. CLI나 모델 테스트 통과를 실제 화면 확인으로 기록하지 않습니다.
+
+| 항목 | 통과 기준 |
+| --- | --- |
+| 문구 | 한국어로 표시하고, 오류에는 원인과 다음에 할 일이 있다 |
+| 상태 구분 | 확인 전, 조회 중, 결과 없음, 실패, 미설치를 서로 다르게 표시한다. 조회 실패를 0건이나 비활성으로 표시하지 않는다 |
+| 진행과 중복 실행 | 작업 중에는 진행 표시가 있고 같은 동작을 다시 시작할 수 없다 |
+| 승인 | 파일·설치·권한을 바꾸기 전에 대상과 영향을 보여 주고, 취소하면 아무것도 바뀌지 않는다 |
+| 전환 중 상태 | 프로젝트를 빠르게 바꿔도 이전 결과나 승인이 남지 않는다 |
+| 키보드와 접근성 | 키보드만으로 조작할 수 있고, 아이콘 버튼에 이름이 있으며, 상태를 색만으로 전달하지 않는다 |
+| 창 크기와 긴 값 | 최소 창 크기와 긴 한글·공백 경로에서 버튼이 가려지지 않는다 |
+| 보존 | 업데이트와 설정 변경 뒤에도 기존 개인 설정과 세션이 유지된다 |
+| 복구 | 실패 후 다시 시도할 수 있고 부분 적용 상태를 알린다 |
+
+수정한 버그는 고치기 전의 재현 순서를 다시 수행해 확인합니다.
+
+## 서명
+
+기본 빌드는 로컬 임시 서명(`codesign --sign -`)입니다. 번들 손상은 확인할 수 있지만 만든 사람은 증명하지 못하며 Apple 공증도 아닙니다.
+
+- 개인용 빌드는 직접 빌드했거나 이 비공개 저장소의 릴리스에서 받아 SHA-256을 대조한 파일만 실행합니다.
+- macOS가 실행을 차단해도 Gatekeeper를 끄지 않습니다. 출처를 확인하고 해당 앱 하나만 **시스템 설정 → 개인정보 보호 및 보안**에서 허용합니다. 악성 코드나 손상 경고가 뜨면 중단합니다.
+- 다시 서명한 설치본은 macOS가 접근 권한을 다시 요청할 수 있습니다.
+
+Developer ID가 있으면 환경 변수로 지정합니다. 인증 정보는 키체인에만 보관합니다.
+
+```sh
+MARU_SIGN_IDENTITY='Developer ID Application: NAME (TEAMID)' \
+MARU_NOTARY_PROFILE=<키체인 프로필> make package
+```
+
+## 릴리스
+
+버전의 원본은 `Info.plist` 하나입니다. 빌드와 패키지 이름은 여기서 읽습니다.
+
+1. `CFBundleShortVersionString`과 `CFBundleVersion`을 올립니다. 빌드 번호는 이전보다 커야 업그레이드됩니다.
+2. CHANGELOG의 **미배포** 내용을 새 버전 항목으로 옮기고, README의 설치 명령 파일명을 맞춥니다.
+3. `make check`와 `make upgrade-check PREVIOUS=<직전 정식 ZIP>`을 실행합니다.
+4. 변경한 화면을 위 기준으로 확인하고, 확인하지 못한 항목을 기록합니다.
+5. 커밋한 뒤 깨끗한 복제본에서 패키지를 만듭니다.
+6. 저장소가 비공개인지 확인하고 새 태그의 GitHub Release에 ZIP과 SHA-256 파일을 올립니다. 기존 태그와 자산은 덮어쓰지 않습니다.
+7. 내려받은 자산의 SHA-256을 다시 대조합니다.
+
+패키지 생성은 설치된 앱을 바꾸지 않습니다. 적용은 [설치 안내](install.md)에 따라 앱을 종료한 뒤 `./install.command --upgrade`로 합니다. 되돌리려면 **관리 → 앱 관리**에서 백업의 서명과 버전을 확인하고 복원합니다.

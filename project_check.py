@@ -1,4 +1,5 @@
 """Read project declarations locally; execute only a freshly approved fixed command."""
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -56,6 +57,35 @@ def directory(folder, name):
     return path.is_dir() and path.resolve() == path
 
 
+def _developer_dir():
+    """Read Apple's active selection, never a project-provided command or PATH shim."""
+    if sys.platform != 'darwin':
+        return None
+    try:
+        result = subprocess.run(['/usr/bin/xcode-select','-p'], cwd='/', timeout=2,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    path = Path(os.fsdecode(result.stdout.rstrip(b'\n')))
+    return path if result.returncode == 0 and path.is_absolute() and path.is_dir() else None
+
+
+def _apple_tool(root, name):
+    if root:
+        for base in (root, root/'Toolchains/XcodeDefault.xctoolchain'):
+            path = base/'usr/bin'/name
+            if path.is_file() and os.access(path,os.X_OK):
+                return path
+    return None
+
+
+def _mac_sdk(root):
+    if not root:
+        return False
+    return any((base/'SDKs/MacOSX.sdk/SDKSettings.json').is_file()
+               for base in (root, root/'Platforms/MacOSX.platform/Developer'))
+
+
 def inspect(folder, active=None):
     if active is None:
         try:
@@ -111,12 +141,22 @@ def inspect(folder, active=None):
     def suffix(*extensions):
         return next((n for n in names if n.endswith(extensions)), '')
 
-    def found(name):
-        if name == '.venv/bin/python':
-            return directory(folder,'.venv/bin') and (folder/name).is_file() and os.access(folder/name,os.X_OK)
+    @lru_cache(maxsize=1)
+    def developer_dir():
+        return _developer_dir()
+
+    @lru_cache(maxsize=None)
+    def executable(name):
         if '/' in name:
-            return regular(folder,name) and os.access(folder/name,os.X_OK)
-        return bool(shutil.which(name))
+            valid = directory(folder,'.venv/bin') and (folder/name).is_file() if name == '.venv/bin/python' else regular(folder,name)
+            return folder/name if valid and os.access(folder/name,os.X_OK) else None
+        path = shutil.which(name)
+        if sys.platform == 'darwin' and name in ('swift','clang','make','xcodebuild') and path == '/usr/bin/'+name:
+            return _apple_tool(developer_dir(),name)
+        return Path(path) if path else None
+
+    def found(name):
+        return executable(name) is not None
 
     def command(kind, source, *args):
         if source not in cache:
@@ -125,9 +165,9 @@ def inspect(folder, active=None):
             return
         available = found(args[0])
         if available:
-            target = (folder/args[0] if '/' in args[0] else Path(shutil.which(args[0]))).resolve()
-            executable = target.stat()
-            digest.update(os.fsencode(target)+f':{executable.st_ino}:{executable.st_mtime_ns}'.encode())
+            target = executable(args[0]).resolve()
+            stat = target.stat()
+            digest.update(os.fsencode(target)+f':{stat.st_ino}:{stat.st_mtime_ns}'.encode())
         commands.append(dict(id=str(len(commands)),kind=kind,source=source,argv=args,
                              command=' '.join(args),available=available))
 
@@ -162,7 +202,12 @@ def inspect(folder, active=None):
         available = current or found(exe)
         detail = '홈 '+current if current else ('실행 파일 확인' if available else '실행 파일 없음')
         state = 'ready' if available else 'missing'
-        if not current and exe in ('java','javac','swift','clang','make','python3') and shutil.which(exe) == '/usr/bin/'+exe:
+        if not current and sys.platform == 'darwin' and exe in ('swift','clang','make') and shutil.which(exe) == '/usr/bin/'+exe:
+            if available:
+                detail = '선택된 Apple 개발 도구에서 실행 파일 확인'
+            else:
+                state, detail = 'unknown', 'macOS 실행 경로만 확인 · 개발 도구 선택 확인 필요'
+        elif not current and exe in ('java','javac','python3') and shutil.which(exe) == '/usr/bin/'+exe:
             state, detail = 'unknown', 'macOS 기본 경로 · 실제 설치 확인 필요'
         if requested:
             safe = len(requested)<=64 and re.fullmatch(CONSTRAINT,requested)
@@ -282,7 +327,7 @@ def inspect(folder, active=None):
         version = match(r'''^\s*(?:requires-python|python)\s*=\s*["']([^"']+)''',python_text)
         tool('python',py,'Python','python3',version,route=11)
         venv = found('.venv/bin/python')
-        add('가상환경',py or '.python-version','.venv 확인' if venv else '.venv 미감지','ready' if venv else 'configure',False,11)
+        add('가상환경',py or '.python-version','.venv 확인' if venv else '.venv 미감지','ready' if venv else 'configure',False,16)
         uv = first('uv.lock','uv.toml') or ('pyproject.toml' if '[tool.uv' in python_text else '')
         if uv:
             tool('uv',uv)
@@ -310,9 +355,16 @@ def inspect(folder, active=None):
     if swift or xcode or 'swift' in pins:
         stack.append('Swift')
         version = match(r'swift-tools-version:\s*([\d.]+)',read('Package.swift'))
-        tool('swift',swift or xcode,'Swift',version='>='+version if version else '')
-        sdk = Path('/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk').is_dir()
-        add('Xcode · macOS SDK',xcode or swift or '.swift-version','기본 SDK 확인' if sdk else 'Xcode·명령줄 도구 경로 확인','ready' if sdk else 'unknown',bool(xcode),10)
+        tool('swift',swift or xcode,'Swift',version='>='+version if version else '',route=16)
+        root = developer_dir()
+        sdk = _mac_sdk(root)
+        if xcode and not _apple_tool(root,'xcodebuild'):
+            state, detail = 'configure', 'Xcode 프로젝트 빌드에는 전체 Xcode 선택 필요'
+        elif sdk:
+            state, detail = 'ready', '선택된 개발 도구의 macOS SDK 확인'
+        else:
+            state, detail = 'unknown', '선택된 개발 도구에서 macOS SDK를 찾지 못함'
+        add('Xcode · macOS SDK',xcode or swift or '.swift-version',detail,state,bool(xcode),16)
         if xcode:
             command('빌드',xcode+'/project.pbxproj','xcodebuild','build')
         if swift=='Package.swift':
@@ -355,7 +407,7 @@ def inspect(folder, active=None):
     cpp = first('CMakeLists.txt') or suffix('.c','.cpp','.cc','.cxx','.h','.hpp')
     if cpp:
         stack.append('C/C++')
-        tool('clang',cpp,'Clang',required='clang' in cmake.lower())
+        tool('clang',cpp,'Clang',required='clang' in cmake.lower(),route=16)
         if cmake:
             tool('cmake',cpp,'CMake')
             tool('ninja',cpp,'Ninja',required='Ninja' in cmake)
@@ -365,8 +417,8 @@ def inspect(folder, active=None):
             if re.search(r'enable_testing|add_test|include\(CTest',cmake,re.I):
                 command('테스트',cpp,'ctest','--test-dir','build')
     if make:
-        tool('make',make,'Make')
-        for target in ('build','all','test','check'):
+        tool('make',make,'Make',route=16)
+        for target in ('build','all','ci','test','check'):
             if re.search('^'+target+r'\s*:',read(make),re.M):
                 command('빌드' if target in ('build','all') else '테스트',make,'make',target)
     for script,kind in (('build.sh','빌드'),('test.sh','테스트'),('test-views.sh','화면 테스트')):
@@ -422,12 +474,13 @@ def inspect(folder, active=None):
         model = bool(suffix('.gguf'))
         add('모델',llm,'GGUF 파일 확인' if model else '모델 경로 확인 필요','ready' if model else 'unknown',True,41)
 
-    for label,name,route in (('작업 지침','AGENTS.md',16),('CI/CD',first('.gitlab-ci.yml','Jenkinsfile','azure-pipelines.yml'),16)):
+    for label,name in (('작업 지침','AGENTS.md'),('CI/CD',first('.gitlab-ci.yml','Jenkinsfile','azure-pipelines.yml'))):
         present = name in files
         if label=='CI/CD' and not present and directory(folder,'.github/workflows'):
             name = '.github/workflows'
             present = any(p.suffix in ('.yml','.yaml') and not p.is_symlink() and p.is_file() for p in (folder/name).iterdir())
-        add(label,name or 'CI/CD','파일 확인' if present else '선언 없음','ready' if present else 'configure',False,route)
+        detail = '선언 파일 확인 · 실행 결과는 별도 확인' if label=='CI/CD' else '파일 확인'
+        add(label,name or 'CI/CD',detail if present else '선언 없음','ready' if present else 'configure',False,16)
     mcp = first('.mcp.json','mcp.json') or ('.vscode/mcp.json' if regular(folder,'.vscode/mcp.json') else '')
     if mcp:
         config = obj(mcp)

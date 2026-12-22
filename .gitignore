@@ -1,6 +1,9 @@
 .DS_Store
 *.app/
 .build/
+.venv/
+__pycache__/
+*.pyc
 .codegraph/
 build/
 DerivedData/
