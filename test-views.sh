@@ -284,7 +284,22 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
             precondition(required.filter{$0.state != "ready"}.map(\.id) == (parent.isEmpty ? [] : [parent]))
         }
         let groups = MenuGroup.all
-        precondition(groups.flatMap{$0.routes}.sorted() == pages.indices.filter{![0,15,27].contains($0)})
+        precondition(groups.flatMap{$0.destinations.map(\.route)}.sorted() == pages.indices.filter{![0,15,27].contains($0)})
+        let github = GitHubModel()
+        github.update("GitHub CLI\ttest-user\n@agents-workbench\n브랜치\tfeature/ui\n미해결 충돌 파일\t2\nPush 대상\t미설정 또는 불일치")
+        precondition(github.account=="test-user" && github.repositories.first?.name=="agent-workbench")
+        precondition(github.repositories.first?.conflicts==2 && github.repositories.first?.initial==true)
+        github.update("GitHub CLI\t인증 또는 연결 확인 필요")
+        precondition(github.account.isEmpty && github.repositories.isEmpty)
+        for (term,leaf) in [("계정 및 인증",6),("저장소 연결",5)] {
+            precondition(MenuGroup.matches(term)==[leaf])
+            dashboard.navigate(leaf)
+            precondition(groups.first{$0.routes.contains(MenuGroup.parent(leaf))}?.title == "관리")
+        }
+        dashboard.travel(back:true)
+        precondition(dashboard.tab==6)
+        dashboard.travel(back:false)
+        precondition(dashboard.tab==5 && MenuGroup.parent(5)==MenuGroup.parent(6))
         for term in ["eGovFrame JAR","mmproj","Splash API","MARU Trend"] {
             precondition(MenuGroup.matches(term).contains { EnvironmentTab.at($0) != nil })
         }

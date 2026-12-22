@@ -140,7 +140,7 @@ struct AccessSection:View {
                             Button("에이전트 해제…"){m.run("unload")}.disabled(!key.loaded)
                             Button("키 분리 보관…"){m.run("retire")}.disabled(key.loaded || !key.pair)
                         }
-                        Text("원격 공개키 회수는 GitHub 및 Git 또는 기기 및 로컬 AI에서 진행합니다.").font(.caption)
+                        Text("원격 공개키 회수는 관리 → Git → 계정 및 인증 또는 기기 및 로컬 AI에서 진행합니다.").font(.caption)
                     }
                 }
                 if scope=="access" {

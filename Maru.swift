@@ -181,17 +181,30 @@ struct MenuGroup: Identifiable {
         let tabs = EnvironmentTab.items.enumerated().filter { $0.element.profile == profile }
         return MenuGroup(title,icon,tabs.map { EnvironmentTab.start + $0.offset },tabs.map { $0.element.label })
     }
+    static let git = MenuGroup("Git","arrow.triangle.branch",[6,5],["계정 및 인증","저장소 연결"])
+    // Keep both leaf routes addressable by search and navigation history.
+    var destinations:[(route:Int,label:String)] {
+        var result:[(Int,String)]=[]
+        for (route,label) in zip(routes,labels) {
+            if route == Self.git.id {
+                for (leaf,name) in zip(Self.git.routes,Self.git.labels) { result.append((leaf,label+" "+name)) }
+            } else { result.append((route,label)) }
+        }
+        return result
+    }
+    static func parent(_ route:Int) -> Int {
+        git.routes.contains(route) ? git.id : route
+    }
     static let all:[MenuGroup] = [
         .init("프로젝트","folder",[18,12,22,24],["목록","Java 점검","파일 반입","문서"]),
         .init("개발 환경","hammer",[3,11,16,13,14],["패키지","런타임","터미널","데이터베이스","컨테이너"]),
         environment("si","실행환경","play.rectangle"),
         environment("public","운영환경","server.rack"),
         environment("llm","로컬 LLM 환경","cpu"),
-        .init("Git","arrow.triangle.branch",[6,5],["계정 및 인증","저장소 연결"]),
         .init("에이전트","person.2",[7,21,20,26,28],["Herdr · OMP","워크트리","기기 및 로컬 AI","토큰 최적화","AI 비서 연동"]),
         .init("연결","network",[2,17,9],["네트워크","SSH 및 앱","업무 계정"]),
         .init("보안","lock.shield",[1,8,23,4],["시스템","백신","공급망","보고서"]),
-        .init("관리","slider.horizontal.3",[19,10,25],["환경 기준","설치 및 복원","조직 정책"])
+        .init("관리","slider.horizontal.3",[19,10,git.id,25],["환경 기준","설치 및 복원",git.title,"조직 정책"])
     ]
     static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 서버 복구 문제 풀이 근거 검색 벤치마크 Brain 코딩 자동 수정 Qwen4 JavaScript", 3:"Homebrew brew", 8:"ClamAV", 9:"Outlook Proton Google",
         28:"Muse Meta 뮤즈 ChatGPT dots Claude Duet 비서", 19:"개발환경 실행환경 운영환경 로컬 LLM 환경 Brain eGovFrame 모니터링 운영 소통 Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager Mattermost ntfy Slack Teams Telegram Discord Matrix Element WAS DB 백업 보안 최적화 작업대 모델 보관함 GGUF LoRA",
@@ -203,7 +216,7 @@ struct MenuGroup: Identifiable {
     }
     static func matches(_ term:String) -> [Int] {
         let found:[Int] = all.flatMap { group in
-            zip(group.routes, group.labels).compactMap { route, label in
+            group.destinations.compactMap { route,label in
                 let text = [group.title, label, pages[route], keywords[route] ?? EnvironmentTab.at(route)?.keywords ?? ""].joined(separator:" ")
                 return text.localizedCaseInsensitiveContains(term) ? route : nil
             }
@@ -302,17 +315,13 @@ struct Board:View {
             }
         }
         DisclosureGroup("명령어 위치"){ForEach(tools,id:\.self){r in LabeledContent(r[0]){Text(r[1]).font(.body.monospaced()).textSelection(.enabled)}}}
-    case 6: GitHubPanel(model:gh); AccessSection(scope:"github")
-    case 5:
-        RepoPanel(r:repos,i:0)
-        RepoPanel(r:repos,i:1)
-        Text("leejongyoung 계정의 GitHub 원격 주소를 확인합니다. AI 저장소는 agent-workbench 이름도 지원합니다. 복제 후 설정과 스크립트는 실행하지 않습니다.").foregroundStyle(.secondary)
-        Text("브랜치와 변경 목록은 마지막 로컬 Git 상태 기준입니다. 새로고침은 원격 변경을 가져오지 않습니다.").foregroundStyle(.secondary)
+    case 6: GitHubPanel(model:gh)
+    case 5: RepositoryConnections(repos:repos)
     default:
         Section("최근 보고서"){Text(m.report).font(.body.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}
     }
  }
- var group:MenuGroup { MenuGroup.all.first{$0.routes.contains(selected)} ?? MenuGroup.all[0] }
+ var group:MenuGroup { MenuGroup.all.first{$0.routes.contains(MenuGroup.parent(selected))} ?? MenuGroup.all[0] }
  func jump(_ route:Int) {
     if selected != route {m.navigate(route)}
  }
@@ -357,7 +366,11 @@ struct Board:View {
                         HStack {
                             Label(route == 15 ? "새 프로젝트" : pages[route],systemImage:icons[route])
                             Spacer()
-                            Text(MenuGroup.all.first{$0.routes.contains(route)}?.title ?? "").foregroundStyle(.secondary)
+                            if let index=MenuGroup.git.routes.firstIndex(of:route) {
+                                Text("관리 › Git › "+MenuGroup.git.labels[index]).foregroundStyle(.secondary)
+                            } else {
+                                Text(MenuGroup.all.first{$0.routes.contains(route)}?.title ?? "").foregroundStyle(.secondary)
+                            }
                             if route == target { Image(systemName:"return").accessibilityHidden(true) }
                         }.padding(9).contentShape(Rectangle())
                          .background(Color.accentColor.opacity(route == target ? 0.12 : 0),in:RoundedRectangle(cornerRadius:8))
@@ -406,11 +419,22 @@ struct Board:View {
     } detail:{
         VStack(spacing:0) {
             if group.routes.count > 1 {
-                Picker("세부 작업",selection:Binding<Int>(get:{selected},set:{jump($0)})) {
+                Picker("세부 작업",selection:Binding<Int>(get:{MenuGroup.parent(selected)},set:{jump($0)})) {
                     ForEach(Array(zip(group.routes,group.labels)),id:\.0) { route,label in
                         Text(label).tag(route)
                     }
                 }.labelsHidden().pickerStyle(.segmented).padding(.horizontal,20).padding(.vertical,10)
+                if MenuGroup.git.routes.contains(selected) {
+                    HStack {
+                        Label("Git",systemImage:MenuGroup.git.symbol).font(.headline)
+                        Spacer()
+                        Picker("Git 하위 메뉴",selection:Binding(get:{selected},set:jump)) {
+                            ForEach(Array(zip(MenuGroup.git.routes,MenuGroup.git.labels)),id:\.0) { route,label in
+                                Text(label).tag(route)
+                            }
+                        }.pickerStyle(.segmented).labelsHidden().frame(width:270)
+                    }.padding(.horizontal,22).padding(.bottom,10)
+                }
                 Divider()
             }
         if selected == 18 {
