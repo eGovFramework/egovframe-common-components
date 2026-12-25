@@ -266,7 +266,7 @@ private struct MacInferenceInventory: View {
             if let models = state.models {
                 Text(models.isEmpty ? "설치한 모델이 없습니다." : models.joined(separator: " · ")).textSelection(.enabled)
             } else {
-                Text("위에서 Ollama를 실행한 후 설치 모델을 조회하세요.").foregroundStyle(.secondary)
+                Text("설치 모델 조회로 실행 중인 Ollama의 모델 목록을 확인하세요.").foregroundStyle(.secondary)
             }
             WBNotice("이 Mac의 127.0.0.1:11434만 사용합니다. 다운로드한 모델은 모델 관리에서 별도로 등록하세요.")
         }

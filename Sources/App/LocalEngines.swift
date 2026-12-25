@@ -179,6 +179,8 @@ extension LocalLLMRuntime {
                     return String(decoding: tail, as: UTF8.self)
                 }.value
                 children[engine] = nil
+                // The previous sample belongs to the stopped child, not an external server.
+                samples[engine] = nil
                 running.remove(engine)
                 if engine == .splash { downloading = false }
                 if stopping.remove(engine) == nil && child.terminationStatus != 0 {
