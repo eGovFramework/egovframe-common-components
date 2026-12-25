@@ -19,6 +19,53 @@ import Testing
         while !check() && ContinuousClock.now < end { try await Task.sleep(for:.milliseconds(15)) }
         try #require(check(),"A: \(a.error) B: \(b.error)",sourceLocation:line)
     }
+    @Test func replayDoesNotDuplicateOrForwardAndRestorePauses() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let (sync,store) = try endpoint(root)
+        defer {sync.stop()}
+        let sprint = Sprint(title:"원격 전용",goal:"분리",start:Date(),end:Date().addingTimeInterval(3600))
+        let task = SprintTask(sprintID:sprint.id,project:"",title:"전달 금지")
+        let source = SprintData(sprints:[sprint],tasks:[task])
+        let scope = PeerScope(sprints:[sprint.id])
+        let batch = UUID()
+        let items = try PeerMerge.export(source,scope:scope).map { PeerDelta(base:nil,value:$0) }
+        try #require(store.update { data in
+            var ledger = try #require(data.peer)
+            for id in ["origin","third"] { ledger.links[id] = PeerLink(device:PeerDevice(id:id,scope:scope)) }
+            try ledger.receive(batch,changes:items,from:"origin",data:&data)
+            data.peer = ledger
+        })
+        try #require(store.data.tasks.count == 1)
+        #expect(sync.pending["third"] == 0)
+        let initial = store.data
+        try #require(store.update { data in
+            var ledger = try #require(data.peer)
+            try ledger.receive(batch,changes:items,from:"origin",data:&data)
+            data.peer = ledger
+        })
+        #expect(initial == store.data)
+        sync.restore("origin")
+        #expect(store.data.sprints.isEmpty && store.data.tasks.isEmpty)
+        #expect(store.data.peer?.links["origin"]?.device.paused == true)
+        #expect(sync.pending["third"] == 0)
+    }
+
+    @Test func restrictedProfileStopsBeforeListening() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let (sync,store) = try endpoint(root)
+        defer {sync.stop()}
+        let directory = root.appendingPathComponent("Library/Application Support/MARU WorkBench/network")
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        for profile in ["public","si","unknown"] {
+            try profile.write(to:directory.appendingPathComponent("profile"),atomically:true,encoding:.utf8)
+            sync.start(discover:true)
+            #expect(!sync.online && sync.port == nil && !sync.error.isEmpty)
+        }
+        #expect(store.data.peer?.links.isEmpty == true)
+    }
+
     @Test func pairOfferSyncConflictAndRevoke() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
