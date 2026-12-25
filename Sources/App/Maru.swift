@@ -326,7 +326,7 @@ struct MenuGroup: Identifiable {
         WorkPage.monitor.rawValue:"Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager",WorkPage.notify.rawValue:"Mattermost ntfy Slack Teams Discord Telegram Matrix Element",
         WorkPage.remote.rawValue:"GitHub GitLab Clone 복제 Sourcetree 브랜치 커밋",5:"저장소 연결 maru-workbench agent-workbench chezmoi-dotfiles",17:"SSH 인증키 공개키 키체인 GitHub GitLab",WorkPage.app.rawValue:"업데이트 이전 버전 복원",
         11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 점검 환경 진단 체크리스트 eGovFrame Spring", 10:"설치 제거 복원", 6:"로그인 인증 GitHub GitLab gh glab", 7:"Herdr OMP Muse Meta 뮤즈 ChatGPT dots Claude Duet AI 비서 연동 Codex Hermes Antigravity agy GitHub Copilot NVIDIA NIM", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM OMP 제공자",
-        WorkPage.sprint.rawValue:"오늘 홈 대시보드 예약 다음 작업 이어하기 시간표 주간 알림 계획서 빠른 메모 노트 자료함 LLM 개선안 제안 승인",
+        WorkPage.sprint.rawValue:"오늘 홈 대시보드 예약 다음 작업 이어하기 시간표 주간 알림 계획서 빠른 메모 노트 자료함 LLM 개선안 제안 승인 휴지통 일괄 삭제 복원",
         WorkPage.macPreferences.rawValue:"macOS 시스템 설정 Finder 확장자 숨김 파일 Dock 자동 숨김 스크린샷 잠자기 전원 전체 디스크 손쉬운 사용 알림 프리셋 복원",
         WorkPage.connectors.rawValue:"캘린더 미리 알림 GitHub Jira Linear GitLab Slack Teams Notion Confluence Drive Graph 메일 연동 동기화",
         21:"브랜치 작업 시작 병합",22:"파일 반입 해시 SHA256SUMS",24:"문서 검색 ADR 인수인계 제출",ProjectSection.tasks:"작업 목록 이슈 PR"]

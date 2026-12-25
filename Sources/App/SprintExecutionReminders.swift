@@ -135,6 +135,12 @@ struct SprintReminderHost: View {
 
     var body: some View {
         Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+            .task(id: store.data.trash.map(\.expires).min()) {
+                guard let deadline = store.data.trash.map(\.expires).min() else { return }
+                do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
+                catch { return }
+                store.reload()
+            }
             .onChange(of: enabled, initial: true) { refresh() }
             .onChange(of: store.data.blocks) { refresh() }
             .onChange(of: store.data.tasks) { refresh() }

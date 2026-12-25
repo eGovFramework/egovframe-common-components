@@ -5,12 +5,20 @@ private enum ScheduleSheet: Identifiable {
     case sprint(Sprint?)
     case task(SprintTask?)
     case booking(SprintTask, SprintBlock?)
+    case copySprint(Sprint)
+    case copyTask(SprintTask)
+    case copyBlock(SprintTask, SprintBlock)
+    case delete(SprintSelection)
 
     var id: String {
         switch self {
         case .sprint(let sprint): return "sprint:" + (sprint?.id.uuidString ?? "new")
         case .task(let task): return "task:" + (task?.id.uuidString ?? "new")
         case .booking(let task, let block): return "booking:" + (block?.id ?? task.id).uuidString
+        case .copySprint(let item): return "copySprint:" + item.id.uuidString
+        case .copyTask(let item): return "copyTask:" + item.id.uuidString
+        case .copyBlock(_, let item): return "copyBlock:" + item.id.uuidString
+        case .delete: return "delete"
         }
     }
 }
@@ -84,15 +92,59 @@ struct SprintSchedulePanel: View {
             let draft = original ?? SprintTask(sprintID: store.selectedSprint, project: project ?? "", title: "")
             SprintTaskEditor(store: store, projects: projects, original: original, draft: draft)
         case .booking(let task, let original):
-            let block = original ?? initialBlock(task)
-            SprintBlockEditor(store: store, task: task, original: original, zoneID: block.zone, slots: [SprintSlot(block)]) { date in
-                focus(task)
-                anchor = date
-                day = nil
-                status = "전체"
-                limited = false
-            }
+            booking(task, original: original, block: original ?? initialBlock(task))
+        case .copySprint(let item):
+            let draft = Sprint(title: item.title + " 복사본", goal: item.goal, start: item.start, end: item.end, zone: item.zone)
+            SprintEditor(store: store, original: nil, draft: sprintDraft(draft))
+        case .copyTask(let item):
+            let draft = SprintTask(sprintID: item.sprintID, project: item.project, title: item.title + " 복사본",
+                                   criteria: item.criteria, next: item.next, sourceIDs: item.sourceIDs)
+            SprintTaskEditor(store: store, projects: projects, original: nil, draft: draft)
+        case .copyBlock(let task, let block):
+            let copy = SprintBlock(taskID: task.id, start: block.start, end: block.end, zone: block.zone, reminder: block.reminder)
+            booking(task, original: nil, block: copy)
+        case .delete(let selection):
+            SprintDeleteSheet(store: store, selection: selection)
         }
+    }
+
+    private func booking(_ task: SprintTask, original: SprintBlock?, block: SprintBlock) -> some View {
+        SprintBlockEditor(store: store, task: task, original: original, zoneID: block.zone, slots: [SprintSlot(block)]) { date in
+            focus(task)
+            anchor = date
+            day = nil
+            status = "전체"
+            limited = false
+        }
+    }
+
+    @ViewBuilder private func sprintActions(_ sprint: Sprint) -> some View {
+        Button("계획 편집") { sheet = .sprint(sprint) }
+        Button("스프린트 복제") { sheet = .copySprint(sprint) }
+        Divider()
+        Button("스프린트 삭제…", role: .destructive) { sheet = .delete(SprintSelection(sprints: [sprint.id])) }
+    }
+
+    @ViewBuilder private func taskActions(_ task: SprintTask) -> some View {
+        Button("작업 편집") { sheet = .task(task) }.disabled(!SprintSchedule.canEdit(task, in: store.data))
+        Button("작업 복제") { sheet = .copyTask(task) }
+        Divider()
+        Button("작업 삭제…", role: .destructive) { sheet = .delete(SprintSelection(tasks: [task.id])) }
+            .disabled(!SprintSchedule.canEdit(task, in: store.data))
+    }
+
+    @ViewBuilder private func blockActions(_ block: SprintBlock, task: SprintTask) -> some View {
+        Button("예약 편집") { sheet = .booking(task, block) }
+            .disabled(!SprintSchedule.editable(block) || task.status == "완료")
+        Button("예약 복제") { sheet = .copyBlock(task, block) }.disabled(task.status == "완료")
+        Divider()
+        Button("예약 삭제…", role: .destructive) { sheet = .delete(SprintSelection(blocks: [block.id])) }
+            .disabled(!SprintSchedule.canEdit(task, in: store.data))
+    }
+
+    private func more<Actions: View>(_ title: String, @ViewBuilder actions: () -> Actions) -> some View {
+        Menu(content: actions) { Label(title, systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(title).accessibilityLabel(title)
     }
 
     private var overview: some View {
@@ -101,10 +153,12 @@ struct SprintSchedulePanel: View {
                 Text("전체 스프린트").tag(UUID?.none)
                 ForEach(store.data.sprints) { Text($0.title).tag(Optional($0.id)) }
             }
+            .contextMenu { if let sprint { sprintActions(sprint) } }
             if let sprint {
                 let zone = TimeZone(identifier: sprint.zone) ?? .current
                 let style = Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: zone)
                 Text("\(sprint.start.formatted(style)) – \(sprint.end.formatted(style)) · \(sprint.zone)").foregroundStyle(.secondary)
+                    .contextMenu { sprintActions(sprint) }
                 if !sprint.goal.isEmpty { Text(sprint.goal).textSelection(.enabled) }
             }
             HStack {
@@ -115,6 +169,10 @@ struct SprintSchedulePanel: View {
                         weekly = false; limited = true; from = sprint.start; through = sprint.end
                     }
                 }
+                Spacer()
+                Button("일괄 삭제…", systemImage: "checklist") { sheet = .delete(SprintSelection()) }
+                    .disabled(store.data.sprints.isEmpty && store.data.tasks.isEmpty && store.data.blocks.isEmpty)
+                if let sprint { more("스프린트 더보기") { sprintActions(sprint) } }
             }
             Picker("프로젝트", selection: $project) {
                 Text("전체 프로젝트").tag(String?.none)
@@ -156,8 +214,10 @@ struct SprintSchedulePanel: View {
         HStack {
             Button("시간 예약", systemImage: "calendar.badge.plus") { sheet = .booking(task, nil) }
                 .buttonStyle(.borderedProminent).disabled(task.status == "완료")
-            Button("작업 편집") { sheet = .task(task) }
+            Button("작업 편집") { sheet = .task(task) }.disabled(!SprintSchedule.canEdit(task, in: store.data))
             Button("자료함") { store.section = .notes }
+            Spacer()
+            more("작업 더보기") { taskActions(task) }
         }
         if task.status == "완료" {
             Text("완료된 작업입니다. 시간을 예약하려면 새 작업을 만드세요.").font(.caption).foregroundStyle(.secondary)
@@ -173,8 +233,8 @@ struct SprintSchedulePanel: View {
             if let task {
                 Picker("작업", selection: Binding(get: { task.id }, set: { store.selectedTask = $0 })) {
                     ForEach(items) { Text($0.title).tag($0.id) }
-                }
-                detail(task)
+                }.contextMenu { taskActions(task) }
+                detail(task).contextMenu { taskActions(task) }
             } else { Text("조건에 맞는 작업이 없습니다. 필터를 변경하거나 작업을 추가하세요.").foregroundStyle(.secondary) }
         }
     }
@@ -215,7 +275,11 @@ struct SprintSchedulePanel: View {
 
     private func row(_ block: SprintBlock, task: SprintTask) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button(task.title) { focus(task) }.buttonStyle(.link).font(.headline)
+            HStack {
+                Button(task.title) { focus(task) }.buttonStyle(.link).font(.headline)
+                Spacer()
+                more("예약 더보기") { blockActions(block, task: task) }
+            }
             Text("\(block.status) · \(projectName(task.project))\(block.seriesID == nil ? "" : " · 주간 반복")")
             Text(SprintSchedule.interval(block.start, block.end)).monospacedDigit()
             if block.zone != TimeZone.current.identifier, let zone = TimeZone(identifier: block.zone) {
@@ -230,6 +294,7 @@ struct SprintSchedulePanel: View {
             }
             SprintBlockActions(store: store, block: block)
         }.padding(.vertical, 4)
+        .contentShape(Rectangle()).contextMenu { blockActions(block, task: task) }
     }
 
     var body: some View {

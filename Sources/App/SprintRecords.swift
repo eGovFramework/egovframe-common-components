@@ -67,6 +67,7 @@ struct SprintData: Codable, Equatable {
     var connections: [SprintConnection] = []
     var publications: [SprintPublication] = []
     var calendarLinks: [SprintCalendarLink] = []
+    var trash: [SprintTrashEntry] = []
 
     @discardableResult
     mutating func cancelRemainingBlocks(for taskIDs: Set<UUID>) -> Bool {
@@ -86,13 +87,17 @@ struct SprintData: Codable, Equatable {
         drafts.removeAll { $0.noteID == id }
         guard let note = notes.first(where: { $0.id == id }) else { return }
         notes.removeAll { $0.id == id }
-        for i in tasks.indices {
-            let external = note.externalID != nil && tasks[i].project == note.project && tasks[i].externalID == note.externalID
-            guard external || tasks[i].sourceIDs.contains(id) else { continue }
-            tasks[i].sourceIDs.removeAll { $0 == id }
-            if external { tasks[i].externalID = nil }
-            tasks[i].updated = Date()
+        func unlink(_ rows: inout [SprintTask]) {
+            for i in rows.indices {
+                let external = note.externalID != nil && rows[i].project == note.project && rows[i].externalID == note.externalID
+                guard external || rows[i].sourceIDs.contains(id) else { continue }
+                rows[i].sourceIDs.removeAll { $0 == id }
+                if external { rows[i].externalID = nil }
+                rows[i].updated = Date()
+            }
         }
+        unlink(&tasks)
+        for i in trash.indices { unlink(&trash[i].tasks) }
     }
 }
 

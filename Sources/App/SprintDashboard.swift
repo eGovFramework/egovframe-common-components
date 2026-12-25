@@ -21,6 +21,7 @@ struct SprintDashboard: View {
         case .schedule: SprintSchedulePanel(store:store,projects:projects)
         case .notes: SprintNotebookPanel(store:store,projects:projects)
         case .review: SprintReviewPanel(store:store,projects:projects)
+        case .trash: SprintTrashPanel(store:store)
         }
     }
 }

@@ -3,7 +3,7 @@ import SQLite3
 import SwiftUI
 
 enum SprintSection: String, CaseIterable {
-    case today = "오늘", schedule = "일정과 작업", notes = "자료함", review = "개선안 검토"
+    case today = "오늘", schedule = "일정과 작업", notes = "자료함", review = "개선안 검토", trash = "휴지통"
 }
 
 // Each record is its own row. Draft autosaves never rewrite unrelated documents.
@@ -107,6 +107,7 @@ private final class SprintDatabase {
                     case "connection": try append(&state.connections,raw,id)
                     case "publication": try append(&state.publications,raw,id)
                     case "calendar": try append(&state.calendarLinks,raw,id)
+                    case "trash": try append(&state.trash,raw,id)
                     default: throw SprintIssue("지원하지 않는 항목이 있습니다. 앱을 업데이트하세요.")
                     }
                 }
@@ -152,6 +153,7 @@ private final class SprintDatabase {
             try sync("connection",old.connections,state.connections)
             try sync("publication",old.publications,state.publications)
             try sync("calendar",old.calendarLinks,state.calendarLinks)
+            try sync("trash",old.trash,state.trash)
         }
     }
 }
@@ -188,9 +190,13 @@ extension SprintData {
             var loaded = stored
             // Older releases allowed reservations after completion. Preserve their history and invalidate old alerts.
             let completed = Set(stored.tasks.lazy.filter { $0.status == "완료" }.map(\.id))
-            if loaded.cancelRemainingBlocks(for: completed) { try db.save(loaded, replacing: stored) }
+            let now = Date()
+            loaded.trash.removeAll { $0.expires <= now }
+            if loaded.cancelRemainingBlocks(for: completed) || loaded.trash.count != stored.trash.count {
+                try db.save(loaded, replacing: stored)
+            }
             database = db
-            if loaded != data { data = loaded }
+            if loaded != data { publish(loaded) }
             error = ""
         } catch { self.error = error.localizedDescription }
     }
@@ -202,14 +208,20 @@ extension SprintData {
             try change.validate()
             if change != data {
                 try database.save(change,replacing:data)
-                data = change
+                publish(change)
             }
             error = ""
             return true
         } catch { self.error = error.localizedDescription; return false }
     }
+    private func publish(_ value: SprintData) {
+        if let id = selectedSprint, !value.sprints.contains(where: { $0.id == id }) { selectedSprint = nil }
+        if let id = selectedTask, !value.tasks.contains(where: { $0.id == id }) { selectedTask = nil }
+        data = value
+    }
     func open(matching query: String) {
-        if ["메모","노트","자료","계획서"].contains(where:query.contains) { section = .notes }
+        if query.contains("휴지통") { section = .trash }
+        else if ["메모","노트","자료","계획서"].contains(where:query.contains) { section = .notes }
         else if ["제안","개선","승인","LLM"].contains(where:query.localizedCaseInsensitiveContains) { section = .review }
         else if ["시간표","예약","주간"].contains(where:query.contains) { section = .schedule }
         else { section = .today }
