@@ -25,7 +25,7 @@ private struct CloneRequest:Encodable {
 }
 
 private struct CloneResult:Decodable {
-    let path:String, host:String, auth:String, lfs:Bool, usesLFS:Bool?
+    let path:String, host:String, auth:String, group:String, lfs:Bool, usesLFS:Bool?
 }
 
 struct ClonePanel:View {
@@ -44,8 +44,8 @@ struct ClonePanel:View {
     let refresh:()->Void
     let openProject:(String)->Void
 
-    init(url:String,branch:String,kind:String?,sha:String?,refresh:@escaping ()->Void,openProject:@escaping (String)->Void) {
-        _request = ViewState(initialValue:CloneRequest(url:url,branch:branch,kind:kind,sha:sha))
+    init(url:String,branch:String,kind:String?,sha:String?,category:String?,refresh:@escaping ()->Void,openProject:@escaping (String)->Void) {
+        _request = ViewState(initialValue:CloneRequest(url:url,branch:branch,group:category ?? "",kind:kind,sha:sha))
         self.refresh = refresh
         self.openProject = openProject
     }
@@ -124,14 +124,13 @@ struct ClonePanel:View {
                 }.value
                 try Task.checkCancellation()
                 options = value
-                request.group = value.groups.first ?? "personal"
             } catch { self.error = error.localizedDescription }
         }
         .alert("이 위치에 새로 복제할까요?",isPresented:Binding(get:{preview != nil},set:{if !$0 {preview = nil}}),presenting:preview) { info in
             Button("취소",role:.cancel) {}
-            Button("복제") { request.confirmed = info.path; run(true) }
+            Button("복제") { request.group = info.group; request.confirmed = info.path; run(true) }
         } message: { info in
-            Text("\(address) · \(info.auth)\n→ \(info.path)\n\(revision)\n\(request.shallow ? "최근 커밋만" : "전체 이력") · 서브모듈 \(request.modules ? "포함" : "제외")\n후크나 프로젝트 스크립트를 실행하지 않습니다.")
+            Text("\(address) · \(info.auth)\n\(ProjectCategory.title(info.group)) → \(info.path)\n\(revision)\n\(request.shallow ? "최근 커밋만" : "전체 이력") · 서브모듈 \(request.modules ? "포함" : "제외")\n후크나 프로젝트 스크립트를 실행하지 않습니다.")
         }
     }
 
@@ -166,10 +165,14 @@ struct ClonePanel:View {
             }
             Section("저장 위치") {
                 Picker("분류",selection:$request.group) {
-                    ForEach(value.groups,id:\.self) { group in Text(["personal":"개인","si":"SI","public":"공공기관"][group] ?? group).tag(group) }
+                    if request.sha == nil { Text("자동 확인").tag("") }
+                    ForEach(value.groups,id:\.self) { group in Text(ProjectCategory.title(group)).tag(group) }
+                }.disabled(request.sha != nil).help(ProjectCategory.guide)
+                if request.group.isEmpty {
+                    Text("내용 확인 시 Git 계정으로 소유자와 Fork 여부를 조회합니다. 미등록 호스트는 직접 선택하세요.").font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {
-                    let destination = request.custom.isEmpty ? value.root+"/"+request.group : request.custom
+                    let destination = request.custom.isEmpty ? value.root + (request.group.isEmpty ? "" : "/"+request.group) : request.custom
                     Text(verbatim: destination).lineLimit(2).truncationMode(.middle)
                         .help(destination).textSelection(.enabled)
                     Spacer()
@@ -206,6 +209,7 @@ struct ClonePanel:View {
         Task {
             defer { busy = false; request.confirmed = "" }
             do {
+                if payload.group.isEmpty { payload.group = try await lookupProjectCategory(payload.url) }
                 let input = String(decoding:try JSONEncoder().encode(payload),as:UTF8.self)
                 let info = try await Task.detached {
                     try JSONDecoder().decode(CloneResult.self,from:queryData("git-clone",[confirmed ? "clone":"plan"],input:input))

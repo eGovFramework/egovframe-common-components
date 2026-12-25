@@ -11,6 +11,13 @@ import relay_usage
 
 
 class HerdrSpaces(unittest.TestCase):
+    def test_personal_display_does_not_grant_mobile_access_in_a_work_folder(self):
+        self.rows[1].update(group='personal',storageGroup='si')
+        projects,_ = h._projects()
+        with self.assertRaises(ValueError):
+            h._project(projects,self.projects[1])
+        self.assertEqual(h._project(projects,self.projects[0])['path'],str(self.folder))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir='/tmp')
         self.addCleanup(tmp.cleanup)

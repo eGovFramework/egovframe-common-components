@@ -75,7 +75,7 @@ def retrieve(folder,query):
 
 def brain(folder):
     profile,policy = network.read_profile()
-    if (folder.parent!=portfolio.project_root()/"personal" or folder.resolve()!=folder or
+    if (folder.parent!=portfolio.project_root()/"personal" or not portfolio.personal_project(folder) or folder.resolve()!=folder or
         profile!="personal" or not policy.get("valid") or not ax_fleet.CONFIG.exists()):
         return None
     cfg = ax_fleet.validate(json.loads(runtime.read(ax_fleet.CONFIG)))

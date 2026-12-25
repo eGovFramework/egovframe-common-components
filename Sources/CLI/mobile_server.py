@@ -85,7 +85,7 @@ def files(project_id, query):
 def _projects(snapshot):
     projects = []
     for row in snapshot['projects']:
-        if row['group'] != 'personal':
+        if row['group'] != 'personal' or not row.get('personalAllowed',True):
             continue
         project = {k: row[k] for k in ('id', 'name', 'group', 'space', 'running', 'working', 'permission', 'predictions')}
         project['agents'] = [{k: a[k] for k in ('id', 'name', 'kind', 'state')}

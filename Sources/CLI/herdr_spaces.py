@@ -56,6 +56,7 @@ def _projects(cfg=None):
         key = portfolio.path_key(path)
         uid = hashlib.sha256(os.fsencode(key)).hexdigest()
         projects[uid] = dict(id=uid, name=row['name'], group=row['group'], path=path,
+                             personalAllowed=row['group']=='personal' and row.get('storageGroup','personal')=='personal',
                              permission=permissions.LABELS[permissions.effective(path,cfg)],
                              predictions=permissions.predictions_enabled(cfg),
                              space='', running=0, working=0, agents=[], spaceAgents=[])
@@ -72,7 +73,7 @@ def _project(projects, uid, personal=True):
     require(isinstance(uid, str) and uid in projects, '프로젝트 목록을 새로고침하세요.')
     row = projects[uid]
     root = Path(row['path'])
-    require((not personal or row['group']=='personal') and root.is_dir() and root.resolve()==root
+    require((not personal or row['personalAllowed']) and root.is_dir() and root.resolve()==root
             and root not in (w.HOME, Path('/')) and str(root).isprintable(), '프로젝트 경로와 분류를 확인하세요.')
     return row
 
@@ -155,7 +156,7 @@ def _spaces(snapshot, projects):
 
 def _receipt(agent, row):
     name = agent.get('name')
-    if row['group']!='personal' or not name or not re.fullmatch('maru-[0-9a-f]{24}',name):
+    if not row['personalAllowed'] or not name or not re.fullmatch('maru-[0-9a-f]{24}',name):
         return None
     try:
         record = relay.read(ROOT/(name+'.json'))

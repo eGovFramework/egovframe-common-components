@@ -202,7 +202,7 @@ def project_usage(selected, active):
     try:
         for group,folder in portfolio.candidates(studio.policy()["projects"]):
             if str(folder).isprintable():
-                folders[folder] = portfolio.GROUPS[group]+" · "+folder.name
+                folders[folder] = portfolio.GROUPS[portfolio.category(folder,group)]+" · "+folder.name
     except (OSError,ValueError,TypeError,KeyError):
         warnings.append("프로젝트 목록을 모두 읽지 못했습니다. 프로젝트 경로와 정책을 확인하세요.")
     if selected:

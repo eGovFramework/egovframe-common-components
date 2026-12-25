@@ -4,7 +4,8 @@ import AppKit
 private struct RemoteRow: Decodable, Identifiable {
     let id: String
     let detail, visibility, language, branch, date, sha, kind, author: String?
-    let group, fork, archived: Bool?
+    let category: String?
+    let fork, archived: Bool?
     let parents: [String]?
     var namespace: String { id.split(separator: "/").dropLast().joined(separator: "/") }
     var changed: String { String((date ?? "").prefix(10)) }
@@ -24,18 +25,32 @@ private struct RemoteResult: Decodable {
     var folders: [RemoteRow]?
     var more: Bool?
     var error, notice, text, local, language: String?
+    var category: String?
 
     static func fetch(_ action: String, _ fields: [String:String]) async -> Self {
         do {
             let data = try JSONEncoder().encode(fields)
             let response = try await remoteRead(action,input:String(decoding:data,as:UTF8.self))
-            return try JSONDecoder().decode(RemoteResult.self, from:response)
+            let result = try JSONDecoder().decode(RemoteResult.self, from:response)
+            if ["repos","sync-groups","category"].contains(action) {
+                WorkbenchCache.shared.invalidateInventory()
+            }
+            return result
         } catch is CancellationError {
             return RemoteResult()
         } catch {
             return RemoteResult(error:"원격 조회에 실패했습니다. Git 연결을 확인하세요.")
         }
     }
+}
+
+func lookupProjectCategory(_ url: String) async throws -> String {
+    let result = await RemoteResult.fetch("category",["url":url])
+    guard let category = result.category else {
+        throw NSError(domain:"MARU",code:1,userInfo:[NSLocalizedDescriptionKey:
+            (result.error ?? "분류 확인 실패") + " 주소와 로그인을 확인하거나 분류를 직접 선택하세요."])
+    }
+    return category
 }
 
 private struct RemotePages {
@@ -84,6 +99,7 @@ private struct RemotePages {
 private struct CloneRequest: Identifiable {
     let url: String
     var ref: RemoteRow?
+    var category: String?
     var id: String { url }
 }
 
@@ -153,7 +169,7 @@ struct RemoteBrowser: View {
             revision = refresh
         }
         .sheet(item:$clone) { request in
-            ClonePanel(url:request.url,branch:request.ref?.id ?? "",kind:request.ref?.kind,sha:request.ref?.sha,
+            ClonePanel(url:request.url,branch:request.ref?.id ?? "",kind:request.ref?.kind,sha:request.ref?.sha,category:request.category,
                        refresh:{ refresh += 1 },openProject:openProject)
         }
         if hosts.contains(host) {
@@ -174,6 +190,8 @@ private struct RemoteCatalog: View {
     @ViewState private var byName = false
     @ViewState private var selected: RemoteRow?
     @ViewState private var languages = [String:String]()
+    @ViewState private var syncing = false
+    @ViewState private var syncResult = ""
 
     private var filtering: Bool { !search.isEmpty || !namespace.isEmpty || filter != "전체" }
 
@@ -191,9 +209,7 @@ private struct RemoteCatalog: View {
                     || row.detail?.localizedCaseInsensitiveContains(search) == true
                     || language.localizedCaseInsensitiveContains(search) else { return false }
             switch filter {
-            case "개인": return row.group == false
-            case "조직·그룹": return row.group == true
-            case "Fork": return row.fork == true
+            case "개인","업무","기여": return row.category.map(ProjectCategory.title) == filter
             case "보관": return row.archived == true
             case "전체": return true
             default: return row.access == filter
@@ -224,13 +240,33 @@ private struct RemoteCatalog: View {
                         ForEach(owners,id:\.self) { Text($0).tag($0) }
                     }
                     Picker("필터",selection:$filter) {
-                        ForEach(["전체","개인","조직·그룹","공개","비공개","내부","Fork","보관"],id:\.self) { Text($0).tag($0) }
+                        ForEach(["전체","개인","업무","기여","공개","비공개","내부","보관"],id:\.self) { Text($0).tag($0) }
                     }
                     Picker("정렬",selection:$byName) { Text("최근 변경").tag(false); Text("이름").tag(true) }
                 }
             } header: {
-                WBSectionTitle("접근 가능한 저장소 · \(pages.rows.count)개 불러옴",symbol:"cloud")
+                HStack {
+                    WBSectionTitle("저장소 \(pages.rows.count)개 불러옴",symbol:"cloud")
+                    Spacer()
+                    if syncing { ProgressView().controlSize(.small) }
+                    Button("전체 분류 갱신",systemImage:"arrow.clockwise") {
+                        syncing = true
+                        syncResult = ""
+                        Task {
+                            defer { syncing = false }
+                            let response = await RemoteResult.fetch("sync-groups",["host":host])
+                            syncResult = response.error ?? response.notice ?? ""
+                            if response.error == nil {
+                                pages = RemotePages()
+                                await load()
+                            }
+                        }
+                    }.disabled(syncing || pages.busy).fixedSize()
+                        .help("이 호스트의 전체 저장소 목록을 읽어 로컬 프로젝트 분류를 갱신합니다.")
+                }
             } footer: {
+                Text("모든 Fork는 기여, 본인 소유는 개인, 조직·그룹 및 공동 작업은 업무입니다. 전체 분류 갱신은 이 호스트의 모든 페이지를 조회합니다.")
+                if !syncResult.isEmpty { Text(verbatim:syncResult).textSelection(.enabled) }
                 if host != "github.com" { Text("GitLab 주요 언어는 저장소를 열 때 조회합니다.") }
             }
             Section {
@@ -256,6 +292,9 @@ private struct RemoteCatalog: View {
                 VStack(alignment:.leading,spacing:4) {
                     HStack {
                         Text(verbatim:row.id).font(.headline).lineLimit(2).truncationMode(.middle)
+                        if let category = row.category {
+                            WBBadge(ProjectCategory.title(category),tint:category == "public" ? .blue : .secondary)
+                        }
                         WBBadge(row.access,symbol:row.access == "공개" ? "globe" : "lock")
                     }
                     if let detail = row.detail, !detail.isEmpty { Text(verbatim:detail).lineLimit(2) }
@@ -333,7 +372,7 @@ private struct RemoteRepository: View {
                         ref = nil; path = []; tab = "tree"; retry += 1
                     }.disabled(resolving)
                 }
-                Button("복제하기…") { clone = CloneRequest(url:address + ".git",ref:ref) }
+                Button("복제하기…") { clone = CloneRequest(url:address + ".git",ref:ref,category:repo.category) }
                     .disabled(resolving || !refError.isEmpty || ref?.sha == nil)
                     .buttonStyle(.borderedProminent)
             }

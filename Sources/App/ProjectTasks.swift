@@ -60,7 +60,7 @@ private struct ProjectTaskPanel: View {
                 WBNotice(error,symbol:"exclamationmark.triangle",tint:.orange).textSelection(.enabled)
             }
             if let local {
-                if project.group != "personal" || local.repo.isEmpty {
+                if !project.personalAllowed || local.repo.isEmpty {
                     WBNotice("GitHub 조회는 github.com origin이 있는 개인 프로젝트에서만 가능합니다.", symbol:"lock")
                 } else {
                     HStack {
@@ -100,7 +100,7 @@ private struct ProjectTaskPanel: View {
                     draft = ProjectTaskEdit(revision: local.revision)
                     editing = true
                 }.buttonStyle(.borderedProminent)
-                if project.group == "personal" && !local.repo.isEmpty {
+                if project.personalAllowed && !local.repo.isEmpty {
                     Button("GitHub 조회…") { confirmGitHub = true }
                         .confirmationDialog("github.com/\(local.repo) 조회", isPresented: $confirmGitHub, titleVisibility: .visible) {
                             Button("Issue·PR 조회") { request("github", [local.repo]) }

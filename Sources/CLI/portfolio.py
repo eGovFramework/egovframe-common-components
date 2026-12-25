@@ -18,7 +18,8 @@ MARKERS = {"pom.xml":"Maven","build.gradle":"Gradle","build.gradle.kts":"Gradle"
            "CMakeLists.txt":"CMake","requirements.txt":"Python","uv.lock":"Python",
            "global.json":".NET","mise.toml":"mise",".mise.toml":"mise","Brewfile":"Homebrew",
            **dict.fromkeys(ct.COMPOSE,"Compose"),**dict.fromkeys(ct.MANIFESTS,"Kubernetes")}
-GROUPS = {"personal":"개인","si":"SI","public":"공공기관"}
+# Folder keys are part of the existing workspace policy, not ownership evidence.
+GROUPS = {"personal":"개인","si":"업무","public":"기여"}
 SOURCE_TYPES = {".swift":"Swift",".csproj":".NET",".fsproj":".NET",".sln":".NET",
                 ".c":"C",".cc":"C++",".cpp":"C++",".xcodeproj":"Xcode",".xcworkspace":"Xcode"}
 VERSION_FILES = {".nvmrc",".node-version",".java-version",".python-version",".tool-versions",
@@ -207,6 +208,54 @@ def project_group(folder):
     return next((group for group,path in additional(root) if path==folder),"")
 
 
+def _category_path(host, repository):
+    key = hashlib.sha256((host.lower()+"/"+repository.casefold()).encode()).hexdigest()
+    return w.HOME/".config/maru/repository-groups"/key
+
+
+def remember_category(host, repository, group):
+    w.require(group in GROUPS, "저장소 분류를 확인하세요.")
+    path = _category_path(host,repository)
+    w.require(path.parent.resolve()==path.parent, "저장소 분류 설정 경로를 확인하세요.")
+    if runtime.read(path)!=group:
+        runtime.write(path,group)
+
+
+def cached_category(host, repository):
+    path = _category_path(host,repository)
+    if path.parent.resolve()!=path.parent:
+        return None
+    value = runtime.read(path)
+    return value if value in GROUPS else None
+
+
+def category(folder, fallback):
+    # Never submit a local origin to a server. Match only the current checkout
+    # against metadata previously fetched through the authenticated browser.
+    if not (w.HOME/".config/maru/repository-groups").is_dir():
+        return fallback
+    git = folder/".git"
+    if git.is_symlink() or not git.is_dir():
+        return fallback
+    try:
+        origin = False
+        for line in runtime.read(git/"config").splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                origin = bool(re.fullmatch(r'\[remote\s+"origin"\]',line,re.I))
+            elif origin and (match := re.fullmatch(r'url\s*=\s*(.+)',line,re.I)):
+                from git_clone import remote
+                _,host,name = remote(match[1].strip('"'))
+                return cached_category(host,name) or fallback
+    except (OSError,ValueError,RuntimeError):
+        pass
+    return fallback
+
+
+def personal_project(folder):
+    return project_group(folder)=="personal" and category(folder,"personal")=="personal"
+
+
 def candidates(groups):
     for group,folder,_ in _candidates(tuple(groups),project_root()):
         yield group,folder
@@ -336,7 +385,8 @@ def grouped(projects):
 def describe(pair,active,root=None,markers=None,cache=None):
     group,folder = pair
     key = str(folder) if root and folder.parent!=root/group else group+"/"+folder.name
-    item = dict(id=key,group=group,name=folder.name,path=str(folder),
+    logical = category(folder,group)
+    item = dict(id=key,group=logical,storageGroup=group,name=folder.name,path=str(folder),
                 stack=[],branch="",notes=[],attention=False,worktrees=[],worktreeError=False)
     git = folder/".git"
     try:

@@ -2,6 +2,18 @@ import SwiftUI
 import AppKit
 import CoreServices
 
+enum ProjectCategory {
+    static let guide = "본인 소유는 개인, 조직·그룹과 공동 작업은 업무, 모든 Fork는 기여입니다. 원격 저장소에서 분류를 갱신할 수 있습니다."
+    static func title(_ key: String) -> String {
+        switch key {
+        case "personal": "개인"
+        case "si": "업무"
+        case "public": "기여"
+        default: key
+        }
+    }
+}
+
 struct Inventory: Decodable,Equatable {
     struct Worktree: Identifiable,Decodable,Equatable {
         let path, branch, commit: String
@@ -18,7 +30,7 @@ struct Inventory: Decodable,Equatable {
         let worktreeError: Bool
         var linkedCount: Int { worktrees.lazy.filter { !$0.primary }.count }
         func matches(_ text: String) -> Bool {
-            text.isEmpty || name.localizedStandardContains(text) || branch.localizedStandardContains(text)
+            text.isEmpty || name.localizedStandardContains(text) || scope.localizedStandardContains(text) || branch.localizedStandardContains(text)
                 || path.localizedStandardContains(text) || stack.contains { $0.localizedStandardContains(text) }
                 || worktrees.contains { tree in
                     tree.branch.localizedStandardContains(text) || tree.commit.localizedStandardContains(text)
@@ -30,7 +42,9 @@ struct Inventory: Decodable,Equatable {
         let stackKey: String?
         let attention: Bool
         var url: URL { URL(fileURLWithPath:path,isDirectory:true) }
-        var scope: String { ["personal":"개인","si":"SI","public":"공공기관"][group] ?? group }
+        var storageGroup: String?
+        var personalAllowed: Bool { group == "personal" && (storageGroup ?? group) == "personal" }
+        var scope: String { ProjectCategory.title(group) }
     }
     let projects:[Project]
     let active:[String:String]
@@ -98,7 +112,7 @@ struct InventoryWatch: Decodable, Equatable, Sendable {
             }
         }
         if path.hasPrefix(config+"/") {
-            return path == config+"/projects.json" || path == config+"/clones" ||
+            return path == config+"/projects.json" || path.hasPrefix(config+"/repository-groups/") || path == config+"/clones" ||
                 (path.hasPrefix(config+"/clones/") && path.hasSuffix(".json"))
         }
         return path.hasPrefix(essential+"/") && path.hasSuffix(".path") && !path.dropFirst(essential.count+1).contains("/")
@@ -457,10 +471,10 @@ struct PortfolioBrowser:View {
             Text("전체").tag("all")
             Text("즐겨찾기").tag("star")
             Text("개인").tag("personal")
-            Text("SI").tag("si")
-            Text("공공기관").tag("public")
+            Text("업무").tag("si")
+            Text("기여").tag("public")
             Text("버전 확인").tag("check")
-        }.labelsHidden().help("프로젝트 필터")
+        }.labelsHidden().help(ProjectCategory.guide)
     }
 
     var body:some View {
@@ -554,6 +568,9 @@ struct PortfolioBrowser:View {
                          .lineLimit(1).truncationMode(.middle)
                 }.buttonStyle(.plain).help("기본 프로젝트 폴더 변경")
                 Spacer()
+                Button("분류 관리",systemImage:"arrow.triangle.branch") {
+                    navigate(WorkPage.remote.rawValue,nil)
+                }.fixedSize().buttonStyle(.borderless).help(ProjectCategory.guide)
                 if model.busy && !items.isEmpty {
                     ProgressView("프로젝트 업데이트 중").controlSize(.small)
                 } else if model.snapshot != nil {
@@ -597,7 +614,7 @@ private struct ProjectRow:View {
         Divider()
         Button("런타임"){navigate(11,item.path)}
         if item.stack.contains(where:{ $0=="Docker" || $0=="Compose" || $0=="Kubernetes" }) {Button("컨테이너"){navigate(14,item.path)}}
-        if item.group=="personal" { Button("모델 관리"){navigate(20,item.path)} }
+        if item.personalAllowed { Button("모델 관리"){navigate(20,item.path)} }
         Button("에이전트 실행"){navigate(7,item.path)}
         Button("Herdr 공간"){navigate(WorkPage.spaces.rawValue,item.path)}
         Button("공급망 점검"){navigate(23,item.path)}
@@ -631,7 +648,7 @@ private struct ProjectRow:View {
                 .accessibilityLabel(item.name + (favorite ? " 즐겨찾기 해제" : " 즐겨찾기 추가"))
             Button {select(item)} label:{
                 HStack(spacing:12) {
-                    WBIcon(item.group == "personal" ? "folder" : item.group == "si" ? "briefcase" : "building.columns",
+                    WBIcon(item.group == "personal" ? "folder" : item.group == "si" ? "briefcase" : "arrow.triangle.branch",
                            tint:item.group == "personal" ? .indigo : item.group == "si" ? .teal : .blue,size:34)
                     VStack(alignment:.leading,spacing:4) {
                         Text(verbatim:item.name).font(.headline).lineLimit(1).truncationMode(.middle)

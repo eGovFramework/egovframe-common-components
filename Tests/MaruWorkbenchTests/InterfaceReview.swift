@@ -37,7 +37,7 @@ import Testing
         pins.toggle(WorkPage.operations.rawValue)
         pins.toggle(WorkPage.permissions.rawValue)
         let root = "/Example/개발 프로젝트"
-        let projects = ["maru-workbench", "order-service", "공공 데이터 통계 대시보드 및 산출물 관리", "design-system", "gateway-api", "payments"].enumerated().map { index, name in
+        let projects = ["maru-workbench", "order-service", "egovframe-contribution-example", "design-system", "gateway-api", "payments"].enumerated().map { index, name in
             Inventory.Project(worktrees: [], worktreeError: false, id: name, group: ["personal", "si", "public"][index % 3],
                               name: name, path: root + "/" + name, branch: index == 2 ? "feature/quarterly-report-and-handover" : "main",
                               stack: [["Swift", "Python"], ["Java 21", "Spring Boot"], ["Java 17"]][index % 3],

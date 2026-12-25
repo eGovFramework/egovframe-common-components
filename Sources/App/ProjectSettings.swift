@@ -16,7 +16,7 @@ struct ProjectLocation: Decodable {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "기본 폴더로 사용"
-        panel.message = "개인, SI, 공공기관 프로젝트를 보관할 상위 폴더를 선택하세요."
+        panel.message = "개인, 업무, 기여 프로젝트를 보관할 상위 폴더를 선택하세요."
         if let root = current?.root {panel.directoryURL = URL(fileURLWithPath:root)}
         if panel.runModal() == .OK, let path = panel.url?.resolvingSymlinksInPath().path {
             update(["set",path])
@@ -68,7 +68,7 @@ struct ProjectSettings:View {
                     }
                 }
             } footer:{
-                Text("선택한 폴더 아래 personal, si, public에서 프로젝트를 찾습니다. 경로를 바꿔도 기존 파일은 이동하지 않습니다.")
+                Text("기본 위치는 개인(personal), 업무(si), 기여(public)입니다. 원격 분류를 갱신해도 기존 폴더는 이동하지 않습니다.")
             }
             if !locations.error.isEmpty {
                 WBNotice(locations.error,symbol:"exclamationmark.triangle",tint:.orange)
@@ -145,10 +145,10 @@ struct NewProject:View {
             Form {
                 TextField("이름",text:$draft.name,prompt:Text("예: order-api")).textFieldStyle(.roundedBorder)
                     .focused($nameFocused).onAppear {nameFocused=true}
-                Picker("영역",selection:$draft.group) {
+                Picker("분류",selection:$draft.group) {
                     Text("개인").tag("personal")
-                    Text("SI").tag("si")
-                    Text("공공기관").tag("public")
+                    Text("업무").tag("si")
+                    Text("기여").tag("public")
                 }.pickerStyle(.segmented)
                 Picker("템플릿",selection:$draft.kind) {
                     ForEach(draft.templates,id:\.self){key in Text(names[key] ?? key).tag(key)}

@@ -92,7 +92,7 @@ def scope_for(project, cfg, choices):
     root = Path(project)
     require(cfg['enabled'], '먼저 협업 및 자동 전환에서 관리형 실행을 켜세요.')
     require(root.is_absolute() and root.is_dir() and root.resolve()==root and root not in (w.HOME, Path('/'))
-            and project in agent_hub.projects()[0] and portfolio.project_group(root)=='personal',
+            and project in agent_hub.projects()[0] and portfolio.personal_project(root),
             '등록된 개인 프로젝트만 지원합니다. 경로와 프로젝트 분류를 확인하세요.')
     require(choices['lead'], '예비량을 충족하는 허용 모델이 없습니다. 로그인과 원격 추론 서버 연결을 확인하세요.')
     allowed = {item['model']:item['id'] for group in choices.values() for item in group}

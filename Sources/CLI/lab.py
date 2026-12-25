@@ -196,7 +196,7 @@ def personal(page):
             targets = selection(page)
             name = page.model_a
             if name.startswith('maru-') and page.folder:
-                require(page.folder.parent==portfolio.project_root()/'personal','등록 서버에는 개인 프로젝트만 허용됩니다.')
+                require(page.folder.parent==portfolio.project_root()/'personal' and portfolio.personal_project(page.folder),'등록 서버에는 개인 프로젝트만 허용됩니다.')
             model = lab_inference.Model(name,targets[name])
             question,notes = lab_search.retrieve(page.folder,page.name)
             message = (f'OMP 전송 대상: {name}\n선택한 제공자에 아래 질문과 근거가 전송됩니다. '

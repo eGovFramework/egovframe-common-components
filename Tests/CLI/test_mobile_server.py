@@ -88,6 +88,9 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(self.request('/manifest.webmanifest'), (200, 'application/manifest+json'))
         self.assertEqual(self.request('/sw.js'), (200, 'text/javascript'))
 
+    def test_display_category_cannot_publish_a_restricted_project(self):
+        self.assertEqual(mobile._projects({'projects':[dict(group='personal',personalAllowed=False)]}),[])
+
     def test_state_and_agent_creation_share_personal_projection(self):
         self.spaces.start.return_value = self.snapshot
         code, state = self.request('/api/state')

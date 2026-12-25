@@ -59,6 +59,7 @@ class Browser:
         self.host = host
         self.github = host == 'github.com'
         self.token = token
+        self.viewer = None
 
     def get(self, endpoint, params=None, raw=None):
         host = 'api.github.com' if self.github else self.host
@@ -95,11 +96,28 @@ class Browser:
         name = item['full_name' if gh else 'path_with_namespace']
         repository(name, gh)
         group = item['owner']['type'] == 'Organization' if gh else item['namespace']['kind'] == 'group'
-        return dict(id=name, detail=(item.get('description') or '')[:400], group=group,
+        fork = bool(item.get('fork') or item.get('forked_from_project'))
+        owned = not group and name.rsplit('/',1)[0].casefold() == self.viewer.casefold()
+        category = 'public' if fork else 'personal' if owned else 'si'
+        return dict(id=name, detail=(item.get('description') or '')[:400], category=category,
                     visibility=item.get('visibility') or ('private' if item.get('private') else 'public'),
-                    fork=bool(item.get('fork') or item.get('forked_from_project')), archived=bool(item.get('archived')),
+                    fork=fork, archived=bool(item.get('archived')),
                     branch=item.get('default_branch') or '', language=item.get('language') or '',
                     date=item.get('pushed_at' if gh else 'last_activity_at') or '')
+
+    def classified(self, items):
+        import portfolio
+        if not items:
+            return []
+        if self.viewer is None:
+            profile, _ = self.get('/user')
+            self.viewer = profile['login' if self.github else 'username']
+            if not isinstance(self.viewer,str) or not self.viewer:
+                raise BrowserError('로그인 계정을 확인하세요.')
+        rows = [self.repo_row(item) for item in items]
+        for row in rows:
+            portfolio.remember_category(self.host,row['id'],row['category'])
+        return rows
 
     def _resolve(self, root, args):
         kind, name = args.get('kind', 'branch'), args['ref']
@@ -146,16 +164,32 @@ class Browser:
         if page < 1:
             raise BrowserError('페이지 번호를 확인하세요.')
         params = dict(page=page, per_page=PAGE)
+        if action == 'sync-groups':
+            total = 0
+            while True:
+                result = self.browse('repos',dict(page=page))
+                total += len(result['rows'])
+                if not result['more'] or not result['rows']:
+                    return dict(notice=f'{self.host} · 저장소 {total}개의 분류를 확인했습니다. 로컬 폴더는 이동하지 않았습니다.')
+                page += 1
+                if page > 500:
+                    raise BrowserError('목록이 너무 큽니다. 처음 500페이지까지 분류했습니다.')
         if action == 'repos':
             if gh:
                 params.update(sort='pushed', direction='desc', affiliation='owner,collaborator,organization_member')
             else:
                 params.update(membership='true', order_by='last_activity_at', sort='desc')
             items, more = self.get('/user/repos' if gh else '/projects', params)
-            return dict(rows=[self.repo_row(x) for x in items], more=more)
+            return dict(rows=self.classified(items), more=more)
         name = repository(args['repo'], gh)
         base = '/repos/' + name if gh else '/projects/' + name.replace('/', '%2F')
         root = base if gh else base + '/repository'
+        if action == 'category':
+            item, _ = self.get(base)
+            row = self.classified([item])[0]
+            if row['id'].casefold() != args['repo'].casefold():
+                raise BrowserError('저장소 주소가 변경되었습니다. 원격 목록에서 다시 선택하세요.')
+            return dict(category=row['category'])
         ref = args.get('ref') or 'HEAD'
         sha = args.get('sha', '')
         if sha and not re.fullmatch('[a-fA-F0-9]{40}|[a-fA-F0-9]{64}', sha):
@@ -241,7 +275,11 @@ def run(action, args):
     hosts = git_accounts.hosts()
     if action == 'hosts':
         return json.dumps(dict(hosts=hosts))
-    host = args['host']
+    if action == 'category':
+        import git_clone
+        _,host,args['repo'] = git_clone.remote(args['url'])
+    else:
+        host = args['host']
     if host not in hosts or not re.fullmatch(r'[a-z0-9.-]+', host):
         raise BrowserError('Git 계정에서 호스트를 연결하세요.')
     token = git_accounts.token(host)

@@ -46,7 +46,7 @@ def validate(obj):
 
 
 def selected_config(config,folder):
-    if not folder or folder.parent!=portfolio.project_root()/"personal":
+    if not folder or folder.parent!=portfolio.project_root()/"personal" or not portfolio.personal_project(folder):
         return config
     model = config.get("projectModels",{}).get("personal/"+folder.name)
     return dict(config,model=model) if model else config
@@ -155,7 +155,7 @@ def panel(page):
     if cfg.get("brain"):
         page.row("Splash · "+cfg["brain"],cfg["model"]+" · 로컬 중계기 전용")
         profile,policy = network.read_profile()
-        if offline or profile!="personal" or not policy.get("valid") or (workspace and page.folder.parent.name!="personal"):
+        if offline or profile!="personal" or not policy.get("valid") or (workspace and not portfolio.personal_project(page.folder)):
             page.row("질문 전송 중지","개발환경 프로필과 개인 프로젝트에서만 연결을 허용합니다.")
         elif brain_status!="OK":
             page.row("기록 갱신 필요","원격 추론 서버의 최신 상태를 읽으세요. 15분 이내 정상 기록과 기존 로컬 터널이 필요합니다.")

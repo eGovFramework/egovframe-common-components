@@ -179,7 +179,7 @@ def ask(base,data):
             len(prompt.encode())<=8192,"대상을 확인하고 질문을 8 KiB 이내로 입력하세요.")
     if data.get("folder"):
         folder=Path(data["folder"]).resolve()
-        require(folder.is_dir() and folder.parent==portfolio.project_root()/"personal",
+        require(folder.is_dir() and folder.parent==portfolio.project_root()/"personal" and portfolio.personal_project(folder),
                 "개인 프로젝트를 선택하거나 작업 폴더를 해제하세요.")
     result=check(base)
     require(selected in result["models"] and result["auth"] is data["auth"],

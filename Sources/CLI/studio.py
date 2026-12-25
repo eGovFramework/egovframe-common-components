@@ -380,7 +380,7 @@ def containers(page):
 PAGES["containers"] = containers
 
 
-GROUPS = {"personal":"개인","si":"SI","public":"공공기관"}
+GROUPS = portfolio.GROUPS
 
 
 def scaffold(name,lang):

@@ -167,7 +167,10 @@ private struct ProjectDetail:View {
         case 24: ProjectDocs(project:project,navigate:navigate)
         default:
             Section("이 Mac의 프로젝트 설정") {
-                LabeledContent("업무 영역",value:project.scope)
+                LabeledContent("프로젝트 분류",value:project.scope)
+                if let storage = project.storageGroup, storage != project.group {
+                    WBNotice("원격 저장소 기준 분류입니다. 기존 \(ProjectCategory.title(storage)) 폴더에 그대로 보관하며 개인 전용 권한을 추가하지 않습니다.",symbol:"folder")
+                }
                 LabeledContent("프로젝트 경로"){Text(verbatim:project.path).textSelection(.enabled)}
                 Picker("프로젝트를 열 때",selection:Binding(get:{portfolio.startPage(project)},set:{portfolio.setStart(project,$0)})) {
                     ForEach(ProjectSection.routes.filter{$0 != ProjectSection.settings},id:\.self) {Text(pages[$0]).tag($0)}

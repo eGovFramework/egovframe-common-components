@@ -128,7 +128,7 @@ def uses_lfs(folder):
 def plan(data):
     url = data['url']
     scheme,host,path = remote(url)
-    group = data['group']
+    group = portfolio.cached_category(host,path) or data['group']
     require(group in portfolio.GROUPS and group in studio.policy()['projects'],'사용할 프로젝트 그룹을 확인하세요.')
     name = data['name'] or path.split('/')[-1]
     require(re.fullmatch(r'[\w][\w .+-]{0,179}',name) and not name.endswith((' ','.')),'폴더 이름을 확인하세요.')
@@ -155,7 +155,7 @@ def plan(data):
         require(host=='github.com' if helper=='gh' else host!='github.com' and host in hosts(),
                 '해당 호스트의 계정을 먼저 연결하세요.')
     require(all(type(data[k]) is bool for k in ('shallow','modules')),'복제 옵션을 확인하세요.')
-    return dict(path=str(dest),host=host,auth='SSH' if scheme=='ssh' else
+    return dict(path=str(dest),host=host,group=group,auth='SSH' if scheme=='ssh' else
                 (helper if helper and shutil.which(helper,path=PATH) else 'HTTPS'),
                 lfs=bool(shutil.which('git-lfs',path=PATH)))
 
@@ -199,7 +199,7 @@ def _checkout_reviewed(folder,data,options):
 def clone(data):
     info = plan(data)
     dest = Path(info['path'])
-    require(data['confirmed']==str(dest),'저장 위치가 변경되었습니다. 다시 확인하세요.')
+    require(data['confirmed']==str(dest) and info['group']==data['group'],'분류 또는 저장 위치가 변경되었습니다. 다시 확인하세요.')
     dest.parent.mkdir(parents=True,exist_ok=True)
     require(dest.parent.resolve()==dest.parent,'저장 폴더 링크는 허용하지 않습니다.')
     origin = remote(data['url'])
@@ -219,8 +219,8 @@ def clone(data):
         if paths:
             git(folder,'submodule','update','--init','--checkout','--',*paths,**options)
         info['usesLFS'] = uses_lfs(folder) or any(uses_lfs(folder/path) for path in paths)
-        if data['custom'] and dest.parent!=portfolio.project_root()/data['group']:
-            portfolio.record_clone(dest,data['group'],folder)
+        if data['custom'] and dest.parent!=portfolio.project_root()/info['group']:
+            portfolio.record_clone(dest,info['group'],folder)
         publish(folder,dest)
     return info
 

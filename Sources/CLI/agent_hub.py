@@ -31,7 +31,7 @@ def projects():
     try:
         for group, folder in portfolio.candidates(studio.policy()['projects']):
             if str(folder).isprintable():
-                rows[str(folder)] = portfolio.GROUPS[group]+' · '+folder.name
+                rows[str(folder)] = portfolio.GROUPS[portfolio.category(folder,group)]+' · '+folder.name
     except (OSError, ValueError, KeyError, TypeError) as exc:
         issues.append('프로젝트 경로와 정책 확인 필요 · '+str(exc))
     # The registered task repository can live outside the inventory root.

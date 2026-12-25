@@ -90,6 +90,22 @@ struct ProjectFlowTests {
         #expect(ToolArea.development.destination(from: 50) == ToolArea.development.overview)
     }
 
+    @Test @MainActor func projectFiltersUseOwnershipWithoutGrantingPersonalPermissions() {
+        let model = Portfolio()
+        let projects = ["public","si","personal"].map { group in
+            Inventory.Project(worktrees: [],worktreeError:false,id:"personal/"+group,group:group,
+                name:group,path:"/example/"+group,branch:"main",stack:[],notes:[],stackKey:nil,
+                attention:false,storageGroup:group == "personal" ? "si" : "personal")
+        }
+        model.snapshot = Inventory(projects:projects,active:[:],watch:nil)
+        for (item,title) in zip(projects,["기여","업무","개인"]) {
+            model.scope = item.group
+            #expect(model.matches == [item])
+            #expect(item.scope == title)
+            #expect(!item.personalAllowed)
+        }
+    }
+
     @Test @MainActor func sidebarAndSortFollowInventoryChangesWithoutLosingFilters() {
         func project(_ name: String, attention: Bool = false) -> Inventory.Project {
             Inventory.Project(worktrees: [], worktreeError: false, id: name, group: "personal", name: name,

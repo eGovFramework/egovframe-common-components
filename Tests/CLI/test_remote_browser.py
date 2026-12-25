@@ -1,6 +1,8 @@
 import json
 import sys
 import unittest
+import tempfile
+import portfolio
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -26,6 +28,37 @@ class RemoteTests(unittest.TestCase):
 
     def fetch(self, action, host='github.com', **args):
         return json.loads(remote.run(action, dict(args, host=host)))
+
+    def test_forks_take_priority_over_personal_and_organization_ownership(self):
+        def repo(name, fork=False, org=False):
+            return dict(full_name=name,owner=dict(type='Organization' if org else 'User'),fork=fork)
+        rows = [repo('Me/openssl'),repo('org/app',org=True),repo('other/shared'),
+                repo('me/egovframe',True),repo('me/openssh',True),repo('org/openssl',True,True),
+                repo('me/unrelated',True)]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(portfolio.w,'HOME',Path(tmp).resolve()):
+            self.response.read.side_effect = [json.dumps(rows).encode(),b'{"login":"me"}']
+            result = self.fetch('repos')
+            self.assertEqual([r['category'] for r in result['rows']],
+                             ['personal','si','si','public','public','public','public'])
+            self.assertEqual(portfolio.cached_category('github.com','ME/egovframe'),'public')
+            self.assertIsNone(portfolio.cached_category('git.example.org','me/egovframe'))
+
+    def test_sync_fetches_all_pages_and_manual_gitlab_url_uses_the_same_rules(self):
+        host = 'git.example.org'
+        user = dict(path_with_namespace='me/mine',namespace=dict(kind='user'))
+        team = dict(path_with_namespace='team/nested/api',namespace=dict(kind='group'))
+        fork = dict(team,forked_from_project=dict(id=75))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(portfolio.w,'HOME',Path(tmp).resolve()), \
+             patch.object(remote.Browser,'get',side_effect=[([user],True),({'username':'me'},False),
+                          ([team],False),(fork,False),({'username':'me'},False)]) as api:
+            self.fetch('sync-groups',host=host)
+            self.assertEqual(api.call_args_list[2].args[1]['page'],2)
+            self.assertEqual(portfolio.cached_category(host,'me/mine'),'personal')
+            self.assertEqual(portfolio.cached_category(host,'team/nested/api'),'si')
+            result=self.fetch('category',url='git@git.example.org:team/nested/api.git')
+            self.assertEqual(result['category'],'public')
+            self.assertEqual(portfolio.cached_category(host,'team/nested/api'),'public')
+            self.assertEqual(api.call_args_list[3].args[0],'/projects/team%2Fnested%2Fapi')
 
     def test_foreign_host_or_path_cannot_receive_credentials(self):
         with self.assertRaises(remote.BrowserError):

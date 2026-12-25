@@ -12,7 +12,7 @@ struct StudioPage {
         StudioPage(key:"java",title:"eGovFrame · Spring",icon:"cup.and.saucer",hint:"프로젝트의 선언과 Wrapper를 읽습니다. 빌드 스크립트는 실행하지 않습니다.",folder:true),
         StudioPage(key:"database",title:"데이터베이스",icon:"cylinder.split.1x2",hint:"기본 포트와 사용자 서비스를 확인합니다. 설치와 실행은 별도이며 데이터는 삭제하지 않습니다."),
         StudioPage(key:"containers",title:"컨테이너",icon:"shippingbox.fill",hint:"로컬 엔진만 사용합니다. 실행 중인 컨테이너는 중지한 뒤 삭제하세요. Compose와 Dockerfile은 신뢰하는 프로젝트에서만 실행하세요.",folder:true),
-        StudioPage(key:"projects",title:"프로젝트",icon:"folder.badge.plus",hint:"새 프로젝트 이름을 입력하고 업무 영역과 언어를 선택하세요. 선택한 기존 폴더는 조회만 합니다.",folder:true,input:true),
+        StudioPage(key:"projects",title:"프로젝트",icon:"folder.badge.plus",hint:"새 프로젝트 이름을 입력하고 프로젝트 분류과 언어를 선택하세요. 선택한 기존 폴더는 조회만 합니다.",folder:true,input:true),
         StudioPage(key:"terminal",title:"터미널",icon:"terminal",hint:"Ghostty에서 Herdr와 OMP를 실행합니다. Git 프로젝트를 선택하면 CodeGraph 인덱스를 만들거나 갱신할 수 있습니다.",folder:true),
         StudioPage(key:"access",title:"SSH 설정",icon:"key",hint:"~/.ssh/config에서 확인이 필요한 설정을 찾습니다. 추가 설정 파일은 읽지 않으며 서버에 연결하지 않습니다."),
         StudioPage(key:"fleet",title:"모델 관리",icon:"desktopcomputer",hint:"연결 후 모델을 고르세요. 승인한 질문만 선택한 서버에 보냅니다.",folder:true,input:true,placeholder:"선택한 모델에 보낼 질문"),

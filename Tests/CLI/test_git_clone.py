@@ -22,6 +22,23 @@ class GitClone(unittest.TestCase):
         self.data = dict(url='https://example.org/group/repo.git',custom='',name='',branch='feature/login',
                          group='si',shallow=True,modules=True,helper='')
 
+    def test_classification_follows_origin_without_moving_files_or_granting_personal_access(self):
+        p = c.portfolio
+        c.git(self.repo,'remote','add','origin','git@example.org:group/repo.git')
+        p.remember_category('example.org','group/repo','public')
+        self.assertEqual(c.plan(self.data)['path'],str(self.home/'Developer/public/repo'))
+        self.assertEqual(p.category(self.repo,'personal'),'public')
+        self.assertFalse(p.personal_project(self.repo))
+        with patch.object(p.runtime,'current',return_value={}):
+            row = p.inventory(p.GROUPS)['projects'][0]
+        self.assertEqual((row['group'],row['path'],row['id']),('public',str(self.repo),'personal/local'))
+        p.remember_category('example.org','group/repo','si')
+        self.assertEqual(c.plan(self.data)['path'],str(self.home/'Developer/si/repo'))
+        self.assertFalse(p.personal_project(self.repo))
+        c.git(self.repo,'remote','set-url','origin','https://elsewhere.org/group/repo.git')
+        self.assertTrue(p.personal_project(self.repo))
+        self.assertTrue(self.repo.is_dir())
+
     def test_origin_identity(self):
         c.git(self.repo,'remote','add','origin','git@example.org:group/repo.git')
         self.assertEqual(c.existing(self.data['url']),str(self.repo))

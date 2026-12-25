@@ -18,11 +18,12 @@ private struct SpaceList: Decodable, Equatable {
     }
     struct Project: Decodable, Identifiable, Equatable {
         let id, name, group, path, space, permission:String
+        let personalAllowed:Bool
         let running, working:Int
         let predictions:Bool
         let agents, spaceAgents:[Agent]
         var label:String {
-            let category = ["personal":"개인","si":"SI","public":"공공기관"][group] ?? group
+            let category = ProjectCategory.title(group)
             return "\(category) · \(name)"
         }
     }
@@ -367,7 +368,7 @@ struct HerdrPanel:View {
                         .buttonStyle(.borderedProminent).disabled(terminal==nil || model.readError).fixedSize()
                 }
                 SpaceAgents(project:p)
-                if p.group=="personal" {
+                if p.personalAllowed {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("채팅용 에이전트 · \(p.permission)",systemImage: "lock.shield").font(.headline)
                         LazyVGrid(columns:[GridItem(.adaptive(minimum:140))],alignment:.leading) {
@@ -416,7 +417,7 @@ struct HerdrPanel:View {
                 Text("\(name) · \(tool?.name ?? args[2]) · \(args[3])\n\(policy) 모델 사용량이 차감될 수 있고, 입력 및 프로젝트 자료가 제공자에게 전달될 수 있습니다.\(warning)")
             }
         }
-        if let p=selected, p.group=="personal" {
+        if let p=selected, p.personalAllowed {
             SpaceComposer(project:p).id(p.id).disabled(model.readError)
         }
         MobileControls()

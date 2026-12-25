@@ -412,7 +412,7 @@ QUERY = '''query($owner:String!, $name:String!) {
 
 
 def github(folder, slug):
-    require(portfolio.project_group(folder) == 'personal', '개인 프로젝트에서만 GitHub를 조회할 수 있습니다.')
+    require(portfolio.personal_project(folder), '개인 프로젝트에서만 GitHub를 조회할 수 있습니다.')
     require(slug and origin(folder) == slug, 'GitHub origin이 변경되었습니다. 다시 불러오세요.')
     key, policy = network.read_profile()
     require(key == 'personal' and policy['github'], '네트워크 프로필에서 GitHub 조회를 허용하지 않습니다.')
