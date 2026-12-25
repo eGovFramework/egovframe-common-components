@@ -1,4 +1,5 @@
 from pathlib import Path
+import socket
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -31,6 +32,7 @@ class HerdrSpaces(unittest.TestCase):
         self.snapshot = dict(workspaces=[dict(workspace_id='unrelated',label=self.folder.name)],
                              panes=[dict(workspace_id='unrelated',cwd=str(home))],agents=[])
         self.messages = []
+        self.submit = h._submit
         self.patch(patch.object(h,'_submit',side_effect=lambda row,name,text:self.messages.append(text)))
         self.terminal = 'terminal-1'
         self.foreground = 23
@@ -203,12 +205,45 @@ class HerdrSpaces(unittest.TestCase):
             project,name=self.launch()
             key=cfg['projects'][0]['id']
             h.permissions.command(['set',key,'read'])
+            row = h.inventory()['projects'][0]
+            self.assertEqual(row['agents'],[])
+            self.assertEqual(len(row['spaceAgents']),1)
             with self.assertRaises(ValueError):
                 h.prompt(project,name,'기존 권한으로 보내지 않기')
             self.assertEqual(self.messages,[])
             self.assertEqual(h.permissions.effective(self.folder),'read')
             h.permissions.command(['set',key,'inherit'])
             self.assertEqual(h.permissions.effective(self.folder),'full')
+            self.assertEqual(h.inventory()['projects'][0]['agents'][0]['id'],name)
+
+    def test_unknown_launch_permission_keeps_desktop_session_but_blocks_mobile(self):
+        project,name = self.launch()
+        path = h.ROOT/(name+'.json')
+        record = h.relay.read(path)
+        del record['mode']
+        h.relay.store(path,record)
+        row = h.inventory()['projects'][0]
+        self.assertEqual(row['agents'],[])
+        self.assertEqual(row['spaceAgents'][0]['id'],self.terminal)
+        with self.assertRaisesRegex(ValueError,'세션 권한'):
+            h.prompt(project,name,'상태 요약')
+        self.assertFalse(self.messages)
+        self.assertEqual(h.relay.read(path),record)
+
+    def test_permission_change_before_socket_write_sends_nothing(self):
+        _,name = self.launch()
+        row = h.inventory()['projects'][0]
+        path = str(h.ROOT/'test.sock')
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
+            listener.bind(path)
+            listener.listen(1)
+            listener.settimeout(2)
+            with patch.object(h,'_sessions',return_value={h.SESSION:path}), \
+                    patch.object(h.permissions,'effective',return_value='read'), \
+                    self.assertRaisesRegex(ValueError,'세션 권한'):
+                self.submit(row,name,'전송 직전 취소')
+            with listener.accept()[0] as peer:
+                self.assertEqual(peer.recv(1),b'')
 
     def test_only_new_answer_and_one_submission(self):
         project,name = self.launch()

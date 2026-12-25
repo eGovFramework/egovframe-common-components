@@ -200,7 +200,8 @@ def _count(agents, roots, dedicated):
                 mode = permissions.LABELS.get(record.get('mode'),'이전 세션')
                 label = mode+' · '+record['label']+' · '+agent['name'][-4:]
                 entry.update(name=label,state=state)
-                row['agents'].append(dict(id=agent['name'],name=label,state=state,kind=record['kind']))
+                if mode == row['permission']:
+                    row['agents'].append(dict(id=agent['name'],name=label,state=state,kind=record['kind']))
 
 
 def _inventory(projects, roots, message=''):
@@ -395,6 +396,13 @@ def _read(name):
     return _run('--session',SESSION,'agent','read',name,'--source','recent-unwrapped','--lines','120',raw=True)
 
 
+def _authorized_receipt(agent,row):
+    record = _receipt(agent,row)
+    require(record and record.get('mode')==permissions.effective(row['path']),
+            '세션 권한을 확인할 수 없거나 변경되었습니다. 새 에이전트를 시작하세요.')
+    return record
+
+
 def _submit(row,name,text):
     # Keep user text out of process listings. Use Herdr's typed agent API, never pane input.
     path = _sessions().get(SESSION)
@@ -409,8 +417,11 @@ def _submit(row,name,text):
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
             sock.settimeout(126)
             sock.connect(path)
-            _live(row,name)
-            sock.sendall(json.dumps(request,ensure_ascii=False).encode()+b'\n')
+            agent = _live(row,name)
+            # Serialize only dispatch with permission changes, never the response wait.
+            with permissions.preference_lock():
+                _authorized_receipt(agent,row)
+                sock.sendall(json.dumps(request,ensure_ascii=False).encode()+b'\n')
             with sock.makefile('rb') as stream:
                 reply = json.loads(stream.readline(1024*1024))
         require(reply.get('id')=='maru' and 'result' in reply,UNCERTAIN)
@@ -484,9 +495,7 @@ def prompt(project_id,agent_id,text):
     with relay.lock(ROOT/(agent_id+'.lock')):
         row['space'] = _spaces(_snapshot(),projects).get(project_id)
         agent = _live(row,agent_id)
-        record = _receipt(agent,row)
-        require(record and (not record.get('mode') or record['mode']==permissions.effective(row['path'])),
-                '세션 권한이 변경되었습니다. 새 에이전트를 시작하세요.')
+        record = _authorized_receipt(agent,row)
         token = space_memory.begin(row['path'],agent_id,question)
         if _kind(agent)=='omp':
             result = _omp_reply(row,agent_id,question,record['pid'])
