@@ -4,6 +4,7 @@ struct LocalEngineControls: View {
     let runtime: LocalLLMRuntime
     let disabled: Bool
     let openLibrary: () -> Void
+    @ViewState private var confirmPID: Int32?
     @ObservedObject private var engines = LocalEngines.shared
 
     var body: some View {
@@ -29,7 +30,10 @@ struct LocalEngineControls: View {
                     }
                 } else { Text("실행 상태 확인 중…") }
                 Spacer()
-                if managed {
+                if runtime == .studio, let pid = engines.delayedStudio {
+                    Button("종료 요청 취소") { engines.finishStudioStop(pid: pid, force: false) }
+                    Button("강제 종료…", role: .destructive) { confirmPID = pid }
+                } else if managed {
                     Button("\(runtime.title) 재시작") { engines.stop(runtime, restart: true) }
                         .disabled(stopping || disabled || (runtime == .splash && engines.downloading))
                     Button(stopping ? "중지 중…" : "\(runtime.title) 중지") { engines.stop(runtime) }
@@ -44,6 +48,9 @@ struct LocalEngineControls: View {
                     }
                 }
             }.font(.callout)
+            if runtime == .studio, engines.delayedStudio != nil {
+                WBNotice("LM Studio가 종료되지 않았습니다. 저장할 작업이나 확인 창이 있는지 살펴보세요. 재시작은 기존 앱이 종료된 뒤에만 진행됩니다.", symbol: "exclamationmark.triangle")
+            }
             if let source, !source.title.isEmpty, !external {
                 Text("\(managed ? "연결 모델" : "최근 선택") · \(source.title)").font(.caption).textSelection(.enabled)
             }
@@ -51,6 +58,12 @@ struct LocalEngineControls: View {
                 WBNotice(error, symbol: "exclamationmark.triangle")
             }
         }
+        .confirmationDialog("LM Studio를 강제로 종료할까요?", isPresented: Binding(
+            get: { confirmPID != nil }, set: { if !$0 { confirmPID = nil } }
+        ), titleVisibility: .visible, presenting: confirmPID) { pid in
+            Button("강제 종료", role: .destructive) { engines.finishStudioStop(pid: pid, force: true) }
+            Button("취소", role: .cancel) {}
+        } message: { _ in Text("저장하지 않은 작업은 사라질 수 있습니다. WorkBench에서 실행한 LM Studio만 종료합니다.") }
     }
 }
 

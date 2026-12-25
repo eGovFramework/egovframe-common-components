@@ -42,15 +42,18 @@ def binding(base):
 
 def allowed(base,bind=False):
     profile,policy = network.read_profile()
-    require(profile=="personal" and policy.get("valid"),"유효한 개발환경 프로필에서만 연결할 수 있습니다.")
+    endpoint = urlsplit(base)
+    direct = endpoint.hostname == LOOP and endpoint.port != 18765
+    require(profile=="personal" and (policy.get("valid") or (direct and policy.get("unconfigured"))),
+            "유효한 개발환경 프로필에서만 연결할 수 있습니다.")
     file = HOME/".config/maru/fleet.json"
     if file.exists() or file.is_symlink():
         import ax_fleet
         cfg = ax_fleet.validate(json.loads(runtime.read(file)))
         require(not cfg.get("offline"),"기기 오프라인 모드입니다.")
-    host = urlsplit(base).hostname
+    host = endpoint.hostname
     if host==LOOP:
-        if base=="http://127.0.0.1:18765/v1":
+        if endpoint.port==18765:
             import ssh_manage
             ssh_manage.tunnel_guard()
         return "이 Mac"
@@ -144,7 +147,7 @@ def check(value,candidate=None,*,inspect_models=None):
             except (ValueError,RecursionError):
                 return {}
         selected = [model for model in inspect_models if model in models]
-        result['metrics'] = inference_metrics.collect(selected,data['data'],get) if selected else {}
+        result['metrics'] = inference_metrics.collect(selected,data['data'],get,base=base) if selected else {}
     return result
 
 
@@ -164,37 +167,67 @@ def connect(base,automatic):
 BENCH_PROMPT = 'List the integers from 1 to 100 separated by spaces.'
 
 
-def sample(result,seconds):
-    usage = result.get('usage')
-    usage = usage if isinstance(usage,dict) else {}
-    def tokens(name):
-        value = usage.get(name)
+def _ollama_model(base,model):
+    if base!='http://127.0.0.1:11434/v1':
+        return False
+    allowed(base)
+    try:
+        status,data = listing(base,path='/api/tags')
+    except (ValueError,RecursionError):
+        return False
+    rows = data.get('models') if status==200 and isinstance(data,dict) else None
+    return isinstance(rows,list) and any(isinstance(row,dict) and row.get('name')==model for row in rows)
+
+
+def sample(result,seconds,*,ollama=False):
+    def count(value):
         return value if type(value) is int and 0 <= value < 2**63 else None
-    output = tokens('completion_tokens')
-    timings = result.get('timings')
-    decode = timings.get('predicted_per_second') if isinstance(timings,dict) else None
+    if ollama:
+        prompt = count(result.get('prompt_eval_count'))
+        output = count(result.get('eval_count'))
+        nanos = count(result.get('eval_duration'))
+        decode = output*1_000_000_000/nanos if output and nanos else None
+    else:
+        usage = result.get('usage')
+        usage = usage if isinstance(usage,dict) else {}
+        prompt = count(usage.get('prompt_tokens'))
+        output = count(usage.get('completion_tokens'))
+        timings = result.get('timings')
+        decode = timings.get('predicted_per_second') if isinstance(timings,dict) else None
     if type(decode) not in (int,float) or not 0 < decode < 1e12 or not math.isfinite(decode):
         decode = None
-    return dict(input=tokens('prompt_tokens'),output=output,seconds=seconds,
+    return dict(input=prompt,output=output,seconds=seconds,
                 tps=output/seconds if output is not None and seconds>0 else None,decodeTPS=decode)
 
 
-def completion(base,model,prompt,secret,*,benchmark=False):
+def completion(base,model,prompt,secret,*,benchmark=False,ollama=False):
     url=urlsplit(base)
     client=(HTTPSConnection if url.scheme=="https" else HTTPConnection)(url.hostname,url.port,timeout=120)
     headers={"Content-Type":"application/json"}
-    if secret:
-        headers["Authorization"]="Bearer "+secret
-    body=dict(model=model,messages=[dict(role="user",content=prompt)],stream=False,max_tokens=64 if benchmark else 1024)
+    body=dict(model=model,messages=[dict(role="user",content=prompt)],stream=False)
+    if ollama:
+        path="/api/chat"
+        body["options"]=dict(num_predict=64)
+    else:
+        path="/v1/chat/completions"
+        body["max_tokens"]=64 if benchmark else 1024
+        if secret:
+            headers["Authorization"]="Bearer "+secret
     start=monotonic()
     try:
-        client.request("POST","/v1/chat/completions",json.dumps(body).encode(),headers)
+        client.request("POST",path,json.dumps(body).encode(),headers)
         response=client.getresponse()
         require(response.status==200,f"질문 전송 실패 · HTTP {response.status} · 다른 모델로 전송하지 않았습니다.")
         raw=response.read(1048577)
         require(len(raw)<=1048576,"모델 응답 크기 초과")
         elapsed=monotonic()-start
         result=json.loads(raw)
+        if ollama:
+            message=result["message"]
+            require(result.get('done') is True and isinstance(message,dict) and
+                    any(isinstance(message.get(k),str) and message[k].strip() for k in ('content','thinking')),
+                    '벤치마크 응답에 생성 결과가 없습니다.')
+            return sample(result,elapsed,ollama=True)
         message=result["choices"][0]["message"]
         if benchmark:
             require(isinstance(message,dict) and (message.get('content') or message.get('reasoning_content') or message.get('reasoning')),
@@ -223,6 +256,7 @@ def benchmark(endpoint,model):
         require(cfg.get('brain'),'원격 추론 중계기 등록을 확인하세요.')
     else:
         secret = key(base) if current['auth'] else None
+        ollama = not current['auth'] and _ollama_model(base,model)
     samples = []
     for _ in range(3):
         require(model in registered(base),'모델 등록이 변경되어 측정을 중지했습니다.')
@@ -231,7 +265,7 @@ def benchmark(endpoint,model):
             result,seconds = ax_fleet.infer(dict(cfg,model=model),BENCH_PROMPT,benchmark=True)
             samples.append(sample(result,seconds))
         else:
-            samples.append(completion(base,model,BENCH_PROMPT,secret,benchmark=True))
+            samples.append(completion(base,model,BENCH_PROMPT,secret,benchmark=True,ollama=ollama))
     return dict(samples=samples)
 
 

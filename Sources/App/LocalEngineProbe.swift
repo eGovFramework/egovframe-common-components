@@ -91,9 +91,14 @@ enum LocalEngineProbe {
             }
         }
         var result = [LocalLLMRuntime: LocalEngineSample]()
-        for engine in LocalLLMRuntime.allCases {
+        // Ollama and LM Studio can launch a private llama-server worker. Attribute
+        // that whole subtree to its host rather than blocking a standalone server.
+        for engine in [LocalLLMRuntime.ollama, .studio, .splash, .llama] {
             var sample = LocalEngineSample()
             var pending = roots.removeValue(forKey: engine) ?? []
+            if engine == .llama {
+                pending.removeAll { pid in result.values.contains { $0.pids.contains(pid) } }
+            }
             if let pid = owned[engine], rss[pid] != nil { pending.append(pid) }
             while let pid = pending.popLast() {
                 guard sample.pids.insert(pid).inserted else { continue }

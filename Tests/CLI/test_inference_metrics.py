@@ -63,6 +63,38 @@ vllm:avg_generation_throughput_toks_per_s 1e999
         self.assertEqual(collect(['a'], [dict(id='a')], lambda path: {'models': []}), {
             'a': dict(source='Ollama', loaded=False)})
 
+    def test_splash_uses_loaded_variant_and_totals_including_cached_input(self):
+        model = 'unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL'
+        items = [dict(id='alias', owned_by='splash', max_model_len=349009),
+                 dict(id=model, owned_by='splash', root='alias'),
+                 dict(id='other', owned_by='splash')]
+        status = dict(instance=dict(model=model), weights=dict(released=False),
+                      memory_actual=dict(current_bytes=11033182208, peak_bytes=11309662208),
+                      cache=dict(prompt_tokens=125, reused_tokens=98), active_requests=[],
+                      metrics=dict(prefill_input_tokens=27, decode_output_tokens=87,
+                                   decode_tokens_per_second=141.0956668))
+        self.assertEqual(collect(['alias', 'other'], items, {'/status': status}.__getitem__,
+                                 base='http://100.64.0.1:8000/v1'), {
+            'alias': dict(source='Splash', context=349009, loaded=True, quantization='UD-Q2_K_XL',
+                          memory=11033182208, input=125, output=87, tps=141.0956668, active=0)})
+
+    def test_splash_omits_stale_foreign_or_incomplete_status(self):
+        items = [dict(id='a', owned_by='splash', context_length=8192)]
+        for status in (None, {}, dict(instance=dict(model='b'), active_requests=[]),
+                       dict(instance=dict(model='a'), transport=dict(status_stale=True), active_requests=[])):
+            self.assertEqual(collect(['a'], items, {'/status': status}.__getitem__),
+                             {'a': dict(source='Splash', context=8192)})
+
+    def test_splash_rejects_invalid_metrics_and_does_not_guess_from_cache_or_name(self):
+        model = 'org/Model-7B'
+        items = [dict(id=model, owned_by='splash')]
+        status = dict(instance=dict(model=model), weights=dict(released=True),
+                      identity=dict(kv=dict(quantization='INT8')), memory_actual=dict(current_bytes=2**63),
+                      cache=dict(prompt_tokens=0), metrics=dict(decode_output_tokens=True,
+                                                              decode_tokens_per_second=float('nan')))
+        self.assertEqual(collect([model], items, {'/status': status}.__getitem__), {
+            model: dict(source='Splash', loaded=False, input=0)})
+
     def test_studio_instance_alias_and_loaded_context(self):
         data = {'/api/v1/models': {'models': [
             dict(key='org/model', params_string='3B', quantization=dict(name='Q8_0'),

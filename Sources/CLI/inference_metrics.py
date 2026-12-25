@@ -2,6 +2,8 @@
 import math
 import re
 
+import splash_parameters
+
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}")
 _MAX = (1 << 63) - 1
@@ -64,6 +66,42 @@ def _ollama(result, models, rows):
     if complete:
         for model in models - seen:
             _update(result, model, 'Ollama', loaded=False)
+
+
+def _counter(value):
+    if type(value) is int and 0 <= value <= _MAX:
+        return value
+
+
+def _splash(result, models, roots, status, base):
+    # Splash may announce an alias first. /status always names the loaded
+    # model; only IDs in its explicit /v1/models root group share the engine.
+    model = _id(_object(status.get('instance')).get('model'))
+    root = roots.get(model)
+    if not root or roots.get(root) != root or not any(roots.get(name) == root for name in models):
+        return
+    if _object(status.get('transport')).get('status_stale') is True:
+        return
+
+    metrics = _object(status.get('metrics'))
+    tps = metrics.get('decode_tokens_per_second')
+    if type(tps) not in (int, float) or not 0 <= tps <= _MAX:
+        tps = None
+    released = _object(status.get('weights')).get('released')
+    active = status.get('active_requests')
+    # owner/repo:VARIANT selects a GGUF. KV quantization describes the cache,
+    # not the weights, and neither weight bytes nor a name give a param count.
+    repo, _, variant = model.partition(':')
+    quant = _quant(variant) if repo.count('/') == 1 else None
+    params = splash_parameters.lookup(model) if base == 'http://127.0.0.1:8000/v1' else None
+    for name in models:
+        if roots.get(name) == root:
+            _update(result, name, 'Splash', loaded=not released if type(released) is bool else None,
+                    parameters=_parameters(params), quantization=quant,
+                    memory=_positive(_object(status.get('memory_actual')).get('current_bytes')),
+                    active=len(active) if isinstance(active, list) else None,
+                    input=_counter(_object(status.get('cache')).get('prompt_tokens')),
+                    output=_counter(metrics.get('decode_output_tokens')), tps=tps)
 
 
 def _studio(result, models, rows):
@@ -161,13 +199,14 @@ def _prometheus(result, models, single, text):
             _update(result, model, source, **{_SERIES[name]: value})
 
 
-def collect(models, items, get):
+def collect(models, items, get, *, base=None):
     """Return telemetry for requested IDs only; items is the full /v1/models data."""
     models = {model for model in models if _id(model)}
     if not models:
         return {}
     result = {}
     owners = set()
+    splash = {}
     llama = False
     for item in items:
         item = _object(item)
@@ -175,15 +214,23 @@ def collect(models, items, get):
         if isinstance(owner, str) and len(owner) <= 32:
             owners.add(owner.lower())
         model = _id(item.get('id'))
+        if model and isinstance(owner, str) and owner.lower() == 'splash':
+            splash[model] = _id(item.get('root', model))
         if model not in models:
             continue
         meta = _object(item.get('meta'))
         llama |= bool(_positive(meta.get('n_params')))
-        _update(result, model, 'llama.cpp' if 'n_params' in meta else 'OpenAI API',
+        source = 'llama.cpp' if 'n_params' in meta else 'OpenAI API'
+        _update(result, model, 'Splash' if model in splash else source,
                 parameters=_parameters(meta.get('n_params')) or _parameters(item.get('parameters')),
                 context=_positive(item.get('max_model_len')) or _positive(meta.get('n_ctx_train'))
                 or _positive(item.get('context_length')),
                 quantization=_quant(meta.get('quantization')) or _quant(item.get('quantization')))
+
+    if splash:
+        if not models.isdisjoint(splash):
+            _splash(result, models, splash, _object(get('/status')), base)
+        return result
 
     # Identify known backends without probing unrelated routes. Generic OpenAI
     # owners are inconclusive, so stop at the first recognized native response.

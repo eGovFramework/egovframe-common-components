@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 
 enum EngineSource: Equatable {
@@ -63,7 +64,12 @@ extension LocalLLMRuntime {
             return ["serve", "--model", model.id] + local + (download ? [] : ["--offline"])
         case (.llama, .file(let file)), (.splash, .file(let file)):
             try Self.validateGGUF(file, home: home)
-            if self == .llama { return ["--model", file.path, "--ctx-size", "4096"] + local }
+            if self == .llama {
+                // Without --alias llama-server advertises the absolute path, which is not a valid OMP ID.
+                let relative = String(file.path.dropFirst(home.path.count)).precomposedStringWithCanonicalMapping
+                let key = SHA256.hash(data: Data(relative.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
+                return ["--model", file.path, "--alias", "gguf-" + key, "--metrics", "--ctx-size", "4096"] + local
+            }
             return ["serve", "--model", "local/workbench", "--model-dir", file.path,
                     "--offline", "--language-only"] + local
         default: throw SprintIssue("실행할 모델을 선택하세요.")
@@ -94,6 +100,8 @@ extension LocalLLMRuntime {
     private var restarting = Set<Engine>()
     private var terminating = false
     @Published private(set) var stopping = Set<Engine>()
+    @Published private(set) var delayedStudio: Int32?
+    private var studioDeadline: Task<Void, Never>?
     @Published private(set) var starting = Set<Engine>()
     @Published private(set) var samples = [Engine:LocalEngineSample]()
     @Published private(set) var selected = [Engine:EngineSource]()
@@ -108,7 +116,7 @@ extension LocalLLMRuntime {
     @objc private func shutdown() {
         terminating = true
         restarting.removeAll()
-        for process in children.values where process.isRunning { process.terminate() }
+        for (engine, child) in children where child.isRunning { requestStop(engine, child) }
     }
 
     func monitor() async {
@@ -147,13 +155,14 @@ extension LocalLLMRuntime {
                     return (url, args)
                 }.value
                 guard !terminating else { starting.remove(engine); return }
-                let child = Process(), pipe = Pipe()
+                // Electron helpers can inherit stdout and keep a pipe open after the app exits.
+                let child = Process(), pipe = engine == .studio ? nil : Pipe()
                 child.executableURL = url
                 child.arguments = args
                 child.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
                 child.standardInput = FileHandle.nullDevice
-                child.standardOutput = pipe
-                child.standardError = pipe
+                child.standardOutput = pipe?.fileHandleForWriting ?? FileHandle.nullDevice
+                child.standardError = child.standardOutput
                 var environment = ProcessInfo.processInfo.environment
                 if engine == .ollama {
                     environment["OLLAMA_HOST"] = "127.0.0.1:\(engine.port)"
@@ -162,6 +171,7 @@ extension LocalLLMRuntime {
                 }
                 child.environment = environment
                 try child.run()
+                try? pipe?.fileHandleForWriting.close()
                 children[engine] = child
                 running.insert(engine)
                 starting.remove(engine)
@@ -169,7 +179,7 @@ extension LocalLLMRuntime {
                 if engine == .splash { downloading = download }
                 let log = await Task.detached(priority: .utility) {
                     var tail = Data()
-                    while true {
+                    while let pipe {
                         let bytes = pipe.fileHandleForReading.availableData
                         if bytes.isEmpty { break }
                         tail.append(bytes.suffix(2048))
@@ -178,6 +188,11 @@ extension LocalLLMRuntime {
                     child.waitUntilExit()
                     return String(decoding: tail, as: UTF8.self)
                 }.value
+                if engine == .studio {
+                    studioDeadline?.cancel()
+                    studioDeadline = nil
+                    delayedStudio = nil
+                }
                 children[engine] = nil
                 // The previous sample belongs to the stopped child, not an external server.
                 samples[engine] = nil
@@ -196,9 +211,32 @@ extension LocalLLMRuntime {
         }
     }
 
+    private func requestStop(_ engine: Engine, _ child: Process) {
+        if engine == .studio, let app = NSRunningApplication(processIdentifier: child.processIdentifier), app.terminate() {
+            return
+        }
+        child.terminate()
+    }
+
     func stop(_ engine: Engine, restart: Bool = false) {
         guard let child = children[engine], child.isRunning, stopping.insert(engine).inserted else { return }
         if restart { restarting.insert(engine) }
-        child.terminate()
+        requestStop(engine, child)
+        guard engine == .studio else { return }
+        studioDeadline = Task { [weak self, weak child] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            guard let self, let child, self.children[.studio] === child, child.isRunning else { return }
+            self.delayedStudio = child.processIdentifier
+        }
+    }
+
+    func finishStudioStop(pid: Int32, force: Bool) {
+        guard delayedStudio == pid, let child = children[.studio], child.processIdentifier == pid,
+              child.isRunning, stopping.contains(.studio) else { return }
+        if force && kill(pid, SIGKILL) == 0 { return }
+        delayedStudio = nil
+        stopping.remove(.studio)
+        restarting.remove(.studio)
+        if force { messages[.studio] = "LM Studio 종료에 실패했습니다. 앱 창을 확인하세요." }
     }
 }

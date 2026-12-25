@@ -71,7 +71,7 @@ class Endpoints(unittest.TestCase):
              patch.object(ai,'key',return_value='fixture'), patch.object(ai,'completion') as post:
             with self.assertRaisesRegex(ValueError,'offline'):
                 ai.main(['benchmark',base,'demo'])
-            post.assert_called_once_with(base,'demo',ai.BENCH_PROMPT,'fixture',benchmark=True)
+            post.assert_called_once_with(base,'demo',ai.BENCH_PROMPT,'fixture',benchmark=True,ollama=False)
         with patch.object(ai,'HTTPConnection') as client:
             client.return_value.getresponse.side_effect=TimeoutError()
             with self.assertRaisesRegex(ValueError,'재시도하지'):
@@ -163,6 +163,17 @@ class Endpoints(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'오프라인'):
                 ai.check('localhost')
             listing.assert_not_called()
+
+    def test_unconfigured_development_is_direct_loopback_only(self):
+        pending = {'valid':False,'unconfigured':True}
+        with patch.object(ai.network,'read_profile',return_value=('personal',pending)):
+            self.assertEqual(ai.allowed(ai.address('localhost:8081')), '이 Mac')
+            for address in ['localhost:18765','https://127.0.0.1:18765','100.100.1.2:8081']:
+                with self.assertRaises(ValueError):
+                    ai.allowed(ai.address(address))
+        for key, policy in [('personal',{'valid':False}), ('public',pending), ('si',pending)]:
+            with patch.object(ai.network,'read_profile',return_value=(key,policy)),self.assertRaises(ValueError):
+                ai.allowed(ai.address('127.0.0.1:11434'))
 
     def test_validate_before_storage(self):
         for code in (401,403,500):

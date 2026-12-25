@@ -46,6 +46,21 @@ struct LocalEngineProbeTests {
         #expect(samples[.llama]?.ready == false)
     }
 
+    @Test func ollamaWorkerDoesNotBlockIndependentLlamaServer() {
+        let ps = """
+        80 1 50 /opt/homebrew/bin/ollama
+        81 80 20 /opt/runner
+        82 81 700 /opt/llama-server
+        83 1 200 /opt/homebrew/bin/llama-server
+        """
+        let samples = LocalEngineProbe.samples(owned: [:], ports: [.llama: 8081], processes: ps,
+                                               listeners: "p83\nn127.0.0.1:8081") { _ in ["serve"] }
+        #expect(samples[.ollama]?.bytes == 770 * 1024)
+        #expect(samples[.llama]?.pids == [83])
+        #expect(samples[.llama]?.bytes == 200 * 1024)
+        #expect(samples[.llama]?.ready == true)
+    }
+
     @Test func onlyLocalListenersInTheTreeCountAsReady() {
         let ps = """
         51 1 10 /usr/bin/wrapper

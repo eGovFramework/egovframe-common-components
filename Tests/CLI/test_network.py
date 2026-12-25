@@ -74,6 +74,14 @@ class NetworkTests(unittest.TestCase):
             net._environment("si",values,{},"")
         self.assertEqual(values["시스템 프록시"],net.UNKNOWN)
 
+    def test_unconfigured_policy_is_distinct_from_broken_connection(self):
+        pending = '연결 대기\n' + str(self.root)
+        for rc, output, missing in ((0,pending,True), (1,pending,False), (0,'',False), (0,'연결됨\n/missing',False)):
+            with patch.object(net, 'run', return_value=(rc,output,'')):
+                _, policy = net.read_profile()
+            self.assertEqual(policy.get('unconfigured',False),missing)
+            self.assertFalse(policy['valid'] or policy['github'] or policy['processNames'])
+
     def test_missing_contract(self):
         self.spec.unlink()
         with patch.object(net,"run",return_value=self.connected):

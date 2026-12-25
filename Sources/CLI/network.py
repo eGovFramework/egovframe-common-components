@@ -113,6 +113,9 @@ def read_profile():
     rc, output, _ = run(BASE / "repositories", "show", "chezmoi-dotfiles")
     try:
         lines = output.splitlines()
+        if rc == 0 and lines[:1] == ["연결 대기"] and len(lines) == 2:
+            # Only an unconfigured, absent repository reports this state. A broken link is an error.
+            return key, dict(github=False,processNames=False,retain=2,valid=False,unconfigured=True)
         if rc or lines[0] != "연결됨":
             raise ValueError()
         src = Path(lines[1]) / "docs/maru-network-v1.json"
