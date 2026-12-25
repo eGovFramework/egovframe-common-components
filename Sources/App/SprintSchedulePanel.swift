@@ -1,8 +1,18 @@
 import SwiftUI
 
-private enum ScheduleSheet: String, Identifiable {
-    case newSprint, editSprint, newTask, editTask, book, reschedule
-    var id: String { rawValue }
+// Present the selected snapshot and its editor together, including the version checked on save.
+private enum ScheduleSheet: Identifiable {
+    case sprint(Sprint?)
+    case task(SprintTask?)
+    case booking(SprintTask, SprintBlock?)
+
+    var id: String {
+        switch self {
+        case .sprint(let sprint): return "sprint:" + (sprint?.id.uuidString ?? "new")
+        case .task(let task): return "task:" + (task?.id.uuidString ?? "new")
+        case .booking(let task, let block): return "booking:" + (block?.id ?? task.id).uuidString
+        }
+    }
 }
 
 struct SprintSchedulePanel: View {
@@ -11,9 +21,6 @@ struct SprintSchedulePanel: View {
     @ViewState private var project: String?
     @ViewState private var query = ""
     @ViewState private var sheet: ScheduleSheet?
-    @ViewState private var originalSprint: Sprint?
-    @ViewState private var originalTask: SprintTask?
-    @ViewState private var originalBlock: SprintBlock?
     @ViewState private var cancelBlock: SprintBlock?
     @ViewState private var weekly = true
     @ViewState private var anchor = Date()
@@ -47,12 +54,6 @@ struct SprintSchedulePanel: View {
         store.selectedTask = task.id
     }
 
-    private func book(_ task: SprintTask, editing block: SprintBlock? = nil) {
-        originalTask = task
-        originalBlock = block
-        sheet = block == nil ? .book : .reschedule
-    }
-
     private func initialBlock(_ task: SprintTask) -> SprintBlock {
         let calendar = Calendar.current
         let now = Date()
@@ -77,23 +78,19 @@ struct SprintSchedulePanel: View {
 
     @ViewBuilder private func editor(_ route: ScheduleSheet) -> some View {
         switch route {
-        case .newSprint, .editSprint:
-            let original = route == .editSprint ? originalSprint : nil
+        case .sprint(let original):
             SprintEditor(store: store, original: original, draft: sprintDraft(original))
-        case .newTask, .editTask:
-            let original = route == .editTask ? originalTask : nil
+        case .task(let original):
             let draft = original ?? SprintTask(sprintID: store.selectedSprint, project: project ?? "", title: "")
             SprintTaskEditor(store: store, projects: projects, original: original, draft: draft)
-        case .book, .reschedule:
-            if let task = originalTask {
-                let block = originalBlock ?? initialBlock(task)
-                SprintBlockEditor(store: store, task: task, original: originalBlock, zoneID: block.zone, slots: [SprintSlot(block)]) { date in
-                    focus(task)
-                    anchor = date
-                    day = nil
-                    status = "전체"
-                    limited = false
-                }
+        case .booking(let task, let original):
+            let block = original ?? initialBlock(task)
+            SprintBlockEditor(store: store, task: task, original: original, zoneID: block.zone, slots: [SprintSlot(block)]) { date in
+                focus(task)
+                anchor = date
+                day = nil
+                status = "전체"
+                limited = false
             }
         }
     }
@@ -111,9 +108,9 @@ struct SprintSchedulePanel: View {
                 if !sprint.goal.isEmpty { Text(sprint.goal).textSelection(.enabled) }
             }
             HStack {
-                Button("새 스프린트", systemImage: "plus") { sheet = .newSprint }
+                Button("새 스프린트", systemImage: "plus") { sheet = .sprint(nil) }
                 if let sprint {
-                    Button("계획 편집") { originalSprint = sprint; sheet = .editSprint }
+                    Button("계획 편집") { sheet = .sprint(sprint) }
                     Button("기간 보기") {
                         weekly = false; limited = true; from = sprint.start; through = sprint.end
                     }
@@ -157,8 +154,8 @@ struct SprintSchedulePanel: View {
             }
         }
         HStack {
-            Button("시간 예약", systemImage: "calendar.badge.plus") { book(task) }.buttonStyle(.borderedProminent)
-            Button("작업 편집") { originalTask = task; sheet = .editTask }
+            Button("시간 예약", systemImage: "calendar.badge.plus") { sheet = .booking(task, nil) }.buttonStyle(.borderedProminent)
+            Button("작업 편집") { sheet = .task(task) }
             Button("자료함") { store.section = .notes }
         }
     }
@@ -167,7 +164,7 @@ struct SprintSchedulePanel: View {
         Section("작업 · \(items.count)개") {
             HStack {
                 TextField("목표·완료 조건·다음 행동 검색", text: $query)
-                Button("새 작업", systemImage: "plus") { sheet = .newTask }
+                Button("새 작업", systemImage: "plus") { sheet = .task(nil) }
             }
             if let task {
                 Picker("작업", selection: Binding(get: { task.id }, set: { store.selectedTask = $0 })) {
@@ -223,7 +220,7 @@ struct SprintSchedulePanel: View {
             if SprintSchedule.editable(block) {
                 Text("알림 · \(block.reminder.formatted(date: .abbreviated, time: .shortened))").foregroundStyle(.secondary)
                 HStack {
-                    Button("다시 예약") { book(task, editing: block) }
+                    Button("다시 예약") { sheet = .booking(task, block) }
                     Button("예약 취소", role: .destructive) { cancelBlock = block }
                 }
             }
