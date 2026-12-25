@@ -18,11 +18,34 @@ struct SprintDashboard: View {
             SprintQuickNote(store:store,projects:projects)
             MacReadinessSummary(navigate:navigate)
             SprintReminderControls(store:store)
-        case .schedule: SprintSchedulePanel(store:store,projects:projects)
-        case .notes: SprintNotebookPanel(store:store,projects:projects)
+        case .schedule:
+            SprintSchedulePanel(store:store,projects:projects)
+                .disclosureGroupStyle(SprintDisclosureStyle())
+        case .notes:
+            SprintNotebookPanel(store:store,projects:projects)
+                .disclosureGroupStyle(SprintDisclosureStyle())
         case .review: SprintReviewPanel(store:store,projects:projects)
         case .trash: SprintTrashPanel(store:store)
         }
+    }
+}
+
+private struct SprintDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isExpanded.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption.bold()).frame(width: 14).accessibilityHidden(true)
+                configuration.label
+            }
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(configuration.isExpanded ? "펼쳐짐" : "접힘")
+        if configuration.isExpanded { configuration.content }
     }
 }
 

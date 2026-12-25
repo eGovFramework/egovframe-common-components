@@ -61,6 +61,21 @@ struct SprintScheduleTests {
         #expect(SprintSlot(later).start.occurrence == 1)
     }
 
+    @Test func onlyLiveOccurrencesReserveTime() {
+        let start = date("2026-06-10T14:00:00Z")
+        let candidate = block(start)
+        var other = block(start)
+        for status in ["완료", "건너뜀", "취소"] {
+            other.status = status
+            #expect(SprintSchedule.conflicts([candidate], with: [other]).isEmpty)
+            #expect(SprintSchedule.conflicts([candidate, other], with: []).isEmpty)
+        }
+        for status in ["예약", "승인 대기", "진행 중", "일시 중지"] {
+            other.status = status
+            #expect(SprintSchedule.conflicts([candidate], with: [other]).count == 1)
+        }
+    }
+
     @Test func conflictApprovalIncludesExactOverlapAndVersion() throws {
         let start = date("2026-10-09T01:00:00Z")
         let existing = block(start)

@@ -107,7 +107,8 @@ struct SprintBlockActions: View {
             HStack {
                 switch block.status {
                 case "예약", "일시 중지":
-                    Button(block.status == "일시 중지" || task.checkpoint != nil ? "이어하기" : block.end <= Date() ? "지금 시작" : "시작") {
+                    let resuming = task.status == "일시 중지" || block.status == "일시 중지" || task.checkpoint != nil
+                    Button(resuming ? "이어하기" : block.end <= Date() ? "지금 시작" : "시작") {
                         editing = Selection(block: block, task: task)
                     }.disabled(task.status == "완료")
                     if block.status == "예약" && block.reminder <= Date() && Date().addingTimeInterval(600) < block.end {

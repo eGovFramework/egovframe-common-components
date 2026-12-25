@@ -135,7 +135,8 @@ private struct SprintRestoreSheet: View {
     @ViewState private var approved: [SprintSchedule.Conflict] = []
 
     var body: some View {
-        let collisions = SprintSchedule.conflicts(entry.blocks.filter(SprintSchedule.editable), with: store.data.blocks)
+        let restored = store.data.restoredBlocks(for: entry)
+        let collisions = SprintSchedule.conflicts(restored, with: store.data.blocks)
         SprintEditForm(title: "복원할 항목 확인", action: "복원", enabled: approved == collisions, save: {
             let success = store.update { try $0.restore(entry, acceptOverlaps: approved == collisions && !collisions.isEmpty) }
             if success {
@@ -147,7 +148,7 @@ private struct SprintRestoreSheet: View {
             Section(entry.summary) {
                 ForEach(entry.sprints) { Text(verbatim: $0.title) }
                 ForEach(entry.tasks) { Text(verbatim: $0.title) }
-                ForEach(entry.blocks) { block in
+                ForEach(restored) { block in
                     Text(block.status + " · " + SprintSchedule.interval(block.start, block.end))
                 }
                 Text("삭제 후 다른 스프린트로 옮긴 항목은 그대로 유지합니다. 완료된 작업의 남은 예약은 취소 이력으로만 복원됩니다.")
@@ -157,6 +158,8 @@ private struct SprintRestoreSheet: View {
                 Section("겹치는 일정") {
                     ForEach(collisions.indices, id: \.self) { i in Text(SprintSchedule.interval(collisions[i].start, collisions[i].end)) }
                     Toggle("겹치는 시간 그대로 복원", isOn: Binding(get: { approved == collisions }, set: { approved = $0 ? collisions : [] }))
+                        .toggleStyle(.checkbox)
+                        .accessibilityLabel("겹치는 시간 그대로 복원")
                 }
             }
             if !store.error.isEmpty { Text(store.error).foregroundStyle(.orange) }

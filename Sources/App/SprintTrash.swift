@@ -88,6 +88,18 @@ struct SprintDeletion {
 }
 
 extension SprintData {
+    func restoredBlocks(for entry: SprintTrashEntry) -> [SprintBlock] {
+        guard !entry.blocks.isEmpty else { return [] }
+        let done = Set(tasks.lazy.filter { $0.status == "완료" }.map(\.id))
+        var restored = entry.blocks
+        for i in restored.indices {
+            if done.contains(restored[i].taskID) && SprintSchedule.editable(restored[i]) { restored[i].status = "취소" }
+            // An alert delivered before deletion must not open the restored booking.
+            restored[i].version += 1
+        }
+        return restored
+    }
+
     mutating func restore(_ entry: SprintTrashEntry, now: Date = Date(), acceptOverlaps: Bool = false) throws {
         guard let index = trash.firstIndex(of: entry), entry.expires > now else { throw SprintIssue("복원 기간이 끝났거나 이미 처리한 항목입니다.") }
         let sprintIDs = Set(sprints.map(\.id)), taskIDs = Set(tasks.map(\.id)), blockIDs = Set(blocks.map(\.id))
@@ -98,14 +110,8 @@ extension SprintData {
         guard entry.blocks.allSatisfy({ available.contains($0.taskID) }) else {
             throw SprintIssue("예약의 원래 작업이 없습니다. 휴지통에서 작업을 먼저 복원하세요.")
         }
-        let done = Set(tasks.lazy.filter { $0.status == "완료" }.map(\.id))
-        var restored = entry.blocks
-        for i in restored.indices {
-            if done.contains(restored[i].taskID) && SprintSchedule.editable(restored[i]) { restored[i].status = "취소" }
-            // An alert delivered before deletion must not open the restored booking.
-            restored[i].version += 1
-        }
-        if !acceptOverlaps && !SprintSchedule.conflicts(restored.filter(SprintSchedule.editable), with: blocks).isEmpty {
+        let restored = restoredBlocks(for: entry)
+        if !acceptOverlaps && !SprintSchedule.conflicts(restored, with: blocks).isEmpty {
             throw SprintIssue("겹치는 예약이 있습니다. 시간을 확인하고 겹침 허용을 선택하세요.")
         }
         let parents = sprintIDs.union(entry.sprints.map(\.id))

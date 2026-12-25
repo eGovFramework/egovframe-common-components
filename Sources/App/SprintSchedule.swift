@@ -85,11 +85,13 @@ enum SprintSchedule {
     }
 
     static func conflicts(_ proposed: [SprintBlock], with existing: [SprintBlock]) -> [Conflict] {
+        func occupiesTime(_ block: SprintBlock) -> Bool {
+            block.status != "완료" && block.status != "취소" && block.status != "건너뜀"
+        }
         var result = [Conflict]()
-        for (index, block) in proposed.enumerated() {
+        for (index, block) in proposed.enumerated() where occupiesTime(block) {
             func check(_ other: SprintBlock) {
-                if block.id != other.id, block.start < other.end, block.end > other.start,
-                   other.status != "취소", other.status != "건너뜀" {
+                if block.id != other.id, block.start < other.end, block.end > other.start, occupiesTime(other) {
                     result.append(Conflict(first: block, second: other))
                 }
             }

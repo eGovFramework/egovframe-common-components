@@ -79,6 +79,23 @@ struct SprintTrashTests {
         #expect(data.tasks.count == 2 && data.trash.isEmpty)
     }
 
+    @Test func restoredHistoryDoesNotRequireConsentForOccupiedTime() throws {
+        var data = workspace()
+        var replacement = data.blocks[0]
+        let deletion = try SprintDeletion(SprintSelection(blocks: [replacement.id]), in: data, now: now)
+        try deletion.commit(to: &data)
+        data.tasks[0].status = "완료"
+        data.blocks[0].status = "완료"
+        let other = SprintTask(project: "", title: "다른 작업")
+        data.tasks.append(other)
+        replacement.id = UUID()
+        replacement.taskID = other.id
+        data.blocks.append(replacement)
+        try data.restore(deletion.entry, now: now)
+        #expect(data.blocks.last?.status == "취소")
+        #expect(data.blocks.contains(replacement))
+    }
+
     @Test func separateBookingCannotBeOrphanedByPurgingItsTaskFirst() throws {
         var data = workspace()
         let one = try SprintDeletion(SprintSelection(blocks: [data.blocks[0].id]), in: data, now: now)
