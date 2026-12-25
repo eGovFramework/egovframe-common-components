@@ -19,6 +19,18 @@ app="$HOME/Applications/MARU WorkBench.app"
 codesign --verify --deep --strict "$app"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$ver"
 cli="$HOME/.local/bin/maru"
+# A fresh Mac can skip linking repositories, but viewing setup must not
+# initialize gh, create a package lock, write history, or connect to any host.
+(
+    export HOME="$tmp/empty"
+    mkdir "$HOME"
+    "$app/Contents/Resources/maru" essential status >/dev/null
+    "$app/Contents/Resources/maru" ops plan personal | /usr/bin/python3 -I -c 'import json,sys; p=json.load(sys.stdin);assert p["bundled"] and p["rows"] and not p["repos"] and not p["changing"]'
+    "$app/Contents/Resources/maru" ops versions >/dev/null
+    "$app/Contents/Resources/maru" studio tokens status --tab servers >/dev/null
+    test -z "$(find "$HOME" -mindepth 1 -print -quit)"
+    echo 'Read-only setup and bundled installation list PASS'
+)
 "$cli" studio tokens status --tab repair | /usr/bin/python3 -I -c 'import sys,json; p=json.load(sys.stdin); assert not any(row["buttons"] for row in p["rows"])'
 /usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0,sys.argv[1]); import lab_runner; assert lab_runner.run("function solve(x){return x+1}",41)=={"value":42}' "$app/Contents/Resources"
 "$cli" studio tokens status --tab lab | /usr/bin/python3 -I -c 'import sys,json;data=json.load(sys.stdin);assert not data["models"] and any("OMP" in row["title"] for row in data["rows"])'

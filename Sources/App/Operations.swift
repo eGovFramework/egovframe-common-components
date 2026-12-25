@@ -27,6 +27,7 @@ struct InstallPlan: Decodable {
     }
     let changing:Bool?
     let observed: Double?
+    var profileName: String { profile == "personal" ? "개발환경" : profile == "si" ? "실행환경" : "운영환경" }
     let selections: [Selection]
     let profile, token: String
     let rows: [Row]
@@ -358,7 +359,7 @@ struct OperationsPanel: View {
                     let managed = plan.rows.filter(\.remove)
                     Button("관리 항목 저장…") {
                         let inventory = managed.map { "\($0.id) · \($0.version ?? "버전 확인 불가")" }
-                        ops.ask("기준 구성 저장", "이 Mac · \(plan.profile) · 새 기준 \(managed.count)개\n" +
+                        ops.ask("기준 구성 저장", "이 Mac · \(plan.profileName) · 새 기준 \(managed.count)개\n" +
                                 inventory.joined(separator: "\n") + "\n\n사용자 폴더에 목록을 추가합니다. 외부 설치와 보호 항목은 제외합니다. 설치 상태와 이전 기준은 바뀌지 않습니다.",
                                 ["checkpoint",plan.profile,plan.token])
                     }.disabled(managed.isEmpty)
@@ -506,7 +507,7 @@ struct OperationsPanel: View {
                     var paths = chosen.map { "\($0.id) · \($0.version ?? $0.status) → \(ops.removing ? "제거" : "현재 배포 버전 설치")\n\($0.target)" }
                     if ops.removing { paths.reverse() }
                     let caution = ops.removing ? "실행 중인 앱을 닫으세요. 제거한 항목은 다시 설치해야 합니다." : "다운로드와 의존성 변경이 발생할 수 있습니다. 실패해도 완료 항목은 유지합니다. 설치 기록과 현재 상태가 일치하는 관리 항목만 되돌릴 수 있습니다."
-                    ops.ask(verb,"이 Mac · \(plan.profile)\n" + paths.joined(separator:"\n") + "\n\n패키지·앱 폴더 쓰기 권한이 필요합니다. " + caution,
+                    ops.ask(verb,"이 Mac · \(plan.profileName)\n" + paths.joined(separator:"\n") + "\n\n패키지·앱 폴더 쓰기 권한이 필요합니다. " + caution,
                             ["apply",plan.profile,plan.token,ops.removing ? "remove":"install"] + chosen.map(\.id))
                 }.buttonStyle(.borderedProminent).tint(ops.removing ? Color.red : .indigo).disabled(chosen.isEmpty)
             }

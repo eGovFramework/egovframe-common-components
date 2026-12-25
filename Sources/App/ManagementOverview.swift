@@ -189,7 +189,7 @@ import SwiftUI
                 Text(plan?.rows.isEmpty != false ? "도구 목록을 확인할 수 없습니다." : "이 프로필에 저장한 기준이 없습니다. 현재 구성을 검토한 후 기준을 저장하세요.").foregroundStyle(.secondary)
                 Button("현재 구성 검토") { navigate(10) }
             }
-        } header: { WBSectionTitle("환경 구성 · " + (ops.profile == "personal" ? "개발환경" : ops.profile == "si" ? "실행환경" : "운영환경"), symbol: "shippingbox") }
+        } header: { WBSectionTitle(plan.map { "환경 구성 · " + $0.profileName } ?? "환경 구성", symbol: "shippingbox") }
     }
 
     private var targets: some View {

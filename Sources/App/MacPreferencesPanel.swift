@@ -91,7 +91,7 @@ import SwiftUI
         }
         .onChange(of: filter) { _, value in if value != .history { historyID = nil } }
         .onWorkbenchRefresh { refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in store.refresh() }
         .onChange(of: store.focusRevision) { _, _ in filter = .all; query = "" }
         .sheet(item: $preview) { batch in MacChangePreview(batch: batch, apply: store.apply) }
         .sheet(isPresented: $preset) { MacPreset(store: store) }

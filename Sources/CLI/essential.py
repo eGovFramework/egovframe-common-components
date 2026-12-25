@@ -27,7 +27,7 @@ def require(ok, message):
 
 def run(*args, optional=False, network=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
-    env.update(GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0', GH_PROMPT_DISABLED='1',
+    env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1', GIT_TERMINAL_PROMPT='0', GH_PROMPT_DISABLED='1',
                GH_HOST='github.com', GIT_SSH_COMMAND='/usr/bin/ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oPermitLocalCommand=no',
                GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
     try:
@@ -238,9 +238,8 @@ def details(item):
 
 
 def status():
-    gh = bool(shutil.which('gh'))
-    return dict(base=saved('base') or str(DEFAULT), git=bool(shutil.which('git')), gh=gh, ssh=bool(shutil.which('ssh')),
-                login=run('gh', 'config', 'get', 'user', '--host', 'github.com', optional=True) if gh else '',
+    # Even `gh config get` initializes a device ID in a fresh home.
+    return dict(base=saved('base') or str(DEFAULT), git=bool(shutil.which('git')), gh=bool(shutil.which('gh')), ssh=bool(shutil.which('ssh')),
                 repos=[inspect(name) for name in ROLES])
 
 

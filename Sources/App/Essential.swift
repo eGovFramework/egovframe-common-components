@@ -20,7 +20,7 @@ private struct EssentialStatus: Decodable {
         }
     }
     let repos: [Repo]
-    let base, login: String
+    let base: String
     let git, gh, ssh: Bool
     var connected: Int { repos.lazy.filter(\.ready).count }
 }
@@ -256,7 +256,7 @@ struct EssentialPanel: View {
                 if useSSH {
                     Text(status.ssh ? "SSH 사용 가능 · GitHub 계정에 공개 키가 등록되어 있어야 합니다." : "SSH 도구가 필요합니다.")
                 } else {
-                    Text(!status.gh ? "HTTPS 복제에는 GitHub CLI(gh)가 필요합니다." : status.login.isEmpty ? "로컬 계정 미확인 · GitHub CLI 로그인 후 복제 단계에서 인증을 확인하세요." : "GitHub CLI · @\(status.login) (로컬 설정)")
+                    Text(status.gh ? "GitHub CLI 설치됨 · 인증은 복제 또는 동기화 검토 시 확인합니다." : "HTTPS 복제에는 GitHub CLI(gh)가 필요합니다.")
                 }
                 HStack {
                     Button(status.gh ? "계정 및 로그인…" : "GitHub CLI 설치 및 로그인…",action:accounts)

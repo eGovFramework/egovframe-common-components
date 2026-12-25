@@ -69,13 +69,27 @@ def run(*args, env=None):
     return result.stdout.strip()
 
 
+class MissingRepository(ValueError):
+    """Unconfigured repository, distinct from a missing saved path or a conflict."""
+
+
+class BundledProfile:
+    def __init__(self, key, names):
+        self.key = key
+        self.names = tuple(names)
+
+
 def repo(name):
     lines = run(BASE / "repositories", "show", name).splitlines()
+    if lines and lines[0] == "연결 대기":
+        raise MissingRepository(name + " 저장소를 연결하세요.")
     require(lines and lines[0] == "연결됨", name + " 저장소를 연결하세요.")
     return Path(lines[1])
 
 
 def declared(root, name, declarations=None):
+    if isinstance(root, BundledProfile):
+        return name in root.names
     if name == "omp":
         path, line = root / "dot_config/mise/config.toml", '"' + OMP + '" = "latest"'
     else:

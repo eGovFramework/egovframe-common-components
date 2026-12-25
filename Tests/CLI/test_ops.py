@@ -173,6 +173,26 @@ class OperationTests(unittest.TestCase):
             errors = o.dashboard("personal")["errors"]
         self.assertCountEqual(errors, [name + " 저장소를 연결하세요." for name in o.REPOS])
 
+    def test_only_unconfigured_mac_can_use_signed_install_list(self):
+        resources = self.root/"Contents/Resources"
+        resources.mkdir(parents=True)
+        (resources/"maru-install-v1.json").write_bytes(self.spec.read_bytes())
+        with patch.object(o.w,"BASE",resources),patch.object(o.w,"repo",side_effect=o.w.MissingRepository()), \
+                patch.object(o.signing,"verify_release",side_effect=ValueError("서명 불일치")):
+            profile = o.profile_root("personal")
+            self.assertTrue(o.declared(profile,"uv"))
+            self.assertFalse(o.declared(profile,"ghostty"))
+            token = o.plan(profile,"personal")["token"]
+            self.assertNotEqual(token,self.token)
+            with self.assertRaisesRegex(ValueError,"서명 불일치"):
+                o.execute(["apply","personal",token,"install","uv"])
+            with patch.object(o.w,"repo",side_effect=ValueError("origin 불일치")):
+                with self.assertRaisesRegex(ValueError,"origin 불일치"):
+                    o.profile_root("personal")
+            with patch.object(o.w,"repo",return_value=self.root):
+                with self.assertRaisesRegex(ValueError,"계획이 변경"):
+                    o.execute(["apply","personal",token,"install","uv"])
+
     def test_versioned_checkpoint_and_legacy_read(self):
         o.w.receipt("uv").write_text("receipt")
         def inspect(root,name):

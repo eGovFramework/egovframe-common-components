@@ -88,7 +88,7 @@ def cask_change(root, action, name):
 
 
 def declared(root,name):
-    if name not in CASKS:
+    if name not in CASKS or isinstance(root,w.BundledProfile):
         return w.declared(root,name)
     src = root/("Brewfile.optional" if name=="sourcetree" else "Brewfile.desktop")
     return src.is_file() and not src.is_symlink() and f'cask "{name}"' in src.read_text().splitlines()
@@ -140,19 +140,42 @@ def _package(root,name,suggested,mise_pending):
                 remove=status=="MARU 관리" and name not in w.REQUIRED)
 
 
-def plan(root,key,*,receipts=None):
+def _profile(source,key):
     require(key in PROFILES,"프로필 확인 필요")
-    source = root/"docs/maru-install-v1.json"
-    bundled = not source.exists() and not source.is_symlink()
-    if bundled:
-        source = Path(__file__).resolve().parent/"maru-install-v1.json"
     require(source.is_file() and not source.is_symlink() and source.stat().st_size<8192,"dotfiles 설치 규격 확인 필요")
     spec = json.loads(source.read_text())
     names = spec["profiles"][key]
     require(spec["version"]==1 and isinstance(names,list) and len(names)==len(set(names))
             and all(n in w.TOOLS or n in CASKS for n in names),"허용 목록과 설치 규격이 다릅니다.")
+    return names
+
+
+def profile_root(key, *, changing=False):
+    try:
+        return w.repo(REPOS[0])
+    except w.MissingRepository:
+        # Only a new Mac can use the signed allow-list. Never bypass a saved
+        # path, conflicting origin or a local checkout with missing declarations.
+        if w.BASE.name != "Resources" or w.BASE.parent.name != "Contents":
+            raise
+        if changing:
+            signing.verify_release(w.BASE.parent.parent)
+        return w.BundledProfile(key,_profile(w.BASE/"maru-install-v1.json",key))
+
+
+def plan(root,key,*,receipts=None):
+    standalone = isinstance(root,w.BundledProfile)
+    if standalone:
+        require(root.key==key,"설치 프로필을 다시 선택하세요.")
+        names = root.names
+        bundled = True
+        defaults = w.BASE/"maru-standards-v1.json"
+    else:
+        source = root/"docs/maru-install-v1.json"
+        bundled = not source.exists() and not source.is_symlink()
+        names = _profile(w.BASE/source.name if bundled else source,key)
+        defaults = root/"docs/maru-standards-v1.json"
     rows = []
-    defaults = root/"docs/maru-standards-v1.json"
     if not defaults.exists():
         defaults = Path(__file__).resolve().parent/defaults.name
     required = set()
@@ -167,7 +190,8 @@ def plan(root,key,*,receipts=None):
     if receipts is None:
         receipts = {}
     receipts.update((r["id"],receipt_id(r["id"])) for r in rows if r["remove"])
-    return dict(profile=key,token=digest([str(root),key,rows,receipts]),rows=rows,bundled=bundled)
+    origin = "bundled" if standalone else str(root)
+    return dict(profile=key,token=digest([origin,key,rows,receipts]),rows=rows,bundled=bundled)
 
 
 def change(root,action,name):
@@ -608,8 +632,11 @@ def batch_status(path,current):
 def dashboard(key,fetch=False):
     errors=[]
     try:
-        result=plan(w.repo(REPOS[0]),key)
-        if result["bundled"]:
+        root=profile_root(key)
+        result=plan(root,key)
+        if isinstance(root,w.BundledProfile):
+            errors.append("구성 저장소 미연결 · 앱에 포함된 설치 목록을 사용하며 실행 전 개인 서명을 확인합니다.")
+        elif result["bundled"]:
             errors.append("dotfiles에 설치 규격이 없어 배포본에 포함된 프로필을 사용합니다.")
     except (ValueError,OSError,KeyError,TypeError) as error:
         result=dict(profile=key,rows=[],token="")
@@ -658,7 +685,7 @@ def execute(args):
     if len(args)==3 and args[0]=="rollback":
         return rollback(*args[1:])
     if len(args)==3 and args[0]=="checkpoint":
-        return checkpoint(w.repo(REPOS[0]),args[1],args[2])
+        return checkpoint(profile_root(args[1],changing=True),args[1],args[2])
     if len(args)==2 and args[0] in ("plan","fetch") and args[1] in PROFILES:
         return dashboard(args[1],args[0]=="fetch")
     if args==["backup-plan"]:
@@ -676,12 +703,12 @@ def execute(args):
     if len(args)==3 and args[0]=="deploy":
         return deploy(*args[1:])
     if len(args)>=5 and args[0]=="apply":
-        return apply(w.repo(REPOS[0]),*args[1:4],args[4:])
+        return apply(profile_root(args[1],changing=True),*args[1:4],args[4:])
     if len(args)==3 and args[0]=="undo" and re.fullmatch(r"\d{8}-\d{6}-\d{6}",args[1]):
         path=STATE/("batch-"+args[1]+".json")
         require(not path.is_symlink() and path.stat().st_size<=65536,"작업 기록 확인 필요")
         log=json.loads(path.read_text())
-        root = w.repo(REPOS[0])
+        root = profile_root(log["profile"],changing=True)
         current = plan(root,log["profile"])
         require(batch_status(path,current)["undoToken"]==args[2] and digest([path.name,current["token"],log])==args[2],
                 "소유권이나 설치 기록이 변경되었습니다.")
