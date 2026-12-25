@@ -290,6 +290,7 @@ maru ops backup
 - **자료함 → 개선안 검토**: 자료를 선택하고 모델에 보낼 구간을 확인하세요. 제안 중 원하는 변경만 반영합니다. [버전과 승인](docs/sprint-knowledge-plan.md)
 - **관리 → 이 Mac 설정**: 현재값·변경 영향·복원 조건을 확인합니다. [설정과 예약](docs/mac-settings-sprint-plan.md)
 - **관리**: [환경 개요 사용법과 복원 범위](docs/install.md#환경-개요) · [메뉴 이전표와 인수 기준](docs/management-redesign-plan.md) · [검증 기록](specs/006-management/tasks.md)
+- **기기 간 연동**: [WorkBench 설치 기기 간 연결·동기화 계획](docs/workbench-sync-plan.md) · 설계 제안이며 아직 제공되는 기능은 아닙니다.
 - **연결 → 외부 서비스**: [선택적 읽기, 캘린더 내보내기, 게시와 연결 해제](docs/sprint-connectors-guide.md)
 
 ## 빠른 시작
