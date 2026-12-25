@@ -71,12 +71,41 @@ class Endpoints(unittest.TestCase):
              patch.object(ai,'key',return_value='fixture'), patch.object(ai,'completion') as post:
             with self.assertRaisesRegex(ValueError,'offline'):
                 ai.main(['benchmark',base,'demo'])
-            post.assert_called_once_with(base,'demo',ai.BENCH_PROMPT,'fixture',benchmark=True,ollama=False)
+            post.assert_called_once_with(base,'demo',ai.BENCH_PROMPT,'fixture',benchmark=True,backend=None)
         with patch.object(ai,'HTTPConnection') as client:
             client.return_value.getresponse.side_effect=TimeoutError()
             with self.assertRaisesRegex(ValueError,'재시도하지'):
                 ai.completion(base,'demo',ai.BENCH_PROMPT,None,benchmark=True)
             client.return_value.request.assert_called_once()
+
+    def test_studio_benchmark_uses_reported_decode_speed_not_request_duration(self):
+        from unittest.mock import Mock
+        base = ai.address('localhost:1234')
+        model = 'loaded-alias'
+        providers = {ai.provider(base):ai.entry(base,[model],False)}
+        def response(data):
+            return Mock(status=200,read=Mock(return_value=json.dumps(data).encode()))
+        listing = response(dict(data=[dict(id=model,owned_by='organization_owner')]))
+        row = dict(id=model,type='llm',state='loaded',compatibility_type='gguf')
+        def reply(rate):
+            return response(dict(usage=dict(completion_tokens=40),stats=dict(tokens_per_second=rate),
+                                 choices=[dict(message=dict(content='',reasoning_content='private'))]))
+        with patch.object(ai,'catalog',return_value=('',{'providers':providers})), \
+             patch.object(ai,'HTTPConnection') as client, patch.object(ai,'monotonic',side_effect=[0,2,2,4,4,6]):
+            conn = client.return_value
+            conn.getresponse.side_effect = [listing,response(dict(data=[row])),reply(92.5),reply(True),reply(None)]
+            samples = ai.main(['benchmark',base,model])['samples']
+            self.assertEqual([s['decodeTPS'] for s in samples],[92.5,None,None])
+            self.assertEqual(samples[0]['tps'],20)
+            self.assertNotIn('private',json.dumps(samples))
+            self.assertEqual([r.args[1] for r in conn.request.call_args_list if r.args[0]=='POST'],
+                             ['/api/v0/chat/completions']*3)
+            conn.reset_mock()
+            conn.getresponse.side_effect = [listing,response(dict(data=[dict(row,id='other')]))]+[reply(None)]*3
+            with patch.object(ai,'monotonic',side_effect=[0,2,2,4,4,6]):
+                ai.main(['benchmark',base,model])
+            self.assertEqual([r.args[1] for r in conn.request.call_args_list if r.args[0]=='POST'],
+                             ['/v1/chat/completions']*3)
 
     def test_invalid_usage_is_not_reported_as_zero(self):
         result=ai.sample(dict(usage=dict(prompt_tokens=True,completion_tokens=-1),

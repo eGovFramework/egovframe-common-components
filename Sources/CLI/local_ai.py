@@ -120,7 +120,7 @@ def listing(base,secret=None,*,path="/v1/models"):
         client.close()
 
 
-def check(value,candidate=None,*,inspect_models=None):
+def check(value,candidate=None,*,inspect_models=None,benchmark_model=None):
     base = address(value)
     device = allowed(base)
     status,data = listing(base)
@@ -138,6 +138,11 @@ def check(value,candidate=None,*,inspect_models=None):
                      and isinstance(item.get("id"),str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}",item["id"])})
     require(0<len(models)<=512,"사용 가능한 모델 ID가 없거나 512개를 초과합니다.")
     result = dict(base=base,device=device,auth=auth,models=models)
+    if benchmark_model in models:
+        # Only probe likely LM Studio servers. An OpenAI owner or port alone is not proof.
+        result['studio'] = any(isinstance(row,dict) and row.get('id')==benchmark_model and
+                               str(row.get('owned_by','')).lower() in ('organization_owner','lmstudio','lm studio','system')
+                               for row in data['data']) and _studio_model(base,benchmark_model,candidate)
     if inspect_models is not None:
         import inference_metrics
         def get(path):
@@ -167,6 +172,19 @@ def connect(base,automatic):
 BENCH_PROMPT = 'List the integers from 1 to 100 separated by spaces.'
 
 
+def _studio_model(base,model,secret):
+    allowed(base)
+    try:
+        status,data = listing(base,secret,path='/api/v0/models')
+    except (ValueError,RecursionError):
+        return False
+    rows = data.get('data') if status==200 and isinstance(data,dict) else None
+    return isinstance(rows,list) and any(
+        isinstance(row,dict) and row.get('id')==model and row.get('type')=='llm'
+        and row.get('state') in ('loaded','not-loaded') and row.get('compatibility_type') in ('gguf','mlx')
+        for row in rows)
+
+
 def _ollama_model(base,model):
     if base!='http://127.0.0.1:11434/v1':
         return False
@@ -194,13 +212,17 @@ def sample(result,seconds,*,ollama=False):
         output = count(usage.get('completion_tokens'))
         timings = result.get('timings')
         decode = timings.get('predicted_per_second') if isinstance(timings,dict) else None
+        stats = result.get('stats')
+        if decode is None and isinstance(stats,dict):
+            decode = stats.get('tokens_per_second')
     if type(decode) not in (int,float) or not 0 < decode < 1e12 or not math.isfinite(decode):
         decode = None
     return dict(input=prompt,output=output,seconds=seconds,
                 tps=output/seconds if output is not None and seconds>0 else None,decodeTPS=decode)
 
 
-def completion(base,model,prompt,secret,*,benchmark=False,ollama=False):
+def completion(base,model,prompt,secret,*,benchmark=False,backend=None):
+    ollama = benchmark and backend=='ollama'
     url=urlsplit(base)
     client=(HTTPSConnection if url.scheme=="https" else HTTPConnection)(url.hostname,url.port,timeout=120)
     headers={"Content-Type":"application/json"}
@@ -209,7 +231,7 @@ def completion(base,model,prompt,secret,*,benchmark=False,ollama=False):
         path="/api/chat"
         body["options"]=dict(num_predict=64)
     else:
-        path="/v1/chat/completions"
+        path="/api/v0/chat/completions" if benchmark and backend=='studio' else "/v1/chat/completions"
         body["max_tokens"]=64 if benchmark else 1024
         if secret:
             headers["Authorization"]="Bearer "+secret
@@ -247,16 +269,18 @@ def completion(base,model,prompt,secret,*,benchmark=False,ollama=False):
 def benchmark(endpoint,model):
     base = endpoint['base']
     require(model in endpoint['models'],'등록된 모델을 선택하세요.')
-    current = check(base)
-    require(model in current['models'],'서버의 모델 목록이 변경되었습니다. 다시 확인하세요.')
     tunnel = endpoint['transport']=='tunnel'
+    current = check(base,benchmark_model=None if tunnel else model)
+    require(model in current['models'],'서버의 모델 목록이 변경되었습니다. 다시 확인하세요.')
     if tunnel:
         import ax_fleet
         cfg = ax_fleet.validate(json.loads(runtime.read(ax_fleet.CONFIG)))
         require(cfg.get('brain'),'원격 추론 중계기 등록을 확인하세요.')
     else:
         secret = key(base) if current['auth'] else None
-        ollama = not current['auth'] and _ollama_model(base,model)
+        backend = 'studio' if current['studio'] else None
+        if not backend and not current['auth'] and _ollama_model(base,model):
+            backend = 'ollama'
     samples = []
     for _ in range(3):
         require(model in registered(base),'모델 등록이 변경되어 측정을 중지했습니다.')
@@ -265,7 +289,7 @@ def benchmark(endpoint,model):
             result,seconds = ax_fleet.infer(dict(cfg,model=model),BENCH_PROMPT,benchmark=True)
             samples.append(sample(result,seconds))
         else:
-            samples.append(completion(base,model,BENCH_PROMPT,secret,benchmark=True,ollama=ollama))
+            samples.append(completion(base,model,BENCH_PROMPT,secret,benchmark=True,backend=backend))
     return dict(samples=samples)
 
 
