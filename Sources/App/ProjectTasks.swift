@@ -1,6 +1,6 @@
 import SwiftUI
 
-private struct ProjectTaskRow: Decodable, Identifiable {
+struct ProjectTaskRow: Decodable, Identifiable {
     let id, kind, source, title, status, detail: String
     let closed: Bool
 
@@ -10,7 +10,7 @@ private struct ProjectTaskRow: Decodable, Identifiable {
     }
 }
 
-private struct ProjectTaskList: Decodable {
+struct ProjectTaskList: Decodable {
     let rows: [ProjectTaskRow]
     let notes: [String]
     let revision, repo: String
@@ -33,6 +33,7 @@ struct ProjectTasks: View {
 }
 
 private struct ProjectTaskPanel: View {
+    @EnvironmentObject private var sprint: SprintStore
     let project: Inventory.Project
     let navigate: (Int, String?) -> Void
     @ViewState private var local: ProjectTaskList?
@@ -217,6 +218,17 @@ private struct ProjectTaskPanel: View {
                         if !row.detail.isEmpty { Text(verbatim:row.detail).font(.caption).foregroundStyle(.secondary) }
                     }.textSelection(.enabled)
                     Spacer()
+                    Button("자료함에 추가", systemImage:"tray.and.arrow.down") {
+                        guard let list = ["Issue","PR"].contains(row.source) ? remote : local else { return }
+                        var imported: UUID?
+                        if sprint.update({ data in
+                            imported = try SprintNotebook.importTask(row, project:project.path, list:list, into:&data)
+                        }) {
+                            sprint.selectedNote = imported
+                            sprint.section = .notes
+                            navigate(WorkPage.sprint.rawValue, project.path)
+                        } else { error = sprint.error }
+                    }.labelStyle(.iconOnly).help("스프린트 자료함에 추가")
                     if row.source == "MARU" {
                         Button("수정") { begin(row, status: row.status) }
                             .accessibilityLabel(row.title + " 수정")

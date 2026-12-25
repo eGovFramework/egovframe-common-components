@@ -1,5 +1,14 @@
 # 요구사항 추적표 · WorkBench 11
 
+[스프린트 인수 조건](../../specs/005-sprint/spec.md) · [구현 경계](../../specs/005-sprint/plan.md) · [검증 절차](../../specs/005-sprint/tasks.md)
+
+| ID | 검증 | 별도 검토 |
+| --- | --- | --- |
+| SP-01 | MacPreferencesTests · mac-preferences.png | 별도 사용자에서 변경·복원 및 권한 안내 |
+| SP-02 | SprintWorkspaceTests · SprintScheduleTests · SprintExecutionTests · test_sprint_guard | 수면 후 알림과 세션 승인 |
+| SP-03 | SprintNotebookTests · SprintProposalTests · sprint-notes.png · sprint-review.png | 사용자 승인 후 모델 응답 품질 |
+| SP-04 | SprintConnectorTests · test_sprint_github · test_sprint_remote · SprintWorkspaceTests | 시험 계정 게시, EventKit 권한 및 외부 변경 |
+
 [인수 조건](../../specs/004-workbench-ux/spec.md) · [설계와 위험](../../specs/004-workbench-ux/plan.md) · [작업](../../specs/004-workbench-ux/tasks.md) · [후보 관리 절차](../development.md#화면-검토와-배포-후보-관리)
 
 | ID | 구현 경계 | 자동 검사 또는 증거 | 별도 검토 |

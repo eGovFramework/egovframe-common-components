@@ -1,0 +1,213 @@
+import Foundation
+import SQLite3
+import SwiftUI
+
+enum SprintSection: String, CaseIterable {
+    case today = "오늘", schedule = "일정과 작업", notes = "자료함", review = "개선안 검토"
+}
+
+// Each record is its own row. Draft autosaves never rewrite unrelated documents.
+// A generation fence covers all collections, including the notification process.
+private final class SprintDatabase {
+    private let db: OpaquePointer
+    private(set) var generation: Int64 = -1
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    init(directory: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at:directory, withIntermediateDirectories:true, attributes:[.posixPermissions:0o700])
+        let attrs = try fm.attributesOfItem(atPath:directory.path)
+        guard attrs[.type] as? FileAttributeType == .typeDirectory, attrs[.ownerAccountID] as? UInt32 == getuid() else {
+            throw SprintIssue("스프린트 저장 폴더 소유자와 실제 경로를 확인하세요.")
+        }
+        try fm.setAttributes([.posixPermissions:0o700],ofItemAtPath:directory.path)
+        // macOS redirects /var to /private/var. Resolve parents only; never follow a database symlink.
+        guard let parent = realpath(directory.deletingLastPathComponent().path,nil) else {
+            throw SprintIssue("스프린트 저장 폴더의 상위 경로를 확인하세요.")
+        }
+        defer { free(parent) }
+        let file = String(cString:parent) + "/" + directory.lastPathComponent + "/workspace.sqlite3"
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(file,&handle,SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW,nil) == SQLITE_OK,
+              let handle else {
+            sqlite3_close(handle)
+            throw SprintIssue("스프린트 저장소를 열 수 없습니다.")
+        }
+        db = handle
+        sqlite3_busy_timeout(db, 250)
+        try exec("PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;")
+        let version = try number("PRAGMA user_version")
+        guard version <= 1 else { throw SprintIssue("더 새 버전에서 생성한 저장소입니다. 앱을 업데이트하세요.") }
+        if version == 0 {
+            try exec("""
+            BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS revision (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL);
+            INSERT OR IGNORE INTO revision VALUES (1,0);
+            CREATE TABLE IF NOT EXISTS records (kind TEXT, id TEXT, position INTEGER, payload BLOB NOT NULL, PRIMARY KEY(kind,id));
+            PRAGMA user_version=1;
+            COMMIT;
+            """)
+        }
+    }
+    deinit { sqlite3_close(db) }
+    private var failure: SprintIssue { SprintIssue("스프린트 저장 실패 · 저장 공간과 다른 창의 작업을 확인하세요. (\(sqlite3_errcode(db)))") }
+    private func exec(_ sql: String) throws {
+        guard sqlite3_exec(db,sql,nil,nil,nil) == SQLITE_OK else { throw failure }
+    }
+    private func statement<T>(_ sql: String, _ body: (OpaquePointer) throws -> T) throws -> T {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db,sql,-1,&stmt,nil) == SQLITE_OK, let stmt else { throw failure }
+        defer { sqlite3_finalize(stmt) }
+        return try body(stmt)
+    }
+    private func number(_ sql: String) throws -> Int64 {
+        try statement(sql) { stmt in
+            guard sqlite3_step(stmt) == SQLITE_ROW else { throw failure }
+            return sqlite3_column_int64(stmt,0)
+        }
+    }
+    private func transaction<T>(write: Bool, _ body: () throws -> T) throws -> T {
+        try exec(write ? "BEGIN IMMEDIATE" : "BEGIN")
+        do {
+            let rev = try number("SELECT generation FROM revision WHERE id=1")
+            if write && rev != generation { throw SprintIssue("다른 창에서 수정했습니다. 새로고침 후 다시 확인하세요.") }
+            let result = try body()
+            if write { try exec("UPDATE revision SET generation=generation+1 WHERE id=1") }
+            try exec("COMMIT")
+            generation = rev + (write ? 1 : 0)
+            return result
+        } catch {
+            try? exec("ROLLBACK")
+            throw error
+        }
+    }
+    func read() throws -> SprintData {
+        try transaction(write:false) {
+            var state = SprintData()
+            try statement("SELECT kind,id,payload FROM records ORDER BY kind,position") { stmt in
+                let decoder = JSONDecoder()
+                func append<T: Decodable & Identifiable>(_ rows: inout [T], _ raw: Data, _ id: String) throws where T.ID == UUID {
+                    let item = try decoder.decode(T.self, from:raw)
+                    guard item.id.uuidString == id else { throw SprintIssue("저장된 항목 식별자를 확인하세요.") }
+                    rows.append(item)
+                }
+                while true {
+                    let step = sqlite3_step(stmt)
+                    if step == SQLITE_DONE { break }
+                    guard step == SQLITE_ROW, let bytes = sqlite3_column_blob(stmt,2) else { throw failure }
+                    let raw = Data(bytesNoCopy:UnsafeMutableRawPointer(mutating:bytes),count:Int(sqlite3_column_bytes(stmt,2)),deallocator:.none)
+                    let id = String(cString:sqlite3_column_text(stmt,1))
+                    switch String(cString:sqlite3_column_text(stmt,0)) {
+                    case "sprint": try append(&state.sprints,raw,id)
+                    case "task": try append(&state.tasks,raw,id)
+                    case "block": try append(&state.blocks,raw,id)
+                    case "note": try append(&state.notes,raw,id)
+                    case "draft": try append(&state.drafts,raw,id)
+                    case "proposal": try append(&state.proposals,raw,id)
+                    case "connection": try append(&state.connections,raw,id)
+                    case "publication": try append(&state.publications,raw,id)
+                    case "calendar": try append(&state.calendarLinks,raw,id)
+                    default: throw SprintIssue("지원하지 않는 항목이 있습니다. 앱을 업데이트하세요.")
+                    }
+                }
+            }
+            try state.validate()
+            return state
+        }
+    }
+    func save(_ state: SprintData, replacing old: SprintData) throws {
+        let encoder = JSONEncoder()
+        func sync<T: Encodable & Equatable & Identifiable>(_ kind: String, _ before: [T], _ after: [T]) throws where T.ID == UUID {
+            guard before != after else { return }
+            var index = Dictionary(uniqueKeysWithValues: before.indices.map { (before[$0].id,$0) })
+            var seen = Set<UUID>()
+            try statement("INSERT OR REPLACE INTO records(kind,id,position,payload) VALUES(?,?,?,?)") { stmt in
+                for (i,item) in after.enumerated() {
+                    guard seen.insert(item.id).inserted else { throw SprintIssue("중복된 항목은 저장할 수 없습니다.") }
+                    if index.removeValue(forKey:item.id) == i && before[i] == item { continue }
+                    let payload = try encoder.encode(item)
+                    sqlite3_reset(stmt)
+                    guard sqlite3_bind_text(stmt,1,kind,-1,Self.transient) == SQLITE_OK,
+                          sqlite3_bind_text(stmt,2,item.id.uuidString,-1,Self.transient) == SQLITE_OK,
+                          sqlite3_bind_int64(stmt,3,Int64(i)) == SQLITE_OK,
+                          payload.withUnsafeBytes({ sqlite3_bind_blob(stmt,4,$0.baseAddress,Int32($0.count),Self.transient) }) == SQLITE_OK,
+                          sqlite3_step(stmt) == SQLITE_DONE else { throw failure }
+                }
+            }
+            for id in index.keys {
+                try statement("DELETE FROM records WHERE kind=? AND id=?") { stmt in
+                    guard sqlite3_bind_text(stmt,1,kind,-1,Self.transient) == SQLITE_OK,
+                          sqlite3_bind_text(stmt,2,id.uuidString,-1,Self.transient) == SQLITE_OK,
+                          sqlite3_step(stmt) == SQLITE_DONE else { throw failure }
+                }
+            }
+        }
+        try transaction(write:true) {
+            try sync("sprint",old.sprints,state.sprints)
+            try sync("task",old.tasks,state.tasks)
+            try sync("block",old.blocks,state.blocks)
+            try sync("note",old.notes,state.notes)
+            try sync("draft",old.drafts,state.drafts)
+            try sync("proposal",old.proposals,state.proposals)
+            try sync("connection",old.connections,state.connections)
+            try sync("publication",old.publications,state.publications)
+            try sync("calendar",old.calendarLinks,state.calendarLinks)
+        }
+    }
+}
+
+extension SprintData {
+    func validate() throws {
+        guard notes.allSatisfy({ !$0.revisions.isEmpty }) else { throw SprintIssue("본문 버전이 없는 자료입니다.") }
+        let ids = Set(tasks.map(\.id))
+        guard blocks.allSatisfy({ ids.contains($0.taskID) && $0.end > $0.start && TimeZone(identifier:$0.zone) != nil }) else {
+            throw SprintIssue("예약의 연결 작업, 시간대와 종료 시각을 확인하세요.")
+        }
+    }
+}
+
+@MainActor final class SprintStore: ObservableObject {
+    @Published private(set) var data = SprintData()
+    @Published var error = ""
+    @Published var selectedSprint: UUID?
+    @Published var selectedTask: UUID?
+    @Published var selectedNote: UUID?
+    @Published var section: SprintSection = .today
+    @Published var evidenceIDs: Set<UUID> = []
+    private var database: SprintDatabase?
+    private let directory: URL
+
+    init(directory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/MARU WorkBench/sprints")) {
+        self.directory = directory
+        reload()
+    }
+    func reload() {
+        do {
+            let db = try database ?? SprintDatabase(directory:directory)
+            let loaded = try db.read()
+            database = db
+            if loaded != data { data = loaded }
+            error = ""
+        } catch { self.error = error.localizedDescription }
+    }
+    @discardableResult func update(_ body: (inout SprintData) throws -> Void) -> Bool {
+        guard let database else { error = "저장소를 먼저 다시 여세요."; return false }
+        do {
+            var change = data
+            try body(&change)
+            try change.validate()
+            if change != data {
+                try database.save(change,replacing:data)
+                data = change
+            }
+            error = ""
+            return true
+        } catch { self.error = error.localizedDescription; return false }
+    }
+    func open(matching query: String) {
+        if ["메모","노트","자료","계획서"].contains(where:query.contains) { section = .notes }
+        else if ["제안","개선","승인","LLM"].contains(where:query.localizedCaseInsensitiveContains) { section = .review }
+        else if ["시간표","예약","주간"].contains(where:query.contains) { section = .schedule }
+        else { section = .today }
+    }
+}

@@ -6,7 +6,7 @@
 
 **Mac의 개발 도구를 관리하고 Herdr와 OMP로 프로젝트를 시작합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `11.4.2`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `11.5.0`　 `Private`
 
 [빠른 시작](#빠른-시작) · [저장소 연결](#저장소-연결) · [CLI](#cli) · [프로젝트 진단](#프로젝트-진단) · [개발과 검증](#개발과-검증)
 
@@ -36,9 +36,9 @@ maru project-check "$HOME/Developer/personal/<프로젝트>"
 [비공개 정식 릴리스](https://github.com/leejongyoung/maru-workbench/releases/latest)에서 Apple Silicon용 ZIP과 SHA-256 파일을 같은 폴더에 내려받으세요. 로컬 서명 빌드이며 Apple 공증은 받지 않았습니다. 파일명은 내려받은 버전에 맞추세요.
 
 ```bash
-shasum -a 256 -c MARU-WorkBench-11.4.2-arm64.zip.sha256
-ditto -x -k MARU-WorkBench-11.4.2-arm64.zip .
-cd MARU-WorkBench-11.4.2-arm64
+shasum -a 256 -c MARU-WorkBench-11.5.0-arm64.zip.sha256
+ditto -x -k MARU-WorkBench-11.5.0-arm64.zip .
+cd MARU-WorkBench-11.5.0-arm64
 # 처음 설치하는 경우
 ./install.command --offline
 # 기존 정식판이 있다면 앱을 종료하고 위 설치 명령 대신 아래 명령 사용
@@ -279,6 +279,13 @@ maru ops backup
 2. **개발 도구**에서 Herdr, mise, OMP, uv 순서로 준비합니다. 이미 있는 설치는 외부 관리로 표시합니다. Homebrew 자체는 사전에 설치해야 합니다.
 3. **에이전트 → 에이전트 실행**에서 연결된 agent-workbench 프로젝트를 선택하고 Herdr를 엽니다.
 4. **프로젝트 → agent-workbench → 작업 및 TODO**에서 작업을 불러오면 `scripts/task list --json --all`을 실행합니다. **Herdr에서 시작**은 브랜치와 워크트리를 만듭니다. OMP를 선택하면 uv가 필요한 Python을 내려받을 수 있습니다. 모델 제공자 인증은 별도입니다.
+
+## 작업 계획과 재개
+
+- **프로젝트 → 스프린트** (`⇧⌘S`): 오늘 → 빠른 메모 또는 일정과 작업 → 예약. 알림은 실행 명령이 아닙니다. 작업을 시작하거나 이어갈 때 프로젝트 상태와 권한을 확인합니다.
+- **자료함 → 개선안 검토**: 자료를 선택하고 모델에 보낼 구간을 확인하세요. 제안 중 원하는 변경만 반영합니다. [버전과 승인](docs/sprint-knowledge-plan.md)
+- **관리 → 이 Mac 설정**: 현재값·변경 영향·복원 조건을 확인합니다. [설정과 예약](docs/mac-settings-sprint-plan.md)
+- **연결 → 외부 서비스**: [선택적 읽기, 캘린더 내보내기, 게시와 연결 해제](docs/sprint-connectors-guide.md)
 
 ## 빠른 시작
 

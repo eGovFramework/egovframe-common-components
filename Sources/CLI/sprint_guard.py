@@ -1,0 +1,98 @@
+"""Local sprint preview. Relay remains the only issuer and consumer of launch approvals."""
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ops
+import portfolio
+from relay_journal import _ref
+from workbench import require
+
+
+def repository(project):
+    root = Path(project)
+    require(root.is_absolute() and root.resolve() == root and root.is_dir() and
+            not (root/'.git').is_symlink(), '프로젝트 실제 경로를 확인하세요.')
+    top = portfolio.local_git(root, 'rev-parse', '--show-toplevel')
+    require(not top.returncode and Path(top.stdout.rstrip('\n')).samefile(root),
+            'Git 저장소의 최상위 폴더에서 시작하세요.')
+    status = portfolio.local_git(root, 'status', '--porcelain=v2', '-z', '--branch', '--no-ahead-behind',
+                                 '--no-renames', '--untracked-files=all', '--ignore-submodules=none')
+    require(not status.returncode and '\ufffd' not in status.stdout, 'Git 변경 상태를 확인할 수 없습니다.')
+    branch = head = None
+    files, changes = [], []
+    for row in status.stdout.split('\0'):
+        if row.startswith('# branch.head '):
+            branch = row[14:]
+        elif row.startswith('# branch.oid '):
+            head = row[13:]
+        elif row and not row.startswith('# '):
+            require(row.startswith(('1 ', '? ')), '충돌 또는 하위 저장소 변경을 먼저 확인하세요.')
+            fields = row.split(' ', 8 if row[0] == '1' else 1)
+            require(row[0] == '?' or fields[2] == 'N...', '하위 저장소 변경을 먼저 확인하세요.')
+            # Status alone cannot distinguish two edits to the same dirty file. Bind its
+            # identity and change time too, without reading file contents or following links.
+            path = root/fields[-1]
+            try:
+                s = path.lstat()
+                stamp = (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+            except FileNotFoundError:
+                stamp = None
+            changes.append((row, stamp))
+            if len(files) < 24 and _ref(fields[-1]):
+                files.append(('?' if row[0] == '?' else fields[1]) + ' ' + fields[-1])
+    require(branch and head, '브랜치와 커밋을 확인할 수 없습니다.')
+    guard = dict(branch=ops.digest(branch), head=head, changes=ops.digest(changes))
+    display = f"브랜치 · {_ref(branch) or '이름 비공개'} · {head[:12]}\n미커밋 변경 · {len(changes)}개"
+    if files:
+        display += '\n' + '\n'.join(files)
+    if len(changes) > len(files):
+        display += '\n민감한 경로 또는 24개를 넘는 경로는 생략합니다.'
+    return guard, display
+
+
+def compare(saved, current):
+    require(saved, '이 기록에는 저장소 확인 정보가 없습니다. 새 세션으로 시작하세요.')
+    for key, name in [('branch', '브랜치'), ('head', '커밋'), ('changes', '미커밋 변경')]:
+        require(saved.get(key) == current[key], name + ' 상태가 달라졌습니다. 새 세션으로 시작하세요.')
+
+
+def checkpoints(project):
+    import relay
+    db = relay.Journal(relay.ROOT/'sessions.sqlite3')
+    with db._db() as conn:
+        rows = conn.execute('''SELECT id, model, updated, coalesce(nullif(memoGoal,''),goal) AS goal,
+            coalesce(nullif(memoSummary,''),summary) AS summary, repo FROM sessions
+            WHERE checkpoint=1 AND project=? AND state IN ('completed','interrupted')
+            ORDER BY updated DESC''', (project,))
+        result = []
+        for row in rows:
+            item = dict(row)
+            item['files'] = json.loads(item.pop('repo')).get('files', [])
+            result.append(item)
+        return result
+
+
+def main(action, data):
+    import agent_hub, relay
+    project = data['project']
+    root = Path(project)
+    require(root.is_absolute() and root.resolve() == root and root.is_dir() and
+            root not in (relay.w.HOME, Path('/')) and project in agent_hub.projects()[0] and
+            portfolio.personal_project(root), '등록된 개인 프로젝트 경로와 분류를 확인하세요.')
+    if action == 'checkpoints':
+        return checkpoints(project)
+    require(action in ('plan', 'launch', 'resume-plan', 'resume'), '스프린트 실행 요청을 확인하세요.')
+    return relay.main(action, data, sprint_project=project)
+
+
+if __name__ == '__main__':
+    try:
+        result = main(sys.argv[1], json.loads(sys.stdin.buffer.read(65536)))
+        print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        sys.exit(str(exc) if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError)
+                 else '프로젝트와 협업 기록을 확인하세요.')

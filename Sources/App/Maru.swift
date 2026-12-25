@@ -30,7 +30,7 @@ func remoteRead(_ action:String, input:String) async throws -> Data {
     }
 }
 
-private func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,progress:(@Sendable (Int)->Void)?) throws -> Data {
+func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,progress:(@Sendable (Int)->Void)?) throws -> Data {
     let monitor = PerformanceMonitor.shared
     let start = ProcessInfo.processInfo.systemUptime
     let projectRun = command == "project-check" && extra.first == "run"
@@ -42,6 +42,7 @@ private func runCommand(_ p:Process,_ command:String,_ extra:[String],input:Stri
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
     let detail = ["ssh","ai","ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline","models","configure","assistants","security",
                    "git-accounts","remote-browser","git-clone","essential","package-catalog","service-center","relay",
+                   "sprint-guard","sprint-proposal","sprint-github","sprint-remote",
                    "spaces","session-permissions","agent-hub","project-overview","project-trees","project-tasks","project-check","integrity","deliverables","doc-export"].contains(command)
     if detail { p.standardError = pipe }
     p.standardOutput = pipe
@@ -126,7 +127,7 @@ private func runCommand(_ p:Process,_ command:String,_ extra:[String],input:Stri
         // A contextual tool can hand the same project to the next screen. Global pages end the chain.
         let contextual = ProjectSection.contains(route) || ToolArea.containing(route) != nil ||
             [7,20,23,26,27,61,62,WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue,
-             WorkPage.spaces.rawValue,WorkPage.permissions.rawValue].contains(route)
+             WorkPage.spaces.rawValue,WorkPage.permissions.rawValue,WorkPage.sprint.rawValue].contains(route)
         let target = Destination(route:route,path:path ?? (contextual ? projectPath:nil))
         if target != current {
             if previous.count == 50 { previous.removeFirst() }
@@ -304,14 +305,14 @@ struct MenuGroup: Identifiable {
         let tools = ToolArea.tools.flatMap(\.routes)
         let labels = ToolArea.tools.flatMap { item in item.routes.map { item.title+" "+pages[$0] } }
         return [
-            .init("프로젝트","folder",[18,WorkPage.remote.rawValue,6],["로컬 프로젝트","원격 저장소","Git 계정"]),
+            .init("프로젝트","folder",[18,WorkPage.sprint.rawValue,WorkPage.remote.rawValue,6],["로컬 프로젝트","스프린트","원격 저장소","Git 계정"]),
             .init("개발/운영도구","hammer",tools,labels),
             .init("LLM 환경","cpu",[WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue] + ToolArea.llm.routes,
                   ["로컬 LLM","원격 LLM"] + ToolArea.llm.routes.map { ToolArea.llm.title+" "+pages[$0] }),
             .init("에이전트","person.2",[7,WorkPage.spaces.rawValue,WorkPage.permissions.rawValue,61,62,20,26,27],["실행","Herdr 공간","세션 권한","구독 및 사용량","협업 및 자동 전환","모델 관리","토큰 최적화","벤치마크"]),
-            .init("연결","network",[2,17,9],["네트워크","SSH 설정","업무 계정"]),
+            .init("연결","network",[2,17,9,WorkPage.connectors.rawValue],["네트워크","SSH 설정","업무 계정","외부 서비스"]),
             .init("보안","lock.shield",[8,23,4,1],["보안","공급망","보고서","시스템"]),
-            .init("관리","slider.horizontal.3",[10,5,25,WorkPage.app.rawValue],["설치 및 복원","필수 저장소","조직 정책","앱 관리"])
+            .init("관리","slider.horizontal.3",[10,WorkPage.macPreferences.rawValue,5,25,WorkPage.app.rawValue],["설치 및 복원","이 Mac 설정","필수 저장소","조직 정책","앱 관리"])
         ]
     }()
     static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 인덱스 절감 통계",27:"내 문제 풀이 비교 근거 검색 코딩 자동 수정 Qwen4 JavaScript 측정 이력", 3:"Homebrew brew", 8:"ClamAV 예약 정기 검사 격리 치료 알림 LuLu KnockKnock BlockBlock OverSight", 9:"iCloud Google Exchange 메일 캘린더 연락처 미리알림 메모",
@@ -325,6 +326,9 @@ struct MenuGroup: Identifiable {
         WorkPage.monitor.rawValue:"Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager",WorkPage.notify.rawValue:"Mattermost ntfy Slack Teams Discord Telegram Matrix Element",
         WorkPage.remote.rawValue:"GitHub GitLab Clone 복제 Sourcetree 브랜치 커밋",5:"저장소 연결 maru-workbench agent-workbench chezmoi-dotfiles",17:"SSH 인증키 공개키 키체인 GitHub GitLab",WorkPage.app.rawValue:"업데이트 이전 버전 복원",
         11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 점검 환경 진단 체크리스트 eGovFrame Spring", 10:"설치 제거 복원", 6:"로그인 인증 GitHub GitLab gh glab", 7:"Herdr OMP Muse Meta 뮤즈 ChatGPT dots Claude Duet AI 비서 연동 Codex Hermes Antigravity agy GitHub Copilot NVIDIA NIM", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM OMP 제공자",
+        WorkPage.sprint.rawValue:"오늘 홈 대시보드 예약 다음 작업 이어하기 시간표 주간 알림 계획서 빠른 메모 노트 자료함 LLM 개선안 제안 승인",
+        WorkPage.macPreferences.rawValue:"macOS 시스템 설정 Finder 확장자 숨김 파일 Dock 자동 숨김 스크린샷 잠자기 전원 전체 디스크 손쉬운 사용 알림 프리셋 복원",
+        WorkPage.connectors.rawValue:"캘린더 미리 알림 GitHub Jira Linear GitLab Slack Teams Notion Confluence Drive Graph 메일 연동 동기화",
         21:"브랜치 작업 시작 병합",22:"파일 반입 해시 SHA256SUMS",24:"문서 검색 ADR 인수인계 제출",ProjectSection.tasks:"작업 목록 이슈 PR"]
     static func scope(_ route:Int) -> String {
         if let area = ToolArea.tools.first(where: { $0.routes.contains(route) }) { return area.title }
@@ -388,6 +392,7 @@ struct Board:View {
  }
  @StateObject var assistants=AssistantModel()
  @StateObject var portfolio=Portfolio()
+ @StateObject var sprint = SprintStore()
  @StateObject var runtimes=RuntimeModel()
  @StateObject var ops=Operations()
  @StateObject var office=OfficeModel()
@@ -399,6 +404,13 @@ struct Board:View {
  var tools:[[String]] {m.tools.components(separatedBy:"\n").map{$0.components(separatedBy:"\t")}.filter{$0.count == 2}}
  @ViewBuilder var content:some View {
     switch selected {
+    case WorkPage.sprint.rawValue:
+        SprintDashboard(store:sprint,projects:portfolio.snapshot?.projects ?? [],navigate:jump)
+            .environmentObject(m)
+    case WorkPage.macPreferences.rawValue:
+        MacPreferencesPanel(navigate:jump).environmentObject(m)
+    case WorkPage.connectors.rawValue:
+        SprintServices(store:sprint,projects:portfolio.snapshot?.projects ?? [])
     case 1: SystemProtection(model:m)
     case 4: SecurityReports(model:m)
     case 2: NetworkPanel(model:m)
@@ -507,6 +519,10 @@ struct Board:View {
         if !manual { runtimes.folder=m.projectPath }
         runtimes.load(force:manual)
     case 18: portfolio.refresh()
+    case WorkPage.sprint.rawValue, WorkPage.connectors.rawValue:
+        sprint.reload()
+        if manual || portfolio.snapshot == nil { portfolio.refresh() }
+    case WorkPage.macPreferences.rawValue: m.refresh()
     case WorkPage.spaces.rawValue: if manual { HerdrModel.shared.update() }
     case WorkPage.permissions.rawValue: break
     case 12...17,20...28,EnvironmentTab.start...: break
@@ -583,6 +599,13 @@ struct Board:View {
         }
         } else {WorkbenchPalette(model:m,pins:pins)}
     }
+    .environmentObject(sprint)
+    .background {
+        SprintReminderHost(store:sprint) {
+            sprint.section = .today
+            m.navigate(WorkPage.sprint.rawValue)
+        }
+    }
     .frame(minWidth:810,minHeight:540)
     .tint(.indigo)
     .sheet(isPresented:$m.setup){ recoverySheet }
@@ -622,6 +645,7 @@ struct Board:View {
         do { _ = try query("av", ["weekly"]); exit(0) }
         catch { exit(2) }
     }
+    SprintReminderHost.installDelegate()
  }
  @StateObject var m=Model()
  @StateObject var locations=Locations()
@@ -646,6 +670,8 @@ struct Board:View {
             CommandGroup(replacing:.newItem) {
                 Button("새 프로젝트…"){open(id:"main"); m.navigate(15)}.keyboardShortcut("n").disabled(presenting)
                 Button("프로젝트 모음"){open(id:"main"); m.navigate(18)}.keyboardShortcut("o").disabled(presenting)
+                Button("스프린트"){open(id:"main"); m.navigate(WorkPage.sprint.rawValue)}
+                    .keyboardShortcut("s",modifiers:[.command,.shift]).disabled(presenting)
             }
         }
     Settings {ProjectSettings(locations:locations)}

@@ -129,6 +129,15 @@ struct WorkbenchSidebar: View {
                 }.padding(.horizontal, 10).frame(height: 31).contentShape(Rectangle())
                     .foregroundStyle(ink).background(ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
             }.buttonStyle(.plain).padding(.horizontal, 12).padding(.bottom, 6).help("화면과 작업 검색 (⌘K)")
+            Button {
+                model.navigate(WorkPage.sprint.rawValue)
+            } label: {
+                HStack {
+                    Label("스프린트",systemImage:WorkPage.sprint.icon)
+                    Spacer()
+                    Text("⇧⌘S").font(.caption).foregroundStyle(secondaryInk)
+                }.frame(height:27).padding(.horizontal,10).contentShape(Rectangle())
+            }.buttonStyle(.plain).padding(.horizontal,12).help("오늘의 일정과 메모")
             List(selection: Binding<Int?>(get: { MenuGroup.owner(of: selected).id }, set: { id in
                 if let id, id != selected { model.navigate(id) }
             })) {
@@ -184,6 +193,12 @@ struct WorkbenchSidebar: View {
 }
 
 struct WorkbenchPalette: View {
+    @EnvironmentObject private var sprint: SprintStore
+    private func choose(_ route: Int) {
+        if route == WorkPage.macPreferences.rawValue { MacPreferencesPanel.select(matching: model.command) }
+        if route == WorkPage.sprint.rawValue { sprint.open(matching:model.command) }
+        model.navigate(route)
+    }
     @ObservedObject var model: Model
     @ObservedObject var pins: WorkbenchPins
     @FocusState private var focused: Bool
@@ -201,7 +216,7 @@ struct WorkbenchPalette: View {
                     .onKeyPress(.downArrow) { model.moveCursor(1); return .handled }
                     .onKeyPress(.pageUp) { model.moveCursor(-7); return .handled }
                     .onKeyPress(.pageDown) { model.moveCursor(7); return .handled }
-                    .onSubmit { if let target { model.navigate(target) } }
+                    .onSubmit { if let target { choose(target) } }
                 if !model.command.isEmpty {
                     Button("검색어 지우기",systemImage:"xmark.circle.fill") { model.command = ""; focused = true }
                         .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
@@ -231,7 +246,7 @@ struct WorkbenchPalette: View {
                         LazyVStack(spacing: 2) {
                             ForEach(hits, id: \.self) { route in
                                 HStack(spacing: 10) {
-                                    Button { model.navigate(route) } label: {
+                                    Button { choose(route) } label: {
                                         HStack(spacing: 10) {
                                             WBIcon(icons[route], tint: MenuGroup.owner(of: route).tint, size: 28)
                                             if let area = ToolArea.containing(route) {

@@ -130,7 +130,7 @@ def scope_for(project, cfg, choices):
                 allowed=allowed, targets={model:lab_inference.target(model) for model in allowed})
 
 
-def launch(db, cfg, project, terminal, token=None, resume=None):
+def launch(db, cfg, project, terminal, token=None, resume=None, *, sprint_project=None):
     import agent_hub, studio
     require(isinstance(terminal,str) and terminal in TERMINALS,'실행 터미널을 선택하세요.')
     binary = TERMINALS[terminal]
@@ -139,7 +139,10 @@ def launch(db, cfg, project, terminal, token=None, resume=None):
     omp = agent_hub.executable('omp')
     require(omp and os.access(omp,os.X_OK),'OMP 설치 상태를 확인하세요.')
     personal()
-    choices = routes(cfg, snapshot(db,cfg)[0])
+    sprint = sprint_project is not None
+    if sprint:
+        require(project == sprint_project, '체크포인트 프로젝트가 다릅니다.')
+    choices = routes(cfg, snapshot(db,cfg,refresh=sprint)[0])
     scope = scope_for(project,cfg,choices)
     scope['omp'] = omp
     lead = choices['lead'][0]
@@ -151,6 +154,14 @@ def launch(db, cfg, project, terminal, token=None, resume=None):
         previous = next((r for r in choices['lead'] if r['model']==resume['model']),None)
         require(previous or (cfg['automatic'] and not resume['unsafe']), '기존 모델을 사용할 수 없습니다.')
         lead = previous or lead
+    if sprint:
+        import sprint_guard
+        if resume:
+            require(old.get('permission') == scope['permission'] and
+                    old.get('predictions') == scope['predictions'], '세션 권한 또는 자동 완성 설정이 변경되었습니다.')
+        scope['sprint'], details = sprint_guard.repository(project)
+        if resume:
+            sprint_guard.compare(old.get('baseline'), scope['sprint'])
     warning = ''
     if cfg['mode']=='manual':
         warning = ('모델 직접 지정 · 자동 인계·자동 검토·다음 요청 자동 완성 꺼짐\n'
@@ -168,11 +179,17 @@ def launch(db, cfg, project, terminal, token=None, resume=None):
                + ('\n목표·진행 요약과 파일 경로를 이 Mac에 저장합니다.' if cfg['checkpoint'] else '\n종료 후 인계 기록을 남기지 않습니다.')
                + ('\n읽기 전용 · 이 세션에서는 커밋할 수 없습니다.' if scope['permission']=='read' else
                   '\n선택 커밋용 대화·변경 기록은 이 Mac의 전용 임시 폴더에 두고 종료하면 지웁니다. 커밋 직전에 다시 승인합니다.'))
+    if sprint:
+        message += f"\n구독 예비량 · {cfg['reserve']}%\n{details}"
+    session_id = None
     page = studio.Page('relay', Path(project))
     page.row('협업',project)
 
     def open_session():
+        nonlocal session_id
         session = resume or db.new(project, lead['id'], lead['model'], cfg['checkpoint'])
+        if session['checkpoint']:
+            session_id = session['id']
         folder = ROOT/session['id']
         command = folder/'MARU.command'
         ticket = folder/'ticket.json'
@@ -213,7 +230,10 @@ def launch(db, cfg, project, terminal, token=None, resume=None):
         return label+'에 관리형 OMP 실행을 요청했습니다.'
 
     page.action('run','시작',message,open_session,[scope,terminal,resume])
-    return page.execute('run',token)
+    result = page.execute('run',token)
+    if sprint and token:
+        result['checkpoint'] = session_id
+    return result
 
 
 def overlay(cfg, choices, model, allowed, *, predictions):
@@ -309,8 +329,11 @@ def attach(db, cfg, sid):
     with approved_session(db,folder,sid) as (session,scope):
         project = session['project']
         personal()
-        choices = routes(cfg,snapshot(db,cfg)[0])
+        choices = routes(cfg,snapshot(db,cfg,refresh='sprint' in scope)[0])
         actual = scope_for(project,cfg,choices)
+        if 'sprint' in scope:
+            import sprint_guard
+            sprint_guard.compare(scope['sprint'], sprint_guard.repository(project)[0])
         require(actual['identity']==scope['identity'] and actual['policy']==scope['policy']
                 and actual['permission']==scope.get('permission')
                 and actual['predictions']==scope.get('predictions')
@@ -341,6 +364,14 @@ def attach(db, cfg, sid):
             if set(actual['allowed'].values())=={'local'}:
                 args += ['--offline','--no-skills','--only-mcp','maru-local-none']
             code = subprocess.call(args,cwd=project,env=env)
+        if session['checkpoint']:
+            import sprint_guard
+            # Older and non-Git sessions remain readable but cannot be resumed via a sprint.
+            try:
+                baseline, _ = sprint_guard.repository(project)
+            except (ValueError, OSError, subprocess.SubprocessError):
+                baseline = None
+            store(folder/'scope.json', dict(scope, baseline=baseline))
         require(code==0,'OMP가 중단되었습니다. 사용량과 인계 기록을 확인하세요.')
 
 
@@ -461,7 +492,7 @@ def event(db,cfg,sid,data):
                     notice=('인계 · '+picked['model']+' · '+picked['reason']) if changing else '')
 
 
-def main(action,data):
+def main(action,data,*,sprint_project=None):
     ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
     require(ROOT.resolve()==ROOT and ROOT.stat().st_uid==os.getuid(),'협업 기록 경로를 확인하세요.')
     if action=='purge-cache':
@@ -491,7 +522,7 @@ def main(action,data):
         token = data.get('token')
         require(isinstance(token,str) and token,'실행 승인이 필요합니다.')
     if action in ('plan','launch'):
-        return launch(db,cfg,data['project'],data.get('terminal'),token)
+        return launch(db,cfg,data['project'],data.get('terminal'),token,sprint_project=sprint_project)
     sid = data['id']
     require(re.fullmatch('[a-f0-9]{32}',sid),'작업 기록을 확인하세요.')
     if action=='event':
@@ -506,7 +537,7 @@ def main(action,data):
             require(not ticket.exists() or read(ticket)['expires']<time.time(),'이미 터미널에서 시작을 기다리는 세션입니다.')
             session = db.get(sid)
             require(session['state'] in ('interrupted','completed'),'종료된 체크포인트만 이어서 할 수 있습니다.')
-        return launch(db,cfg,session['project'],data.get('terminal'),token,resume=session)
+        return launch(db,cfg,session['project'],data.get('terminal'),token,resume=session,sprint_project=sprint_project)
     require(action=='clear','협업 명령을 확인하세요.')
     db.get(sid)
     folder = ROOT/sid

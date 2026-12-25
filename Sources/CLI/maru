@@ -13,7 +13,7 @@ if [[ -f "$base/../Info.plist" && "$base" == */Contents/Resources ]]; then
     fi
 fi
 case "${1:-status}" in
- session-permissions|spaces|project-overview|project-trees|project-tasks|project-check|integrity|deliverables|doc-export|agent-hub|relay|essential|git-accounts|git-clone|remote-browser|service-center|package-catalog)
+ session-permissions|spaces|project-overview|project-trees|project-tasks|project-check|integrity|deliverables|doc-export|agent-hub|relay|essential|git-accounts|git-clone|remote-browser|service-center|package-catalog|sprint-guard|sprint-proposal|sprint-github|sprint-remote)
   script=${1//-/_}
   shift
   exec /usr/bin/python3 -I -B "$base/$script.py" "$@" ;;

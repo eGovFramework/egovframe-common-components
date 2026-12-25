@@ -44,6 +44,32 @@ import Testing
                               notes: index == 2 ? ["Java 버전 확인 필요"] : [], stackKey: nil, attention: index == 2)
         }
         portfolio.snapshot = Inventory(projects: projects, active: [:], watch: nil)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let workspace = SprintStore(directory: directory)
+        let now = Date()
+        let sprint = Sprint(title: "로그인 경험 개선", goal: "오류 재현부터 복구까지", start: now, end: now.addingTimeInterval(604800))
+        let task = SprintTask(sprintID: sprint.id, project: projects[0].path, title: "인증 오류 재현", next: "만료된 인증으로 복구 화면 확인")
+        let block = SprintBlock(taskID: task.id, start: now.addingTimeInterval(1800), end: now.addingTimeInterval(3600), reminder: now.addingTimeInterval(1200))
+        let note = SprintNote(project: task.project, sprintID: sprint.id, kind: "계획서", revisions: [SprintRevision(title: "점검 계획", body: "재로그인 전후의 상태와 오류 안내를 비교한다.")])
+        try #require(workspace.update { data in
+            data.sprints = [sprint]; data.tasks = [task]; data.blocks = [block]; data.notes = [note]
+        })
+        workspace.selectedSprint = sprint.id; workspace.selectedTask = task.id; workspace.selectedNote = note.id
+        workspace.evidenceIDs = [note.id]
+        let panel = CGSize(width: 760, height: 740)
+        for part in SprintSection.allCases {
+            workspace.section = part
+            try await capture("sprint-\(part)", size: panel, dark: part == .notes,
+                Form { SprintDashboard(store: workspace, projects: projects, navigate: { _ in }) }
+                    .formStyle(.grouped).environmentObject(model).environmentObject(workspace))
+        }
+        try await capture("mac-preferences", size: panel, dark: false,
+                          Form { MacPreferencesPanel(navigate: { _ in }) }.formStyle(.grouped).environmentObject(model))
+        try await capture("sprint-services", size: panel, dark: true,
+                          Form { SprintServices(store: workspace, projects: projects) }.formStyle(.grouped))
+        try await capture("sprint-calendar", size: panel, dark: false,
+                          Form { SprintCalendarPanel(store: workspace) }.formStyle(.grouped))
         portfolio.favorites = [projects[0].path, projects[2].path]
         portfolio.recent = []; portfolio.landing = [:]
         model.report = "# 이 Mac\n\n09:30\n| 항목 | 상태 |\n| --- | --- |\n| SIP | 활성 |\n| FileVault | 조회 불가 |\n| Gatekeeper | 활성 |\n| macOS 수신 방화벽 | 비활성 |"

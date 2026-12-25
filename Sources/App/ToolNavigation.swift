@@ -5,6 +5,7 @@ enum WorkPage: Int, CaseIterable {
     case remote = 46, services, jars, developmentLog, execution, executionLog, operations, monitor, notify, backup, operationsLog, llm, llmLog, setup, app
     case usage, cooperation, spaces, permissions
     case macLLM, remoteLLM
+    case sprint, macPreferences, connectors
     var title: String {
         switch self {
         case .remote: return "원격 저장소"
@@ -23,6 +24,9 @@ enum WorkPage: Int, CaseIterable {
         case .permissions: return "세션 권한"
         case .macLLM: return "로컬 LLM"
         case .remoteLLM: return "원격 LLM"
+        case .sprint: return "스프린트"
+        case .macPreferences: return "이 Mac 설정"
+        case .connectors: return "외부 서비스"
         }
     }
     var icon: String {
@@ -42,6 +46,9 @@ enum WorkPage: Int, CaseIterable {
         case .permissions: return "hand.raised"
         case .macLLM: return "desktopcomputer"
         case .remoteLLM: return "server.rack"
+        case .sprint: return "calendar.badge.clock"
+        case .macPreferences: return "switch.2"
+        case .connectors: return "point.3.connected.trianglepath.dotted"
         default: return "checklist"
         }
     }
