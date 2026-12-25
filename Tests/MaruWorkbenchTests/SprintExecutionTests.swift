@@ -25,6 +25,24 @@ struct SprintExecutionTests {
         #expect(data.tasks[0] == task)
     }
 
+    @Test func completingTaskRetiresOnlyItsUnfinishedOccurrences() throws {
+        let other = SprintTask(project: "", title: "다른 작업")
+        var paused = occurrence(-3000), skipped = occurrence(-6000), unrelated = occurrence(6000)
+        paused.status = "일시 중지"
+        skipped.status = "건너뜀"
+        unrelated.taskID = other.id
+        let first = occurrence(), next = occurrence(3000)
+        var data = SprintData(tasks: [task, other], blocks: [first, next, paused, skipped, unrelated])
+        try SprintTransition.start.apply(first, task: task, to: &data, now: now)
+        let running = data.blocks[0], current = data.tasks[0]
+        try SprintTransition.finish.apply(running, task: current, to: &data, now: now)
+        #expect(data.tasks[0].status == "완료")
+        #expect(data.blocks.map(\.status) == ["완료", "취소", "취소", "건너뜀", "예약"])
+        #expect(data.blocks[1].version == next.version + 1)
+        #expect(data.blocks[3] == skipped && data.blocks[4] == unrelated)
+        #expect(SprintReminder.schedule(data, now: now).map(\.date) == [unrelated.reminder, unrelated.end])
+    }
+
     @Test func nextOccurrenceContinuesWithoutClosingTheTask() throws {
         let first = occurrence(), second = occurrence(3000)
         var data = SprintData(tasks: [task], blocks: [first, second])

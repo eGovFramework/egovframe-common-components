@@ -86,6 +86,25 @@ struct SprintScheduleTests {
         #expect(data.blocks.map(\.id) == [existing.id, proposed.id])
     }
 
+    @Test func completedTaskRejectsBookingsEvenWithApprovedOverlap() throws {
+        var finished = task
+        finished.status = "완료"
+        let existing = block(date("2026-06-10T14:00:00Z"))
+        let proposed = block(existing.start)
+        let original = SprintData(tasks: [finished], blocks: [existing])
+        var data = original
+        let approved = SprintSchedule.conflicts([proposed], with: data.blocks)
+        #expect(throws: SprintIssue.self) {
+            try SprintSchedule.save([proposed], replacing: nil, accepted: approved, in: &data)
+        }
+        var moved = existing
+        moved.reminder = moved.start.addingTimeInterval(-600)
+        #expect(throws: SprintIssue.self) {
+            try SprintSchedule.save([moved], replacing: existing, accepted: [], in: &data)
+        }
+        #expect(data == original)
+    }
+
     @Test func cancelOneOccurrenceRejectsStaleEditsAndPreservesOthers() throws {
         let start = date("2026-06-10T14:00:00Z")
         var first = block(start)

@@ -68,6 +68,18 @@ struct SprintData: Codable, Equatable {
     var publications: [SprintPublication] = []
     var calendarLinks: [SprintCalendarLink] = []
 
+    @discardableResult
+    mutating func cancelRemainingBlocks(for taskIDs: Set<UUID>) -> Bool {
+        guard !taskIDs.isEmpty else { return false }
+        var changed = false
+        for i in blocks.indices where taskIDs.contains(blocks[i].taskID) && SprintSchedule.editable(blocks[i]) {
+            blocks[i].status = "취소"
+            blocks[i].version += 1
+            changed = true
+        }
+        return changed
+    }
+
     mutating func removeNote(_ id: UUID) {
         purgePublications(for: id)
         proposals.removeAll { $0.noteIDs.contains(id) }

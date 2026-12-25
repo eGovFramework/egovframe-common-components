@@ -31,6 +31,25 @@ import Testing
         #expect(first.data.blocks == [block] && first.data.calendarLinks == [link])
     }
 
+    @Test func obsoleteBookingsAreRetiredOnceOnReopen() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:path) }
+        let store = SprintStore(directory:path)
+        let task = SprintTask(project:"",title:"이전 버전",status:"완료")
+        let time = Date(timeIntervalSince1970:1_800_000_000)
+        let stale = SprintBlock(taskID:task.id,start:time,end:time.addingTimeInterval(900),reminder:time)
+        let saved = store.update { $0.tasks = [task]; $0.blocks = [stale] }
+        try #require(saved)
+        let reopened = SprintStore(directory:path)
+        var cancelled = stale
+        cancelled.status = "취소"; cancelled.version += 1
+        #expect(reopened.data.blocks == [cancelled])
+        let second = SprintStore(directory:path)
+        #expect(second.data.blocks == [cancelled])
+        let canStillSave = reopened.update { $0.tasks[0].title = "보존된 이력" }
+        #expect(canStillSave)
+    }
+
     @Test func calendarInjectionAndKoreanFolding() {
         let time = Date(timeIntervalSince1970:0)
         let block = SprintBlock(taskID:UUID(),start:time,end:time.addingTimeInterval(3600),zone:"Asia/Seoul",reminder:time)

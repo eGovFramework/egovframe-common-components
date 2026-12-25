@@ -155,9 +155,12 @@ enum SprintSchedule {
 
     static func save(_ proposed: [SprintBlock], replacing original: SprintBlock?,
                      accepted: [Conflict], in data: inout SprintData) throws {
-        guard let first = proposed.first, data.tasks.contains(where: { $0.id == first.taskID }) else {
+        guard let first = proposed.first, proposed.allSatisfy({ $0.taskID == first.taskID }),
+              original == nil || (original?.taskID == first.taskID && original?.id == first.id && proposed.count == 1),
+              let task = data.tasks.first(where: { $0.id == first.taskID }) else {
             throw SprintIssue("작업을 다시 선택하세요.")
         }
+        guard task.status != "완료" else { throw SprintIssue("완료된 작업에는 시간을 예약할 수 없습니다.") }
         guard conflicts(proposed, with: data.blocks) == accepted else {
             throw SprintIssue("겹치는 일정이 달라졌습니다. 시간을 다시 확인하세요.")
         }

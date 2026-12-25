@@ -184,7 +184,11 @@ extension SprintData {
     func reload() {
         do {
             let db = try database ?? SprintDatabase(directory:directory)
-            let loaded = try db.read()
+            let stored = try db.read()
+            var loaded = stored
+            // Older releases allowed reservations after completion. Preserve their history and invalidate old alerts.
+            let completed = Set(stored.tasks.lazy.filter { $0.status == "완료" }.map(\.id))
+            if loaded.cancelRemainingBlocks(for: completed) { try db.save(loaded, replacing: stored) }
             database = db
             if loaded != data { data = loaded }
             error = ""

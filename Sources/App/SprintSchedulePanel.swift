@@ -154,9 +154,13 @@ struct SprintSchedulePanel: View {
             }
         }
         HStack {
-            Button("시간 예약", systemImage: "calendar.badge.plus") { sheet = .booking(task, nil) }.buttonStyle(.borderedProminent)
+            Button("시간 예약", systemImage: "calendar.badge.plus") { sheet = .booking(task, nil) }
+                .buttonStyle(.borderedProminent).disabled(task.status == "완료")
             Button("작업 편집") { sheet = .task(task) }
             Button("자료함") { store.section = .notes }
+        }
+        if task.status == "완료" {
+            Text("완료된 작업입니다. 시간을 예약하려면 새 작업을 만드세요.").font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -217,7 +221,7 @@ struct SprintSchedulePanel: View {
             if block.zone != TimeZone.current.identifier, let zone = TimeZone(identifier: block.zone) {
                 Text("원래 시각 · \(block.zone) · \(SprintSchedule.interval(block.start, block.end, in: zone))").foregroundStyle(.secondary)
             }
-            if SprintSchedule.editable(block) {
+            if task.status != "완료" && SprintSchedule.editable(block) {
                 Text("알림 · \(block.reminder.formatted(date: .abbreviated, time: .shortened))").foregroundStyle(.secondary)
                 HStack {
                     Button("다시 예약") { sheet = .booking(task, block) }

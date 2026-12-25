@@ -39,6 +39,7 @@ enum SprintTransition {
         }
         data.blocks[b].status = status
         data.blocks[b].version += 1
+        if self == .finish { data.cancelRemainingBlocks(for: [task.id]) }
         if self == .start || self == .pause || self == .finish || self == .endOccurrence {
             data.tasks[t].status = self == .endOccurrence ? "일시 중지" : status
             data.tasks[t].updated = now
@@ -121,7 +122,8 @@ struct SprintBlockActions: View {
                     }
                 case "진행 중":
                     Button("일시 중지·회차 종료") { editing = Selection(block: block, task: task) }
-                    Button("작업 완료") { change(.finish, task) }
+                    let remaining = store.data.blocks.contains { $0.taskID == task.id && SprintSchedule.editable($0) }
+                    Button(remaining ? "작업 완료 및 남은 예약 취소" : "작업 완료") { change(.finish, task) }
                 default: EmptyView()
                 }
             }
