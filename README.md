@@ -253,6 +253,8 @@ maru studio containers status --section kube --namespace default
 
 ## 설치 및 운영
 
+**개발환경 → 패키지**에서 `antigravity-cli`와 `antigravity`를 각각 선택해 설치할 수 있습니다. CLI 실행 명령은 `agy`이며 데스크톱 앱은 응용 프로그램에서 엽니다. Homebrew로 직접 설치한 경우 `brew upgrade --cask antigravity-cli antigravity`로 업데이트합니다.
+
 [새 Mac 설치 안내](docs/install.md) · [설치 및 제거 범위](docs/lifecycle.md)
 
 `make package`로 `Resources/Policies`의 고정 규격을 포함한 Apple Silicon용 ZIP과 SHA-256 확인 파일을 build/에 만듭니다. 압축 파일에 사용자 설정, 토큰, 보고서와 Git 저장소를 포함하지 않습니다.

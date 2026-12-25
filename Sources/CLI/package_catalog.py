@@ -15,11 +15,17 @@ import workbench as w
 from workbench import require
 
 GCM = 'git-credential-manager'
+AGY = 'antigravity-cli'
+ANTIGRAVITY = 'antigravity'
+# Explicit development-only selections, never part of automatic environment setup.
+DEVELOPMENT_CASKS = (AGY, ANTIGRAVITY)
 GCM_BIN = Path('/usr/local/bin') / GCM
 PROFILES = {'personal':'개발', 'si':'실행', 'public':'운영'}
 VERBS = {'install':'설치', 'update':'업데이트', 'remove':'제거', 'repair':'기록 복구'}
 NOTES = {'git-lfs':'LFS 저장소 사용 시 필수 · 대용량 파일 전송', 'git-delta':'Git 변경 비교 · delta',
          'glab':'GitLab CLI', 'gh':'GitHub CLI', 'lazygit':'터미널 Git 관리', 'sourcetree':'그래픽 Git 관리',
+         AGY:'Google Antigravity CLI · 터미널에서 agy 실행 · Homebrew로 업데이트',
+         ANTIGRAVITY:'Google Antigravity · 응용 프로그램에서 실행',
          GCM:'Git 인증 도우미 · Git 인증 설정이 변경될 수 있습니다.'}
 
 
@@ -33,6 +39,7 @@ def policy(profile):
         baseline.validate(standards[key]['required'], names)
         if key in ('personal', 'si'):
             profiles[key] = names + [GCM]
+    profiles['personal'].extend(DEVELOPMENT_CASKS)
     return root, profiles, standards
 
 
@@ -44,13 +51,17 @@ def cask_version(name):
     return versions[0] if len(versions) == 1 else ''
 
 
+def development_target(name):
+    return w.BREW.parent/'agy' if name == AGY else Path('/Applications/Antigravity.app')
+
+
 def cask_info(root, name):
     version = cask_version(name)
-    if name == GCM:
-        target = GCM_BIN
-        path = shutil.which(name) or (str(target) if target.is_file() else '')
+    if name in (GCM, AGY):
+        target = GCM_BIN if name == GCM else development_target(name)
+        path = shutil.which(target.name) or (str(target) if target.is_file() else '')
         declaration = root/'Brewfile.optional'
-        declared = (declaration.is_file() and not declaration.is_symlink() and
+        declared = name == AGY or (declaration.is_file() and not declaration.is_symlink() and
                     f'cask "{name}"' in declaration.read_text().splitlines())
         record = ops.cask_record(name)
         if record.exists():
@@ -58,6 +69,20 @@ def cask_info(root, name):
                      json.loads(record.read_text())['file'] == w.fingerprint(target))
             status = 'MARU 관리' if owned else '설치 기록 확인 필요'
         elif path or os.path.lexists(target) or (w.BREW.parent.parent/'Caskroom'/name).exists():
+            status = '외부 관리'
+        else:
+            status = '설치 가능' if w.BREW.is_file() else 'Homebrew 필요'
+    elif name == ANTIGRAVITY:
+        target = development_target(name)
+        declared = True
+        path = next((str(p) for p in (target, w.HOME/'Applications'/target.name)
+                     if (p/'Contents/Info.plist').is_file()), '')
+        record = ops.cask_record(name)
+        if record.exists():
+            owned = (version and path == str(target) and not target.is_symlink() and
+                     json.loads(record.read_text())['file'] == w.fingerprint(target/'Contents/Info.plist'))
+            status = 'MARU 관리' if owned else '설치 기록 확인 필요'
+        elif path or os.path.lexists(target) or os.path.lexists(w.HOME/'Applications'/target.name) or os.path.lexists(w.BREW.parent.parent/'Caskroom'/name):
             status = '외부 관리'
         else:
             status = '설치 가능' if w.BREW.is_file() else 'Homebrew 필요'
@@ -75,7 +100,7 @@ def cask_info(root, name):
 def describe(context, profile, name, declarations=None):
     root, profiles, standards = context
     require(name in profiles[profile], '이 환경의 패키지가 아닙니다.')
-    cask = name in ops.CASKS or name == GCM
+    cask = name in ops.CASKS or name == GCM or name in DEVELOPMENT_CASKS
     base = root or w.BASE
     row = cask_info(base, name) if cask else w.inspect(base, name, declarations)
     path, status = row['path'], row['status']
@@ -95,7 +120,7 @@ def describe(context, profile, name, declarations=None):
         row['path'], source = '/usr/bin/git', 'system'
     unknown = ((status == '설치 기록 확인 필요' and not (name == 'omp' and path and row['version'])) or
                (status == '외부 관리' and not path) or
-               bool(path and (not cask or name == GCM) and name not in w.PLUGINS and not os.access(path, os.X_OK)))
+               bool(path and (not cask or name in (GCM, AGY)) and name not in w.PLUGINS and not os.access(path, os.X_OK)))
     if unknown and not path:
         source = 'external'
     state = 'unknown' if unknown else 'installed' if path else 'missing'
@@ -178,25 +203,28 @@ def preview(context, profile, action, name, applying=False):
 
 
 def change_cask(root, action, name):
-    if name != GCM and action != 'update':
+    if name in ops.CASKS and action != 'update':
         ops.cask_change(root, action, name)
         return
     op = {'install':'install', 'update':'upgrade', 'remove':'uninstall'}[action]
-    path = GCM_BIN if name == GCM else ops.cask_path(name)/'Contents/Info.plist'
+    target = development_target(name) if name in DEVELOPMENT_CASKS else GCM_BIN if name == GCM else ops.cask_path(name)
+    path = target if name in (GCM, AGY) else target/'Contents/Info.plist'
     record = ops.cask_record(name)
     env = dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP='1', HOMEBREW_NO_AUTOREMOVE='1')
     flags = ['--greedy'] if action == 'update' else []
+    if name == ANTIGRAVITY and action == 'install':
+        flags.append('--appdir='+str(target.parent))
     if name == GCM:
         result = subprocess.run([w.BREW, op, '--cask', *flags, name], cwd=w.HOME, env=env)
         require(result.returncode == 0, 'Git 인증 도우미 변경 실패')
     else:
         w.run(w.BREW, op, '--cask', *flags, name, env=env)
     if action == 'remove':
-        require(not os.path.lexists(path), '제거 결과를 확인하세요.')
+        require(not os.path.lexists(target), '제거 결과를 확인하세요.')
         record.unlink()
         return
     require(path.is_file() and cask_version(name) and
-            (os.access(path, os.X_OK) if name == GCM else not ops.cask_path(name).is_symlink()), '설치 경로 확인 필요')
+            (os.access(path, os.X_OK) if name in (GCM, AGY) else not target.is_symlink()), '설치 경로 확인 필요')
     ops.save(record, dict(file=w.fingerprint(path)))
 
 
@@ -228,7 +256,7 @@ def command(args):
                 os.fchmod(script.fileno(), 0o700)
             w.run('/usr/bin/open', '-a', '/System/Applications/Utilities/Terminal.app', script.name)
             return dict(message='터미널에서 승인하고 완료 후 새로고침하세요.')
-        execute = change_cask if name in ops.CASKS or name == GCM else w.change
+        execute = change_cask if name in ops.CASKS or name == GCM or name in DEVELOPMENT_CASKS else w.change
         w.logged_change(context[0], action, name, execute)
         return dict(message=name+' '+VERBS[action]+' 완료')
 

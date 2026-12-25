@@ -101,6 +101,25 @@ class CatalogTests(unittest.TestCase):
                 catalog.command(['preview', *args])
         self.assertTrue(link.exists())
 
+    def test_antigravity_independent_development_casks_protect_external_installs(self):
+        app = self.root/'Applications/Antigravity.app'
+        cli = self.root/'bin/agy'
+        with patch.object(catalog, 'development_target', side_effect=lambda name: cli if name == catalog.AGY else app):
+            for name in (catalog.AGY, catalog.ANTIGRAVITY):
+                self.assertNotIn(name, self.rows('si'))
+                self.assertNotIn(name, self.rows('public'))
+                plan = catalog.command(['preview', 'personal', 'install', name])
+                self.assertIn('brew install --cask '+name, plan['message'])
+            cli.touch(mode=0o755)
+            self.assertEqual(self.rows()[catalog.AGY]['actions'], [])
+            self.assertEqual(self.rows()[catalog.ANTIGRAVITY]['actions'], ['install'])
+            (app/'Contents').mkdir(parents=True)
+            (app/'Contents/Info.plist').touch()
+            for name in (catalog.AGY, catalog.ANTIGRAVITY):
+                (self.root/'Caskroom'/name/'1.0').mkdir(parents=True)
+                row = self.rows()[name]
+                self.assertEqual((row['version'],row['state'],row['actions']), ('1.0','installed',[]))
+
     def test_gcm_is_cask_and_new_external_install_blocks_application(self):
         args = ['si', 'install', catalog.GCM]
         plan = catalog.command(['preview', *args])
