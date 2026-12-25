@@ -86,7 +86,8 @@ private struct OperationsConfiguration: Decodable {
     var savedIDs: [String]? { data?.selections[target] }
     var dirty: Bool { Set(ids) != Set(savedIDs ?? []) }
     var canApprove: Bool {
-        reviewing && data?.blocked != true && data?.token?.isEmpty == false && data?.preview?.isEmpty == false
+        reviewing && data?.target == target && data?.category == category && data?.blocked == false &&
+            data?.token?.isEmpty == false && data?.preview?.isEmpty == false
     }
 
     func switchTarget(_ key: String) {
@@ -329,7 +330,20 @@ struct OperationsSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 WBSectionTitle("\(name(model.target)) · 선택한 도구 \(model.ids.count)개", symbol: "shippingbox")
-                Text(data.tools.filter { model.ids.contains($0.id) }.map(\.label).joined(separator: " · "))
+                let previous = Set(model.savedIDs ?? [])
+                let selected = Set(model.ids)
+                Text("저장한 선택 \(previous.count)개 → \(selected.count)개")
+                ForEach(data.tools.filter { selected.contains($0.id) || previous.contains($0.id) }) { tool in
+                    let prior = previous.contains(tool.id) ? "선택" : "미선택"
+                    let next = selected.contains(tool.id) ? "선택" : "미선택"
+                    let check = model.report?.tools[tool.id]
+                    let change = !selected.contains(tool.id) || check?.state == "ready" ? "설치 상태 유지" :
+                        check?.state == "missing" ? tool.source : "설치 확인 필요"
+                    Text("\(tool.label) · \(prior) → \(next) · \(check?.label ?? "미점검") → \(change)")
+                }
+                Text(model.target == "mac" ? "이 Mac의 패키지 폴더 쓰기 권한이 필요합니다." :
+                    "해당 서버의 SSH 계정과 패키지 폴더 쓰기 권한이 필요합니다. 서버 전체를 백업하지 않습니다.")
+                Text("선택 해제는 도구를 제거하지 않습니다. 부분 실패 시 설치한 항목은 유지되며 제거와 이전 선택 복구는 수동입니다. 승인 시 대상과 상태를 다시 확인합니다.")
                 if let report = model.report { resources(report) }
                 WBNotice("패키지만 준비합니다. Docker 이미지는 내려받기만 하며 로그인, 서비스 시작, 포트 개방, 기존 설정 덮어쓰기는 하지 않습니다.", symbol: "lock")
                 WBSectionTitle("변경 계획", symbol: "list.bullet.rectangle")

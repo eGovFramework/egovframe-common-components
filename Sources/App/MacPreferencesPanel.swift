@@ -11,6 +11,7 @@ import SwiftUI
     @ViewState private var preset = false
     @ViewState private var restart: MacSetting?
     @ViewState private var narrow = false
+    @ViewState private var historyID: UUID?
 
     private enum Filter: String, CaseIterable {
         case all = "전체", stars = "즐겨찾기", permissions = "권한 확인 필요", history = "변경 기록"
@@ -79,7 +80,16 @@ import SwiftUI
         } footer: {
             Text("이 Mac의 현재 사용자만 대상입니다. 시스템 설정에서 돌아오면 다시 확인합니다.")
         }
-        .onAppear { store.refresh() }
+        .onAppear {
+            store.refresh()
+            if let id = store.requestedHistory {
+                store.requestedHistory = nil
+                historyID = id
+                query = ""
+                filter = .history
+            }
+        }
+        .onChange(of: filter) { _, value in if value != .history { historyID = nil } }
         .onWorkbenchRefresh { refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
         .onChange(of: store.focusRevision) { _, _ in filter = .all; query = "" }
@@ -91,7 +101,8 @@ import SwiftUI
         } message: { _ in Text("열린 창이 닫히거나 파일 작업이 중단될 수 있습니다. 작업을 먼저 마쳐 주세요.") }
 
         if filter == .history {
-            MacChangeHistory(store: store, query: query, preview: $preview)
+            if historyID != nil { Button("전체 변경 기록 보기") { historyID = nil } }
+            MacChangeHistory(store: store, query: query, preview: $preview, selectedID: historyID)
         } else {
             let items = visible
             Section {

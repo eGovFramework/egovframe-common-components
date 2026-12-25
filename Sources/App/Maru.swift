@@ -88,8 +88,7 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
 @MainActor final class Model:ObservableObject {
     @Published var projectPath:String?
     @Published var creating = false
-    @Published var setup = false
-    var checkedSetup = false
+    private(set) var repository:String?
     @Published var remoteHost = "github.com"
     @Published var studioRefresh = 0
     @Published var diagnostics: NetworkState?
@@ -103,14 +102,16 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
     struct Destination:Equatable {
         let route:Int
         let path:String?
+        let repository:String?
     }
     @Published var previous:[Destination] = []
     @Published var upcoming:[Destination] = []
     @Published var tab:Int? = 18
-    private var current:Destination { Destination(route:tab ?? 18,path:projectPath) }
+    private var current:Destination { Destination(route:tab ?? 18,path:projectPath,repository:repository) }
     private func present(_ target:Destination) {
         palette = false
         projectPath = target.path
+        repository = target.repository
         tab = target.route
     }
     func travel(back:Bool) {
@@ -118,7 +119,7 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
         if back { upcoming.append(current) } else { previous.append(current) }
         present(next)
     }
-    func navigate(_ route:Int, path:String? = nil) {
+    func navigate(_ route:Int, path:String? = nil, repository:String? = nil) {
         if route == 15 {
             navigate(18)
             creating = true
@@ -128,7 +129,8 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
         let contextual = ProjectSection.contains(route) || ToolArea.containing(route) != nil ||
             [7,20,23,26,27,61,62,WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue,
              WorkPage.spaces.rawValue,WorkPage.permissions.rawValue,WorkPage.sprint.rawValue].contains(route)
-        let target = Destination(route:route,path:path ?? (contextual ? projectPath:nil))
+        let target = Destination(route:route,path:path ?? (contextual ? projectPath:nil),
+                                 repository:route == 5 ? repository:nil)
         if target != current {
             if previous.count == 50 { previous.removeFirst() }
             previous.append(current)
@@ -238,6 +240,9 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
             if ![1,2,4,8].contains(tab ?? 18) {
                 try? await Task.sleep(nanoseconds:ProcessInfo.processInfo.isLowPowerModeEnabled ? 2_000_000_000 : 450_000_000)
             }
+            // Entering management must not launch the report writer or network diagnostics.
+            let route = tab ?? 18
+            guard route != 25, MenuGroup.owner(of:route).id != WorkPage.management.rawValue else { return }
             if !busy && file == prior?.0 { refresh() }
         }
     }
@@ -266,9 +271,9 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
     }
 }
 let pages:[String] = {
-    var result = ["프로젝트 개요","시스템 보호 설정","네트워크","패키지","점검 보고서","필수 저장소","Git 계정","에이전트 실행","백신 검사","인터넷 계정","설치 및 복원","런타임"]
+    var result = ["프로젝트 개요","시스템 보호 설정","네트워크","패키지","점검 보고서","구성 저장소","Git 계정","에이전트 실행","백신 검사","인터넷 계정","개발 환경","런타임"]
     result += StudioPage.items.prefix(6).map(\.title) + ["로컬 프로젝트","환경 점검"]
-    result += StudioPage.items.dropFirst(6).map(\.title) + ["벤치마크","서버 도구 복원"]
+    result += StudioPage.items.dropFirst(6).map(\.title) + ["벤치마크","원격 도구"]
     result[12] = "환경 점검"
     return result + EnvironmentTab.items.map(\.label) + ["작업 및 TODO","빌드 및 테스트","프로젝트 설정"] + WorkPage.allCases.map(\.title)
 }()
@@ -293,16 +298,17 @@ struct MenuGroup: Identifiable {
     var destinations:[(route:Int,label:String)] {
         var result = Array(zip(routes,labels))
         if id == 18 { result += ProjectSection.routes.map { ($0,pages[$0]) } }
-        if id == 10 { result += [28,WorkPage.setup.rawValue].map { ($0,pages[$0]) } }
+        if id == WorkPage.management.rawValue { result.append((WorkPage.setup.rawValue,WorkPage.setup.title)) }
         return result
     }
     static func parent(_ route:Int) -> Int {
         if ProjectSection.contains(route) {return 18}
-        if route == 28 || route == WorkPage.setup.rawValue {return 10}
+        if route == WorkPage.setup.rawValue {return 10}
         return route
     }
     static let all:[MenuGroup] = {
         let tools = ToolArea.tools.flatMap(\.routes)
+        let management = [WorkPage.management.rawValue,10,WorkPage.macPreferences.rawValue,5,28,WorkPage.app.rawValue]
         let labels = ToolArea.tools.flatMap { item in item.routes.map { item.title+" "+pages[$0] } }
         return [
             .init("프로젝트","folder",[18,WorkPage.sprint.rawValue,WorkPage.remote.rawValue,6],["로컬 프로젝트","스프린트","원격 저장소","Git 계정"]),
@@ -311,8 +317,8 @@ struct MenuGroup: Identifiable {
                   ["로컬 LLM","원격 LLM"] + ToolArea.llm.routes.map { ToolArea.llm.title+" "+pages[$0] }),
             .init("에이전트","person.2",[7,WorkPage.spaces.rawValue,WorkPage.permissions.rawValue,61,62,20,26,27],["실행","Herdr 공간","세션 권한","구독 및 사용량","협업 및 자동 전환","모델 관리","토큰 최적화","벤치마크"]),
             .init("연결","network",[2,17,9,WorkPage.connectors.rawValue],["네트워크","SSH 설정","업무 계정","외부 서비스"]),
-            .init("보안","lock.shield",[8,23,4,1],["보안","공급망","보고서","시스템"]),
-            .init("관리","slider.horizontal.3",[10,WorkPage.macPreferences.rawValue,5,25,WorkPage.app.rawValue],["설치 및 복원","이 Mac 설정","필수 저장소","조직 정책","앱 관리"])
+            .init("보안","lock.shield",[8,23,4,1,25],["보안","공급망","보고서","시스템",pages[25]]),
+            .init("관리","slider.horizontal.3",management,management.map { pages[$0] })
         ]
     }()
     static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 인덱스 절감 통계",27:"내 문제 풀이 비교 근거 검색 코딩 자동 수정 Qwen4 JavaScript 측정 이력", 3:"Homebrew brew", 8:"ClamAV 예약 정기 검사 격리 치료 알림 LuLu KnockKnock BlockBlock OverSight", 9:"iCloud Google Exchange 메일 캘린더 연락처 미리알림 메모",
@@ -322,10 +328,12 @@ struct MenuGroup: Identifiable {
         WorkPage.remoteLLM.rawValue:"원격 LLM 환경 등록 서버 Tailscale 터널",
         WorkPage.spaces.rawValue:"모바일 채팅 Tailscale PWA 자동완성 에이전트 공간 동기화 Spaces Agents 관리형 Herdr",
         WorkPage.permissions.rawValue:"자동 승인 전체 허용 개발 권한 읽기 전용 직접 승인 자동 완성 자동완성 추천",
-        28:"원격 서버 도구 복구",19:"환경 기준 개발 도구",WorkPage.execution.rawValue:"환경 기준 eGovFrame WAS DB",WorkPage.operations.rawValue:"환경 기준",WorkPage.llm.rawValue:"환경 기준 원격 SSH",
+        WorkPage.management.rawValue:"최근 변경 복구 기록 환경 구성 다시 확인",
+        WorkPage.setup.rawValue:"새 Mac 시작 설정 마법사",
+        25:"조직 정책 관리 감사",28:"원격 서버 도구 복원 복구",19:"환경 기준 개발 도구",WorkPage.execution.rawValue:"환경 기준 eGovFrame WAS DB",WorkPage.operations.rawValue:"환경 기준",WorkPage.llm.rawValue:"환경 기준 원격 SSH",
         WorkPage.monitor.rawValue:"Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager",WorkPage.notify.rawValue:"Mattermost ntfy Slack Teams Discord Telegram Matrix Element",
-        WorkPage.remote.rawValue:"GitHub GitLab Clone 복제 Sourcetree 브랜치 커밋",5:"저장소 연결 maru-workbench agent-workbench chezmoi-dotfiles",17:"SSH 인증키 공개키 키체인 GitHub GitLab",WorkPage.app.rawValue:"업데이트 이전 버전 복원",
-        11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 점검 환경 진단 체크리스트 eGovFrame Spring", 10:"설치 제거 복원", 6:"로그인 인증 GitHub GitLab gh glab", 7:"Herdr OMP Muse Meta 뮤즈 ChatGPT dots Claude Duet AI 비서 연동 Codex Hermes Antigravity agy GitHub Copilot NVIDIA NIM", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM OMP 제공자",
+        WorkPage.remote.rawValue:"GitHub GitLab Clone 복제 Sourcetree 브랜치 커밋",5:"필수 저장소 연결 maru-workbench agent-workbench chezmoi-dotfiles",17:"SSH 인증키 공개키 키체인 GitHub GitLab",WorkPage.app.rawValue:"앱 관리 업데이트 이전 버전 복원 성능 진단 제거",
+        11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 점검 환경 진단 체크리스트 eGovFrame Spring", 10:"설치 및 복원 이 Mac 제거 터미널 설정 백업 기준 구성 비교", 6:"로그인 인증 GitHub GitLab gh glab", 7:"Herdr OMP Muse Meta 뮤즈 ChatGPT dots Claude Duet AI 비서 연동 Codex Hermes Antigravity agy GitHub Copilot NVIDIA NIM", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM OMP 제공자",
         WorkPage.sprint.rawValue:"오늘 홈 대시보드 예약 다음 작업 이어하기 시간표 주간 알림 계획서 빠른 메모 노트 자료함 LLM 개선안 제안 승인 휴지통 일괄 삭제 복원",
         WorkPage.macPreferences.rawValue:"macOS 시스템 설정 Finder 확장자 숨김 파일 Dock 자동 숨김 스크린샷 잠자기 전원 전체 디스크 손쉬운 사용 알림 프리셋 복원",
         WorkPage.connectors.rawValue:"캘린더 미리 알림 GitHub Jira Linear GitLab Slack Teams Notion Confluence Drive Graph 메일 연동 동기화",
@@ -339,21 +347,25 @@ struct MenuGroup: Identifiable {
     }
     static func results(_ input:String)->[Int] {
         let term = input.trimmingCharacters(in:.whitespacesAndNewlines)
-        if term.isEmpty {return [18,15,11,20,7,10,1,4]}
+        if term.isEmpty {return [18,15,11,20,7,WorkPage.management.rawValue,1,4]}
         return matches(term)
     }
     static func matches(_ term:String) -> [Int] {
         let words = term.split(whereSeparator:\.isWhitespace).map(String.init)
-        var direct = [Int](), related = [Int]()
+        let phrase = words.joined(separator:" ")
+        var exact = [Int](), direct = [Int](), related = [Int]()
         for entry in searchIndex {
-            if words.allSatisfy({ entry.title.localizedCaseInsensitiveContains($0) }) {
+            if pages[entry.route] == phrase {
+                exact.append(entry.route)
+            } else if words.allSatisfy({ entry.title.localizedCaseInsensitiveContains($0) }) {
                 direct.append(entry.route)
             } else if words.allSatisfy({ entry.text.localizedCaseInsensitiveContains($0) }) {
                 related.append(entry.route)
             }
         }
-        direct.append(contentsOf:related)
-        return direct
+        exact.append(contentsOf:direct)
+        exact.append(contentsOf:related)
+        return exact
     }
     private static let searchIndex:[(route:Int,title:String,text:String)] = {
         var entries = [(15,"새 프로젝트",keywords[15] ?? "새 프로젝트")]
@@ -418,6 +430,8 @@ struct Board:View {
         StudioPanel(page:StudioPage.at(26)!,refresh:m.studioRefresh,initialFolder:m.projectPath,mode:selected == 27 ? "bench":"servers")
     case WorkPage.remote.rawValue:
         RemoteBrowser(initialHost:m.remoteHost,accounts:{jump(6)},openProject:{openProject(0,$0)})
+    case WorkPage.management.rawValue:
+        ManagementOverview(ops:ops,store:sprint,office:office,navigate:jump).environmentObject(m)
     case WorkPage.setup.rawValue: essentials
     case WorkPage.app.rawValue: AppMaintenance(ops:ops,model:m)
     case 61,62: RelayPanel(route:selected,project:m.projectPath,navigate:jump)
@@ -427,6 +441,8 @@ struct Board:View {
         LLMEnvironment(remote:selected == WorkPage.remoteLLM.rawValue,refresh:m.studioRefresh,navigate:jump)
     case 19,EnvironmentTab.start...:
         if let area = ToolArea.containing(selected) { toolContent(area) }
+    case 25:
+        OrganizationPolicy(refresh:m.studioRefresh)
     case 12...17,20...26:
         if let page = StudioPage.at(selected) {
             if selected == 20 {
@@ -445,7 +461,7 @@ struct Board:View {
             }
         }
     case 11: RuntimePanel(model:runtimes)
-    case 10: OperationsPanel(ops:ops)
+    case 10: OperationsPanel(ops:ops,navigate:jump)
     case 9: OfficePanel(office:office)
     case 8:
         AntivirusPanel(av:av){jump(3)}
@@ -514,7 +530,7 @@ struct Board:View {
         if manual { agents.hubRefresh += 1 }
     case 8: av.run()
     case 9: office.load()
-    case 10,WorkPage.app.rawValue: ops.load()
+    case 10,WorkPage.management.rawValue,WorkPage.app.rawValue: ops.load()
     case 11:
         if !manual { runtimes.folder=m.projectPath }
         runtimes.load(force:manual)
@@ -522,7 +538,7 @@ struct Board:View {
     case WorkPage.sprint.rawValue, WorkPage.connectors.rawValue:
         sprint.reload()
         if manual || portfolio.snapshot == nil { portfolio.refresh() }
-    case WorkPage.macPreferences.rawValue: m.refresh()
+    case WorkPage.macPreferences.rawValue: break // MacPreferencesPanel handles local reads and refresh.
     case WorkPage.spaces.rawValue: if manual { HerdrModel.shared.update() }
     case WorkPage.permissions.rawValue: break
     case 12...17,20...28,EnvironmentTab.start...: break
@@ -537,7 +553,7 @@ struct Board:View {
     case 7: return agents.busy || assistants.busy
     case 8: return av.busy
     case 9: return office.busy
-    case 10,WorkPage.app.rawValue: return ops.busy
+    case 10,WorkPage.management.rawValue,WorkPage.app.rawValue: return ops.busy
     case 11: return runtimes.busy
     case 18,0: return portfolio.busy
     default: return false
@@ -580,7 +596,7 @@ struct Board:View {
                     .disabled(m.upcoming.isEmpty).help("다음 화면 (⌘])")
             }
             ToolbarItemGroup(placement:.primaryAction) {
-                ActivityButton(open:openProject)
+                ActivityButton(open:openProject,ops:ops)
                 if !ProjectSection.contains(selected) || selected == 0 || m.projectPath == nil {
                     Button("새로고침",systemImage:"arrow.clockwise"){reload(selected,manual:true)}
                         .keyboardShortcut("r").disabled(refreshBusy).help("현재 화면 새로고침 (⌘R)")
@@ -608,12 +624,6 @@ struct Board:View {
     }
     .frame(minWidth:810,minHeight:540)
     .tint(.indigo)
-    .sheet(isPresented:$m.setup){ recoverySheet }
-    .task {
-        guard !m.checkedSetup else {return}
-        m.checkedSetup=true
-        if await EssentialPanel.needsSetup(), selected == 18, !m.creating, !m.palette {m.setup=true}
-    }
     .onAppear {
         NSApp.applicationIconImage = Self.artwork
         locations.update()
@@ -650,7 +660,7 @@ struct Board:View {
  @StateObject var m=Model()
  @StateObject var locations=Locations()
  @Environment(\.openWindow) var open
- private var presenting:Bool { m.creating || m.palette || m.setup }
+ private var presenting:Bool { m.creating || m.palette }
  var body:some Scene {
     Window("MARU WorkBench",id:"main"){Board(m:m,locations:locations)}.defaultSize(width:1120,height:780)
         .commands {

@@ -351,7 +351,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
             precondition(required.filter{$0.state != "ready"}.map(\.id) == (parent.isEmpty ? [] : [parent]))
         }
         let groups = MenuGroup.all
-        precondition(groups.first{$0.title=="보안"}?.labels == ["보안","공급망","보고서","시스템"])
+        precondition(MenuGroup.scope(25) == "보안")
         precondition(MenuGroup.matches("SSH 설정")==[17] && MenuGroup.matches("인터넷 계정")==[9])
         let accountData = #"{"accounts":[{"id":"a","label":"Mail","provider":"IMAP","services":[{"id":"mail","label":"메일","active":null,"count":null,"unit":"건","note":""}]}],"notice":"","issue":"일부 서비스 확인 필요"}"#
         let partialAccounts = try JSONDecoder().decode(InternetAccounts.self,from:Data(accountData.utf8))
@@ -383,7 +383,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         precondition(details.searchRoutes.contains(WorkPage.backup.rawValue))
         details.command = "  SSH    GitLab  "
         precondition(details.searchRoutes == [17])
-        precondition(MenuGroup.parent(21)==18 && MenuGroup.parent(28)==10)
+        precondition(MenuGroup.parent(21)==18 && MenuGroup.parent(28)==28)
         precondition(MenuGroup.matches("모바일 채팅")==[WorkPage.spaces.rawValue])
         let github = GitHubModel()
         github.update("GitHub CLI\ttest-user\n@agents-workbench\n브랜치\tfeature/ui\n미해결 충돌 파일\t2\nPush 대상\t미설정 또는 불일치")

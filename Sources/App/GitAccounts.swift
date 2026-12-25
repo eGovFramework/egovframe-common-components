@@ -139,7 +139,7 @@ struct GitAccountsPanel: View {
                         Button("\(state.tool) 설치…") { installCLI=true }
                             .confirmationDialog("Homebrew로 \(state.tool)을 설치할까요?",isPresented:$installCLI,titleVisibility:.visible) {
                                 Button("설치"){state.perform("install-cli",[state.host,"--approve"])}
-                            } message: { Text("brew install --formula \(state.tool)\n필수 저장소 연결 전에도 설치할 수 있습니다. 의존성이 추가될 수 있습니다.") }
+                            } message: { Text("brew install --formula \(state.tool)\n구성 저장소 연결 전에도 설치할 수 있습니다. 의존성이 추가될 수 있습니다.") }
                         Button("패키지 관리", action:packages)
                         Link("Homebrew 안내",destination:URL(string:"https://brew.sh/ko/")!)
                     }

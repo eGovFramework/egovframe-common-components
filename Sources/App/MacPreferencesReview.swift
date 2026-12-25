@@ -101,11 +101,12 @@ struct MacChangeHistory: View {
     @ObservedObject var store: MacPreferencesStore
     let query: String
     @Binding var preview: ChangeSet?
+    let selectedID: UUID?
 
     var body: some View {
         let rows = store.history.flatMap(\.changes)
         let restored = Set(rows.compactMap { $0.result == .verified ? $0.restoring : nil })
-        let matches = rows.filter { $0.setting.matches(query) }
+        let matches = rows.filter { (selectedID == nil || selectedID == $0.id) && $0.setting.matches(query) }
         Section("변경 기록 · 이 Mac") {
             if matches.isEmpty { Text("해당하는 변경 기록이 없습니다.").foregroundStyle(.secondary) }
             ForEach(matches) { change in

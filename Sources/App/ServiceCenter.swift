@@ -134,7 +134,7 @@ private struct ServiceSection: View {
             Button("Time Machine 설정") { openSettings("com.apple.TimeMachine-Settings.extension") }
             if let navigate {
                 Button("설정 백업·복원") { navigate(10,profile) }
-                Button("서버 도구 복원") { navigate(28,profile) }
+                Button(pages[28]) { navigate(28,profile) }
             }
         }.fixedSize()
     }

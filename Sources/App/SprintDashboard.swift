@@ -19,7 +19,7 @@ struct SprintDashboard: View {
             MacReadinessSummary(navigate:navigate)
             SprintReminderControls(store:store)
         case .schedule:
-            SprintSchedulePanel(store:store,projects:projects)
+            SprintSchedulePanel(store:store,projects:projects,navigate:navigate)
                 .disclosureGroupStyle(SprintDisclosureStyle())
         case .notes:
             SprintNotebookPanel(store:store,projects:projects)

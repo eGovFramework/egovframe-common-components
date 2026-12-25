@@ -6,6 +6,7 @@ import Combine
     private let system = MacPreferencesSystem.shared
     @Published var selection = MacSetting.extensions
     @Published var focusRevision = 0
+    var requestedHistory: UUID?
     @Published private(set) var observations: [MacSetting: SettingObservation] = [:]
     @Published private(set) var history: [ChangeSet] = []
     @Published var notice = ""

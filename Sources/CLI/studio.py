@@ -37,7 +37,7 @@ def policy():
         if src.exists():
             file = src
     raw = runtime.read(file)
-    require(raw,"설치 규격이 없습니다. 관리 → 필수 저장소에서 chezmoi-dotfiles를 연결하세요.")
+    require(raw,"설치 규격이 없습니다. 관리 → 구성 저장소에서 chezmoi-dotfiles를 연결하세요.")
     data = json.loads(raw)
     require(data["version"]==1,"dotfiles 정책을 확인하세요.")
     for page, allowed in PACKAGES.items():

@@ -7,7 +7,7 @@ extension MenuGroup {
         case 7: return .teal
         case 8: return .orange
         case 2: return .blue
-        case 10: return .secondary
+        case WorkPage.management.rawValue: return .secondary
         default: return .purple
         }
     }

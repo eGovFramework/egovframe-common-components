@@ -6,6 +6,7 @@ enum WorkPage: Int, CaseIterable {
     case usage, cooperation, spaces, permissions
     case macLLM, remoteLLM
     case sprint, macPreferences, connectors
+    case management
     var title: String {
         switch self {
         case .remote: return "원격 저장소"
@@ -17,7 +18,8 @@ enum WorkPage: Int, CaseIterable {
         case .notify: return "운영 소통"
         case .backup: return "백업 및 복구"
         case .setup: return "초기 설정 마법사"
-        case .app: return "앱 관리"
+        case .app: return "앱 업데이트·복구"
+        case .management: return "환경 개요"
         case .usage: return "구독 및 사용량"
         case .cooperation: return "협업 및 자동 전환"
         case .spaces: return "Herdr 공간"
@@ -40,6 +42,7 @@ enum WorkPage: Int, CaseIterable {
         case .backup: return "externaldrive"
         case .setup: return "wand.and.stars"
         case .app: return "app.badge"
+        case .management: return "rectangle.grid.2x2"
         case .usage: return "chart.bar"
         case .cooperation: return "arrow.triangle.swap"
         case .spaces: return "rectangle.3.group"
@@ -143,7 +146,7 @@ struct WorkbenchPicker: View {
         ViewThatFits(in: .horizontal) {
             row(routes.indices, icons: true)
             row(routes.indices)
-            if routes.count > 3 {
+            if routes.count > 3 && routes.first != WorkPage.management.rawValue {
                 let split = (routes.count + 1) / 2
                 VStack(alignment: .leading, spacing: 2) {
                     row(0..<split)
@@ -249,35 +252,40 @@ extension Board {
             WorkbenchPicker(title:group.title,routes:group.routes,labels:group.labels,
                             selection:Binding(get:{MenuGroup.parent(selected)},set:jump))
             if MenuGroup.parent(selected) == 10 {
-                Picker("설치 및 복원",selection:Binding(get:{selected},set:jump)) {
+                Picker(pages[10],selection:Binding(get:{selected},set:jump)) {
                     Text("이 Mac").tag(10)
-                    Text("서버 도구 복원").tag(28)
                     Text(WorkPage.setup.title).tag(WorkPage.setup.rawValue)
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:440).padding(.top,4)
             }
         }
     }
-    func leaveSetup(_ route:Int) {
-        m.setup = false
-        jump(route)
-    }
     var essentials:some View {
-        EssentialPanel(openProject:{path in
-            m.setup=false
-            // Opening from the setup sheet does not change screens, so a just-cloned repository needs a rescan.
-            if selected == 18 || ProjectSection.contains(selected) {portfolio.refresh()}
-            openProject(0,path)
-        },accounts:{leaveSetup(6)},ssh:{leaveSetup(17)},install:{leaveSetup(19)})
+        EssentialPanel(repositoryName:m.repository,openProject:{openProject(0,$0)},
+                       accounts:{jump(6)},ssh:{jump(17)},install:{jump(10)})
     }
-    var recoverySheet:some View {
-        VStack(spacing:0) {
-            HStack {
-                Label("초기 설정 · 필수 저장소",systemImage:"externaldrive.connected.to.line.below").font(.title2.bold())
-                Spacer()
-                Button("나중에 설정"){m.setup=false}.keyboardShortcut(.cancelAction)
-            }.padding()
-            Divider()
-            Form { essentials }.formStyle(.grouped)
-        }.frame(minWidth:680,idealWidth:760,minHeight:460,idealHeight:590)
+}
+
+private struct PolicyRegistration: View {
+    let connect: () -> Void
+    var body: some View {
+        Section("조직 정책 및 감사") {
+            Text("조직에 등록한 Mac에서만 사용합니다. 개인 환경에는 계정이 필요하지 않습니다.")
+            Text("관리자에게 개별 토큰을 받아 ~/.config/maru/control.token에 저장한 뒤 조회하세요.")
+                .textSelection(.enabled)
+            Button("정책 서버 조회",systemImage:"network",action:connect)
+        }
+    }
+}
+
+struct OrganizationPolicy: View {
+    let refresh: Int
+    @ViewState private var connected = false
+
+    var body: some View {
+        if connected {
+            StudioPanel(page:StudioPage.at(25)!,refresh:refresh,initialFolder:nil)
+        } else {
+            PolicyRegistration { connected = true }
+        }
     }
 }

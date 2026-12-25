@@ -26,6 +26,7 @@ private enum ScheduleSheet: Identifiable {
 struct SprintSchedulePanel: View {
     @ObservedObject var store: SprintStore
     let projects: [Inventory.Project]
+    let navigate: (Int) -> Void
     @ViewState private var project: String?
     @ViewState private var query = ""
     @ViewState private var sheet: ScheduleSheet?
@@ -187,7 +188,10 @@ struct SprintSchedulePanel: View {
         Text("다음 행동 · \(task.next.isEmpty ? "미지정" : task.next)").textSelection(.enabled)
         if !task.criteria.isEmpty { Text("완료 조건 · \(task.criteria)").textSelection(.enabled) }
         if let ref = task.externalID {
-            if SprintSchedule.imported(ref) { Text("가져온 이슈 연결됨") }
+            if let check = ManagementCheck.resolve(ref) {
+                Button("환경 개요에서 재점검", systemImage: "checklist") { navigate(WorkPage.management.rawValue) }
+                    .help(check.title + " · 작업 완료와 실제 점검 결과는 별개입니다.")
+            } else if SprintSchedule.imported(ref) { Text("가져온 이슈 연결됨") }
             else { Text("참조 · \(ref)").textSelection(.enabled) }
         }
         if let checkpoint = task.checkpoint { Text("체크포인트 · \(checkpoint)").textSelection(.enabled) }

@@ -136,17 +136,13 @@ private struct EssentialPlan: Identifiable {
 }
 
 struct EssentialPanel: View {
+    let repositoryName: String?
     let openProject: (String) -> Void
     let accounts, ssh, install: () -> Void
     @StateObject private var setup = EssentialSetup()
     @ViewState private var offline = false
     @ViewState private var useSSH = false
     private var cloneAction: String { useSSH ? "clone-ssh" : "clone" }
-
-    nonisolated static func needsSetup() async -> Bool {
-        guard let status = try? await essentialQuery(EssentialStatus.self,["status"]) else { return false }
-        return status.repos.contains { !$0.ready }
-    }
 
     var body: some View {
         Section {
@@ -173,12 +169,17 @@ struct EssentialPanel: View {
         .onWorkbenchRefresh { if setup.plan == nil { setup.reload() } }
         .sheet(item:$setup.plan) { plan in confirmation(plan) }
         if let status = setup.status {
+            let focused = status.repos.first { $0.name == repositoryName || $0.title == repositoryName }
             Group {
+                if let focused { repository(focused,status) }
                 preparation(status)
                 destinations(status)
-                ForEach(status.repos) { repo in repository(repo,status) }
+                ForEach(status.repos) { repo in
+                    if repo.id != focused?.id { repository(repo,status) }
+                }
                 Section {
-                    Button("환경 확인 및 설치…",systemImage:"shippingbox",action:install)
+                    Button(status.connected == status.repos.count ? "설치할 항목 검토" : "남은 저장소 연결 건너뛰고 설치 항목 검토",
+                           systemImage:"shippingbox",action:install)
                 } header: {
                     WBSectionTitle("3 · 개발 환경 준비", symbol: "shippingbox")
                 } footer: {

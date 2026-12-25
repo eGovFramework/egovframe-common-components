@@ -618,7 +618,7 @@ struct StandardsPanel: View {
                 .foregroundStyle(.secondary)
             CheckFeedback(model: model)
             if model.profile == "llm" || model.profile == "personal" {
-                Button("원격 서버 도구 복원…",systemImage:"server.rack") { navigate(28,model.profile) }
+                Button(pages[28],systemImage:"server.rack") { navigate(28,model.profile) }
             }
         }.disabled(model.busy)
         if let data = model.report, data.profile == model.profile {

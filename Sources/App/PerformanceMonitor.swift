@@ -83,6 +83,7 @@ final class PerformanceMonitor: @unchecked Sendable {
     ]
 
     fileprivate var snapshot: Measurements { lock.withLock { measurements } }
+    var launchMilliseconds: Int? { lock.withLock { measurements.launch.map { Int(($0 * 1000).rounded()) } } }
 
     private func notify() {
         NotificationCenter.default.post(name: Self.changed, object: nil)

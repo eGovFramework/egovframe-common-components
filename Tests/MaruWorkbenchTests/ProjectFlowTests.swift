@@ -62,6 +62,39 @@ struct ProjectFlowTests {
         #expect(model.searchScope.isEmpty && model.searchRoutes.contains(18))
     }
 
+    @Test @MainActor func legacyManagementPinsAndSearchOpenTheSameDetails() throws {
+        let suite = "ManagementPins-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let old = [(10,"설치 및 복원"),(28,"서버 도구 복원"),(5,"필수 저장소"),(25,"조직 정책"),
+                   (59,"초기 설정 마법사"),(60,"앱 관리"),(68,"이 Mac 설정")]
+        defaults.set(old.map { $0.0 },forKey:"pinnedScreens")
+        let pins = WorkbenchPins(defaults:defaults)
+        let model = Model()
+        let management = MenuGroup.all[6]
+        model.navigate(management.id)
+        #expect(model.tab == WorkPage.management.rawValue)
+        #expect(management.routes == [WorkPage.management.rawValue,10,68,5,28,60])
+        #expect(pins.routes == old.map { $0.0 })
+        for (route,term) in old {
+            model.showPalette()
+            model.command = term
+            #expect(model.searchRoutes.first == route)
+            #expect(MenuGroup.scope(route) == (route == 25 ? "보안":"관리"))
+            #expect(MenuGroup.parent(route) == (route == 59 ? 10:route))
+        }
+        #expect(MenuGroup.matches("개발 환경").first == 10)
+        model.navigate(5,repository:"chezmoi-dotfiles")
+        model.navigate(28)
+        #expect(model.repository == nil)
+        model.travel(back:true)
+        #expect(model.tab == 5 && model.repository == "chezmoi-dotfiles")
+        model.travel(back:true)
+        #expect(model.tab == management.id && model.repository == nil)
+        model.travel(back:false)
+        #expect(model.repository == "chezmoi-dotfiles")
+    }
+
     @Test func llmNavigationKeepsRegistrationAndInspectionSeparate() throws {
         let local = WorkPage.macLLM.rawValue, remote = WorkPage.remoteLLM.rawValue
         #expect(MenuGroup.owner(of: remote).id == local)

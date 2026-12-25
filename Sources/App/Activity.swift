@@ -53,6 +53,7 @@ struct ActivityButton: View {
     @ViewState private var presented = false
     @ViewState private var background = [String: Int]()
     let open: (Int, String?) -> Void
+    @ObservedObject var ops: Operations
 
     var body: some View {
         let count = runs.entries.filter(\.running).count + background.values.reduce(0, +)
@@ -111,7 +112,20 @@ struct ActivityButton: View {
                         if !background.isEmpty {
                             Section("실행 중인 백그라운드 명령") {
                                 ForEach(background.keys.sorted(), id: \.self) { name in
-                                    LabeledContent(name, value: "\(background[name] ?? 0)개")
+                                    if name == "ops", let route = ops.runningRoute {
+                                        Button {
+                                            presented = false
+                                            open(route, nil)
+                                        } label: {
+                                            HStack {
+                                                Text(pages[route])
+                                                Spacer()
+                                                if ops.total > 0 { Text("\(ops.completed) / \(ops.total)개 완료") }
+                                                else { Text("진행 중") }
+                                                Image(systemName: "chevron.right")
+                                            }.contentShape(Rectangle())
+                                        }.buttonStyle(.plain)
+                                    } else { LabeledContent(name, value: "\(background[name] ?? 0)개") }
                                 }
                             }
                         }

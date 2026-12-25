@@ -47,6 +47,21 @@ import Testing
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         defer { try? FileManager.default.removeItem(at: directory) }
         let workspace = SprintStore(directory: directory)
+        let operations = Operations()
+        operations.plan = try ManagementTests.sample()
+        let management = MenuGroup.owner(of: WorkPage.management.rawValue)
+        for compact in [false, true] {
+            let panel = VStack(spacing: 0) {
+                WorkbenchPicker(title: management.title, routes: management.routes, labels: management.labels, selection: .constant(management.id))
+                    .padding(12)
+                Divider()
+                Form {
+                    ManagementOverview(ops: operations, store: workspace, office: OfficeModel(), navigate: { model.navigate($0) })
+                        .environmentObject(model)
+                }.formStyle(.grouped)
+            }.dynamicTypeSize(compact ? .accessibility2 : .large)
+            try await capture(compact ? "management-compact" : "management", size: CGSize(width: compact ? 470 : 930, height: 825), dark: compact, panel)
+        }
         let now = Date()
         let sprint = Sprint(title: "로그인 경험 개선", goal: "오류 재현부터 복구까지", start: now, end: now.addingTimeInterval(604800))
         let task = SprintTask(sprintID: sprint.id, project: projects[0].path, title: "인증 오류 재현", next: "만료된 인증으로 복구 화면 확인")

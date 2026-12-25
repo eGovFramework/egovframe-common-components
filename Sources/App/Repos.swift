@@ -81,7 +81,7 @@ struct GitHubPanel:View {
             }
             Text("GitHub에 연결해 공개 범위와 계정을 확인합니다. 로컬 브랜치 비교는 마지막으로 가져온 기록 기준입니다.").foregroundStyle(.secondary)
             if !model.notice.isEmpty { Text(model.notice).textSelection(.enabled) }
-        } header: { Text("필수 저장소 · Git 작성자 및 보호 설정") }
+        } header: { Text("구성 저장소 · Git 작성자 및 보호 설정") }
         ForEach(model.repositories) { repo in
             GitIdentityPanel(model:model,repo:repo)
         }
@@ -127,7 +127,7 @@ private struct GitIdentityPanel:View {
                         Button("취소",role:.cancel){}
                     }
             } else {
-                Text("푸시는 관리 → 필수 저장소에서 게시할 커밋과 남는 로컬 변경을 확인한 뒤 실행합니다.").font(.caption).foregroundStyle(.secondary)
+                Text("푸시는 관리 → 구성 저장소에서 게시할 커밋과 남는 로컬 변경을 확인한 뒤 실행합니다.").font(.caption).foregroundStyle(.secondary)
             }
         }.disabled(model.busy)
     }
