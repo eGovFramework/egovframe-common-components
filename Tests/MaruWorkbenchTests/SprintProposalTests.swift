@@ -49,6 +49,25 @@ struct SprintProposalTests {
         #expect(context(SprintData(notes: [memo, other])).excerpts.isEmpty)
     }
 
+    @Test func onlyOneCompleteFinalAnswerCanBecomeADraft() throws {
+        let input = context(SprintData(notes: [plan, memo]))
+        let expected = try SprintProposal.decode(response, context: input).changes
+        let fenced = "```json\n\(response)\n```"
+        let reasoning = "<think>예시: {\"changes\":[]}</think>"
+        for output in [fenced, "```JSON\r\n\(response)\r\n```", "```\n\(response)\n```",
+                       "\(reasoning)\n\(fenced)", "\(reasoning)\(response)"] {
+            let draft = try SprintProposal.decode(output, context: input)
+            #expect(draft.changes == expected)
+        }
+        for output in ["<think>\(response)</think>", "<think>\(fenced)", "\(response)</think>",
+                       "\(reasoning)\(reasoning)\(response)", "설명\n\(fenced)", "\(fenced)\n끝",
+                       "\(fenced)\n\(fenced)", "\(response)\(response)", "```js\n\(response)\n```",
+                       "```json\n\(response)", fenced.replacingOccurrences(of: "[2,4]", with: "[90]"),
+                       "<think>\(String(repeating: "한", count: 22000))</think>\(response)"] {
+            #expect(throws: SprintIssue.self) { try SprintProposal.decode(output, context: input) }
+        }
+    }
+
     @Test func invalidModelOutputCannotBecomeDraft() throws {
         let input = context(SprintData(notes: [plan, memo]))
         let bad = [response.replacingOccurrences(of: "[2,4]", with: "[2,90]"),

@@ -84,15 +84,44 @@ struct SprintProposal: Identifiable, Codable, Equatable {
 
     func source(_ id: Int) -> SprintExcerpt? { context.excerpts.first { $0.id == id } }
 
+    // Some compatible servers still frame the final answer in JSON mode.
+    // Unwrap only whole envelopes; never search prose or reasoning for a patch.
+    private static func answerBytes(_ text: String) throws -> Data {
+        guard text.utf8.count <= 65536 else { throw SprintIssue("응답 크기 초과") }
+        var answer = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if answer.hasPrefix("<think>") {
+            guard let end = answer.range(of: "</think>"),
+                  !answer[..<end.lowerBound].dropFirst("<think>".count).contains("<think>") else {
+                throw SprintIssue("모델의 추론 구간이 올바르게 닫히지 않았습니다.")
+            }
+            answer = answer[end.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if answer.hasPrefix("```") {
+            guard let start = answer.firstIndex(where: \.isNewline),
+                  let end = answer.lastIndex(where: \.isNewline), start < end,
+                  ["```", "```json"].contains(answer[..<start].trimmingCharacters(in: .whitespaces).lowercased()),
+                  answer[answer.index(after: end)...].trimmingCharacters(in: .whitespaces) == "```" else {
+                throw SprintIssue("완성된 JSON 코드 블록 하나만 허용합니다.")
+            }
+            return Data(answer[answer.index(after: start)..<end].utf8)
+        }
+        return Data(answer.utf8)
+    }
+
     static func decode(_ text: String, context: SprintProposalContext) throws -> Self {
         struct Answer: Decodable { let changes: [Patch] }
-        guard text.utf8.count <= 65536 else { throw SprintIssue("응답 크기 초과") }
-        let bytes = Data(text.utf8)
+        let bytes = try answerBytes(text)
         let fields: Set<String> = ["id","kind","target","before","after","criteria","citations","reason","effect","risk","question","dependencies"]
-        guard let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any], object.count == 1,
-              let changes = object["changes"] as? [[String: Any]], changes.allSatisfy({ Set($0.keys) == fields }),
+        guard let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
+            throw SprintIssue("응답이 완성된 JSON 객체가 아닙니다. 발췌 범위를 줄이거나 JSON 출력을 지원하는 모델을 선택하세요.")
+        }
+        guard object.count == 1, let changes = object["changes"] as? [[String: Any]],
+              (1...16).contains(changes.count) else { throw SprintIssue("응답에는 changes 배열 하나와 변경안 1~16개가 필요합니다.") }
+        guard changes.allSatisfy({ Set($0.keys) == fields }),
               let result = try? JSONDecoder().decode(Answer.self, from: bytes),
-              (1...16).contains(result.changes.count) else { throw SprintIssue("응답 형식 또는 크기 오류 · 완성된 JSON 변경안만 허용합니다.") }
+              result.changes.count == changes.count else {
+            throw SprintIssue("변경안 필드·자료형 또는 변경 종류가 요청한 형식과 다릅니다.")
+        }
         let proposal = Self(context: context, changes: result.changes.map { Change(patch: $0, sprintID: context.sprintID) })
         for (index, change) in proposal.changes.enumerated() {
             let patch = change.patch

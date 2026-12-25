@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,6 +7,40 @@ from uuid import uuid4
 
 import sprint_remote as remote
 import sprint_proposal as proposal
+
+
+class ProposalTransport(unittest.TestCase):
+    def complete(self, message, *, model='chosen', finish='stop'):
+        with patch.object(proposal.ai, 'allowed'), patch.object(proposal.ai, 'HTTPConnection') as http:
+            client = http.return_value
+            response = client.getresponse.return_value
+            response.status = 200
+            response.read.return_value = json.dumps(dict(
+                model=model, choices=[dict(finish_reason=finish, message=message)])).encode()
+            try:
+                return proposal.complete('http://127.0.0.1:8080/v1', 'chosen', False, '스프린트 개선안')
+            finally:
+                self.assertEqual(client.request.call_count, 1)
+                body = json.loads(client.request.call_args.args[2])
+                self.assertEqual(body['response_format'], {'type': 'json_object'})
+                self.assertEqual(body['model'], 'chosen')
+
+    def test_final_content_is_not_mixed_with_reasoning(self):
+        answer = '{"changes":[{"id":1}]}'
+        for content in (answer, [dict(type='text', text=answer)]):
+            self.assertEqual(self.complete(dict(content=content, reasoning_content='{"changes":[]}')), answer)
+
+    def test_incomplete_or_ambiguous_answers_are_not_retried(self):
+        part = dict(type='text', text='{}')
+        for message in (dict(content=None, reasoning_content='{}'), dict(content=[part, part]),
+                        dict(content=[dict(type='reasoning', text='{}')]), dict(content='{}', refusal='no'),
+                        dict(content='{}', tool_calls=[{}]), dict(content='{}', function_call={'name': 'x'})):
+            with self.assertRaises(ValueError):
+                self.complete(message)
+        with self.assertRaises(ValueError):
+            self.complete(dict(content='{}'), finish='length')
+        with self.assertRaises(ValueError):
+            self.complete(dict(content='{}'), model='other')
 
 
 class SelectiveRead(unittest.TestCase):

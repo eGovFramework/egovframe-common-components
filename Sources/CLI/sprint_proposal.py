@@ -48,7 +48,8 @@ def complete(base, model, auth, prompt):
     url = urlsplit(base)
     client = (ai.HTTPSConnection if url.scheme == 'https' else ai.HTTPConnection)(url.hostname, url.port, timeout=90)
     try:
-        body = dict(model=model, messages=[dict(role='user', content=prompt)], stream=False, max_tokens=4096)
+        body = dict(model=model, messages=[dict(role='user', content=prompt)], stream=False, max_tokens=4096,
+                    response_format={'type': 'json_object'}, temperature=0)
         client.request('POST', '/v1/chat/completions', json.dumps(body).encode(), headers)
         response = client.getresponse()
         require(response.status == 200, 'HTTP 오류')
@@ -56,9 +57,18 @@ def complete(base, model, auth, prompt):
         require(len(raw) <= 1048576, '응답 크기 초과')
         data = json.loads(raw)
         choice, = data['choices']
+        message = choice['message']
         require(data['model'] == model and choice['finish_reason'] == 'stop' and
-                not choice['message'].get('tool_calls') and not choice['message'].get('function_call'), '응답 중단')
-        return choice['message']['content']
+                not message.get('tool_calls') and not message.get('function_call') and
+                not message.get('refusal'), '응답 중단')
+        # Never concatenate reasoning, tool output or multiple candidate answers.
+        content = message['content']
+        if isinstance(content, list):
+            part, = content
+            require(part['type'] == 'text', '텍스트 응답 필요')
+            content = part['text']
+        require(isinstance(content, str) and content.strip(), '텍스트 응답 필요')
+        return content
     finally:
         client.close()
 
@@ -104,7 +114,7 @@ def main():
         result = models() if request == {'catalog': True} else generate(request)
     except KeyboardInterrupt:
         result = dict(message='요청이 취소됐거나 시간이 초과됐습니다. 자동 재시도하지 않습니다.')
-    except (ValueError, TypeError, AttributeError, KeyError, IndexError, OSError, HTTPException, subprocess.SubprocessError):
+    except (ValueError, TypeError, AttributeError, KeyError, IndexError, RecursionError, OSError, HTTPException, subprocess.SubprocessError):
         # Provider errors can contain the prompt or credentials.
         result = dict(message='모델 연결·처리 위치·권한 또는 응답을 확인하세요. 다른 모델로 재시도하지 않았습니다.')
     print(json.dumps(result, ensure_ascii=False))
