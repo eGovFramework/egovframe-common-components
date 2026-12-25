@@ -21,7 +21,7 @@ def command(target):
 
 def network_allowed():
     try:
-        local_ai.allowed('http://127.0.0.1:8080/v1')
+        local_ai.require_online()
     except (ValueError,OSError,KeyError,TypeError):
         return False
     return True

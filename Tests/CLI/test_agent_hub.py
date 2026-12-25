@@ -27,7 +27,7 @@ class AgentHub(unittest.TestCase):
         self.patch(patch.object(hub.w,'repo',side_effect=ValueError('unconnected')))
         self.patch(patch.object(hub.lab_inference,'executable',return_value=str(self.binary)))
         self.catalog = self.patch(patch.object(hub.lab_inference,'catalog',return_value=([dict(id='provider/test',label='Test')],'')))
-        self.allowed = self.patch(patch.object(hub.local_ai,'allowed'))
+        self.allowed = self.patch(patch.object(hub.local_ai,'require_online'))
         self.opened = self.patch(patch.object(hub.w,'run'))
 
     def patch(self, obj):

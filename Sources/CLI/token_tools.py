@@ -19,13 +19,13 @@ LABELS={'rtk':'RTK · 명령 출력 요약','context-mode':'Context Mode · 대�
 
 
 def install(key):
-    local_ai.allowed('http://127.0.0.1:8080/v1')
+    local_ai.require_online()
     path=tools.install(key)
     return f'{key} {tools.version(path)} 설치 확인 · {path}'
 
 
 def latest():
-    local_ai.allowed('http://127.0.0.1:8080/v1')
+    local_ai.require_online()
     results=[]
     for key in tools.LOCAL:
         url=('https://api.github.com/repos/rtk-ai/rtk/releases/latest' if key=='rtk' else

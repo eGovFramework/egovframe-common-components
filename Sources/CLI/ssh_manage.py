@@ -282,7 +282,7 @@ def git_op(action,req,apply):
 
 def peers():
     import local_ai
-    local_ai.allowed("http://127.0.0.1:8080/v1")
+    local_ai.require_online()
     cmd=next((p for p in ("/usr/local/bin/tailscale","/opt/homebrew/bin/tailscale") if Path(p).is_file()),None)
     require(cmd,"Tailscale CLI가 필요합니다.")
     result=run(cmd,"status","--json")
@@ -297,7 +297,7 @@ def peers():
 def wifi_network():
     import ipaddress
     import local_ai
-    local_ai.allowed("http://127.0.0.1:8080/v1")
+    local_ai.require_online()
     ports=run("/usr/sbin/networksetup","-listallhardwareports").stdout
     match=re.search(r"Hardware Port: (?:Wi-Fi|AirPort)\s+Device: (en[0-9]+)",ports)
     require(match,"Wi-Fi 인터페이스가 없습니다.")

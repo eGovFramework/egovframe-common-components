@@ -89,7 +89,7 @@ def status(include_models=True):
         project_task = pool.submit(_project_rows)
         versions = {name:pool.submit(version,path) for name,path in paths.items() if path}
         try:
-            local_ai.allowed('http://127.0.0.1:8080/v1')
+            local_ai.require_online()
         except (ValueError,OSError) as exc:
             restriction = str(exc) or '개발환경 네트워크 프로필을 확인하세요.'
         else:
@@ -118,7 +118,7 @@ def launch(args, token=None):
             and any(portfolio.path_key(p)==portfolio.path_key(root) and root.samefile(p) for p in projects()[0]),
             '프로젝트가 변경됐습니다. 목록을 새로고침하세요.')
     if name!='herdr':
-        local_ai.allowed('http://127.0.0.1:8080/v1')
+        local_ai.require_online()
     info = root.stat()
     state = [info.st_dev, info.st_ino]
     page = studio.Page('agent-hub',root)

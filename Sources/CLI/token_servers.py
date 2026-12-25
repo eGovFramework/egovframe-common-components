@@ -34,7 +34,7 @@ def target(role):
 
 
 def connection(role):
-    local_ai.allowed("http://127.0.0.1:8080/v1")
+    local_ai.require_online()
     cfg=target(role)
     if cfg:
         devices=[d for d in ssh.peers() if d['host'].lower()==f'maru-{role}-server' and d['online']]
@@ -260,7 +260,7 @@ def _comparison(result,local,*,restoring=False):
 def panel(page):
     blocked=''
     try:
-        local_ai.allowed('http://127.0.0.1:8080/v1')
+        local_ai.require_online()
     except (OSError,ValueError,KeyError,TypeError,AttributeError) as e:
         blocked='기기 오프라인 모드' if '오프라인' in str(e) else '연결 제한 · 개발환경 프로필 확인 필요'
     for role,label in tools.ROLE_LABELS.items():

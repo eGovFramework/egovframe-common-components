@@ -74,7 +74,7 @@ def installed(key):
 
 def permission():
     # Reuse the personal-profile and offline gates without contacting a service.
-    local_ai.allowed('http://127.0.0.1:8080/v1')
+    local_ai.require_online()
 
 
 def status():

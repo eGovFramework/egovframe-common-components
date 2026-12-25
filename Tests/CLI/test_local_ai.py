@@ -323,6 +323,8 @@ class Endpoints(unittest.TestCase):
         pending = {'valid':False,'unconfigured':True}
         with patch.object(ai.network,'read_profile',return_value=('personal',pending)):
             self.assertEqual(ai.allowed(ai.address('localhost:8081')), '이 Mac')
+            with self.assertRaises(ValueError):
+                ai.require_online()
             for address in ['localhost:18765','https://127.0.0.1:18765','100.100.1.2:8081']:
                 with self.assertRaises(ValueError):
                     ai.allowed(ai.address(address))

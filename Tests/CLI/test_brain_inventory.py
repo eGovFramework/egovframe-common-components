@@ -51,14 +51,14 @@ class BrainInventory(unittest.TestCase):
                 self.assertNotIn('/private',str(rows))
 
     def test_policy_denial_prevents_ssh(self):
-        with patch.object(servers.local_ai,'allowed',side_effect=ValueError('offline')),patch.object(subprocess,'run') as run:
+        with patch.object(servers.local_ai,'require_online',side_effect=ValueError('offline')),patch.object(subprocess,'run') as run:
             with self.assertRaisesRegex(ValueError,'offline'):
                 servers.inventory()
             run.assert_not_called()
 
     def test_ssh_errors_and_untrusted_output_are_not_displayed(self):
         states=dict.fromkeys(brain.EVIDENCE,'ready')
-        with patch.object(servers.local_ai,'allowed'),patch.object(servers,'target',return_value=None),patch.object(subprocess,'run') as run:
+        with patch.object(servers.local_ai,'require_online'),patch.object(servers,'target',return_value=None),patch.object(subprocess,'run') as run:
             run.return_value=subprocess.CompletedProcess([],0,json.dumps(states).encode())
             self.assertEqual(servers.inventory()['health'],('ready','8080 /health HTTP 200'))
             args=run.call_args.args[0]

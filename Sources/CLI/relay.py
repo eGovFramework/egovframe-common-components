@@ -66,7 +66,7 @@ def lock(path, wait=False):
 
 def personal():
     import local_ai
-    local_ai.allowed('http://127.0.0.1:8080/v1')
+    local_ai.require_online()
 
 
 def rejected_models():

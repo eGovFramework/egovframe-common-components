@@ -19,7 +19,7 @@ class RemoteToolPlans(unittest.TestCase):
         self.replace(servers.w, 'STATE', self.root)
         self.replace(servers.ssh, 'SSH', self.root)
         self.replace(servers, 'TARGETS', self.root/'targets.json')
-        self.policy = self.replace(servers.local_ai, 'allowed')
+        self.policy = self.replace(servers.local_ai, 'require_online')
         self.connect = self.replace(servers, 'connection', return_value=['ssh'])
         self.local = self.replace(worker, 'tool_versions', return_value={'rtk':'1.0.0'})
         self.run = self.replace(subprocess, 'run')

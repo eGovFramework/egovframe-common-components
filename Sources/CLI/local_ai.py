@@ -42,10 +42,8 @@ def binding(base):
     return HOME/".config/maru/ai-peers"/(ops.digest(base)+".json")
 
 
-def allowed(base,bind=False):
+def require_online(*,direct=False):
     profile,policy = network.read_profile()
-    endpoint = urlsplit(base)
-    direct = endpoint.hostname == LOOP and endpoint.port != 18765
     require(profile=="personal" and (policy.get("valid") or (direct and policy.get("unconfigured"))),
             "유효한 개발환경 프로필에서만 연결할 수 있습니다.")
     file = HOME/".config/maru/fleet.json"
@@ -53,6 +51,11 @@ def allowed(base,bind=False):
         import ax_fleet
         cfg = ax_fleet.validate(json.loads(runtime.read(file)))
         require(not cfg.get("offline"),"기기 오프라인 모드입니다.")
+
+
+def allowed(base,bind=False):
+    endpoint = urlsplit(base)
+    require_online(direct=endpoint.hostname == LOOP and endpoint.port != 18765)
     host = endpoint.hostname
     if host==LOOP:
         if endpoint.port==18765:
