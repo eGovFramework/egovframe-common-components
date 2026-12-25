@@ -17,6 +17,17 @@ llamacpp:prompt_tokens_seconds 999
             'live': dict(source='llama.cpp', parameters='8.03B', context=131072,
                          input=42, output=35, tps=18.25, active=0)})
 
+    def test_llama_file_type_and_running_context_prefer_explicit_metadata(self):
+        for value,expected in [('Q4_K - Medium','Q4_K_M'),('Q3_K - Large','Q3_K_L'),
+                               ('Q8_0','Q8_0'),('Q4_K - Unknown',None),(True,None)]:
+            meta = dict(n_params=751632384,n_ctx=4096,n_ctx_train=40960,ftype=value)
+            items = [dict(id='alias',meta=meta)]
+            row = collect(['alias'],items,lambda path:'')['alias']
+            self.assertEqual(row.get('quantization'),expected)
+            self.assertEqual(row['context'],4096)
+            meta['quantization'] = 'Q6_K'
+            self.assertEqual(collect(['alias'],items,lambda path:'')['alias']['quantization'],'Q6_K')
+
     def test_vllm_engines_are_aggregated_only_for_matching_model(self):
         items = [dict(id='org/a', owned_by='vllm', max_model_len=8192), dict(id='b')]
         metrics = {'/metrics': '''vllm:prompt_tokens_total 300

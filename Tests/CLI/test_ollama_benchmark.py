@@ -1,5 +1,7 @@
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import local_ai as ai
@@ -12,6 +14,13 @@ def response(data,status=200):
 class OllamaBenchmark(unittest.TestCase):
     model = 'demo:latest'
     base = ai.address('localhost:11434')
+
+    def setUp(self):
+        home = TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        target = patch.object(ai,'HOME',Path(home.name))
+        target.start()
+        self.addCleanup(target.stop)
 
     def run_benchmark(self,replies,*,base=None,auth=False):
         base = base or self.base
@@ -36,6 +45,7 @@ class OllamaBenchmark(unittest.TestCase):
                                   dict(input=None,output=None,seconds=1,tps=None,decodeTPS=None)])
         self.assertEqual([r.args[:2] for r in self.requests],
                          [('GET','/v1/models'),('GET','/api/tags')]+[('POST','/api/chat')]*3)
+        self.assertEqual(ai._usage(self.base,[self.model]),{self.model:dict(requests=2,input=18,output=80)})
         self.assertNotIn('Authorization',str(self.requests))
         for request in self.requests[2:]:
             self.assertEqual(json.loads(request.args[2]),dict(model=self.model,stream=False,options=dict(num_predict=64),

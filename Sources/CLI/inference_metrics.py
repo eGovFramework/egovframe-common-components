@@ -42,6 +42,18 @@ def _quant(value):
         return value
 
 
+def _llama_quant(ftype):
+    if not isinstance(ftype, str) or len(ftype) > 48:
+        return None
+    name, separator, size = ftype.partition(' - ')
+    if separator:
+        suffix = {'Small': 'S', 'Medium': 'M', 'Large': 'L'}.get(size)
+        if not suffix:
+            return None
+        name += '_' + suffix
+    return _quant(name)
+
+
 def _update(result, model, source, **fields):
     values = {key: value for key, value in fields.items() if value is not None}
     if values:
@@ -223,9 +235,10 @@ def collect(models, items, get, *, base=None):
         source = 'llama.cpp' if 'n_params' in meta else 'OpenAI API'
         _update(result, model, 'Splash' if model in splash else source,
                 parameters=_parameters(meta.get('n_params')) or _parameters(item.get('parameters')),
-                context=_positive(item.get('max_model_len')) or _positive(meta.get('n_ctx_train'))
-                or _positive(item.get('context_length')),
-                quantization=_quant(meta.get('quantization')) or _quant(item.get('quantization')))
+                context=_positive(item.get('max_model_len')) or _positive(meta.get('n_ctx'))
+                or _positive(item.get('context_length')) or _positive(meta.get('n_ctx_train')),
+                quantization=_quant(meta.get('quantization')) or _quant(item.get('quantization'))
+                or _llama_quant(meta.get('ftype')))
 
     if splash:
         if not models.isdisjoint(splash):

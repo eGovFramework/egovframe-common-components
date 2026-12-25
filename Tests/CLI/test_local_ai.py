@@ -107,6 +107,25 @@ class Endpoints(unittest.TestCase):
             self.assertEqual([r.args[1] for r in conn.request.call_args_list if r.args[0]=='POST'],
                              ['/v1/chat/completions']*3)
 
+    def test_workbench_counts_ask_and_benchmark_without_mixing_models_or_servers(self):
+        from unittest.mock import Mock
+        base = ai.address('localhost:1234')
+        providers = {ai.provider(base):ai.entry(base,['a','b'],False)}
+        models = dict(data=[dict(id='a',owned_by='organization_owner'),dict(id='b')])
+        native = dict(data=[dict(id='a',type='llm',state='loaded',compatibility_type='gguf')])
+        result = dict(choices=[dict(message=dict(content='private answer'))],usage=dict(prompt_tokens=7,completion_tokens=5))
+        with patch.object(ai,'catalog',return_value=('',{'providers':providers})), \
+             patch.object(ai,'listing',side_effect=[(200,models),(200,models),(200,native),(200,models),(200,{}),(200,{}),(200,native)]), \
+             patch.object(ai,'HTTPConnection') as client:
+            client.return_value.getresponse.return_value = Mock(status=200,read=Mock(return_value=json.dumps(result).encode()))
+            ai.ask(base,dict(prompt='private question',model='a',confirmed=base,auth=False))
+            report = ai.main(['benchmark',base,'a'])
+            total = dict(requests=4,input=28,output=20)
+            self.assertEqual(report['usage'],total)
+            self.assertEqual(ai.main(['inspect',base])['usage'],{'a':total})
+            self.assertEqual(ai._usage(ai.address('localhost:1235'),['a']),{})
+            self.assertNotIn(b'private',(self.home/'Library/Application Support/MARU WorkBench/llm-usage.sqlite3').read_bytes())
+
     def test_invalid_usage_is_not_reported_as_zero(self):
         result=ai.sample(dict(usage=dict(prompt_tokens=True,completion_tokens=-1),
                               timings=dict(predicted_per_second=float('nan'))),2)

@@ -279,6 +279,7 @@ private struct EndpointStatus: View {
         let device: String
         let auth: Bool
         let metrics: [String: LLMRuntimeMetrics]?
+        var usage: [String: LLMTokenUsage]?
     }
     let endpoint: LLMEndpoint
     @ViewState private var running: String?
@@ -320,7 +321,8 @@ private struct EndpointStatus: View {
                         }
                     }
                     if let result, result.models.contains(model) {
-                        LLMModelReport(metrics: result.metrics?[model], benchmark: benchmarks[model])
+                        LLMModelReport(metrics: result.metrics?[model], usage: result.usage?[model],
+                                       benchmark: benchmarks[model])
                         if running == model {
                             ProgressView("벤치마크 측정 중 · 순차 요청 3회…").controlSize(.small)
                         } else {
@@ -345,9 +347,11 @@ private struct EndpointStatus: View {
         benchmarks[model] = nil
         let base = endpoint.base
         do {
-            benchmarks[model] = try await Task.detached {
+            let report = try await Task.detached {
                 try JSONDecoder().decode(LLMBenchmark.self, from: queryData("ai", ["benchmark", base, model]))
             }.value
+            benchmarks[model] = report
+            result?.usage?[model] = report.usage
         } catch { failure = (model, error.localizedDescription) }
     }
 
@@ -401,6 +405,10 @@ struct LLMRuntimeMetrics: Decodable {
     let source: String?
 }
 
+struct LLMTokenUsage: Decodable {
+    let requests, input, output: Int
+}
+
 struct LLMBenchmark: Decodable {
     struct Sample: Decodable {
         let input, output: Int?
@@ -408,6 +416,7 @@ struct LLMBenchmark: Decodable {
         let tps, decodeTPS: Double?
     }
     let samples: [Sample]
+    let usage: LLMTokenUsage?
 
     func average(_ value: (Sample) -> Double?) -> Double? {
         var sum = 0.0, count = 0
@@ -423,6 +432,7 @@ struct LLMBenchmark: Decodable {
 
 struct LLMModelReport: View {
     let metrics: LLMRuntimeMetrics?
+    let usage: LLMTokenUsage?
     let benchmark: LLMBenchmark?
 
     private func number(_ value: Double?) -> String {
@@ -446,10 +456,21 @@ struct LLMModelReport: View {
                 } ?? "—"
                 Text("파라미터 \(metrics.parameters ?? "—") · 양자화 \(metrics.quantization ?? "—") · 컨텍스트 \(count(metrics.context)) 토큰")
                 Text("메모리 \(memory) · 처리 중 \(count(metrics.active)) · 서버 TPS \(number(metrics.tps))")
-                Text("서버 누적 토큰 · 입력 \(count(metrics.input)) · 출력 \(count(metrics.output))")
+                if metrics.input != nil || metrics.output != nil {
+                    Text("서버 누적 토큰 · 입력 \(count(metrics.input)) · 출력 \(count(metrics.output))")
+                }
                 Text("— 서버가 제공하지 않은 값").font(.caption).foregroundStyle(.secondary)
             } else {
                 WBNotice("서버가 이 모델의 로드 상태와 실행 지표를 제공하지 않습니다.")
+            }
+            if let usage {
+                Text("WorkBench 누적 토큰 · 입력 \(count(usage.input)) · 출력 \(count(usage.output))")
+                Text("이 주소와 모델에서 입력·출력 수를 모두 확인한 질문 및 벤치마크 \(usage.requests)회입니다. 다른 앱의 요청은 제외됩니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if let metrics, metrics.input == nil, metrics.output == nil,
+                      metrics.source == "LM Studio" || metrics.source == "Ollama" {
+                Text("서버 누적 토큰 미제공 · 이 Mac의 로컬 모델은 질문 또는 벤치마크 후 사용량을 확인하세요.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let benchmark {
                 Divider()

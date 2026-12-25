@@ -1,4 +1,6 @@
 """User-selected OpenAI-compatible endpoints. No discovery or automatic inference."""
+from contextlib import closing
+import sqlite3
 import ipaddress
 import json
 import math
@@ -153,6 +155,7 @@ def check(value,candidate=None,*,inspect_models=None,benchmark_model=None):
                 return {}
         selected = [model for model in inspect_models if model in models]
         result['metrics'] = inference_metrics.collect(selected,data['data'],get,base=base) if selected else {}
+        result['usage'] = _usage(base,selected)
     return result
 
 
@@ -195,6 +198,39 @@ def _ollama_model(base,model):
         return False
     rows = data.get('models') if status==200 and isinstance(data,dict) else None
     return isinstance(rows,list) and any(isinstance(row,dict) and row.get('name')==model for row in rows)
+
+
+def _usage(base,models,measurement=None):
+    """Local WorkBench requests only. Never persist text, credentials or model names."""
+    if not models or urlsplit(base).hostname!=LOOP or base=='http://127.0.0.1:18765/v1':
+        return {}
+    path = HOME/'Library/Application Support/MARU WorkBench/llm-usage.sqlite3'
+    try:
+        if measurement is not None:
+            prompt,output = measurement['input'],measurement['output']
+            if prompt is None or output is None:
+                return {}
+            path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        elif not path.is_file():
+            return {}
+        with closing(sqlite3.connect(path,timeout=1)) as db, db:
+            if measurement is not None:
+                db.execute('CREATE TABLE IF NOT EXISTS totals (id TEXT PRIMARY KEY, requests INTEGER, input INTEGER, output INTEGER)')
+                db.execute('''INSERT INTO totals VALUES (?,1,?,?) ON CONFLICT(id) DO UPDATE SET
+                              requests=requests+1, input=input+excluded.input, output=output+excluded.output
+                              WHERE typeof(input+excluded.input)='integer' AND typeof(output+excluded.output)='integer' ''',
+                           (ops.digest([base,models[0]]),prompt,output))
+                return {}
+            result = {}
+            for model in models:
+                row = db.execute('SELECT requests,input,output FROM totals WHERE id=?',
+                                 (ops.digest([base,model]),)).fetchone()
+                if row:
+                    result[model] = dict(requests=row[0],input=row[1],output=row[2])
+            return result
+    except (OSError,sqlite3.Error):
+        # A failed accounting write must never replay or discard a completed inference.
+        return {}
 
 
 def sample(result,seconds,*,ollama=False):
@@ -257,6 +293,8 @@ def completion(base,model,prompt,secret,*,benchmark=False,backend=None):
             return sample(result,elapsed)
         answer=message["content"]
         require(isinstance(answer,str) and answer.strip(),"모델이 빈 답변을 반환했습니다.")
+        if isinstance(result.get('usage'),dict):
+            _usage(base,[model],sample(result,elapsed))
         return answer
     except (HTTPException,OSError):
         raise ValueError("모델 응답을 받지 못했습니다. 전송 여부가 불확실해 자동 재시도하지 않습니다.") from None
@@ -289,8 +327,10 @@ def benchmark(endpoint,model):
             result,seconds = ax_fleet.infer(dict(cfg,model=model),BENCH_PROMPT,benchmark=True)
             samples.append(sample(result,seconds))
         else:
-            samples.append(completion(base,model,BENCH_PROMPT,secret,benchmark=True,backend=backend))
-    return dict(samples=samples)
+            measurement = completion(base,model,BENCH_PROMPT,secret,benchmark=True,backend=backend)
+            _usage(base,[model],measurement)
+            samples.append(measurement)
+    return dict(samples=samples,usage=_usage(base,[model]).get(model))
 
 
 def ask(base,data):
