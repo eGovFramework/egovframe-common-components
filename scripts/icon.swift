@@ -75,10 +75,32 @@ func icon(_ size:Int, _ file:String) throws {
         func fill(_ path:CGPath,_ c:CGColor) {
             g.addPath(path); g.setFillColor(c); g.fillPath()
         }
-        linear(P(x:400,y:100),P(x:590,y:920),[color(0x82caff),color(0x4278ed),color(0x19389a)])
-        glow(278,180,510,0xcefffe,0.55)
-        glow(804,867,485,0x6540ed,0.55)
-        glow(512,790,375,0x07153e,0.75)
+        func rim(_ path:CGPath,_ width:CGFloat) {
+            guard !tiny else { return }
+            let bounds = path.boundingBox
+            clipped(path.copy(strokingWithWidth:width,lineCap:.round,lineJoin:.round,miterLimit:1)) {
+                linear(P(x:bounds.minX,y:bounds.minY),P(x:bounds.maxX,y:bounds.maxY),
+                       [color(0xffffff,0.98),color(0xe4faff,0.65),color(0xdef4ff,0.12),
+                        color(0xffffff,0.23),color(0xbdfaff,0.92)])
+            }
+        }
+        linear(P(x:420,y:100),P(x:630,y:930),[color(0x85dfff),color(0x246ff2),color(0x192675)])
+        glow(230,210,520,0xe3ffff,0.64)
+        glow(880,680,520,0x895bff,0.8)
+        glow(307,901,410,0x20bdff,0.65)
+        if !tiny {
+            clipped(CGPath(ellipseIn:CGRect(x:-300,y:-490,width:1440,height:990),transform:nil)) {
+                linear(P(x:450,y:110),P(x:590,y:510),[color(0xffffff,0),color(0xd1faff,0.21)])
+            }
+            for x in [CGFloat(350),674] {
+                clipped(rounded(x-174,786,348,86,43)) {
+                    g.saveGState()
+                    g.translateBy(x:x,y:827); g.scaleBy(x:1,y:0.23)
+                    glow(0,0,170,0x071047,0.74)
+                    g.restoreGState()
+                }
+            }
+        }
 
         // The bottom of the terminal sits behind the front edge of the bench.
         let bezel = tiny ? rounded(210,172,604,422,74) : rounded(238,192,548,388,76)
@@ -86,15 +108,20 @@ func icon(_ size:Int, _ file:String) throws {
             g.saveGState()
             g.setShadow(offset:CGSize(width:0,height:-14*scale),blur:28*scale,color:color(0x062256,0.62))
             fill(bezel,color(0x102754)); g.restoreGState()
-            stroke(bezel,color(0x152f64),14)
+            stroke(bezel,color(0x132b6a,0.38),8)
         }
-        enamel(bezel,192,580,[0xffffff,0xbddaff,0x8197b9])
-        let screen = tiny ? rounded(237,202,550,369,55) : rounded(255,209,514,358,59)
+        clipped(bezel) {
+            linear(P(x:345,y:185),P(x:602,y:580),[color(0xffffff,0.88),color(0xbbe0ff,0.42),color(0x5a8bff,0.53)])
+        }
+        rim(bezel,5)
+        let screen = tiny ? rounded(237,202,550,369,55) : rounded(252,206,520,363,63)
         clipped(screen) {
-            linear(P(x:330,y:210),P(x:610,y:550),[color(0x293956),color(0x101a32),color(0x070e22)])
-            glow(730,554,260,0x008eb3,0.26)
+            linear(P(x:335,y:200),P(x:676,y:550),[color(0x172e52,0.94),color(0x0a183b),color(0x11143b)])
+            glow(725,559,265,0x009edb,0.34)
             if !tiny {
-                fill(rounded(255,209,514,60,0),color(0xeaf9ff,0.12))
+                clipped(CGPath(ellipseIn:CGRect(x:92,y:-96,width:824,height:440),transform:nil)) {
+                    linear(P(x:375,y:195),P(x:514,y:341),[color(0xe4faff,0.22),color(0xb4d6ff,0.035)])
+                }
                 for (i,c) in [0xff8075,0xffcd62,0x62e8af].enumerated() {
                     fill(rounded(302+CGFloat(i)*35,230,20,20,10),color(c))
                 }
@@ -116,45 +143,54 @@ func icon(_ size:Int, _ file:String) throws {
         let leg:CGFloat = tiny ? 76 : 60
         for x in [CGFloat(350),674] {
             if !tiny {
-                enamel(rounded(x-85,732,170,23,7),732,755,[0xcee1fa,0x7789a8])
+                let brace=rounded(x-82,731,164,22,10)
+                fill(brace,color(0xb9ebff,0.58))
+                rim(brace,3)
             }
             for side in [CGFloat(1),-1] {
-                let path = CGMutablePath()
-                let foot = x+side*102
-                path.move(to:P(x:x-leg/2,y:590))
-                path.addLine(to:P(x:x+leg/2,y:590))
-                path.addLine(to:P(x:foot+leg/2,y:824))
-                path.addLine(to:P(x:foot-leg/2,y:824))
-                path.closeSubpath()
-                if !tiny { stroke(path,color(0x151638,0.6),9) }
-                enamel(path,590,824,side>0 ? [0x743121,0xbc632f,0xe58a48] : [0x993c19,0xffab52,0xffcc80])
+                var tilt = CGAffineTransform(translationX:x,y:590)
+                tilt.c = side*0.435
+                let path = rounded(-leg/2,0,leg,234,tiny ? 5 : 14).copy(using:&tilt)!
+                clipped(path) {
+                    linear(P(x:x,y:614),P(x:x,y:824),side>0
+                        ? [color(0x612534),color(0xd86338),color(0xffac60)]
+                        : [color(0xb74a27),color(0xffaf49),color(0xffda89)])
+                    let edge = P(x:x-leg/2,y:590)
+                    linear(edge,P(x:edge.x+50,y:590-side*22),
+                           [color(0xfff8c7,0.52),color(0xffe4ab,0),color(0x973818,0.25)])
+                }
+                rim(path,3)
             }
         }
-        let plank = rounded(162,552,700,84,23)
+        let plank = rounded(162,552,700,84,29)
         if !tiny {
-            fill(rounded(162,564,700,84,23),color(0x873c1a))
-            stroke(plank,color(0x652911,0.6),8)
+            g.saveGState()
+            g.setShadow(offset:CGSize(width:0,height:-11*scale),blur:16*scale,color:color(0x361138,0.55))
+            fill(rounded(162,558,700,84,29),color(0x9e461d))
+            g.restoreGState()
         }
-        enamel(plank,552,636,[0xffdf9c,0xffb45d,0xef853a])
-        if !tiny {
-            for x in [CGFloat(198),804] {
-                fill(rounded(x,582,22,22,11),color(0x914422))
-                fill(rounded(x+3,584,16,16,8),color(0xffe2ad))
-            }
+        enamel(plank,552,636,[0xffedb7,0xffbc69,0xff993e,0xf57c2c])
+        clipped(plank) {
+            glow(253,550,220,0xfff8ce,0.51)
+            if !tiny { fill(rounded(168,556,688,26,13),color(0xfffbe9,0.16)) }
         }
-        let vise = rounded(460,547,104,116,17)
-        if !tiny { stroke(vise,color(0x082557,0.85),10) }
-        enamel(vise,547,663,[0x83e5ff,0x399bff,0x1555ba])
+        rim(plank,4)
+        let vise = rounded(461,543,102,112,25)
+        clipped(vise) {
+            linear(P(x:486,y:543),P(x:530,y:658),[color(0x95f4ff),color(0x299aff),color(0x204fc6)])
+            glow(558,653,64,0x72faff,0.67)
+        }
+        rim(vise,4)
         if !tiny {
-            fill(rounded(490,585,44,44,22),color(0x0c366e))
-            fill(rounded(496,588,32,32,16),color(0xc3ecff))
             let slot = CGMutablePath()
-            slot.move(to:P(x:504,y:612));slot.addLine(to:P(x:520,y:596))
-            stroke(slot,color(0x1a528f),7)
+            slot.move(to:P(x:500,y:616));slot.addLine(to:P(x:524,y:580))
+            stroke(slot,color(0xb5faff,0.56),23)
+            stroke(slot,color(0x113c87),17)
         }
         if !tiny {
-            stroke(outline,color(0x020e23,0.23),16)
-            stroke(frame(103),color(0xc9f5ff,0.38),4)
+            stroke(outline,color(0x122568,0.18),19)
+            rim(frame(104),8)
+            rim(frame(111),2)
         }
     }
     try bmp.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:file))
