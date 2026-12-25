@@ -5,14 +5,14 @@ import Testing
 struct ManagementTransferTests {
     private func row(_ id: String, _ version: String, _ status: String = "MARU 관리", install: Bool = false) throws -> InstallPlan.Row {
         let object: [String: Any] = ["id": id, "version": version, "status": status, "kind": "CLI",
-                                    "target": "/Users/private/.ssh/key", "install": install, "remove": false]
+                                    "target": "/example/home/.ssh/key", "install": install, "remove": false]
         return try JSONDecoder().decode(InstallPlan.Row.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
     @Test func exportIncludesOnlySelectedFlagsAndSafeInstalledPackages() throws {
         let selected = try #require(ManagementTransfer.Preference(id: .dock, current: .flag(nil)))
         let source = try ManagementTransfer(rows: [row("git", "2.50.1_1", "Homebrew 관리"),
-                                                   row("gh", "2.0-token-secret"), row("omp", "/Users/private"),
+                                                   row("gh", "2.0-token-secret"), row("omp", "/example/home"),
                                                    row("../unsafe", "1"), row("mise", "1", "설치 기록 확인 필요"),
                                                    row("uv", "", "설치 가능", install: true)], settings: [selected])
         let data = try source.data()
