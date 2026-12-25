@@ -18,6 +18,7 @@ request=$(cat)
 printf '%s\\n' "$request" >> events
 case "$request" in
   *'"event":"failure"'*) echo '${JSON.stringify({ ...decision, model: allowed[1] })}' ;;
+  *'"event":"subagent"'*'"role":"worker"'*) echo '${JSON.stringify({ ...decision, model: allowed[1] })}' ;;
   *) echo '${JSON.stringify(decision)}' ;;
 esac
 `, { mode: 0o700 });
@@ -111,6 +112,35 @@ test('handoff keeps the exact Muse subscription target for authorization', async
 	assert.deepEqual([check.event, check.provider, check.model], ['check', fallback.provider, fallback.id]);
 });
 
+test('native task roles bind read-only routes and paid delegation requires explicit confirmation', async t => {
+	const { emit, ctx, events } = await open(t, { provider: 'nvidia', id: '01-ai/yi-large' });
+	const request = { invocationKind: 'task', parentToolCallId: 't', agent: 'SENSITIVE', modelRole: 'smol' };
+	for (const [agent, modelRole, role] of [['security-reviewer','task','review'],['SENSITIVE','smol','scout'],['other','slow','review']]) {
+		const result = await emit('before_subagent_spawn', { ...request, agent, modelRole });
+		assert.deepEqual(result.model, ['openai-codex/gpt-5']);
+		assert.equal(events().at(-1).role, role);
+	}
+	assert.doesNotMatch(JSON.stringify(events()), /SENSITIVE/);
+	assert.equal((await emit('before_subagent_spawn', { ...request, invocationKind: 'eval' })).block, true);
+	const worker = { ...request, modelRole: 'task' };
+	ctx.ui.confirm = async () => false;
+	assert.equal((await emit('before_subagent_spawn', worker)).block, true);
+	ctx.ui.confirm = async () => true;
+	assert.deepEqual((await emit('before_subagent_spawn', worker)).model, ['nvidia/01-ai/yi-large']);
+});
+
+test('structured OMP status wins over diagnostics and loop errors never cause replay', async t => {
+	for (const [status, errorInternal, kind] of [[429,false,'limit'], [503,false,'network'], [403,false], [429,true]]) {
+		const { emit, events, timers } = await open(t);
+		await emit('message_end', { message: { role: 'assistant', provider: 'openai-codex', model: 'gpt-5',
+			stopReason: 'error', errorStatus: status, errorInternal, errorMessage: 'SENSITIVE 429' } });
+		await emit('agent_end');
+		assert.equal(events().find(e => e.event === 'failure')?.kind, kind);
+		assert.equal(timers.length, kind ? 1 : 0);
+		assert.doesNotMatch(JSON.stringify(events()), /SENSITIVE/);
+	}
+});
+
 test('requests one review after edits and routes the reviewer without forwarding task content', async t => {
 	const { emit, ctx, events } = await open(t);
 	await emit('tool_call', { toolName: 'write', toolCallId: 'w', input: { path: 'src/app.ts', content: 'SENSITIVE' } });
@@ -118,7 +148,7 @@ test('requests one review after edits and routes the reviewer without forwarding
 	await emit('message_end', { message: { role: 'assistant', provider: ctx.model.provider, model: ctx.model.id, stopReason: 'stop' } });
 	assert.equal((await emit('session_stop')).continue, true);
 	assert.equal(await emit('session_stop'), undefined);
-	const spawn = await emit('before_subagent_spawn', { agent: 'reviewer', parentToolCallId: 't' });
+	const spawn = await emit('before_subagent_spawn', { agent: 'reviewer', invocationKind: 'task', parentToolCallId: 't' });
 	assert.deepEqual(spawn.model, ['openai-codex/gpt-5']);
 	assert.equal(events().at(-1).role, 'review');
 	assert.doesNotMatch(JSON.stringify(events()), /SENSITIVE/);

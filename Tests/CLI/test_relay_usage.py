@@ -53,6 +53,7 @@ class SubscriptionUsage(unittest.TestCase):
         data['limits'].remove(chat)
         self.assertFalse(account()['ready'])
         self.assertIsNone(account()['remaining'])
+        self.assertTrue(account()['manual'])
 
     def test_muse_requires_both_observed_windows_and_subscription_auth(self):
         rolling, weekly = limit('300m', 81), limit('1w', 21, 86400)
@@ -78,6 +79,33 @@ class SubscriptionUsage(unittest.TestCase):
         self.assertFalse(account()['ready'])
         rolling['notes'] = ['Idle: no request has opened this window']
         self.assertEqual(account()['windows'], [])
+        self.assertTrue(account()['manual'])
+        self.assertFalse(account()['ready'])
+
+    def test_manual_auth_does_not_imply_measured_quota_or_override_a_denial(self):
+        provider = 'github-copilot'
+        model = 'github-copilot/mai-code-2-flash'
+        self.assertEqual(usage.provider_id(model), 'copilot')
+        def account(reports, auth=(provider,)):
+            return usage._cloud('copilot', reports, auth, [model], NOW)
+        row = account([])
+        self.assertTrue(row['manual'])
+        self.assertFalse(row['ready'])
+        self.assertIsNone(row['remaining'])
+        self.assertFalse(account([], [])['manual'])
+        self.assertFalse(account([], [provider,provider])['manual'])
+        with patch.dict(os.environ, {'COPILOT_GITHUB_TOKEN': 'private'}):
+            self.assertFalse(account([])['manual'])
+        for denial in (dict(allowed=False), dict(limitReached=True), dict(spendOnly=True)):
+            row = account([report(provider, [limit('copilot:chat', 50)], plan='individual', **denial)])
+            self.assertFalse(row['manual'] or row['ready'])
+        agy = ['antigravity-cli/gemini-4-neon']
+        self.assertFalse(usage._cloud('antigravity', [], [], agy, NOW)['manual'])
+        self.assertTrue(usage._cloud('antigravity', [], ['antigravity-cli'], agy, NOW)['manual'])
+        self.assertFalse(usage._cloud('nvidia', [], [], [], NOW)['manual'])
+        nim = usage._cloud('nvidia', [], [], ['nvidia/01-ai/yi-large'], NOW)
+        self.assertTrue(nim['manual'])
+        self.assertFalse(nim['ready'])
 
     def test_missing_unknown_or_contradictory_quota_blocks(self):
         for changes in [dict(status='unknown'), dict(amount={}),

@@ -121,7 +121,9 @@ def _ensure():
     if SESSION in _sessions():
         return _snapshot()
     try:
-        server = subprocess.Popen(['herdr','--session',SESSION,'server'], cwd=w.HOME, env=_env(),
+        binary = shutil.which('herdr')
+        require(binary,CHECK)
+        server = subprocess.Popen([binary,'--session',SESSION,'server'], cwd=w.HOME, env=dict(_env(),PATH=w.herdr_path()),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
@@ -261,7 +263,8 @@ def _lock():
 
 def _create(row):
     label = portfolio.GROUPS[row['group']]+' · '+row['name']
-    result = _api('workspace','create','--cwd',row['path'],'--label',label,'--no-focus')
+    result = _api('workspace','create','--cwd',row['path'],'--label',label,
+                  '--env','PATH='+w.herdr_path(),'--no-focus')
     wid = result['workspace']['workspace_id']
     _run('--session',SESSION,'workspace','report-metadata',wid,'--source','maru',
          '--token','maru_project='+row['id'],raw=True)
@@ -298,8 +301,20 @@ def focus(project_id):
     projects,roots = _projects()
     row = _project(projects,project_id,False)
     with _lock():
-        wid = _spaces(_ensure(),projects).get(project_id) or _create(row)['workspace_id']
+        snapshot = _ensure()
+        wid = _spaces(snapshot,projects).get(project_id)
+        created = None
+        if not wid:
+            created = _create(row)
+            wid = created['workspace_id']
         _api('workspace','focus',wid)
+
+        def invoke(*args,raw=False):
+            if raw:
+                return _run('--session',SESSION,*args,raw=True)
+            return _api(*args)
+
+        w.herdr_shell(invoke,row['path'],wid,snapshot['panes'],w.herdr_path(),created)
     return _inventory(projects,roots,row['name']+' 작업공간 선택됨')
 
 
@@ -307,6 +322,7 @@ def _omp_model(predictions):
     import lab_inference, relay_usage
     cfg = relay.settings()
     if cfg['enabled']:
+        require(cfg['mode']!='manual','Herdr에서는 수동 지정 모델을 자동으로 사용하지 않습니다. 협업에서 자동 선택 또는 로컬 모드를 선택하세요.')
         snap = relay.snapshot(relay.Journal(relay.ROOT/'sessions.sqlite3'),cfg)[0]
     else:
         # No managed policy: consider verified subscriptions and registered local Qwen only.
@@ -321,7 +337,7 @@ def _omp_model(predictions):
 
 
 def _arguments(kind,mode,predictions):
-    require(kind in KINDS and shutil.which(kind),'지원하는 에이전트와 설치 상태를 확인하세요.')
+    require(kind in KINDS and shutil.which(kind,path=w.herdr_path()),'지원하는 에이전트와 설치 상태를 확인하세요.')
     flags = permissions.arguments(kind,mode,managed=True)
     if kind!='omp':
         return {'codex':'Codex','claude':'Claude Code','copilot':'GitHub Copilot',
@@ -353,7 +369,7 @@ def _foreground(agent,kind):
     raise ValueError(NOT_READY)
 
 
-def start(project_id,kind,expected=None,predictions=None):
+def start(project_id,kind,expected=None,predictions=None,*,focus_agent=False):
     relay.personal()
     changed = '세션 권한 또는 다음 요청 추천 설정이 변경되었습니다. 새로고침 후 다시 시작하세요.'
     with _lock():
@@ -367,7 +383,8 @@ def start(project_id,kind,expected=None,predictions=None):
         snapshot = _ensure()
         wid = _spaces(snapshot,projects).get(project_id)
         if wid:
-            pane = _api('tab','create','--workspace',wid,'--cwd',row['path'],'--label',kind,'--no-focus')['root_pane']
+            pane = _api('tab','create','--workspace',wid,'--cwd',row['path'],'--label',kind,
+                        '--env','PATH='+w.herdr_path(),'--no-focus')['root_pane']
         else:
             pane = _create(row)
         name = 'maru-'+secrets.token_hex(12)
@@ -383,6 +400,8 @@ def start(project_id,kind,expected=None,predictions=None):
         record = dict(project=project_id, identity=[info.st_dev,info.st_ino],terminal=agent['terminal_id'],
                       pid=_foreground(agent,kind),kind=kind,label=label,mode=mode)
         relay.store(ROOT/(name+'.json'),record)
+        if focus_agent:
+            _api('agent','focus',name)
     return _inventory(projects,roots,label+' · Mac에서 로그인 및 승인 상태를 확인하세요.')
 
 

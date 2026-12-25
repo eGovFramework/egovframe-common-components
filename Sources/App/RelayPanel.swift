@@ -1,7 +1,7 @@
 import SwiftUI
 import Charts
 
-private struct RelaySettings: Codable, Equatable {
+struct RelaySettings: Codable, Equatable {
     var mode: String
     var enabled, automatic, localHelp, resetPriority, checkpoint, review, quiet: Bool
     var reserve, concurrency: Int
@@ -10,11 +10,28 @@ private struct RelaySettings: Codable, Equatable {
     var fees: [String:Int]
 
     func permits(_ account: RelayStatus.Account) -> Bool {
-        guard account.catalogOnly != true, providers.contains(account.id) else { return false }
+        guard (mode == "manual" || account.catalogOnly != true), providers.contains(account.id) else { return false }
         return account.id == "local" ? mode == "local" || localHelp : mode != "local"
     }
 
+    func availableForAssignment(_ account: RelayStatus.Account) -> Bool {
+        guard permits(account) else { return false }
+        if account.id == "local" { return account.ready }
+        if let remaining = account.remaining { return account.ready && remaining > Double(reserve) }
+        return account.manual == true
+    }
+
     func providerIssue(_ accounts: [RelayStatus.Account]) -> String? {
+        if enabled && mode == "manual" {
+            if roles["lead"] == "off" { return "허용할 제공자를 켜고 작업 총괄 모델을 지정하세요." }
+            for (key, label) in relayRoles {
+                if let model = roles[key], model != "off",
+                   !accounts.contains(where: { availableForAssignment($0) && $0.models.contains(model) }) {
+                    return "\(label) 모델을 사용할 수 없습니다. 로그인·예비량과 제공자 허용 상태를 확인하세요."
+                }
+            }
+            return nil
+        }
         guard enabled, !accounts.contains(where: permits) else { return nil }
         if mode == "local" { return "원격 Qwen4 전용 모드에서는 Qwen4를 허용하세요." }
         return "협업 가능한 구독 제공자를 선택하거나 원격 Qwen4를 허용하고 보조 기능을 켜세요."
@@ -25,7 +42,7 @@ private struct RelaySettings: Codable, Equatable {
     }
 }
 
-private struct RelayStatus: Decodable {
+struct RelayStatus: Decodable {
     struct Snapshot: Decodable {
         let accounts: [Account]
         let at: Double
@@ -37,7 +54,7 @@ private struct RelayStatus: Decodable {
         }
         let id, name, plan, reason: String
         let ready: Bool
-        let catalogOnly: Bool?
+        let catalogOnly, manual: Bool?
         let remaining, reset: Double?
         let windows: [Window]
         let models: [String]
@@ -341,7 +358,7 @@ private struct RelayAccountSection: View {
 
     var body: some View {
         DisclosureGroup {
-            LabeledContent("협업 대상", value: account.catalogOnly == true ? "등록 모델과 비용만 표시" : settings.permits(account) ? "예" : "아니요")
+            LabeledContent("협업 대상", value: settings.permits(account) ? "허용" : "제외")
             LabeledContent("월 비용", value: "\(settings.fees[account.id, default: 0].formatted())원")
             ForEach(account.windows.indices, id: \.self) { index in
                 window(account.windows[index])
@@ -365,8 +382,8 @@ private struct RelayAccountSection: View {
                     if let reset = account.reset {
                         Text("\(relayDate(reset)) 초기화").font(.caption).foregroundStyle(.secondary)
                     }
-                    if account.catalogOnly == true {
-                        Text("일반 OMP에서 직접 선택 · 자동 배정 제외").font(.caption).foregroundStyle(.secondary)
+                    if account.catalogOnly == true || account.manual == true {
+                        Text("자동 배정 제외 · 모델 직접 지정에서만 선택 가능").font(.caption).foregroundStyle(.secondary)
                     } else if !settings.permits(account) {
                         Text("현재 설정에서 배정 제외").font(.caption).foregroundStyle(.secondary)
                     }
@@ -448,7 +465,7 @@ private struct RelayMetricView: View {
     }
 }
 
-private struct RelayPolicyForm: View {
+struct RelayPolicyForm: View {
     let saved: RelaySettings
     let accounts: [RelayStatus.Account]
     let save: (RelaySettings) -> Void
@@ -472,6 +489,7 @@ private struct RelayPolicyForm: View {
         case "subscription": "구독 모델을 우선하며, 초기화 우선 사용을 켜면 다음 초기화 시각을 반영합니다."
         case "local": "원격 Qwen4만 사용합니다. 연결할 수 없어도 구독 모델로 전환하지 않습니다."
         case "custom": "역할별로 우선 제공자를 지정합니다. 배정할 수 없으면 다른 후보를 찾습니다."
+        case "manual": "역할마다 지정한 OMP 모델만 사용합니다. 자동 인계·자동 검토·다음 요청 자동 완성은 꺼집니다."
         default: "남은 한도와 역할, 모델 성능을 함께 고려합니다."
         }
     }
@@ -479,13 +497,14 @@ private struct RelayPolicyForm: View {
     var body: some View {
         Section {
             Toggle("MARU에서 OMP 협업 실행", isOn: $draft.enabled)
-            Picker("운영 방식", selection: $draft.mode) {
+            Picker("운영 방식", selection: Binding(get: { draft.mode }, set: changeMode)) {
                 Text("균형").tag("balanced")
                 Text("절약").tag("economy")
                 Text("성능 우선").tag("performance")
                 Text("구독 우선").tag("subscription")
                 Text("원격 Qwen4 전용").tag("local")
                 Text("사용자 지정").tag("custom")
+                Text("모델 직접 지정").tag("manual")
             }
             WBNotice(modeSummary, symbol: "arrow.triangle.branch")
         } header: {
@@ -493,19 +512,24 @@ private struct RelayPolicyForm: View {
         } footer: {
             Text("MARU에서 관리하는 OMP에만 적용합니다. 다른 터미널의 기본 설정은 바꾸지 않습니다.")
         }
+        if draft.mode == "manual" { manualSection }
         Section {
-            Toggle("한도 부족 시 자동 인계", isOn: $draft.automatic)
-            if draft.mode != "local" { Toggle("원격 Qwen4 보조 허용", isOn: $draft.localHelp) }
-            Toggle("초기화가 가까운 한도 우선 사용", isOn: $draft.resetPriority)
+            if draft.mode != "manual" {
+                Toggle("한도 부족 시 자동 인계", isOn: $draft.automatic)
+                Toggle("초기화가 가까운 한도 우선 사용", isOn: $draft.resetPriority)
+            }
+            if draft.mode != "local" && draft.mode != "manual" { Toggle("원격 Qwen4 보조 허용", isOn: $draft.localHelp) }
             Stepper("예비량 \(draft.reserve)%", value: $draft.reserve, in: 5...50)
-            WBNotice("잔여량이 \(draft.reserve)% 이하이거나 확인되지 않은 구독은 배정에서 제외합니다.", symbol: "gauge.with.dots.needle.50percent")
+            if draft.mode != "manual" {
+                WBNotice("잔여량이 \(draft.reserve)% 이하이거나 확인되지 않은 구독은 배정에서 제외합니다.", symbol: "gauge.with.dots.needle.50percent")
+            }
             Stepper("동시 작업 최대 \(draft.concurrency)개", value: $draft.concurrency, in: 1...4)
         } header: {
             WBSectionTitle("한도와 인계", symbol: "arrow.triangle.swap")
         }
         Section {
             Toggle("작업 체크포인트를 이 Mac에 저장", isOn: $draft.checkpoint)
-            Toggle("중요 변경 검토", isOn: $draft.review)
+            if draft.mode != "manual" { Toggle("중요 변경 검토", isOn: $draft.review) }
             Toggle("일반 인계 알림 줄이기", isOn: $draft.quiet)
         } header: {
             WBSectionTitle("작업 기록과 검토", symbol: "checklist")
@@ -516,9 +540,11 @@ private struct RelayPolicyForm: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle(account.name, isOn: allowed(account.id)).toggleStyle(.checkbox)
                             .accessibilityLabel("\(account.name) 협업 허용")
-                            .disabled(account.catalogOnly == true && !draft.providers.contains(account.id))
-                        if account.catalogOnly == true {
-                            Text("등록 모델과 비용만 표시 · 협업 제외").font(.caption).foregroundStyle(.secondary)
+                            .disabled(draft.mode != "manual" && account.catalogOnly == true && !draft.providers.contains(account.id))
+                        if draft.mode == "manual" && !account.ready {
+                            Text(account.reason).font(.caption).foregroundStyle(.secondary)
+                        } else if account.catalogOnly == true {
+                            Text("모델 직접 지정 전용 · 자동 배정 제외").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Spacer(minLength: 0)
@@ -540,6 +566,51 @@ private struct RelayPolicyForm: View {
         }
         if draft.mode == "custom" { roleSection }
         saveSection
+    }
+
+    private func changeMode(_ mode: String) {
+        if mode == "manual" && draft.mode != mode {
+            draft.automatic = false
+            draft.review = false
+            draft.roles = draft.roles.mapValues { _ in "off" }
+            draft.providers = accounts.filter(draft.permits).map(\.id)
+            draft.localHelp = true
+        } else if draft.mode == "manual" && mode != draft.mode {
+            // Manual consent must never grant automatic access to a new provider.
+            draft.providers = saved.mode == "manual" ? ["local"] : saved.providers
+            draft.roles = saved.mode == "manual" ? draft.roles.mapValues { _ in "auto" } : saved.roles
+            draft.automatic = saved.automatic
+            draft.review = saved.review
+            draft.localHelp = saved.mode == "manual" || saved.localHelp
+        }
+        draft.mode = mode
+    }
+
+    private var manualSection: some View {
+        Section("역할별 OMP 모델") {
+            let eligible = accounts.filter(draft.availableForAssignment)
+            Text("아래에서 제공자를 먼저 허용하세요. 작업 총괄은 필수이며 배정하지 않은 역할은 위임할 수 없습니다.")
+                .foregroundStyle(.secondary)
+            ForEach(relayRoles, id: \.0) { role in
+                let selected = draft.roles[role.0, default: "off"]
+                Picker(role.1, selection: Binding(get: { draft.roles[role.0, default: "off"] },
+                                                 set: { draft.roles[role.0] = $0 })) {
+                    Text("배정 안 함").tag("off")
+                    if selected != "off" && !eligible.contains(where: { $0.models.contains(selected) }) {
+                        Text("사용 불가 · \(selected)").tag(selected).disabled(true)
+                    }
+                    ForEach(eligible) { account in
+                        Section(account.name) {
+                            ForEach(account.models, id: \.self) { model in
+                                Text(verbatim: model).tag(model)
+                            }
+                        }
+                    }
+                }.pickerStyle(.menu)
+            }
+            WBNotice("잔여량을 확인할 수 없는 모델은 예비량을 보장하지 못합니다. NVIDIA NIM API는 위임을 포함해 요청마다 과금될 수 있습니다.",
+                     symbol: "exclamationmark.triangle", tint: .orange)
+        }
     }
 
     private var roleSection:some View {
@@ -566,8 +637,8 @@ private struct RelayPolicyForm: View {
     private var saveSection:some View {
         Section {
             if let providerIssue { WBNotice(providerIssue, symbol: "exclamationmark.triangle", tint: .orange) }
-            let cloud = accounts.contains { $0.id != "local" && $0.catalogOnly != true && draft.providers.contains($0.id) }
-            if cloud {
+            let cloud = accounts.contains { $0.id != "local" && draft.permits($0) }
+            if cloud && draft.mode != "manual" {
                 WBNotice("구독 한도 안에서만 사용하세요. MARU는 제공자의 초과 결제 설정을 확인하거나 변경할 수 없습니다.", symbol: "creditcard", tint: .orange)
             }
             HStack {
@@ -586,11 +657,15 @@ private struct RelayPolicyForm: View {
                 .buttonStyle(.borderedProminent).keyboardShortcut("s", modifiers: .command)
                 .disabled(draft == saved || !invalidFees.isEmpty || providerIssue != nil)
             }
-            .confirmationDialog("추가 결제를 껐나요?", isPresented: $confirm, titleVisibility: .visible) {
-                Button("확인했습니다. 구독 범위로 저장") { save(draft) }
+            .confirmationDialog(draft.mode == "manual" ? "직접 지정한 모델과 비용을 확인했나요?" : "추가 결제를 껐나요?", isPresented: $confirm, titleVisibility: .visible) {
+                Button(draft.mode == "manual" ? "비용을 확인하고 저장" : "확인했습니다. 구독 범위로 저장") { save(draft) }
                 Button("취소", role: .cancel) {}
             } message: {
-                Text("선택한 모든 클라우드 제공자의 결제 페이지에서 추가 사용량 및 초과 과금을 끄고, 유료 API가 아닌 구독 계정인지 확인하세요. 확인할 수 없다면 취소하세요.")
+                if draft.mode == "manual" {
+                    Text("구독의 초과 과금을 끄고 잔여량을 직접 확인하세요. NVIDIA NIM API는 별도로 과금될 수 있습니다. 저장만으로 모델을 호출하지 않으며 실행할 때 다시 승인합니다.")
+                } else {
+                    Text("선택한 모든 클라우드 제공자의 결제 페이지에서 추가 사용량 및 초과 과금을 끄고, 유료 API가 아닌 구독 계정인지 확인하세요. 확인할 수 없다면 취소하세요.")
+                }
             }
         }
     }
@@ -600,7 +675,12 @@ private struct RelayPolicyForm: View {
             if enabled { draft.providers.append(id) }
             else {
                 draft.providers.removeAll { $0 == id }
-                for (role, _) in relayRoles where draft.roles[role] == id { draft.roles[role] = "auto" }
+                for (role, _) in relayRoles {
+                    if draft.mode == "manual", let model = draft.roles[role],
+                       accounts.first(where: { $0.id == id })?.models.contains(model) == true {
+                        draft.roles[role] = "off"
+                    } else if draft.roles[role] == id { draft.roles[role] = "auto" }
+                }
             }
         })
     }

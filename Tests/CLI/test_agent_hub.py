@@ -61,6 +61,23 @@ class AgentHub(unittest.TestCase):
                          'PATH='+os.environ['PATH'],str(self.binary),'--offline','--model','provider/test',
                          '--approval-mode','always-ask-cached'])
 
+    def test_herdr_previews_and_exports_local_omp_without_starting_it(self):
+        herdr = hub.w.HOME/'herdr'
+        herdr.touch(mode=0o700)
+        local = hub.w.HOME/'.local/bin/omp'
+        local.parent.mkdir(parents=True)
+        local.symlink_to(self.binary)
+        args = ['herdr','terminal',str(self.project)]
+        preview = hub.main(['plan',*args])
+        self.assertIn(str(local),preview['message'])
+        with patch.object(hub.w,'focus_herdr'):
+            hub.main(['apply',preview['token'],*args])
+        launch = shlex.split(self.opened.call_args.args[-1].read_text().splitlines()[1])
+        self.assertEqual(launch[-1],str(herdr))
+        self.assertIn('PATH='+str(local.parent)+':'+str(hub.w.HOME),launch)
+        self.catalog.assert_not_called()
+        self.allowed.assert_not_called()
+
     def test_native_agents_require_current_approval_and_interactive_permissions(self):
         import session_permissions as prefs
         for name in ('copilot','agy','muse'):
@@ -146,6 +163,14 @@ class AgentHub(unittest.TestCase):
         rejected(*self.args)
         self.opened.assert_not_called()
 
+    def test_managed_launch_eligibility_tracks_fork_even_for_a_connected_project(self):
+        (self.project/'.git/config').write_text('[remote "origin"]\nurl = git@github.com:me/lib.git\n')
+        with patch.object(hub.w,'repo',return_value=self.project), patch('essential.connected',return_value=None):
+            self.assertTrue(hub.status(False)['projects'][0]['managed'])
+            hub.portfolio.remember_category('github.com','me/lib','public')
+            self.assertEqual(hub.status(False)['projects'],[dict(path=str(self.project),
+                label='기여 · '+self.project.name,managed=False)])
+            self.assertIn(str(self.project),hub.projects()[0])
     def test_restricted_profile_does_not_list_models_or_launch_ai(self):
         self.allowed.side_effect = ValueError('restricted')
         with patch.object(hub,'processes',return_value={'omp','codex-helper'}):

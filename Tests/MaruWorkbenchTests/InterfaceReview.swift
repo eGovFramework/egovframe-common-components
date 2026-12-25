@@ -73,6 +73,26 @@ import Testing
         try await capture("llm", size: CGSize(width: 510,height: 430), dark: true, Form {
             Section("벤치마크 표시 예시") { LLMModelReport(metrics:metrics,benchmark:benchmark) }
         }.formStyle(.grouped))
+        try await capture("agents", size: CGSize(width: 470,height: 360), dark:false, Form {
+            Section("관리형 OMP") { ManagedLaunchCard(recent:false,ready:true) {} }
+            Section("Herdr 공간") {
+                HerdrLaunchControls(space:"개인 · maru-workbench", working:1, personal:true, ready:true,
+                                    openShell:{}, openOMP:{})
+            }
+        }.formStyle(.grouped))
+        let assignments = ["lead":"openai-codex/gpt-6.3-astra", "worker":"github-copilot/gpt-5",
+                           "review":"anthropic/claude-sonnet-4", "scout":"off"]
+        let config = RelaySettings(mode:"manual", enabled:true, automatic:false, localHelp:false, resetPriority:false,
+            checkpoint:true, review:false, quiet:true, reserve:10, concurrency:3, providers:["codex","copilot","claude"],
+            roles:assignments, fees:[:])
+        let accounts = try [("codex","Codex","lead"),("copilot","GitHub Copilot","worker"),("claude","Claude","review")].map { id,name,role in
+            let data = try JSONSerialization.data(withJSONObject:["id":id,"name":name,"plan":"", "reason":"한도 미제공",
+                "ready":false,"manual":true,"windows":[],"models":[try #require(assignments[role])]] as [String:Any])
+            return try JSONDecoder().decode(RelayStatus.Account.self,from:data)
+        }
+        try await capture("collaboration",size:CGSize(width:550,height:740),dark:true,Form {
+            RelayPolicyForm(saved:config,accounts:accounts) { _ in }
+        }.formStyle(.grouped))
         let project = projects[2]
         let summary = ProjectSummary(tasks: 3, todos: 2, ready: 3, required: 4, commands: 2, pending: nil, warnings: [])
         let detail = VStack(spacing: 0) {

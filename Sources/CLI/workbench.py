@@ -302,6 +302,44 @@ def list_tasks(root, include_closed):
     return {"version": 1, "tasks": rows}
 
 
+def herdr_path():
+    # Keep the executable's public name (often a symlink), not its versioned target.
+    path = os.environ["PATH"]
+    local = HOME/".local/bin/omp"
+    if not local.is_file() or not os.access(local, os.X_OK):
+        return path
+    current = shutil.which("omp", path=path)
+    if current == str(local):
+        return path
+    directory = str(local.parent)
+    parts = [p for p in path.split(os.pathsep) if p != directory]
+    # Preserve system tool priority, moving only ahead of an alternate OMP.
+    index = next((i for i,p in enumerate(parts) if os.path.join(p,"omp")==current), len(parts))
+    parts.insert(index, directory)
+    return os.pathsep.join(parts)
+
+
+def herdr_shell(invoke, root, wid, panes, path, created=None):
+    # Attaching a client cannot change an existing PTY's environment. Mark only
+    # shells we created; never type into a user's pane or replace its process.
+    if not shutil.which("omp", path=path):
+        return
+    def marker(pane):
+        return hashlib.sha256(os.fsencode(path + "\0" + pane["terminal_id"])).hexdigest()[:24]
+
+    if created is None:
+        for pane in panes:
+            if (pane["workspace_id"] == wid and pane.get("cwd") == str(root)
+                    and not pane.get("agent") and pane.get("tokens", {}).get("maru_shell") == marker(pane)
+                    and not any(p is not pane and p["tab_id"] == pane["tab_id"] for p in panes)):
+                invoke("tab", "focus", pane["tab_id"], raw=True)
+                return
+        created = invoke("tab", "create", "--workspace", wid, "--cwd", str(root),
+                         "--env", "PATH="+path, "--focus")["root_pane"]
+    invoke("pane", "report-metadata", created["pane_id"], "--source", "maru",
+           "--token", "maru_shell="+marker(created), raw=True)
+
+
 def focus_herdr(binary, root):
     for _ in range(30):
         try:
@@ -311,14 +349,22 @@ def focus_herdr(binary, root):
             time.sleep(0.2)
     else:
         raise ValueError("Herdr 서버가 응답하지 않습니다. 터미널 창을 확인하세요.")
+    def invoke(*args, raw=False):
+        output = run(binary, *args)
+        if not raw:
+            return json.loads(output)["result"]
+
+    path = herdr_path()
     for space in spaces:
         ident = space["workspace_id"]
-        panes = json.loads(run(binary, "pane", "list", "--workspace", ident))["result"]["panes"]
+        panes = invoke("pane", "list", "--workspace", ident)["panes"]
         if any(p.get("cwd") == str(root) for p in panes):
             run(binary, "workspace", "focus", ident)
+            herdr_shell(invoke, root, ident, panes, path)
             return
-    run(binary, "workspace", "create", "--cwd", root, "--label", root.name,
-        "--env", "PATH=" + os.environ["PATH"], "--focus")
+    created = invoke("workspace", "create", "--cwd", root, "--label", root.name,
+                     "--env", "PATH=" + path, "--focus")["root_pane"]
+    herdr_shell(invoke, root, created["workspace_id"], [], path, created)
 
 
 def open_tool(name, terminal, selector=None):
@@ -335,7 +381,8 @@ def launch_terminal(name, terminal, root, binary, selector=None, *, spaces=False
     require((name in SESSION_TOOLS or name in ("herdr", "hermes")) and terminal in ("ghostty", "terminal")
             and (not selector or name == "omp") and Path(binary).is_absolute(), "실행 옵션을 확인하세요.")
     folder = STATE.parent/"terminal"
-    command = ["/usr/bin/env", "-C", str(root), "PATH="+os.environ["PATH"], binary]
+    path = herdr_path() if name == "herdr" else os.environ["PATH"]
+    command = ["/usr/bin/env", "-C", str(root), "PATH="+path, binary]
     if spaces:
         require(name=="herdr","Herdr 전용 실행 옵션입니다.")
         command.extend(["--session","maru-spaces"])

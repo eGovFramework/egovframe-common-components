@@ -33,13 +33,14 @@ class HerdrSpaces(unittest.TestCase):
         self.patch(patch.object(h.portfolio,'inventory',return_value=dict(projects=self.rows)))
         self.patch(patch.object(h,'ROOT',home/'receipts'))
         self.patch(patch.object(h.w,'STATE',home/'state/packages'))
+        self.patch(patch.object(h.w,'HOME',home))
         self.patch(patch.object(h.relay,'personal'))
         self.patch(patch.object(h,'_sessions',return_value={h.SESSION}))
         self.patch(patch.object(h.shutil,'which',return_value='/local/bin/codex'))
         self.run_cli = self.patch(patch.object(h,'_run',side_effect=self.cli))
         self.projects = list(h._projects()[0])
         self.snapshot = dict(workspaces=[dict(workspace_id='unrelated',label=self.folder.name)],
-                             panes=[dict(workspace_id='unrelated',cwd=str(home))],agents=[])
+                             panes=[dict(workspace_id='unrelated',cwd=str(home),tab_id='unrelated')],agents=[])
         self.messages = []
         self.kind = 'codex'
         self.terminal = 'terminal-1'
@@ -63,9 +64,22 @@ class HerdrSpaces(unittest.TestCase):
             wid = 'w'+str(len(self.snapshot['workspaces']))
             workspace = dict(workspace_id=wid)
             self.snapshot['workspaces'].append(workspace)
-            pane = dict(workspace_id=wid,cwd=args[args.index('--cwd')+1],terminal_id=self.terminal,pane_id='p')
+            pane = dict(workspace_id=wid,cwd=args[args.index('--cwd')+1],terminal_id=self.terminal,pane_id='p',tab_id=wid+':t1')
             self.snapshot['panes'].append(pane)
             return dict(result=dict(workspace=workspace,root_pane=pane))
+        if action==('tab','create'):
+            wid = args[args.index('--workspace')+1]
+            pane = dict(workspace_id=wid,cwd=args[args.index('--cwd')+1],terminal_id=self.terminal,
+                        pane_id='p2',tab_id=wid+':t2')
+            self.snapshot['panes'].append(pane)
+            return dict(result=dict(root_pane=pane))
+        if action==('pane','report-metadata'):
+            key,value = args[-1].split('=')
+            self.snapshot['panes'][-1]['tokens'] = {key:value}
+            return ''
+        if action in (('tab','focus'),('agent','focus')):
+            self.focused = args[4]
+            return dict(result={})
         if action==('workspace','report-metadata'):
             key,value = args[-1].split('=')
             self.snapshot['workspaces'][-1]['tokens'] = {key:value}
@@ -123,6 +137,50 @@ class HerdrSpaces(unittest.TestCase):
         self.assertEqual(second['spaceAgents'],[dict(id='t',name='external',kind='codex',state='working')])
         self.assertEqual(second['agents'],[])
         self.assertEqual((second['running'],second['working']),(1,1))
+
+    def test_open_omp_attaches_to_new_agent_on_running_server_without_a_prompt(self):
+        import spaces
+        from test_relay_policy import ASTRA
+        local = h.w.HOME/'.local/bin/omp'
+        local.parent.mkdir(parents=True)
+        local.touch(mode=0o700)
+        with patch.dict(h.os.environ,PATH='/usr/bin:/bin',PROVIDER_KEY='unrelated-provider-value'), \
+                patch.dict(h.relay.TERMINALS,terminal=local):
+            row = h.focus(self.projects[0])['projects'][0]
+            self.kind = 'omp'
+            self.terminal = 'terminal-2'
+            args = ['start',row['id'],'omp',row['permission'],'on' if row['predictions'] else 'off','terminal']
+            with patch.object(h,'_omp_model',return_value=(ASTRA,dict(composer=dict(predictions=row['predictions'])))), \
+                    patch.object(h.w,'launch_terminal') as launch:
+                result = spaces.command(args)
+            launch.assert_called_once_with('herdr','terminal',self.folder,'/local/bin/codex',spaces=True)
+        self.assertEqual(self.focused,result['projects'][0]['agents'][0]['id'])
+        creates = [c.args for c in self.run_cli.call_args_list if c.args[3]=='create']
+        self.assertEqual([c[2] for c in creates],['workspace','tab'])
+        for call in creates:
+            self.assertEqual(call[call.index('--env')+1],'PATH=/usr/bin:/bin:'+str(local.parent))
+            self.assertNotIn('unrelated-provider-value',str(call))
+        starts = [c.args for c in self.run_cli.call_args_list if c.args[2:4]==('agent','start')]
+        self.assertEqual(len(starts),1)
+        self.assertIn('--offline',starts[0])
+        self.assertIn('--approval-mode',starts[0])
+        self.assertEqual(starts[0][starts[0].index('--pane')+1],'p2')
+        self.assertFalse(self.messages)
+
+    def test_open_omp_rejects_stale_consent_nonpersonal_or_invalid_terminal_before_launch(self):
+        import spaces
+        row = h.inventory()['projects'][0]
+        args = ['start',row['id'],'omp',row['permission'],'on' if row['predictions'] else 'off','terminal']
+        with patch.object(h.w,'launch_terminal') as launch, \
+                patch.dict(h.relay.TERMINALS,terminal=Path('/bin/sh'),ghostty=h.w.HOME/'missing'):
+            for index,value in ((1,self.projects[1]),(3,'stale'),(4,'off' if row['predictions'] else 'on'),
+                                (4,'maybe'),(5,'other'),(5,'ghostty'),(2,'sh')):
+                changed = args.copy()
+                changed[index] = value
+                with self.subTest(index=index), self.assertRaises(ValueError):
+                    spaces.command(changed)
+            launch.assert_not_called()
+        self.assertEqual(len(self.snapshot['workspaces']),1)
 
     def test_predictions_change_does_not_rewrite_open_herdr_sessions_or_permissions(self):
         import agent_hub, lab_inference
@@ -350,6 +408,14 @@ class HerdrSpaces(unittest.TestCase):
             with self.subTest(text=text[:10]),self.assertRaises(ValueError):
                 h.prompt(project,name,text)
         self.assertEqual(self.messages,[])
+
+    def test_manual_collaboration_does_not_authorize_automatic_herdr_model_selection(self):
+        cfg = dict(h.relay.policy.defaults(),enabled=True,mode='manual')
+        with patch.object(h.relay,'settings',return_value=cfg), patch.object(h.relay,'Journal') as journal, \
+                self.assertRaisesRegex(ValueError,'수동 지정'):
+            h.start(self.projects[0],'omp')
+        journal.assert_not_called()
+        self.run_cli.assert_not_called()
 
     def test_unmanaged_omp_rejects_contributor_and_metered_models(self):
         account = dict(id='codex',models=['openai-codex/gpt-5-contributor','openai/gpt-5'],

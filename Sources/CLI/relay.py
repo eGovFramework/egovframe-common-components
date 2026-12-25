@@ -94,12 +94,16 @@ def scope_for(project, cfg, choices):
     require(root.is_absolute() and root.is_dir() and root.resolve()==root and root not in (w.HOME, Path('/'))
             and project in agent_hub.projects()[0] and portfolio.personal_project(root),
             '등록된 개인 프로젝트만 지원합니다. 경로와 프로젝트 분류를 확인하세요.')
+    if cfg['mode']=='manual':
+        require(all(model=='off' or choices[role] for role,model in cfg['roles'].items()),
+                '직접 지정한 모델을 사용할 수 없습니다. 로그인·예비량을 확인하거나 해당 역할을 끄세요.')
     require(choices['lead'], '예비량을 충족하는 허용 모델이 없습니다. 로그인과 원격 추론 서버 연결을 확인하세요.')
     allowed = {item['model']:item['id'] for group in choices.values() for item in group}
     info = root.stat()
     prefs = permissions.load()
     return dict(project=project, identity=[info.st_dev,info.st_ino], policy=ops.digest(cfg),
-                permission=permissions.effective(project,prefs),predictions=permissions.predictions_enabled(prefs),
+                permission=permissions.effective(project,prefs),
+                predictions=cfg['mode']!='manual' and permissions.predictions_enabled(prefs),
                 allowed=allowed, targets={model:lab_inference.target(model) for model in allowed})
 
 
@@ -124,7 +128,15 @@ def launch(db, cfg, project, terminal, token=None, resume=None):
         previous = next((r for r in choices['lead'] if r['model']==resume['model']),None)
         require(previous or (cfg['automatic'] and not resume['unsafe']), '기존 모델을 사용할 수 없습니다.')
         lead = previous or lead
-    message = (f"관리형 OMP · {label}\n{project}\n시작 · {lead['model']}\n"
+    warning = ''
+    if cfg['mode']=='manual':
+        warning = ('모델 직접 지정 · 자동 인계·자동 검토·다음 요청 자동 완성 꺼짐\n'
+                   '잔여량을 확인할 수 없는 모델은 예비량을 보장하지 못합니다. 한도와 비용을 직접 확인하세요.\n')
+        if 'nvidia' in scope['allowed'].values():
+            warning += 'NVIDIA NIM API는 위임을 포함해 요청마다 과금될 수 있습니다. 비용에 동의할 때만 실행하세요.\n'
+        warning += ''.join(f"{policy.ROLES[role][0]} · {rows[0]['model']} · {rows[0]['reason']}\n"
+                           for role,rows in choices.items() if rows)
+    message = (f"관리형 OMP · {label}\n{project}\n시작 · {lead['model']}\n" + warning
                + ('이전 대화 요약과 변경된 파일 경로가 허용 모델에 전달될 수 있습니다.\n' if resume else '')
                + '세션 권한 · '+permissions.LABELS[scope['permission']]+'\n'
                + ('다음 요청 자동 완성 · 답변마다 대화 전체를 모델에 한 번 더 전송합니다.\n' if scope['predictions'] else '')
@@ -185,19 +197,26 @@ def overlay(cfg, choices, model, allowed, *, predictions):
     def first(role):
         return next((r['model'] for r in choices[role] if r['model'] in allowed), model)
     roles = dict.fromkeys('default vision plan commit tiny memory widget'.split(), model)
-    roles.update(smol=first('scout'), slow=first('review'), task=first('worker'), advisor=first('review'))
+    # OMP also uses @smol/@slow for auxiliary requests outside task dispatch.
+    # In manual mode only the gated task hook may delegate to a different model.
+    if cfg['mode']=='manual':
+        roles.update(smol=model, slow=model, task=model, advisor=model)
+    else:
+        roles.update(smol=first('scout'), slow=first('review'), task=first('worker'), advisor=first('review'))
     # Only the extension may hand off: native retries cannot check unfinished side effects.
-    return dict(enabledModels=list(allowed), modelRoles=roles, modelRoleStorage='session',
+    return dict(enabledModels=list(allowed), modelRoles=roles, prewalk=dict(enabled=False,auto='off'),
                 retry=dict(enabled=False, usageAwareFallback=False, modelFallback=False,
                            usageReservePct=cfg['reserve'], usageReservePolicy='fail-closed'),
                 task=dict(maxConcurrency=cfg['concurrency'], perCallModel='off', autoParallel='off',
-                          peerMessaging=True, showResolvedModelBadge=True, completionProbe=False),
+                          peerMessaging=True, crossInstance=False, speculativeLaunch=False, prewalk=False,
+                          eager='default', showResolvedModelBadge=True, completionProbe=False),
                 codexResets=dict(autoRedeem5h='no',autoRedeemWeekly='no',expirySalvage=False),
                 claudeResets=dict(autoRedeem5h='no',autoRedeemWeekly='no',autoRedeemFable='no'),
                 advisor=dict(enabled=False), composer=dict(predictions=predictions,predictionAlternatives=predictions),
                 recap=dict(enabled=False),
                 autolearn=dict(enabled=False), memory=dict(backend='off'), modelPreset=None,
-                providers=dict(cacheWarming='off'), autoResume=False, models=dict(noJudge=True,noSpotlight=True))
+                providers=dict(cacheWarming='off',anthropic=dict(serverSideFallback=False,cacheKeepalive=False)),
+                autoResume=False, models=dict(noJudge=True,noSpotlight=True))
 
 
 @contextmanager
@@ -272,6 +291,7 @@ def attach(db, cfg, sid):
         binary = agent_hub.executable('omp')
         require(binary==scope['omp'] and os.access(binary,os.X_OK),'OMP 설치 상태를 확인하세요.')
         store(folder/'scope.json',scope)
+        (folder/'delegations.json').unlink(missing_ok=True)
         env = {k:v for k,v in os.environ.items() if k in ('HOME','PATH','USER','LOGNAME','SHELL','TERM','TERM_PROGRAM','COLORTERM','TMPDIR','LANG','SSH_AUTH_SOCK','LC_CTYPE')}
         env.update(MARU_RELAY_ID=sid,MARU_RELAY_CLI=str(BASE/'maru'),MARU_RELAY_PROJECT=project)
         mode = scope['permission']
@@ -281,7 +301,7 @@ def attach(db, cfg, sid):
             store(config,overlay(cfg,choices,model,actual['allowed'],predictions=actual['predictions']))
             args = [binary,*storage,'--config',str(config),'--no-extensions',
                     '--trusted-extension',str(BASE/'relay_session.ts'),'--model',model,
-                    '--no-judge','--no-spotlight','--service-tier','none',*permissions.arguments('omp',mode,managed=True)]
+                    '--no-judge','--no-spotlight','--no-title','--service-tier','none',*permissions.arguments('omp',mode,managed=True)]
             if set(actual['allowed'].values())=={'local'}:
                 args += ['--offline','--no-skills','--only-mcp','maru-local-none']
             code = subprocess.call(args,cwd=project,env=env)
@@ -290,7 +310,7 @@ def attach(db, cfg, sid):
 
 def clear_files(folder):
     shutil.rmtree(folder/'session',ignore_errors=True)
-    for name in ('scope.json','ticket.json','MARU.command','cooldown.json','active','routing'):
+    for name in ('scope.json','ticket.json','MARU.command','cooldown.json','delegations.json','active','routing'):
         (folder/name).unlink(missing_ok=True)
 
 
@@ -306,9 +326,8 @@ def event(db,cfg,sid,data):
     require(role in ROLES,'지원하지 않는 역할입니다.')
     selector = data.get('provider','')+'/'+data.get('model','')
     provider = scope['allowed'].get(selector)
-    if provider:
-        data['provider'] = provider
-        data['model'] = selector
+    # The journal accepts native provider + model. Do not qualify a nested ID twice.
+    delegations = folder/'delegations.json'
     if action=='memo':
         require(session['checkpoint'] and role=='lead','인계 기록 저장을 먼저 켜세요.')
         db.record(sid,dict(event='memo',goal=data['goal']))
@@ -325,9 +344,16 @@ def event(db,cfg,sid,data):
     if action=='check':
         import lab_inference
         require(provider and lab_inference.target(selector)==scope['targets'][selector], '승인되지 않은 전송 대상입니다.')
-        require(role!='lead' or selector==session['model'], '진행 중인 작업과 모델이 다릅니다.')
-        return {'ok':True}
+        if role=='lead':
+            require(selector==session['model'], '진행 중인 작업과 모델이 다릅니다.')
+            return {'ok':True}
+        # Child contexts expose the definition name, not the spawn's @role alias.
+        # Bind the exact model before permitting a request or granting worker tools.
+        assigned = read(delegations).get(data['agent']) if delegations.exists() else None
+        require(assigned and assigned['model']==selector, '위임한 모델과 실행 모델이 다릅니다.')
+        return {'ok':True,'role':assigned['role']}
     require(action in ('start','turn','subagent','failure'), '알 수 없는 협업 요청입니다.')
+    require((action=='subagent') == (role!='lead'), '관리 세션의 역할을 확인하세요.')
     if action=='failure':
         require(provider and data.get('kind') in ('limit','network'), '자동 전환할 수 없는 오류입니다.')
     with lock(folder/'routing',True):
@@ -337,6 +363,7 @@ def event(db,cfg,sid,data):
         now = time.time()
         excluded = {k:v for k,v in excluded.items() if v>now}
         if action=='failure':
+            require(selector==session['model'], '진행 중인 작업과 모델이 다릅니다.')
             excluded[provider]=now+(300 if data['kind']=='limit' else 60)
             store(cooldown,excluded)
         snap, _ = snapshot(db,cfg,refresh=action=='failure')
@@ -353,7 +380,13 @@ def event(db,cfg,sid,data):
             return {'blocked':'작업 중지 · 미결 작업, 자동 전환 설정 및 대체 모델 잔여량을 확인하세요.'}
         picked = candidates[0]
         context = db.context(sid) if action=='start' and main else ''
-        if action!='subagent':
+        if action=='subagent':
+            agent = data['agent']
+            require(isinstance(agent,str) and re.fullmatch('[0-9a-f]{64}',agent), '위임 대상을 확인하세요.')
+            bindings = read(delegations) if delegations.exists() else {}
+            bindings[agent] = dict(role=role,model=picked['model'])
+            store(delegations,bindings)
+        else:
             db.record(sid,data,route=picked if changing else None)
         return dict(model=picked['model'], priority=[r['model'] for r in candidates],allowed=list(scope['allowed']),
                     automatic=cfg['automatic'],quiet=cfg['quiet'],review=cfg['review'],context=context,

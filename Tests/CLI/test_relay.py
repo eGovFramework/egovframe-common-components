@@ -247,7 +247,7 @@ class ManagedSession(unittest.TestCase):
 
     def test_reserve_on_next_turn_and_role_scope(self):
         self.start()
-        self.assertEqual(self.send('subagent',role='scout')['model'],LOCAL)
+        self.assertEqual(self.send('subagent',role='scout',agent='a'*64)['model'],LOCAL)
         self.assertEqual(self.db.get(self.sid)['model'],ASTRA)
         self.accounts[0]['remaining']=10
         relay.main('status',{})
@@ -256,6 +256,45 @@ class ManagedSession(unittest.TestCase):
             self.send('check',ASTRA)
         with self.assertRaises(ValueError):
             self.send('check','anthropic/claude-contributor')
+
+    def test_manual_approval_child_binding_and_native_nested_model_accounting(self):
+        nim = 'nvidia/nvidia/llama-3.1-nemotron-70b-instruct'
+        agy = 'antigravity-cli/gemini-4-neon'
+        for key, model in [('nvidia',nim), ('antigravity',agy)]:
+            self.accounts.append(dict(account(key,model,remaining=None,ready=False),manual=True))
+        cfg = dict(self.config, mode='manual', automatic=False, review=False,
+                   providers=['codex','antigravity','nvidia'], roles=dict(lead=ASTRA,worker=nim,review=agy,scout='off'))
+        relay.main('save',cfg)
+        relay.permissions.command(['predictions','on'])
+        request = dict(project=self.project,terminal='terminal')
+        plan = relay.main('plan',request)
+        self.assertIn('과금',plan['message'])
+        self.assertIn('잔여량 미확인',plan['message'])
+        self.assertIn(nim,plan['message'])
+        self.assertIn(agy,plan['message'])
+        relay.main('launch',dict(request,token=plan['token']))
+        self.sid = self.db.sessions()[0]['id']
+        self.assertFalse(relay.read(relay.ROOT/self.sid/'scope.json')['predictions'])
+        self.assertFalse(self.send('start')['automatic'])
+        agent = 'b'*64
+        self.assertIn('blocked',self.send('subagent',role='scout',agent=agent))
+        self.assertEqual(self.send('subagent',role='worker',agent=agent)['model'],nim)
+        self.assertEqual(self.send('check',nim,role='worker',agent=agent)['role'],'worker')
+        for model in (ASTRA,agy):
+            with self.assertRaises(ValueError):
+                self.send('check',model,role='worker',agent=agent)
+        self.send('record',nim,role='worker',done=True,input=2)
+        metrics = {m['id']:m for m in self.db.metrics()}
+        self.assertEqual(metrics['nvidia']['models'][0]['model'],nim)
+        self.assertIn('blocked',self.send('failure',ASTRA,kind='limit'))
+        self.assertEqual(self.db.get(self.sid)['model'],ASTRA)
+
+    def test_stale_failure_cannot_redirect_a_new_lead(self):
+        self.start()
+        self.assertEqual(self.send('failure',ASTRA,kind='network')['model'],OPUS)
+        with self.assertRaises(ValueError):
+            self.send('failure',ASTRA,kind='limit')
+        self.assertEqual(self.db.get(self.sid)['model'],OPUS)
 
     def test_pending_external_change_and_disabled_switch_stop(self):
         self.start()

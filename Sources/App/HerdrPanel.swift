@@ -309,6 +309,33 @@ private struct HerdrIssue: View {
     }
 }
 
+struct HerdrLaunchControls: View {
+    let space: String
+    let working: Int
+    let personal: Bool
+    let ready: Bool
+    let openShell: () -> Void
+    let openOMP: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            WBNotice(space.isEmpty ? "실행 시 공간을 만듭니다." : "공간 \(space) · \(working)개 작업 중",
+                     symbol: "rectangle.3.group", tint: space.isEmpty ? .secondary : .teal)
+            ViewThatFits(in: .horizontal) {
+                HStack { buttons }.fixedSize()
+                VStack(alignment: .leading) { buttons }
+            }.disabled(!ready)
+            Text("셸만 열면 설치된 omp를 직접 실행할 수 있습니다. 기존 탭에 명령을 입력하지 않습니다.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        Button("관리형 Herdr 실행", systemImage:"play.fill", action:openShell).buttonStyle(.borderedProminent)
+        if personal { Button("Herdr에서 OMP 실행…", systemImage:"terminal", action:openOMP) }
+    }
+}
+
 struct HerdrPanel:View {
     private static let launchers: [(id:String,name:String,native:Bool)] = [
         ("omp","OMP",false), ("claude","Claude",false), ("codex","Codex",false),
@@ -360,12 +387,11 @@ struct HerdrPanel:View {
             if let p = selected {
                 Text(verbatim:p.path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                 ManagedTerminalChoice(selection:$terminal)
-                HStack {
-                    WBNotice(p.space.isEmpty ? "실행 시 공간을 만듭니다." : "공간 \(p.space) · \(p.working)개 작업 중",
-                             symbol: "rectangle.3.group", tint: p.space.isEmpty ? .secondary : .teal)
-                    Spacer()
-                    Button("관리형 Herdr 실행", systemImage: "play.fill"){ if let terminal { model.update(["open",p.id,terminal]) } }
-                        .buttonStyle(.borderedProminent).disabled(terminal==nil || model.readError).fixedSize()
+                HerdrLaunchControls(space:p.space, working:p.working, personal:p.personalAllowed,
+                                    ready:terminal != nil && !model.readError) {
+                    if let terminal { model.update(["open",p.id,terminal]) }
+                } openOMP: {
+                    if let terminal { action=["start",p.id,"omp",p.permission,p.predictions ? "on":"off",terminal] }
                 }
                 SpaceAgents(project:p)
                 if p.personalAllowed {
@@ -410,11 +436,12 @@ struct HerdrPanel:View {
             if args.first == "sync" {
                 Text("저장소마다 터미널을 시작하므로 메모리와 셸 초기화 자원을 사용합니다. 기존 공간을 닫지 않습니다.")
             } else {
+                let opening = args.count == 6 ? "선택한 터미널에서 관리형 Herdr와 새 OMP를 엽니다. 질문은 자동으로 보내지 않습니다.\n" : ""
                 let warning = args[2] == "omp" && args[4] == "on" ? "\n다음 요청 추천을 위해 답변마다 대화 전체를 모델에 한 번 더 전송합니다." : ""
                 let name = projects.first { $0.id == args[1] }?.label ?? args[1]
                 let tool = Self.launchers.first { $0.id == args[2] }
                 let policy = tool?.native == true ? "이 CLI의 기존 신뢰 설정과 도구 허용 권한이 적용됩니다." : "전체 허용은 파일 삭제와 명령 실행도 자동 승인합니다."
-                Text("\(name) · \(tool?.name ?? args[2]) · \(args[3])\n\(policy) 모델 사용량이 차감될 수 있고, 입력 및 프로젝트 자료가 제공자에게 전달될 수 있습니다.\(warning)")
+                Text("\(name) · \(tool?.name ?? args[2]) · \(args[3])\n\(opening)\(policy) 모델 사용량이 차감될 수 있고, 입력 및 프로젝트 자료가 제공자에게 전달될 수 있습니다.\(warning)")
             }
         }
         if let p=selected, p.personalAllowed {

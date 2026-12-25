@@ -30,7 +30,8 @@ async function open(t, { permission = 'full', agent = { kind: 'main' }, hasUI = 
 	git('add', 'staged.txt');
 
 	const id = `${model.provider}/${model.id}`;
-	writeFileSync(cli, `#!/bin/sh\ncat >> '${base}/events'; echo >> '${base}/events'\necho '${JSON.stringify({ ok: true, allowed: [id], priority: [id], model: id, concurrency: 2, automatic: true, review: false, quiet: true })}'\n`, { mode: 0o700 });
+	const role = { reviewer: 'review', scout: 'scout', task: 'worker' }[agent.name];
+	writeFileSync(cli, `#!/bin/sh\ncat >> '${base}/events'; echo >> '${base}/events'\necho '${JSON.stringify({ ok: true, role, allowed: [id], priority: [id], model: id, concurrency: 2, automatic: true, review: false, quiet: true })}'\n`, { mode: 0o700 });
 	const handlers = new Map(), notices = [], dialogs = [];
 	const ctx = {
 		cwd: project, agent, model, hasUI, answer: true,

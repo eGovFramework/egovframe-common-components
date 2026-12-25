@@ -4,7 +4,7 @@ import re
 from relay_usage import CATALOG_ONLY, PROVIDERS, provider_id
 
 
-MODES = ('balanced', 'economy', 'performance', 'subscription', 'local', 'custom')
+MODES = ('balanced', 'economy', 'performance', 'subscription', 'local', 'custom', 'manual')
 FLAGS = ('enabled', 'automatic', 'localHelp', 'resetPriority', 'checkpoint', 'review', 'quiet')
 FIELDS = frozenset((*FLAGS, 'mode', 'reserve', 'concurrency', 'providers', 'roles', 'fees'))
 # Role is the complexity signal; no prompt or project content is needed for routing.
@@ -36,7 +36,8 @@ def validate(settings, *, for_display=False):
     if (not isinstance(providers, list) or any(p not in PROVIDERS for p in providers)
             or len(set(providers)) != len(providers)):
         raise ValueError('허용할 제공자를 중복 없이 선택하세요.')
-    if settings['enabled']:
+    manual = settings['mode'] == 'manual'
+    if settings['enabled'] and not manual:
         if settings['mode'] == 'local' and 'local' not in providers:
             raise ValueError('원격 Qwen4 전용 모드에서는 Qwen4를 허용하세요.')
         local = 'local' in providers and (settings['localHelp'] or settings['mode'] == 'local')
@@ -46,8 +47,20 @@ def validate(settings, *, for_display=False):
         if not local and not cloud and not (for_display and CATALOG_ONLY.intersection(providers)):
             raise ValueError('협업 가능한 구독 제공자를 허용하거나 원격 Qwen4를 허용하고 보조 기능을 켜세요.')
     roles = settings['roles']
-    if (not isinstance(roles, dict) or roles.keys() != ROLES.keys()
-            or any(p != 'auto' and p not in PROVIDERS for p in roles.values())):
+    if not isinstance(roles, dict) or roles.keys() != ROLES.keys():
+        raise ValueError('역할별 설정을 확인하세요.')
+    if manual:
+        if settings['automatic'] or settings['review']:
+            raise ValueError('모델 직접 지정에서는 자동 인계와 자동 검토를 꺼야 합니다.')
+        if settings['enabled'] and roles['lead'] == 'off':
+            raise ValueError('설계·통합 모델을 직접 지정하세요.')
+        for model in roles.values():
+            if model == 'off':
+                continue
+            provider = provider_id(model)
+            if provider not in providers or (provider == 'local' and not settings['localHelp']):
+                raise ValueError('역할마다 허용한 제공자의 정확한 OMP 모델을 선택하세요.')
+    elif any(p != 'auto' and p not in PROVIDERS for p in roles.values()):
         raise ValueError('역할별 우선 제공자를 확인하세요.')
     fees = settings['fees']
     if (not isinstance(fees, dict) or any(p not in PROVIDERS or type(v) is not int or v < 0
@@ -136,8 +149,26 @@ def select(settings, snapshot, role, exclude=()):
     ranked = []
     for account in snapshot['accounts']:
         provider = account['id']
-        if (provider in CATALOG_ONLY or provider not in settings['providers']
-                or provider in exclude or account['ready'] is not True):
+        if provider not in settings['providers'] or provider in exclude:
+            continue
+        if settings['mode'] == 'manual':
+            model = settings['roles'][role]
+            if model not in account['models'] or provider_id(model) != provider:
+                continue
+            remaining = account['remaining']
+            if provider == 'local':
+                if not settings['localHelp'] or not account['ready']:
+                    continue
+                reason = '원격 Qwen4'
+            elif remaining is None and account.get('manual') is True:
+                reason = 'API 과금 가능 · 잔여량 미확인' if provider == 'nvidia' else '잔여량 미확인'
+            elif (provider not in CATALOG_ONLY and account['ready'] and type(remaining) in (int, float)
+                  and settings['reserve'] < remaining <= 100):
+                reason = f'잔여 {remaining:g}%'
+            else:
+                continue
+            return [dict(id=provider, model=model, reason='직접 지정 · ' + reason)]
+        if provider in CATALOG_ONLY or account['ready'] is not True:
             continue
         choice = _rank(settings, account, role, snapshot['at'])
         if choice:

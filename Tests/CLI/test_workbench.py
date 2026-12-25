@@ -67,6 +67,41 @@ class LocalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 w.open_tool("omp","unknown")
 
+    def test_running_herdr_gets_one_omp_shell_without_overwriting_existing_panes(self):
+        local = self.root/".local/bin/omp"
+        local.parent.mkdir(parents=True)
+        local.symlink_to(self.root/"versioned-omp")
+        local.resolve().touch(mode=0o700)
+        (self.root/"bin/omp").touch(mode=0o700)
+        panes = [dict(workspace_id="w1",tab_id="old",terminal_id="old",cwd=str(self.root))]
+        tabs = []
+        def call(binary, group, action, *args):
+            if (group,action)==("workspace","list"):
+                return json.dumps(dict(result=dict(workspaces=[dict(workspace_id="w1")])))
+            if (group,action)==("pane","list"):
+                return json.dumps(dict(result=dict(panes=panes)))
+            if (group,action)==("workspace","focus"):
+                return ""
+            if (group,action)==("tab","create"):
+                tabs.append(args)
+                pane = dict(pane_id="p2",workspace_id="w1",tab_id="new",terminal_id="new",cwd=str(self.root))
+                panes.append(pane)
+                return json.dumps(dict(result=dict(root_pane=pane)))
+            if (group,action)==("pane","report-metadata"):
+                key,value = args[-1].split("=")
+                panes[-1]["tokens"] = {key:value}
+                return ""
+            self.assertEqual((group,action,args),("tab","focus",("new",)))
+            return ""
+        with patch.object(w,"run",side_effect=call):
+            w.focus_herdr("/bin/herdr",self.root)
+            w.focus_herdr("/bin/herdr",self.root)
+        self.assertEqual(len(tabs),1)
+        path = tabs[0][tabs[0].index("--env")+1].split("=",1)[1]
+        self.assertEqual(shutil.which("omp",path=path),str(local))
+        self.assertTrue(path.endswith(os.environ["PATH"]))
+        self.assertNotIn("tokens",panes[0])
+
     def test_profile_runs_both_tools_in_shell(self):
         folder = w.STATE.parent/"terminal"
         folder.mkdir()

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
@@ -17,12 +18,16 @@ const readOnlyTool = (name: string) => /^(read|grep|glob|find|wait|yield|submit_
 const managedTool = (name: string) => readOnlyTool(name) || /^(edit|write|ast_edit|bash|task|ask|todo|eval)$/.test(name);
 const selector = (m?: Model) => m && `${m.provider}/${m.id}`;
 const valid = (s: unknown): s is string => typeof s === "string" &&
-	!/contributor/i.test(s) &&
-	/^(?:(?:openai-codex|anthropic|github-copilot|muse-code)\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}|maru-(?:\d{1,3}-){4}8080\/brain-uncensored)$/.test(s);
+	s.length <= 160 && !/contributor/i.test(s) &&
+	/^(?:(?:openai-codex|anthropic|github-copilot|muse-code|antigravity-cli)\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}|nvidia(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)+|maru-(?:\d{1,3}-){4}8080\/brain-uncensored)$/.test(s);
+const agentKey = (name: string) => createHash("sha256").update(name.toLowerCase()).digest("hex");
 
-function roleFor(name: string): Role {
-	if (/^(review|reviewer|audit|critic)$/.test(name)) return "review";
-	if (/^(scout|explore|research|search)$/.test(name)) return "scout";
+function roleFor(name: string, modelRole?: string): Role {
+	if (/^(review|reviewer|security-reviewer|audit|critic)$/i.test(name)) return "review";
+	if (/^(scout|explore|research|search)$/i.test(name)) return "scout";
+	// OMP supplies the pre-expansion alias (e.g. "smol" for @smol).
+	if (modelRole === "slow" || modelRole === "advisor" || modelRole === "review") return "review";
+	if (modelRole === "smol" || modelRole === "scout") return "scout";
 	return "worker";
 }
 
@@ -58,6 +63,7 @@ export default function (pi: ExtensionAPI) {
 	const { MARU_RELAY_CLI: cli, MARU_RELAY_ID: id, MARU_RELAY_PROJECT: project } = process.env;
 	if (!cli && !project && !id) return;
 	let role: Role = "lead";
+	let agent: string | undefined;
 	let policy: Route | undefined;
 	let expected: string | undefined;
 	let halted = false, finished = false, active = false, completed = false;
@@ -92,7 +98,7 @@ export default function (pi: ExtensionAPI) {
 		if (!cli || !isAbsolute(cli) || !project || !isAbsolute(project) || !id || !/^[a-f0-9]{32}$/.test(id)) throw Error(stopped);
 		const { promise, resolve: accept, reject } = Promise.withResolvers<string>();
 		const child = execFile(cli, ["relay", "event"], {
-			cwd: project, encoding: "utf8", timeout: event === "finish" ? 1400 : 12000,
+			cwd: project, encoding: "utf8", timeout: event === "finish" ? 1400 : event === "check" ? 10000 : 24000,
 			maxBuffer: 65536, killSignal: "SIGKILL",
 		}, (error, stdout) => error ? reject(error) : accept(stdout));
 		child.stdin!.on("error", reject).end(JSON.stringify({ id, project, event, role, ...fields }));
@@ -115,7 +121,7 @@ export default function (pi: ExtensionAPI) {
 		if (selector(ctx.models.current()) !== r.model) {
 			const next = ctx.models.list().find(m => selector(m) === r.model);
 			if (!next) throw Error(stopped);
-			await pi.setModel(next);
+			if (await pi.setModel(next) === false) throw Error(stopped);
 			if (selector(ctx.models.current()) !== r.model) throw Error(stopped);
 		}
 		policy = r;
@@ -123,24 +129,30 @@ export default function (pi: ExtensionAPI) {
 		if (!r.quiet && r.notice) ctx.ui.notify(r.notice, "info");
 	}
 
-	async function authorize(ctx: ExtensionContext) {
+	async function authorize(ctx: ExtensionContext, starting = false) {
 		const model = ctx.model;
-		if (halted || finished || !model || !valid(expected) || selector(model) !== expected ||
-			(await send("check", { provider: model.provider, model: model.id })).ok !== true) throw Error(stopped);
+		if (halted || finished || !model || !valid(expected) || selector(model) !== expected) throw Error(stopped);
+		const reply = await send("check", { provider: model.provider, model: model.id, agent });
+		if (reply.ok !== true) throw Error(stopped);
+		if (agent) {
+			if (!["worker", "scout", "review"].includes(reply.role) || (!starting && reply.role !== role)) throw Error(stopped);
+			role = reply.role;
+		}
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
 		try {
 			if (ctx.agent.kind === "sub") {
+				agent = agentKey(ctx.agent.name);
 				role = roleFor(ctx.agent.name);
 				expected = selector(ctx.model);
-				await authorize(ctx);
+				await authorize(ctx, true);
 			} else {
 				if (!project || realpathSync.native(ctx.cwd) !== realpathSync.native(project)) throw Error(stopped);
 				const r = await route("start");
 				await select(ctx, r);
 				checkpoint = r.context || "";
-				if (!r.quiet && (!pi.getActiveTools().includes("task") || expected?.startsWith("maru-"))) {
+				if (!r.quiet && !pi.getActiveTools().includes("task")) {
 					ctx.ui.notify("현재 세션은 단독 작업만 지원합니다. 역할 위임과 별도 검토를 사용할 수 없습니다.", "info");
 				}
 			}
@@ -208,11 +220,18 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
-	pi.on("before_subagent_spawn", async event => {
-		if (role !== "lead" || !policy || halted || !event.parentToolCallId) return { block: true, reason: "관리 세션의 task 위임만 허용합니다." };
+	pi.on("before_subagent_spawn", async (event, ctx) => {
+		if (role !== "lead" || !policy || halted || event.invocationKind !== "task" || !event.parentToolCallId) {
+			return { block: true, reason: "관리 세션의 task 위임만 허용합니다." };
+		}
 		try {
-			const child = roleFor(event.agent);
-			const r = await route("subagent", { role: child });
+			const child = roleFor(event.agent, event.modelRole);
+			const r = await route("subagent", { role: child, agent: agentKey(event.agent) });
+			if (!policy.allowed.includes(r.model)) throw Error(stopped);
+			if (r.model.startsWith("nvidia/") && (!ctx.hasUI || !await ctx.ui.confirm("API 과금 확인",
+				`${r.model}에 작업 내용을 전달합니다. 요청마다 과금될 수 있습니다. 위임할까요?`))) {
+				return { block: true, reason: "유료 API 위임을 승인하지 않았습니다." };
+			}
 			unsafe = true;
 			if (child === "review") reviewAsked = true;
 			return { model: [r.model], note: r.quiet ? undefined : r.notice };
@@ -270,7 +289,13 @@ export default function (pi: ExtensionAPI) {
 		if (`${m.provider}/${m.model}` !== expected) { halt(ctx); return; }
 		checkpoint = "";
 		completed = m.stopReason === "stop";
-		failure = m.stopReason === "error" ? failureKind(m.errorMessage || "") : undefined;
+		failure = undefined;
+		if (m.stopReason === "error" && !m.errorInternal && !m.errorFromAgentLoop) {
+			// A quoted 429 in an auth or validation error must not trigger replay.
+			if (m.errorStatus === 429 || m.errorModelScoped) failure = "limit";
+			else if (m.errorStatus === 502 || m.errorStatus === 503 || m.errorStatus === 504) failure = "network";
+			else if (!m.errorStatus) failure = failureKind(m.errorClassificationMessage ?? m.errorMessage ?? "");
+		}
 		const usage = m.usage;
 		const count = (n: number | undefined) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : 0;
 		const status = completed ? "응답 완료" : failure ? "연결 또는 사용량 제한으로 중단" :
@@ -285,7 +310,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_stop", (event, ctx) => {
 		if (!policy?.review || !changed || reviewAsked || event.stop_hook_active || !completed || halted) return;
 		reviewAsked = true;
-		if (!pi.getActiveTools().includes("task") || expected?.startsWith("maru-")) {
+		if (!pi.getActiveTools().includes("task")) {
 			ctx.ui.notify("별도 검토 도구를 사용할 수 없습니다. 변경 내용을 직접 확인하세요.", "warning");
 			return;
 		}
@@ -304,7 +329,8 @@ export default function (pi: ExtensionAPI) {
 		attempts++;
 		try {
 			const r = await route("failure", { provider: ctx.model.provider, model: ctx.model.id, kind: failure });
-			if (!r.automatic || r.model === expected || generation !== ticket || ctx.hasPendingMessages()) return;
+			if (!r.automatic || !policy.allowed.includes(r.model) || r.model === expected ||
+				generation !== ticket || ctx.hasPendingMessages()) return;
 			await select(ctx, r);
 			ctx.setTimeout(async () => {
 				if (generation !== ticket || finished || halted || !ctx.isIdle() || ctx.hasPendingMessages()) return;

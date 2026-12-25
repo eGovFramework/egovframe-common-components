@@ -25,13 +25,15 @@ IDE = 'antigravity-ide'
 TERMINALS = {'ghostty':'Ghostty', 'terminal':'macOS 터미널'}
 
 
-def projects():
+def _project_rows():
     rows = {}
     issues = []
     try:
         for group, folder in portfolio.candidates(studio.policy()['projects']):
             if str(folder).isprintable():
-                rows[str(folder)] = portfolio.GROUPS[portfolio.category(folder,group)]+' · '+folder.name
+                category = portfolio.category(folder,group)
+                rows[str(folder)] = dict(path=str(folder),label=portfolio.GROUPS[category]+' · '+folder.name,
+                                         managed=category==group=='personal')
     except (OSError, ValueError, KeyError, TypeError) as exc:
         issues.append('프로젝트 경로와 정책 확인 필요 · '+str(exc))
     # The registered task repository can live outside the inventory root.
@@ -41,8 +43,13 @@ def projects():
         pass  # A connected task repository is optional.
     else:
         if root.is_absolute() and root.resolve()==root and str(root).isprintable():
-            rows[str(root)] = '연결됨 · '+root.name
+            rows.setdefault(str(root),dict(path=str(root),label='연결됨 · '+root.name,managed=False))
     return rows, '\n'.join(issues)
+
+
+def projects():
+    rows,issue = _project_rows()
+    return {path:row['label'] for path,row in rows.items()},issue
 
 
 def executable(name):
@@ -79,7 +86,7 @@ def status(include_models=True):
     models, model_issue, restriction = [], '', ''
     with ThreadPoolExecutor(max_workers=len(TOOLS)+2) as pool:
         running_task = pool.submit(processes)
-        project_task = pool.submit(projects)
+        project_task = pool.submit(_project_rows)
         versions = {name:pool.submit(version,path) for name,path in paths.items() if path}
         try:
             local_ai.allowed('http://127.0.0.1:8080/v1')
@@ -97,7 +104,7 @@ def status(include_models=True):
     # The generic Electron process name cannot identify an IDE instance.
     tools.append(dict(id=IDE,label='Antigravity IDE',path=str(app) if app else '',version=release,
                       running=None if running is None or not binary or binary.name=='Electron' else binary.name in running))
-    return dict(projects=[dict(path=path,label=label) for path,label in rows.items()],tools=tools,
+    return dict(projects=list(rows.values()),tools=tools,
                 models=models,modelIssue=model_issue,projectIssue=project_issue,restriction=restriction)
 
 
@@ -134,6 +141,12 @@ def launch(args, token=None):
     state.append(w.fingerprint(Path(binary)))
     selector = None
     message = f'{TOOLS[name]} · {TERMINALS[terminal]}\n{path}\n{binary}'
+    if name=='herdr':
+        omp = shutil.which('omp',path=w.herdr_path())
+        if omp:
+            message += f'\n셸에서 omp 사용 가능 · {omp}\nOMP는 자동으로 시작하지 않습니다.'
+        else:
+            message += '\nOMP가 없어 일반 셸만 엽니다.'
     if name=='omp':
         selector = args[3]
         models, error = lab_inference.catalog(binary)

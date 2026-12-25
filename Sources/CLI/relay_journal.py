@@ -71,7 +71,9 @@ def _ref(value):
 def _route(provider, model):
     if (provider not in PROVIDERS or not isinstance(model, str) or
             not re.fullmatch(r'[\w./:+-]{1,160}', model) or 'contributor' in model.lower() or
-            PRIVATE.search(model)):
+            # Long, hyphenated NVIDIA slugs are model names, not opaque tokens.
+            PRIVATE.search(model.replace('-', ' ') if provider == 'nvidia' else model) or
+            re.search(r'(?i)\bsk-', model)):
         raise ValueError('허용된 제공자와 모델을 확인하세요.')
     return provider, model
 

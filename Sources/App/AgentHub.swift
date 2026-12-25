@@ -1,7 +1,10 @@
 import SwiftUI
 
 private struct AgentInventory: Decodable {
-    struct Project: Decodable { let path, label: String }
+    struct Project: Decodable {
+        let path, label: String
+        let managed: Bool
+    }
     struct Tool: Decodable, Identifiable {
         let id, label, path, version: String
         let running: Bool?
@@ -175,6 +178,26 @@ struct ManagedTerminalChoice: View {
     }
 }
 
+struct ManagedLaunchCard: View {
+    let recent: Bool
+    let ready: Bool
+    let start: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            WBIcon("person.2.fill", tint: .teal)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(recent ? "역할별 협업 · 최근 실행" : "역할별 협업").font(.headline)
+                Text("주 작업·탐색·구현·검토에 사용할 모델을 협업 설정에서 선택하세요.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Button("관리형 OMP 실행…", systemImage: "play.fill", action:start)
+                .buttonStyle(.borderedProminent).fixedSize().disabled(!ready)
+        }
+    }
+}
+
 struct AgentHub: View {
     @ObservedObject var w: Workspace
     @ObservedObject var assistants: AssistantModel
@@ -252,24 +275,18 @@ struct AgentHub: View {
         } message: { reply in Text(verbatim:reply.message) }
         if let inventory = session.inventory {
             let installed = inventory.tools.contains { $0.id == "omp" && !$0.path.isEmpty }
+            let managed = inventory.projects.first { $0.path == session.folder }?.managed == true
             Section {
-                HStack(spacing: 12) {
-                    WBIcon("person.2.fill", tint: .teal)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(session.recentTool == "relay" ? "자동 모델 선택 · 최근 실행" : "자동 모델 선택").font(.headline)
-                        Text("구독 잔여량과 협업 설정에 따라 모델을 선택합니다.")
-                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
-                    Button("관리형 OMP 실행…", systemImage: "play.fill") {
-                        if let terminal { session.run(.managed(project:session.folder, terminal:terminal),w:w) }
-                    }
-                    .buttonStyle(.borderedProminent).fixedSize()
-                    .disabled(terminal == nil || session.unavailable || w.busy || session.folder.isEmpty || !inventory.restriction.isEmpty || !installed)
+                ManagedLaunchCard(recent:session.recentTool == "relay", ready:terminal != nil && !session.unavailable
+                    && !w.busy && managed && inventory.restriction.isEmpty && installed) {
+                    if let terminal { session.run(.managed(project:session.folder, terminal:terminal),w:w) }
                 }
                 HStack {
                     Button("협업 설정", systemImage: "slider.horizontal.3") { navigate(62, project) }
                     Button("구독 및 사용량", systemImage: "chart.bar") { navigate(61, project) }
+                }
+                if !session.folder.isEmpty && !managed {
+                    WBNotice("관리형 협업은 개인 폴더의 개인 프로젝트만 지원합니다. 업무·기여 프로젝트는 일반 실행을 사용하세요.", symbol:"lock")
                 }
                 if !installed && inventory.restriction.isEmpty {
                     WBNotice("관리형 실행에는 OMP 설치가 필요합니다.", symbol: "arrow.down.circle", tint: .orange)

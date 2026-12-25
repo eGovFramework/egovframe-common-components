@@ -125,6 +125,24 @@ class RelayPolicy(unittest.TestCase):
         muse['remaining'] = None
         self.assertEqual([r['id'] for r in self.routes('review', **options)], ['copilot'])
 
+    def test_manual_pins_roles_without_auto_selection_or_reserve_bypass(self):
+        nim = 'nvidia/nvidia/llama-3.1-nemotron-70b-instruct'
+        self.snapshot['accounts'].append(dict(account('nvidia',nim,ready=False,remaining=None),manual=True))
+        roles = dict(lead=MINI,worker=nim,scout='off',review=SONNET)
+        options = dict(mode='manual', enabled=True, automatic=False, review=False,
+                       providers=['codex','nvidia','claude'],roles=roles)
+        self.assertEqual(self.routes(**options)[0]['model'], MINI)
+        self.assertEqual(self.routes('worker', **options)[0]['model'], nim)
+        self.assertEqual(self.routes('review', **options)[0]['model'], SONNET)
+        self.assertEqual(self.routes('scout', **options), [])
+        self.assertEqual(self.routes('worker', exclude=['nvidia'], **options), [])
+        self.codex.update(remaining=10, manual=True)
+        self.assertEqual(self.routes(**options), [])
+        for changes in (dict(automatic=True), dict(review=True), dict(providers=['codex','claude']),
+                        dict(roles=dict(roles,lead='off')), dict(roles=dict(roles,worker='nvidia/*'))):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.routes(**dict(options, **changes))
+
     def test_subscription_uses_only_upcoming_resets_when_enabled(self):
         self.codex.update(remaining=99, reset=NOW - 1)
         self.claude.update(remaining=35, reset=NOW + 3600)

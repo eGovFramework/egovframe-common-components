@@ -14,13 +14,13 @@ import splash_auth
 
 
 _CLOUD = {
-    'codex': ('openai-codex', 'Codex', 'planType', ('OPENAI_API_KEY', 'CODEX_API_KEY')),
+    'codex': ('openai-codex', 'Codex', 'planType', ('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_CODEX_OAUTH_TOKEN')),
     'claude': ('anthropic', 'Claude', 'subscriptionPlan', ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')),
     'copilot': ('github-copilot', 'GitHub Copilot', 'plan', ('COPILOT_GITHUB_TOKEN',)),
     'muse': ('muse-code', 'Muse Code', 'tier', ('MODEL_API_KEY', 'META_API_KEY')),
     # OMP exposes a model catalog but no subscription usage adapter for these.
     'antigravity': ('antigravity-cli', 'Antigravity CLI', None, ()),
-    'nvidia': ('nvidia', 'NVIDIA NIM', None, ()),
+    'nvidia': ('nvidia', 'NVIDIA NIM', None, ('NVIDIA_API_KEY', 'NIM_API_KEY')),
 }
 PROVIDERS = (*_CLOUD, 'local')
 ALIASES = {fields[0]: key for key, fields in _CLOUD.items()}
@@ -50,7 +50,7 @@ def provider_id(selector):
             r'muse-(?:spark|ember|wonder(?:-full)?)-[0-9]+(?:\.[0-9]+)*', model):
         return 'muse'
     if provider == 'github-copilot' and re.fullmatch(
-            r'(?:(?:gemini|grok)-[0-9][a-z0-9.-]{0,63}|claude-(?:opus|sonnet|haiku)-[0-9][0-9.-]{0,31}-1m)', model):
+            r'(?:(?:gemini|grok|mai-code)-[0-9][a-z0-9.-]{0,63}|claude-(?:opus|sonnet|haiku)-[0-9][0-9.-]{0,31}-1m)', model):
         return 'copilot'
     if re.fullmatch(r'gpt-[0-9][a-z0-9.-]{0,63}', model):
         return {'openai-codex': 'codex', 'github-copilot': 'copilot'}.get(provider)
@@ -132,24 +132,29 @@ def _window(item, fallback):
 
 
 def _account(key, name, models):
-    return dict(id=key, name=name, plan='확인 불가', ready=False, catalogOnly=key in CATALOG_ONLY, reason='사용량 확인 필요',
+    return dict(id=key, name=name, plan='확인 불가', ready=False, manual=False, catalogOnly=key in CATALOG_ONLY, reason='사용량 확인 필요',
                 windows=[], remaining=None, reset=None, models=models)
 
 
 def _cloud(key, reports, auth, models, now):
     provider, name, plan_field, overrides = _CLOUD[key]
     row = _account(key, name, models)
-    if key in CATALOG_ONLY:
-        row['reason'] = ('API 키 방식 · 구독 협업 제외' if key == 'nvidia' else
-                         'OMP 구독 잔여량 미지원 · 협업 제외')
-        return row
     matches = [item for item in reports if item.get('provider') == provider]
+    # `models ls` lists configured chat models, not a live quota or token check.
+    # NVIDIA uses API auth and therefore never appears in `usage accounts`.
+    override = any(os.environ.get(var) for var in overrides)
+    registered = bool(models) and not override and (key == 'nvidia' or auth.count(provider) == 1)
     if len(matches) > 1 or auth.count(provider) > 1:
         row['reason'] = '계정이 여러 개여서 적용 한도를 확인할 수 없습니다.'
         return row
     if not matches:
-        if provider not in auth:
-            row['reason'] = 'OMP 구독 로그인 확인 필요'
+        row['manual'] = registered
+        if not registered:
+            row['reason'] = 'OMP 로그인과 사용 가능한 대화 모델 확인 필요'
+        elif key == 'nvidia':
+            row['reason'] = 'API 키 방식 · 호출별 과금 가능 · 직접 지정 전용'
+        else:
+            row['reason'] = '잔여량 미확인 · 직접 지정 전용'
         return row
     report = matches[0]
     meta = _obj(report.get('metadata'))
@@ -173,8 +178,20 @@ def _cloud(key, reports, auth, models, now):
             relevant.append((percent, window['reset']))
     fetched = _epoch(report.get('fetchedAt'))
     meter = _obj(_obj(meta.get('meterStates')).get('chat'))
-    if provider not in auth or any(os.environ.get(var) for var in overrides):
-        row['reason'] = 'OMP 구독 로그인과 API 키 설정 확인 필요'
+    if not registered:
+        row['reason'] = 'OMP 구독 로그인과 API 키 설정 확인 필요' if models else 'OMP 대화 모델 확인 필요'
+    elif (meta.get('allowed', True) is not True or meter.get('allowed', True) is not True
+          or meta.get('limitReached') or meta.get('spendOnly')):
+        row['reason'] = '구독 한도 도달 또는 대화 제한'
+    # OMP omits unmetered Copilot chat entirely (premium is not chat), and
+    # synthesizes Muse idle windows. Neither is a measured balance.
+    elif (not relevant and (key in CATALOG_ONLY or plan in plans)
+          and fetched and -60 <= now - fetched <= 600
+          and (not limits or (key == 'copilot' and all(item.get('id') in ('copilot:premium','copilot:completions')
+                                                      for item in limits))
+               or (key == 'muse' and len(limits) == 1
+                   and limits[0].get('notes') == ['Idle: no request has opened this window']))):
+        row.update(manual=True, reason='잔여량 미확인 · 직접 지정 전용')
     elif plan not in plans:
         row['reason'] = '구독 유형 확인 필요'
     elif key == 'muse' and not _measured_muse_limits(limits):
@@ -185,10 +202,8 @@ def _cloud(key, reports, auth, models, now):
         row['reason'] = '대화 잔여량 확인 필요' if key == 'copilot' else '잔여량 확인 필요'
     else:
         row['remaining'], row['reset'] = min(relevant, key=lambda entry: entry[0])
-        if not row['remaining'] or meta.get('allowed', True) is not True or meter.get('allowed', True) is not True:
+        if not row['remaining']:
             row['reason'] = '구독 한도 도달 또는 대화 제한'
-        elif not models:
-            row['reason'] = 'OMP 대화 모델 확인 필요'
         else:
             row.update(ready=True, reason='구독 잔여량 확인')
     return row
