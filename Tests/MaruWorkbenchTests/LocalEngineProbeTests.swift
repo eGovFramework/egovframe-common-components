@@ -46,6 +46,25 @@ struct LocalEngineProbeTests {
         #expect(samples[.llama]?.ready == false)
     }
 
+    @Test func externalSplashListenerRequiresItsOwnEngineChild() {
+        let ps = """
+        71 70 128 /opt/homebrew/Cellar/splash/1.9.1/libexec/engine/splash
+        70 1 32 python3.13
+        72 1 64 /usr/bin/python3
+        73 72 16 /usr/bin/worker
+        """
+        for listener in [70, 72] {
+            let samples = LocalEngineProbe.samples(owned: [:], ports: [.splash: 8000], processes: ps,
+                                                  listeners: "p\(listener)\nn127.0.0.1:8000") { _ in
+                ["-u", "-P", "-m", "server.server"]
+            }
+            #expect(samples[.splash]?.pids == [70, 71])
+            #expect(samples[.splash]?.bytes == 160 * 1024)
+            #expect(samples[.splash]?.occupied == true)
+            #expect(samples[.splash]?.ready == (listener == 70))
+        }
+    }
+
     @Test func ollamaWorkerDoesNotBlockIndependentLlamaServer() {
         let ps = """
         80 1 50 /opt/homebrew/bin/ollama

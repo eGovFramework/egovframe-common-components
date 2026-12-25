@@ -58,7 +58,8 @@ enum LocalEngineProbe {
         return result
     }
 
-    private static func runtime(_ path: Substring, arguments: () -> [String]) -> LocalLLMRuntime? {
+    private static func runtime(_ path: Substring, arguments: () -> [String],
+                                splashServer: () -> Void) -> LocalLLMRuntime? {
         let name = path.split(separator: "/").last
         switch name {
         case "ollama": return arguments().first == "serve" ? .ollama : nil
@@ -68,7 +69,11 @@ enum LocalEngineProbe {
         case "splash": return path.hasSuffix("/engine/splash") || arguments().first == "serve" ? .splash : nil
         default:
             guard let name, name == "Python" || name.hasPrefix("python") else { return nil }
-            let args = arguments().drop(while: { ["-s", "-u", "-I", "-B"].contains($0) })
+            let args = arguments().drop(while: { ["-s", "-u", "-I", "-B", "-P"].contains($0) })
+            if args.starts(with: ["-m", "server.server"]) {
+                splashServer()
+                return nil
+            }
             guard let script = args.first, script.hasSuffix("/install/launcher.py"),
                   script.contains("/splash/") || script.contains("/splash-"), args.dropFirst().first == "serve" else { return nil }
             return .splash
@@ -80,15 +85,24 @@ enum LocalEngineProbe {
         var rss = [Int32: UInt64]()
         var children = [Int32: [Int32]]()
         var roots = [LocalLLMRuntime: [Int32]]()
+        var serverCandidates = Set<Int32>()
+        var engineParents = Set<Int32>()
         for line in processes.split(separator: "\n") {
             let fields = line.split(maxSplits: 3, whereSeparator: \.isWhitespace)
             guard fields.count == 4, let pid = Int32(fields[0]), pid > 0,
                   let parent = Int32(fields[1]), let kilobytes = UInt64(fields[2]) else { continue }
             rss[pid] = kilobytes * 1024
             children[parent, default: []].append(pid)
-            if let engine = runtime(fields[3], arguments: { arguments(pid) }) {
+            if let engine = runtime(fields[3], arguments: { arguments(pid) },
+                                    splashServer: { serverCandidates.insert(pid) }) {
                 roots[engine, default: []].append(pid)
+                if engine == .splash { engineParents.insert(parent) }
             }
+        }
+        // Splash execs Python as the API listener. The module name alone isn't
+        // unique, so only include a server that actually owns a Splash engine.
+        for pid in serverCandidates where engineParents.contains(pid) {
+            roots[.splash, default: []].append(pid)
         }
         var result = [LocalLLMRuntime: LocalEngineSample]()
         // Ollama and LM Studio can launch a private llama-server worker. Attribute
