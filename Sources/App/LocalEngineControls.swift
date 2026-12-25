@@ -19,7 +19,8 @@ struct LocalEngineControls: View {
                 if let sample {
                     if running {
                         let memory = ByteCountFormatter.string(fromByteCount: Int64(sample.bytes), countStyle: .memory)
-                        let phase = sample.ready ? "API 수신 중" : runtime == .studio ? "앱 실행 중" :
+                        let phase = runtime == .studio && engines.waitingForStudioCLI ? "CLI 준비 중" :
+                            sample.ready ? "API 수신 중" : runtime == .studio ? "앱 실행 중" :
                             runtime == .splash && engines.downloading ? "다운로드·준비 중" : "프로세스 실행 중"
                         Text("\(external ? "외부 실행 · " : "")\(phase) · RSS \(sample.pids.isEmpty ? "측정 중" : memory)")
                     } else if sample.occupied && runtime != .studio {

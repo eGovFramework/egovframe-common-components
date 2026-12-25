@@ -102,6 +102,8 @@ extension LocalLLMRuntime {
     @Published private(set) var stopping = Set<Engine>()
     @Published private(set) var delayedStudio: Int32?
     private var studioDeadline: Task<Void, Never>?
+    @Published private var studioGate: StudioLaunchGate?
+    var waitingForStudioCLI: Bool { studioGate != nil }
     @Published private(set) var starting = Set<Engine>()
     @Published private(set) var samples = [Engine:LocalEngineSample]()
     @Published private(set) var selected = [Engine:EngineSource]()
@@ -136,8 +138,29 @@ extension LocalLLMRuntime {
         return sample.pids.isEmpty && (engine == .studio || !sample.occupied)
     }
 
+    private func beginStudioLaunch() -> Bool {
+        do {
+            if studioGate == nil {
+                studioGate = try StudioLaunchGate(home: FileManager.default.homeDirectoryForCurrentUser)
+            }
+            studioGate?.cancelObservation()
+            return true
+        } catch {
+            messages[.studio] = error.localizedDescription
+            return false
+        }
+    }
+
+    private func observeStudioLaunch(_ pid: Int32) {
+        studioGate?.observe(pid: pid) { [weak self] ready in
+            self?.studioGate = nil
+            if !ready { self?.messages[.studio] = "LM Studio CLI 준비 상태를 확인하지 못했습니다. 실행 상태를 확인하세요." }
+        }
+    }
+
     func start(_ engine: Engine, source: EngineSource, download: Bool = false) {
         guard !terminating, children[engine] == nil, !starting.contains(engine) else { return }
+        if engine == .studio, !beginStudioLaunch() { return }
         starting.insert(engine)
         messages[engine] = nil
         let ports = self.ports
@@ -182,6 +205,7 @@ extension LocalLLMRuntime {
                 running.insert(engine)
                 starting.remove(engine)
                 selected[engine] = source
+                if engine == .studio { observeStudioLaunch(child.processIdentifier) }
                 if engine == .splash { downloading = download }
                 let log = await Task.detached(priority: .utility) {
                     var tail = Data()
@@ -198,6 +222,7 @@ extension LocalLLMRuntime {
                     studioDeadline?.cancel()
                     studioDeadline = nil
                     delayedStudio = nil
+                    if !restarting.contains(engine) { studioGate = nil }
                 }
                 children[engine] = nil
                 // The previous sample belongs to the stopped child, not an external server.
@@ -211,6 +236,7 @@ extension LocalLLMRuntime {
                 }
                 if restarting.remove(engine) != nil { start(engine, source: source) }
             } catch {
+                if engine == .studio { studioGate = nil }
                 starting.remove(engine)
                 messages[engine] = error.localizedDescription
             }
@@ -226,7 +252,13 @@ extension LocalLLMRuntime {
 
     func stop(_ engine: Engine, restart: Bool = false) {
         guard let child = children[engine], child.isRunning, stopping.insert(engine).inserted else { return }
-        if restart { restarting.insert(engine) }
+        if restart {
+            if engine == .studio, !beginStudioLaunch() {
+                stopping.remove(engine)
+                return
+            }
+            restarting.insert(engine)
+        }
         requestStop(engine, child)
         guard engine == .studio else { return }
         studioDeadline = Task { [weak self, weak child] in
@@ -243,6 +275,7 @@ extension LocalLLMRuntime {
         delayedStudio = nil
         stopping.remove(.studio)
         restarting.remove(.studio)
+        studioGate = nil
         if force { messages[.studio] = "LM Studio 종료에 실패했습니다. 앱 창을 확인하세요." }
     }
 }

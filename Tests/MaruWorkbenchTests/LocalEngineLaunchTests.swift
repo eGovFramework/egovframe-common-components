@@ -74,6 +74,42 @@ struct LocalEngineLaunchTests {
         #expect(try Data(contentsOf: other) == custom)
     }
 
+    @Test @MainActor func studioCLIRequiresCurrentProcessAndBothControlFiles() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let gate = try StudioLaunchGate(home: home)
+        let root = home.appendingPathComponent(".lmstudio/.internal")
+        let server = root.appendingPathComponent("http-server.json")
+        try Data(#"{"pid":31,"port":41343}"#.utf8).write(to: server)
+        #expect(!gate.ready(pid: 31))
+        try Data("{}".utf8).write(to: root.appendingPathComponent("local-inference.json"))
+        #expect(!gate.ready(pid: 32))
+        #expect(gate.ready(pid: 31))
+        try Data("{}".utf8).write(to: server)
+        #expect(!gate.ready(pid: 31))
+    }
+
+    @Test func studioProfileUpgradePreservesUserFunctionAndArguments() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = home.appendingPathComponent(".zshenv")
+        let original = "function lms() { print -r -- user:$#:$1; }\n"
+        let previous = "\n# MARU WorkBench: LM Studio CLI\nexport SKIP_DEPS_UNBUNDLING=1\n# End MARU WorkBench: LM Studio CLI\n"
+        try Data((original + previous).utf8).write(to: file)
+        try StudioShellProtection.set(true, home: home)
+        let shell = Process(), output = Pipe()
+        shell.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        shell.environment = ["ZDOTDIR":home.path,"HOME":home.path]
+        shell.arguments = ["-c", "lms 'a b'"]
+        shell.standardOutput = output
+        try shell.run()
+        shell.waitUntilExit()
+        #expect(output.fileHandleForReading.readDataToEndOfFile() == Data("user:1:a b\n".utf8))
+        try StudioShellProtection.set(false, home: home)
+        #expect(try Data(contentsOf: file) == Data(original.utf8))
+    }
+
     @Test func unsignedStudioCannotSeedUserRuntimes() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         #expect(throws: SprintIssue.self) {

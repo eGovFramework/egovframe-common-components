@@ -125,8 +125,8 @@ struct LLMEnvironment: View {
             switch self {
             case .runtime(.splash): return "\(LocalLLMRuntime.splash.command)\n공식 incoai/tap에서 Splash CLI를 설치합니다. 이 설치에만 해당 패키지를 신뢰하며 모델은 별도로 받습니다."
             case .studioProtection(let enable):
-                let change = enable ? "추가" : "제거"
-                return "~/.zshenv에 WorkBench가 관리하는 export SKIP_DEPS_UNBUNDLING=1 설정을 \(change)합니다. 새 zsh와 모든 자식 프로세스에 적용됩니다. 기존 터미널과 Finder에는 적용되지 않습니다."
+                if !enable { return "~/.zshenv에서 WorkBench가 추가한 서명 보호 설정과 lms 시작 대기 함수만 제거합니다. 새 터미널부터 적용됩니다." }
+                return "~/.zshenv에 서명 보호 설정과 lms 시작 대기 함수를 추가합니다. 새 zsh에서 WorkBench가 LM Studio를 시작할 때 최대 25초 대기하며 명령을 재전송하지 않습니다. 기존 터미널과 Finder에는 적용되지 않습니다."
             case .runtime(let runtime): return "\(runtime.command)\nHomebrew가 이 Mac에 프로그램과 필요한 의존성을 설치합니다. 모델은 별도로 받습니다."
             case .pull(let name): return "이 Mac의 Ollama(127.0.0.1:11434)에서 \(name) 모델을 받습니다. 예상 용량 \(Self.size(name)). 실제 용량은 버전에 따라 다릅니다."
             case .list: return ""

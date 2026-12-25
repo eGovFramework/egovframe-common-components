@@ -57,7 +57,35 @@ enum StudioResources {
 // It inherits the calling shell's environment, not the WorkBench child's environment.
 enum StudioShellProtection {
     private static let marker = "# MARU WorkBench: LM Studio CLI"
-    private static let block = "\n\(marker)\nexport \(StudioResources.skipUnbundling)=1\n# End MARU WorkBench: LM Studio CLI\n"
+    private static let signatureOnly = "\n\(marker)\nexport \(StudioResources.skipUnbundling)=1\n# End MARU WorkBench: LM Studio CLI\n"
+    private static let block = """
+
+    \(marker)
+    export \(StudioResources.skipUnbundling)=1
+    function _maru_wait_for_studio() {
+      local gate="$HOME/\(StudioLaunchGate.relativePath)"
+      [[ -f $gate ]] || return 0
+      ( zmodload zsh/system && zsystem flock -r -t 25 -i 0.05 "$gate" ) || {
+        print -u2 -- 'LM Studio 시작 대기 실패. WorkBench에서 상태를 확인하세요.'
+        return 1
+      }
+    }
+    if (( ! $+functions[lms] && ! $+aliases[lms] )); then
+      function lms() {
+        _maru_wait_for_studio || return 1
+        if (( $+commands[lms] )); then
+          command lms "$@"
+        else
+          "$HOME/.lmstudio/bin/lms" "$@"
+        fi
+      }
+    fi
+    if [[ ${ZSH_EXECUTION_STRING-} == *'/lms'* ]]; then
+      _maru_wait_for_studio
+    fi
+    # End MARU WorkBench: LM Studio CLI
+
+    """
 
     private static func read(_ file: URL) throws -> String? {
         let attributes: [FileAttributeKey: Any]
@@ -73,26 +101,29 @@ enum StudioShellProtection {
         return try String(contentsOf: file, encoding: .utf8)
     }
 
-    private static func enabled(in text: String) throws -> Bool {
-        let parts = text.components(separatedBy: block)
+    private static func managedBlock(in text: String) throws -> String? {
+        let match = text.contains(signatureOnly) ? signatureOnly : block
+        let parts = text.components(separatedBy: match)
         guard parts.count <= 2, !parts.contains(where: {
             $0.contains(marker) || $0.contains(StudioResources.skipUnbundling)
         }) else {
             throw SprintIssue("~/.zshenv에 별도 설정 또는 수정된 보호 영역이 있습니다. 직접 확인하세요.")
         }
-        return parts.count == 2
+        return parts.count == 2 ? match : nil
     }
 
     static func enabled(home: URL) throws -> Bool {
-        try enabled(in: read(home.appendingPathComponent(".zshenv")) ?? "")
+        try managedBlock(in: read(home.appendingPathComponent(".zshenv")) ?? "") == block
     }
 
     static func set(_ enable: Bool, home: URL) throws {
         let file = home.appendingPathComponent(".zshenv")
         let original = try read(file)
         let text = original ?? ""
-        guard try enabled(in: text) != enable else { return }
-        let updated = enable ? text + block : text.replacingOccurrences(of: block, with: "")
+        let current = try managedBlock(in: text)
+        let desired = enable ? block : nil
+        guard current != desired else { return }
+        let updated = current.map { text.replacingOccurrences(of: $0, with: desired ?? "") } ?? (text + block)
         let fm = FileManager.default
         let stage = home.appendingPathComponent(".maru-zshenv-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: stage) }
