@@ -183,7 +183,7 @@ class Studio(unittest.TestCase):
             self.assertNotIn("secret",text)
 
     def test_profile_restore(self):
-        current = dict(profile="si",token="a",rows=[dict(id=k,remove=True,install=False) for k in ("git","uv","gh")])
+        current = dict(profile="si",token="a",rows=[dict(id=k,remove=True,install=False,version="1.0") for k in ("git","uv","gh")])
         with patch.object(s.ops,"STATE",self.root),patch.object(s.ops,"plan",return_value=current):
             with self.assertRaises(ValueError):
                 s.ops.checkpoint(self.root,"si","wrong")

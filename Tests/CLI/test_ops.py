@@ -44,10 +44,18 @@ class SigningTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, helper.name):
                     o.signing.verify_release(self.app)
 
-    def test_deploy_preserves_install_when_staged_or_final_identity_changes(self):
+    def release(self, build):
         info = dict(CFBundleIdentifier="local.maru.workbench", CFBundleExecutable="MaruWorkbench",
-                    CFBundleVersion="1")
-        (self.app / "Contents/Info.plist").write_bytes(o.plistlib.dumps(info))
+                    CFBundleVersion=str(build), CFBundleShortVersionString=f"1.0.{build}")
+        encoded = o.plistlib.dumps(info)
+        (self.app / "Contents/Info.plist").write_bytes(encoded)
+        binary = self.app / "Contents/MacOS/MaruWorkbench"
+        binary.parent.mkdir(exist_ok=True)
+        binary.write_text(str(build))
+        return encoded.decode()
+
+    def test_deploy_preserves_install_when_staged_or_final_identity_changes(self):
+        manifest = self.release(1)
         original = self.app.stat().st_ino
 
         def run(command, *args):
@@ -63,12 +71,68 @@ class SigningTests(unittest.TestCase):
 
             with self.subTest(after_swap=fail_after_swap), patch.multiple(o, APP=self.app, ROOT=self.home), \
                     patch.object(o, "repository", return_value=(self.home, dict(head="abc", build=True))), \
-                    patch.object(o, "git"), patch.object(o.w, "run", run), \
-                    patch.object(o.signing, "require_personal_key"), patch.object(o.signing, "_identity", identity):
+                    patch.object(o, "git", return_value=manifest), patch.object(o.w, "run", run), \
+                    patch.object(o.signing, "require_personal_key"), patch.object(o.signing, "_identity", identity), \
+                    patch.object(o.shutil, "disk_usage") as disk:
+                disk.return_value.free=2<<30
+                preview = o.execute(["deploy-plan","abc"])
+                self.assertFalse(preview["blocked"])
                 with self.assertRaisesRegex(ValueError, "앱 식별 조건"):
-                    o.deploy("abc")
+                    o.deploy("abc",preview["token"])
                 self.assertEqual(self.app.stat().st_ino, original)
                 self.assertEqual(o.execute(["versions"]), [])
+
+    def test_deploy_rejects_changed_install_or_low_capacity_before_build(self):
+        manifest = self.release(2)
+        with patch.multiple(o, APP=self.app, ROOT=self.home), \
+                patch.object(o, "repository", return_value=(self.home, dict(head="abc", build=True))), \
+                patch.object(o, "git", return_value=manifest), patch.object(o.w,"run") as run, \
+                patch.object(o.signing, "require_personal_key"), \
+                patch.object(o.signing, "_identity",return_value=(o.signing._LEAF,o.signing._REQUIREMENT)), \
+                patch.object(o.shutil, "disk_usage") as disk:
+            disk.return_value.free=0
+            blocked = o.execute(["deploy-plan","abc"])
+            self.assertTrue(blocked["blocked"])
+            self.assertIn("여유 공간 부족",blocked["changes"][-1])
+            disk.return_value.free=2<<30
+            approved = o.execute(["deploy-plan","abc"])
+            self.assertFalse(approved["blocked"])
+            self.release(1)
+            with self.assertRaisesRegex(ValueError,"계획이 변경"):
+                o.execute(["deploy","abc",approved["token"]])
+            run.assert_not_called()
+
+    def test_preflight_blocks_corrupt_source(self):
+        manifest=self.release(2)
+        with patch.multiple(o, APP=self.app, ROOT=self.home), \
+                patch.object(o, "repository", return_value=(self.home,dict(head="abc",build=True))), \
+                patch.object(o, "git",side_effect=[manifest,ValueError("corrupt object")]):
+            preview=o.execute(["deploy-plan","abc"])
+            self.assertTrue(preview["blocked"])
+            self.assertFalse(preview["token"])
+            self.assertIn("무결성 확인 실패",preview["changes"][-1])
+
+    def test_rollback_rejects_untrusted_backup_and_only_swaps_app(self):
+        ident = "20260903-231100"
+        old = self.home/"backups"/ident/"previous.bundle"
+        self.release(1)
+        o.shutil.copytree(self.app,old)
+        self.release(2)
+        data = self.home/"settings"
+        data.write_text("unchanged")
+        pinned = (o.signing._LEAF,o.signing._REQUIREMENT)
+        with patch.multiple(o, APP=self.app, ROOT=self.home), patch.object(o.signing,"_identity") as identity:
+            identity.side_effect=lambda path: (None,"") if path==old else pinned
+            with self.assertRaises(ValueError):
+                o.rollback_plan(ident)
+            identity.side_effect=None
+            identity.return_value=pinned
+            token=o.rollback_plan(ident)["token"]
+            o.rollback(ident,token)
+            self.assertEqual(o.inspect_app(self.app)["build"],1)
+            self.assertEqual(o.inspect_app(old.parent/"restored-from.bundle")["build"],2)
+            self.assertEqual(data.read_text(),"unchanged")
+            self.assertEqual(o.execute(["versions"]),[])
 
     def test_older_install_may_lack_new_helper_but_update_must_include_it(self):
         (self.helpers / "MaruNextTask").unlink()
@@ -109,6 +173,45 @@ class OperationTests(unittest.TestCase):
             errors = o.dashboard("personal")["errors"]
         self.assertCountEqual(errors, [name + " 저장소를 연결하세요." for name in o.REPOS])
 
+    def test_versioned_checkpoint_and_legacy_read(self):
+        o.w.receipt("uv").write_text("receipt")
+        def inspect(root,name):
+            return dict(status="MARU 관리",version="1.2.3") if name=="uv" else dict(status="설치 기록 확인 필요",version="stale")
+        with patch.object(o.w,"inspect",inspect):
+            before=o.plan(self.root,"personal")
+            self.assertEqual([row["presence"] for row in before["rows"]],["installed","unknown"])
+            self.assertIsNone(before["rows"][1]["version"])
+            o.checkpoint(self.root,"personal",before["token"])
+        record=next(o.STATE.glob("selection-*.json"))
+        current=o.plan(self.root,"personal")
+        snapshot=o.recovery(current,record)
+        self.assertEqual(snapshot["versions"],{"uv":"1.2.3"})
+        self.assertEqual(snapshot["missing"],["uv"])
+        self.assertEqual(current["rows"][0]["presence"],"missing")
+        legacy=json.loads(record.read_text())["data"]
+        del legacy["versions"]
+        o.save(record,dict(data=legacy,checksum=o.digest(legacy)))
+        restored=o.recovery(current,record)
+        self.assertEqual(restored["packages"],["uv"])
+        self.assertEqual(restored["versions"],{})
+
+    def test_cask_version_from_plist_and_corrupt_receipt_isolated(self):
+        path=self.root/"Applications/Ghostty.app"
+        (path/"Contents").mkdir(parents=True)
+        info=path/"Contents/Info.plist"
+        info.write_bytes(o.plistlib.dumps(dict(CFBundleIdentifier="com.example.ghostty",CFBundleShortVersionString="1.1")))
+        o.save(o.cask_record("ghostty"),dict(file=o.w.fingerprint(info)))
+        (self.root/"Brewfile.desktop").write_text('cask "ghostty"')
+        self.spec.write_text(json.dumps(dict(version=1,profiles={"personal":["ghostty","uv"]})))
+        with patch.object(o,"cask_path",return_value=path):
+            row=o.plan(self.root,"personal")["rows"][0]
+            self.assertEqual((row["version"],row["presence"]),("1.1","installed"))
+            o.cask_record("ghostty").write_text("bad json")
+            app,tool=o.plan(self.root,"personal")["rows"]
+            self.assertEqual(app["presence"],"unknown")
+            self.assertFalse(app["install"] or app["remove"])
+            self.assertTrue(tool["install"])
+
     def test_batch_retry_ownership(self):
         path = o.STATE/"batch-id.json"
         current = o.plan(self.root,"personal")
@@ -147,16 +250,53 @@ class OperationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             o.plan(self.root,"personal")
 
-    def test_rollback_only_batch(self):
+    def test_partial_failure_preserves_success_and_never_retries_it(self):
         actions=[]
         def record(root,action,name):
             actions.append((action,name))
             if name=="starship":
                 raise ValueError("simulated failure")
             o.w.receipt(name).write_text("created")
-        with patch.object(o,"change",record), self.assertRaisesRegex(ValueError,"되돌림 완료"):
+        with patch.object(o,"change",record), self.assertRaisesRegex(ValueError,"일부 성공"):
             o.apply(self.root,"personal",self.token,"install",["uv","starship"])
-        self.assertEqual(actions,[("install","uv"),("install","starship"),("remove","uv")])
+        self.assertEqual(actions,[("install","uv"),("install","starship")])
+        log=next(o.STATE.glob("batch-*.json"))
+        view=o.batch_status(log,o.plan(self.root,"personal"))
+        self.assertEqual(view["completed"],["uv"])
+        self.assertEqual(view["retry"],["starship"])
+        self.assertEqual(view["status"],"일부 성공")
+        self.assertIsNotNone(view["finished"])
+        self.assertTrue(o.w.receipt("uv").is_file())
+
+    def test_interrupted_batch_rechecks_pending_and_rejects_changed_undo(self):
+        path=o.STATE/"batch-20260903-231100-123456.json"
+        o.w.receipt("uv").write_text("a")
+        def inspect(root,name):
+            return dict(status="MARU 관리",version="1") if name=="uv" else dict(status="설치 가능")
+        log=dict(profile="personal",action="install",requested=["uv","starship"],pending="starship",
+                 completed=["uv"],installed={"uv":o.receipt_id("uv")},status="진행 중")
+        o.save(path,log)
+        with patch.object(o.w,"inspect",inspect),patch.object(o.w,"repo",return_value=self.root), \
+                patch.object(o,"change") as change:
+            view=o.batch_status(path,o.plan(self.root,"personal"))
+            self.assertEqual(view["status"],"중단")
+            self.assertEqual(view["retry"],["starship"])
+            self.assertTrue(view["undoToken"])
+            log["status"]="일부 성공"
+            o.save(path,log)
+            with self.assertRaisesRegex(ValueError,"기록이 변경"):
+                o.execute(["undo",view["id"],view["undoToken"]])
+            change.assert_not_called()
+
+    def test_revalidates_remaining_package_immediately_before_install(self):
+        actions=[]
+        def first(root,action,name):
+            actions.append(name)
+            o.w.receipt(name).write_text("ok")
+            (root/"Brewfile").write_text('brew "uv"')
+        with patch.object(o,"change",first),self.assertRaisesRegex(ValueError,"승인 후"):
+            o.apply(self.root,"personal",self.token,"install",["uv","starship"])
+        self.assertEqual(actions,["uv"])
 
     def test_no_removal_after_reinstall(self):
         receipt=o.w.receipt("uv")
@@ -176,11 +316,22 @@ class OperationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 o.change(self.root,"install","ghostty")
 
+    def test_backup_approval_checks_content_without_disclosing_it(self):
+        o.replace_text("starship.toml","private-value")
+        preview=o.dispatch(["backup-plan"])
+        self.assertNotIn("private-value",json.dumps(preview))
+        o.replace_text("starship.toml","changed")
+        with self.assertRaisesRegex(ValueError,"변경"):
+            o.execute(["backup",preview["token"]])
+        self.assertFalse(list(o.STATE.glob("config-*.json")))
+
     def test_backup_restore(self):
         o.replace_text("starship.toml","before")
         ident=o.backup()
         o.replace_text("starship.toml","after")
-        token=o.restore_plan(ident)[0]["token"]
+        preview=o.restore_plan(ident)[0]
+        self.assertEqual(preview["previous"],{"starship.toml":"기존 설정"})
+        token=preview["token"]
         o.replace_text("starship.toml","third")
         with self.assertRaises(ValueError):
             o.restore(ident,token)

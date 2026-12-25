@@ -21,6 +21,13 @@ class ConcurrentChanges(unittest.TestCase):
         paths.start()
         self.addCleanup(paths.stop)
 
+    def test_cold_overview_does_not_initialize_package_or_operation_state(self):
+        for args in (["plan","personal"],["busy"],["versions"]):
+            subprocess.check_output([sys.executable,"-I",w.BASE/"ops.py",*args],
+                                    timeout=5,env=dict(os.environ,HOME=str(self.home)))
+        self.assertFalse(w.STATE.exists())
+        self.assertFalse((w.STATE.parent/"operations").exists())
+
     def test_live_reader(self):
         with w.package_change():
             self.assertTrue(w.package_busy())

@@ -75,7 +75,7 @@ final class WorkbenchCache: @unchecked Sendable {
         case "studio": return args.dropFirst().first == "apply" || (args.first == "root" && args.count > 1)
         case "deliverables": return ["init","save","adr","level","write"].contains(args.dropFirst().first ?? "")
         case "baseline": return args.contains("scope") || args.contains("export")
-        case "ops": return !["busy","versions","preview","rollback-plan","plan"].contains(args.first ?? "")
+        case "ops": return !["busy","versions","preview","rollback-plan","deploy-plan","backup-plan","plan"].contains(args.first ?? "")
         case "runtime","package-catalog","service-center","ssh","project-trees":
             return args.contains("apply") || ["open","check","terminal"].contains(args.first ?? "")
         case "network": return args.first == "profile"
