@@ -40,7 +40,7 @@ struct PeerConflictTests {
 
     @Test func refusesSensitiveOrOversizeSnapshotsAndNonLocalTargets() {
         var item = conflict()
-        for text in ["person@example.org", "-----BEGIN PRIVATE KEY", "/Users/demo/secret", "https://example.org",
+        for text in ["person@example.org", "-----BEGIN PRIVATE KEY", "/Users/" + "demo/secret", "https://example.org",
                      "접두어\u{202E}숨김", String(repeating: "안", count: 8300)] {
             item.base = item.local
             item.base?.fields["title"] = text

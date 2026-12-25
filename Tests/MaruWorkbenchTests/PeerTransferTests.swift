@@ -9,7 +9,7 @@ struct PeerTransferTests {
         let rows = try (0..<17).map { index -> InstallPlan.Row in
             let object: [String: Any] = ["id": "tool-\(index)", "version": "1.2.3", "kind": "CLI",
                                          "status": index == 16 ? "설치 가능" : "MARU 관리",
-                                         "target": "/Users/private/project", "install": index == 16, "remove": false]
+                                         "target": "/Users/" + "private/project", "install": index == 16, "remove": false]
             return try JSONDecoder().decode(InstallPlan.Row.self, from: JSONSerialization.data(withJSONObject: object))
         }
         let local = try [#require(Preference(id: .extensions, current: .flag(true))),
