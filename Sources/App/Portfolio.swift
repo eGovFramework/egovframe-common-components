@@ -209,8 +209,9 @@ private final class InventoryObserver {
     @Published var recent = UserDefaults.standard.stringArray(forKey:"recentProjects") ?? [] {
         didSet { invalidateOrder() }
     }
+    static let recentLimit = 5
     static func updated(_ previous:[String],_ path:String)->[String] {
-        Array(([path] + previous.filter{$0 != path}).prefix(3))
+        Array(([path] + previous.filter{$0 != path}).prefix(recentLimit))
     }
     func record(_ path:String) {
         guard recent.first != path else { return }
@@ -250,7 +251,7 @@ private final class InventoryObserver {
         if let shortcuts { return shortcuts }
         guard let snapshot, !favorites.isEmpty || !recent.isEmpty else { return ([], []) }
         let stars = favorites.isEmpty ? [] : snapshot.projects.filter { favorites.contains($0.path) }
-        let latest = recent.prefix(3).compactMap { path in
+        let latest = recent.prefix(Self.recentLimit).compactMap { path in
             snapshot.projects.first { $0.path == path && !favorites.contains($0.path) }
         }
         shortcuts = (stars,latest)

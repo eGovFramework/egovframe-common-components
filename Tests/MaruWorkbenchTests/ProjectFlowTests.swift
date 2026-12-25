@@ -139,6 +139,20 @@ struct ProjectFlowTests {
         }
     }
 
+    @Test @MainActor func sidebarKeepsFiveMostRecentProjects() {
+        let items = (1...6).map { n in
+            Inventory.Project(worktrees: [], worktreeError: false, id: "p\(n)", group: "personal", name: "p\(n)",
+                              path: "/example/p\(n)", branch: "main", stack: [], notes: [], stackKey: nil, attention: false)
+        }
+        let model = Portfolio()
+        model.favorites = []
+        model.snapshot = Inventory(projects: items, active: [:], watch: nil)
+        model.recent = items.reduce([]) { Portfolio.updated($0, $1.path) }
+        #expect(model.recentProjects.map(\.id) == ["p6", "p5", "p4", "p3", "p2"])
+        model.recent = Portfolio.updated(model.recent, items[2].path)
+        #expect(model.recentProjects.map(\.id) == ["p3", "p6", "p5", "p4", "p2"])
+    }
+
     @Test @MainActor func sidebarAndSortFollowInventoryChangesWithoutLosingFilters() {
         func project(_ name: String, attention: Bool = false) -> Inventory.Project {
             Inventory.Project(worktrees: [], worktreeError: false, id: name, group: "personal", name: name,

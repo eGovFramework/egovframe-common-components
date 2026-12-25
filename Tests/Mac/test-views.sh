@@ -283,7 +283,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         precondition(linked.models == ["model"] && linked.auth)
         let routes = ["fleet","agents","delivery","security","knowledge","control"]
         precondition(Portfolio.updated(["a","b","c"],"b") == ["b","a","c"])
-        precondition(Portfolio.updated(["a","b","c"],"d") == ["d","a","b"])
+        precondition(Portfolio.updated(["a","b","c","d","e"],"f") == ["f","a","b","c","d"])
         checkInventoryWatch()
         try await checkDisplayCache()
         let partial = Model()
