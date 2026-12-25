@@ -1,4 +1,4 @@
-// MARU WorkBench · a terminal in a tool case. Top-left 1024 pt artboard.
+// MARU WorkBench · a terminal on a trestle bench. Top-left 1024 pt artboard.
 // Render each density separately to keep the optical corrections at 16–32 px.
 import AppKit
 
@@ -68,59 +68,90 @@ func icon(_ size:Int, _ file:String) throws {
         }
         func enamel(_ path:CGPath,_ top:CGFloat,_ bottom:CGFloat,_ stops:[Int]) {
             clipped(path) {
-                linear(P(x:485,y:top),P(x:539,y:bottom),stops.map { color($0) })
+                linear(P(x:512,y:top),P(x:512,y:bottom),stops.map { color($0) })
                 if !tiny { stroke(path,color(0xffffff,0.44),6) }
             }
         }
-        linear(P(x:300,y:110),P(x:715,y:915),[color(0x283f80),color(0x141d48),color(0x080e26)])
-        glow(172,110,620,0x5f95ff,0.65)
-        glow(820,845,435,0x165bb4,0.55)
-        let handle = rounded(355,217,314,208,70)
-        g.saveGState()
-        if !tiny { g.setShadow(offset:CGSize(width:0,height:-15*scale),blur:26*scale,color:color(0x040a28,0.7)) }
-        stroke(handle,color(0x0f768d),tiny ? 82 : 64)
-        g.restoreGState()
-        let grip = rounded(355,209,314,208,70)
-        stroke(grip,color(0x83fff0),tiny ? 68 : 51)
-        if !tiny { stroke(rounded(355,189,314,208,70),color(0xe2fffa,0.8),6) }
+        func fill(_ path:CGPath,_ c:CGColor) {
+            g.addPath(path); g.setFillColor(c); g.fillPath()
+        }
+        linear(P(x:400,y:100),P(x:590,y:920),[color(0x82caff),color(0x4278ed),color(0x19389a)])
+        glow(278,180,510,0xcefffe,0.55)
+        glow(804,867,485,0x6540ed,0.55)
+        glow(512,790,375,0x07153e,0.75)
 
-        let shell = rounded(181,315,662,475,102)
+        // The bottom of the terminal sits behind the front edge of the bench.
+        let bezel = tiny ? rounded(210,172,604,422,74) : rounded(238,192,548,388,76)
         if !tiny {
             g.saveGState()
-            g.setShadow(offset:CGSize(width:0,height:-28*scale),blur:31*scale,color:color(0x01051b,0.8))
-            g.addPath(shell); g.setFillColor(color(0x065686)); g.fillPath()
-            g.restoreGState()
-            enamel(rounded(181,344,662,465,102),344,809,[0x108fba,0x055382])
+            g.setShadow(offset:CGSize(width:0,height:-14*scale),blur:28*scale,color:color(0x062256,0.62))
+            fill(bezel,color(0x102754)); g.restoreGState()
+            stroke(bezel,color(0x152f64),14)
         }
-        enamel(shell,315,790,[0xaffff5,0x38ded1,0x0ab5bc,0x088cae])
-        let screen = tiny ? rounded(220,375,584,346,72) : rounded(223,397,578,344,64)
-        if !tiny {
-            stroke(screen,color(0xc7ffff,0.5),9)
-            stroke(rounded(223,392,578,344,64),color(0x067b92),8)
-        }
+        enamel(bezel,192,580,[0xffffff,0xbddaff,0x8197b9])
+        let screen = tiny ? rounded(237,202,550,369,55) : rounded(255,209,514,358,59)
         clipped(screen) {
-            linear(P(x:350,y:380),P(x:650,y:740),[color(0x182854),color(0x0b1634),color(0x18234a)])
-            glow(788,754,289,0x266fb2,0.45)
-        }
-        if !tiny {
-            for x in [CGFloat(273),315,357] {
-                g.setFillColor(color(0x074d68,0.85))
-                g.fillEllipse(in:CGRect(x:x-11,y:347,width:22,height:22))
+            linear(P(x:330,y:210),P(x:610,y:550),[color(0x293956),color(0x101a32),color(0x070e22)])
+            glow(730,554,260,0x008eb3,0.26)
+            if !tiny {
+                fill(rounded(255,209,514,60,0),color(0xeaf9ff,0.12))
+                for (i,c) in [0xff8075,0xffcd62,0x62e8af].enumerated() {
+                    fill(rounded(302+CGFloat(i)*35,230,20,20,10),color(c))
+                }
             }
-            stroke(rounded(666,351,82,12,6),color(0xf0ffff,0.95),5)
         }
         g.setLineCap(.round)
         let mark = CGMutablePath()
-        mark.move(to:P(x:tiny ? 323 : 353,y:tiny ? 452 : 476))
-        mark.addLine(to:P(x:tiny ? 444 : 467,y:tiny ? 549 : 569))
-        mark.addLine(to:P(x:tiny ? 323 : 353,y:tiny ? 646 : 662))
-        stroke(mark,color(0xf3ffff),tiny ? 76 : 58)
+        mark.move(to:P(x:tiny ? 335 : 383,y:tiny ? 277 : 333))
+        mark.addLine(to:P(x:tiny ? 463 : 479,y:tiny ? 380 : 408))
+        mark.addLine(to:P(x:tiny ? 335 : 383,y:tiny ? 483 : 483))
+        stroke(mark,color(0xf6ffff),tiny ? 76 : 52)
         let cursor = CGMutablePath()
-        let baseline:CGFloat = tiny ? 646 : 662
-        cursor.move(to:P(x:tiny ? 549 : 566,y:baseline))
-        cursor.addLine(to:P(x:tiny ? 697 : 684,y:baseline))
-        glow(627,baseline,110,0xffb34a,0.24)
-        stroke(cursor,color(0xffcd68),tiny ? 76 : 58)
+        cursor.move(to:P(x:tiny ? 565 : 561,y:483))
+        cursor.addLine(to:P(x:tiny ? 689 : 658,y:483))
+        glow(610,483,112,0x29ffd6,0.26)
+        stroke(cursor,color(0x61ffe3),tiny ? 76 : 50)
+
+        // Two trestles, with darker rear legs and inset steel stretchers.
+        let leg:CGFloat = tiny ? 76 : 60
+        for x in [CGFloat(350),674] {
+            if !tiny {
+                enamel(rounded(x-85,732,170,23,7),732,755,[0xcee1fa,0x7789a8])
+            }
+            for side in [CGFloat(1),-1] {
+                let path = CGMutablePath()
+                let foot = x+side*102
+                path.move(to:P(x:x-leg/2,y:590))
+                path.addLine(to:P(x:x+leg/2,y:590))
+                path.addLine(to:P(x:foot+leg/2,y:824))
+                path.addLine(to:P(x:foot-leg/2,y:824))
+                path.closeSubpath()
+                if !tiny { stroke(path,color(0x151638,0.6),9) }
+                enamel(path,590,824,side>0 ? [0x743121,0xbc632f,0xe58a48] : [0x993c19,0xffab52,0xffcc80])
+            }
+        }
+        let plank = rounded(162,552,700,84,23)
+        if !tiny {
+            fill(rounded(162,564,700,84,23),color(0x873c1a))
+            stroke(plank,color(0x652911,0.6),8)
+        }
+        enamel(plank,552,636,[0xffdf9c,0xffb45d,0xef853a])
+        if !tiny {
+            for x in [CGFloat(198),804] {
+                fill(rounded(x,582,22,22,11),color(0x914422))
+                fill(rounded(x+3,584,16,16,8),color(0xffe2ad))
+            }
+        }
+        let vise = rounded(460,547,104,116,17)
+        if !tiny { stroke(vise,color(0x082557,0.85),10) }
+        enamel(vise,547,663,[0x83e5ff,0x399bff,0x1555ba])
+        if !tiny {
+            fill(rounded(490,585,44,44,22),color(0x0c366e))
+            fill(rounded(496,588,32,32,16),color(0xc3ecff))
+            let slot = CGMutablePath()
+            slot.move(to:P(x:504,y:612));slot.addLine(to:P(x:520,y:596))
+            stroke(slot,color(0x1a528f),7)
+        }
         if !tiny {
             stroke(outline,color(0x020e23,0.23),16)
             stroke(frame(103),color(0xc9f5ff,0.38),4)
