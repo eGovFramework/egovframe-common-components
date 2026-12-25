@@ -5,6 +5,7 @@ private struct ProposalRequest: Encodable {
     let target: SprintModelTarget?
     let project, prompt: String?
     let confirmed, localOnly: Bool?
+    let hasPlan, hasTask: Bool?
 
     init(_ context: SprintProposalContext?) throws {
         catalog = context == nil ? true : nil
@@ -13,6 +14,8 @@ private struct ProposalRequest: Encodable {
         prompt = try context?.prompt
         confirmed = context == nil ? nil : true
         localOnly = context?.localOnly
+        hasPlan = context?.excerpts.contains(where: \.plan)
+        hasTask = context.map { $0.task != nil }
     }
 
     struct Reply: Decodable {

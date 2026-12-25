@@ -38,7 +38,24 @@ def models():
     return dict(models=result, message='' if result else message)
 
 
-def complete(base, model, auth, prompt):
+def proposal_format(has_plan, has_task):
+    # Constrain generation, not just parsing. The app still checks citations,
+    # dependency cycles, exact source revisions and user approval independently.
+    kinds = ['create'] + (['plan'] if has_plan else []) + (['link', 'criteria'] if has_task else [])
+    fields = dict(id={'type': 'integer'}, kind={'type': 'string', 'enum': kinds},
+                  target={'type': 'integer'} if has_plan or has_task else {'type': 'integer', 'enum': [0]},
+                  before={'type': 'string'} if has_plan or has_task else {'type': 'string', 'enum': ['']},
+                  after={'type': 'string'}, criteria={'type': 'string'},
+                  citations={'type': 'array', 'items': {'type': 'integer'}}, reason={'type': 'string'},
+                  effect={'type': 'string'}, risk={'type': 'string'}, question={'type': 'string'},
+                  dependencies={'type': 'array', 'items': {'type': 'integer'}})
+    patch = dict(type='object', properties=fields, required=list(fields), additionalProperties=False)
+    changes = dict(type='array', items=patch, minItems=1, maxItems=16)
+    schema = dict(type='object', properties=dict(changes=changes), required=['changes'], additionalProperties=False)
+    return dict(type='json_schema', json_schema=dict(name='sprint_proposal', strict=True, schema=schema))
+
+
+def complete(base, model, auth, prompt, *, has_plan=False, has_task=False):
     # local_ai.completion returns only text. A patch also requires proof of
     # model identity and a normal stop, so check the original response here.
     ai.allowed(base)
@@ -49,7 +66,7 @@ def complete(base, model, auth, prompt):
     client = (ai.HTTPSConnection if url.scheme == 'https' else ai.HTTPConnection)(url.hostname, url.port, timeout=90)
     try:
         body = dict(model=model, messages=[dict(role='user', content=prompt)], stream=False, max_tokens=4096,
-                    response_format={'type': 'json_object'}, temperature=0)
+                    response_format=proposal_format(has_plan, has_task), temperature=0)
         client.request('POST', '/v1/chat/completions', json.dumps(body).encode(), headers)
         response = client.getresponse()
         require(response.status == 200, 'HTTP 오류')
@@ -93,7 +110,8 @@ def generate(request):
         local = urlsplit(base).hostname == ai.LOOP and urlsplit(base).port != 18765
         require(target['location'] == ('이 Mac' if local else '원격 추론 서버') and
                 (local or (project and request['localOnly'] is False)), '전송 범위 확인 필요')
-        answer = complete(base, model, item['apiKey'] != 'maru-local', prompt)
+        answer = complete(base, model, item['apiKey'] != 'maru-local', prompt,
+                          has_plan=request.get('hasPlan') is True, has_task=local and request.get('hasTask') is True)
     else:
         require(project and request['localOnly'] is False and target in models()['models'], '모델 또는 권한 변경')
         answer = lab.Model(selector, target['approval']).ask(prompt)[0]

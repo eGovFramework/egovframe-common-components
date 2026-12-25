@@ -22,7 +22,14 @@ class ProposalTransport(unittest.TestCase):
             finally:
                 self.assertEqual(client.request.call_count, 1)
                 body = json.loads(client.request.call_args.args[2])
-                self.assertEqual(body['response_format'], {'type': 'json_object'})
+                schema = body['response_format']['json_schema']['schema']
+                patch_schema = schema['properties']['changes']['items']
+                fields = patch_schema['properties']
+                self.assertFalse(patch_schema['additionalProperties'])
+                self.assertEqual(set(patch_schema['required']), set(fields))
+                self.assertEqual(fields['kind']['enum'], ['create'])
+                self.assertEqual(fields['target']['enum'], [0])
+                self.assertEqual(fields['dependencies']['items']['type'], 'integer')
                 self.assertEqual(body['model'], 'chosen')
 
     def test_final_content_is_not_mixed_with_reasoning(self):
