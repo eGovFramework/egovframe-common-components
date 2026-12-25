@@ -49,6 +49,7 @@ import SwiftUI
                 }
             }
             attention(assessment)
+            PeerOverview(sync:PeerSync.shared,navigate:navigate)
             composition
             targets
             recent(history)

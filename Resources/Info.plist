@@ -5,8 +5,8 @@
 <key>CFBundleIconFile</key><string>MaruMoon.icns</string>
 <key>CFBundleName</key><string>MARU WorkBench</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>90</string>
-<key>CFBundleShortVersionString</key><string>11.7.1</string>
+<key>CFBundleVersion</key><string>91</string>
+<key>CFBundleShortVersionString</key><string>11.8.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>CFBundleDevelopmentRegion</key><string>ko</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -14,6 +14,6 @@
 <key>NSCalendarsFullAccessUsageDescription</key><string>선택한 캘린더에서 스프린트 일정과 겹치는 시간을 확인합니다.</string>
 <key>NSRemindersFullAccessUsageDescription</key><string>승인한 작업을 선택한 미리 알림 목록에 추가하고 중복 등록을 확인합니다.</string>
 <key>NSDownloadsFolderUsageDescription</key><string>ClamAV로 다운로드 폴더를 로컬 검사합니다. 자동 격리를 켠 경우에만 정기 검사에서 재확인한 파일을 별도 보관하고 요청 시 복원합니다.</string>
-<key>NSLocalNetworkUsageDescription</key><string>기기 찾기를 누르면 같은 Wi-Fi의 Bonjour SSH 서비스를 찾고 선택한 기기에 연결합니다.</string>
-<key>NSBonjourServices</key><array><string>_ssh._tcp</string></array>
+<key>NSLocalNetworkUsageDescription</key><string>사용자가 요청한 SSH 또는 WorkBench 기기를 찾고 서로 승인한 Mac과 선택한 자료를 동기화합니다.</string>
+<key>NSBonjourServices</key><array><string>_ssh._tcp</string><string>_maruwb._tcp</string></array>
 </dict></plist>

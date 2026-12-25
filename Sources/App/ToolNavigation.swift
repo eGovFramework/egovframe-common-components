@@ -6,7 +6,7 @@ enum WorkPage: Int, CaseIterable {
     case usage, cooperation, spaces, permissions
     case macLLM, remoteLLM
     case sprint, macPreferences, connectors
-    case management
+    case management, peers
     var title: String {
         switch self {
         case .remote: return "원격 저장소"
@@ -20,6 +20,7 @@ enum WorkPage: Int, CaseIterable {
         case .setup: return "초기 설정 마법사"
         case .app: return "앱 업데이트·복구"
         case .management: return "환경 개요"
+        case .peers: return "WorkBench 기기"
         case .usage: return "구독 및 사용량"
         case .cooperation: return "협업 및 자동 전환"
         case .spaces: return "Herdr 공간"
@@ -43,6 +44,7 @@ enum WorkPage: Int, CaseIterable {
         case .setup: return "wand.and.stars"
         case .app: return "app.badge"
         case .management: return "rectangle.grid.2x2"
+        case .peers: return "laptopcomputer.and.iphone"
         case .usage: return "chart.bar"
         case .cooperation: return "arrow.triangle.swap"
         case .spaces: return "rectangle.3.group"

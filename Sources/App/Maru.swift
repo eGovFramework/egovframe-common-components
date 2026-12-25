@@ -316,7 +316,7 @@ struct MenuGroup: Identifiable {
             .init("LLM 환경","cpu",[WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue] + ToolArea.llm.routes,
                   ["로컬 LLM","원격 LLM"] + ToolArea.llm.routes.map { ToolArea.llm.title+" "+pages[$0] }),
             .init("에이전트","person.2",[7,WorkPage.spaces.rawValue,WorkPage.permissions.rawValue,61,62,20,26,27],["실행","Herdr 공간","세션 권한","구독 및 사용량","협업 및 자동 전환","모델 관리","토큰 최적화","벤치마크"]),
-            .init("연결","network",[2,17,9,WorkPage.connectors.rawValue],["네트워크","SSH 설정","업무 계정","외부 서비스"]),
+            .init("연결","network",[2,WorkPage.peers.rawValue,17,9,WorkPage.connectors.rawValue],["네트워크","WorkBench 기기","SSH 설정","업무 계정","외부 서비스"]),
             .init("보안","lock.shield",[8,23,4,1,25],["보안","공급망","보고서","시스템",pages[25]]),
             .init("관리","slider.horizontal.3",management,management.map { pages[$0] })
         ]
@@ -329,6 +329,7 @@ struct MenuGroup: Identifiable {
         WorkPage.spaces.rawValue:"모바일 채팅 Tailscale PWA 자동완성 에이전트 공간 동기화 Spaces Agents 관리형 Herdr",
         WorkPage.permissions.rawValue:"자동 승인 전체 허용 개발 권한 읽기 전용 직접 승인 자동 완성 자동완성 추천",
         WorkPage.management.rawValue:"최근 변경 복구 기록 환경 구성 다시 확인",
+        WorkPage.peers.rawValue:"기기 연결 동기화 서버 역할 태그 충돌 해결함 구성 이전 페어링",
         WorkPage.setup.rawValue:"새 Mac 시작 설정 마법사",
         25:"조직 정책 관리 감사",28:"원격 서버 도구 복원 복구",19:"환경 기준 개발 도구",WorkPage.execution.rawValue:"환경 기준 eGovFrame WAS DB",WorkPage.operations.rawValue:"환경 기준",WorkPage.llm.rawValue:"환경 기준 원격 SSH",
         WorkPage.monitor.rawValue:"Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager",WorkPage.notify.rawValue:"Mattermost ntfy Slack Teams Discord Telegram Matrix Element",
@@ -535,7 +536,7 @@ struct Board:View {
         if !manual { runtimes.folder=m.projectPath }
         runtimes.load(force:manual)
     case 18: portfolio.refresh()
-    case WorkPage.sprint.rawValue, WorkPage.connectors.rawValue:
+    case WorkPage.sprint.rawValue, WorkPage.connectors.rawValue, WorkPage.peers.rawValue:
         sprint.reload()
         if manual || portfolio.snapshot == nil { portfolio.refresh() }
     case WorkPage.macPreferences.rawValue: break // MacPreferencesPanel handles local reads and refresh.
@@ -571,7 +572,9 @@ struct Board:View {
                     .background(Color(nsColor:.windowBackgroundColor))
                 Divider()
             }
-        if selected == 18 || ProjectSection.contains(selected) {
+        if selected == WorkPage.peers.rawValue {
+            PeerWorkspace(sync:PeerSync.shared,store:sprint,projects:portfolio.snapshot?.projects ?? [],ops:ops,navigate:jump)
+        } else if selected == 18 || ProjectSection.contains(selected) {
             projectContent
         } else {
         Form{
@@ -626,11 +629,15 @@ struct Board:View {
     .tint(.indigo)
     .onAppear {
         NSApp.applicationIconImage = Self.artwork
+        PeerSync.shared.bind(sprint)
+        PeerSync.shared.setProjects(portfolio.snapshot?.projects ?? [])
         locations.update()
         PerformanceMonitor.shared.firstFrame()
         m.scheduleCheck()
         if selected != 18 || locations.current != nil {reload(selected)}
         NSApp.activate(ignoringOtherApps:true)
+    }.onChange(of:portfolio.snapshot?.projects) { _,projects in
+        PeerSync.shared.setProjects(projects ?? [])
     }.onChange(of:locations.error){_,error in
         if selected == 18 && !error.isEmpty {portfolio.refresh()}
     }.onChange(of:locations.current?.root){old,new in

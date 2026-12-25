@@ -68,6 +68,7 @@ struct SprintData: Codable, Equatable {
     var publications: [SprintPublication] = []
     var calendarLinks: [SprintCalendarLink] = []
     var trash: [SprintTrashEntry] = []
+    var peer: PeerLedger?
 
     @discardableResult
     mutating func cancelRemainingBlocks(for taskIDs: Set<UUID>) -> Bool {

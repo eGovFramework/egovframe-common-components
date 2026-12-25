@@ -37,7 +37,7 @@ private final class SprintDatabase {
         sqlite3_busy_timeout(db, 250)
         try exec("PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;")
         let version = try number("PRAGMA user_version")
-        guard version <= 1 else { throw SprintIssue("더 새 버전에서 생성한 저장소입니다. 앱을 업데이트하세요.") }
+        guard version <= 2 else { throw SprintIssue("더 새 버전에서 생성한 저장소입니다. 앱을 업데이트하세요.") }
         if version == 0 {
             try exec("""
             BEGIN IMMEDIATE;
@@ -112,6 +112,13 @@ private final class SprintDatabase {
                     }
                 }
             }
+            if try number("PRAGMA user_version") == 2 {
+                try statement("SELECT payload FROM peer_state WHERE id=1") { stmt in
+                    guard sqlite3_step(stmt) == SQLITE_ROW, let bytes = sqlite3_column_blob(stmt,0) else { throw failure }
+                    let payload = Data(bytesNoCopy:UnsafeMutableRawPointer(mutating:bytes),count:Int(sqlite3_column_bytes(stmt,0)),deallocator:.none)
+                    state.peer = try JSONDecoder().decode(PeerLedger.self,from:payload)
+                }
+            }
             try state.validate()
             return state
         }
@@ -154,6 +161,20 @@ private final class SprintDatabase {
             try sync("publication",old.publications,state.publications)
             try sync("calendar",old.calendarLinks,state.calendarLinks)
             try sync("trash",old.trash,state.trash)
+            if let ledger = state.peer, ledger != old.peer {
+                if old.peer == nil {
+                    // Existing v1 binaries must not silently write without journaling changes.
+                    try exec("""
+                    CREATE TABLE peer_state (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL);
+                    PRAGMA user_version=2;
+                    """)
+                }
+                let payload = try encoder.encode(ledger)
+                try statement("INSERT OR REPLACE INTO peer_state(id,payload) VALUES(1,?)") { stmt in
+                    guard payload.withUnsafeBytes({ sqlite3_bind_blob(stmt,1,$0.baseAddress,Int32($0.count),Self.transient) }) == SQLITE_OK,
+                          sqlite3_step(stmt) == SQLITE_DONE else { throw failure }
+                }
+            }
         }
     }
 }
@@ -207,6 +228,11 @@ extension SprintData {
             try body(&change)
             try change.validate()
             if change != data {
+                if var ledger = change.peer, change.sprints != data.sprints || change.tasks != data.tasks ||
+                    change.notes != data.notes || change.blocks != data.blocks || ledger != data.peer {
+                    try ledger.capture(change)
+                    change.peer = ledger
+                }
                 try database.save(change,replacing:data)
                 publish(change)
             }

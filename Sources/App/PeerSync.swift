@@ -1,0 +1,387 @@
+import AppKit
+import Combine
+import Foundation
+
+@MainActor final class PeerSync: ObservableObject {
+    static let shared = PeerSync()
+    private let wire: PeerTransport
+    private weak var store: SprintStore?
+    private var observation: AnyCancellable?
+    private var expiry: Task<Void,Never>?
+    private var timer: Task<Void,Never>?
+    private var grants = [String:PeerGrant]()
+    private var inflight = Set<String>()
+    private var requested = Set<String>()
+    private var retries = [String:Date]()
+    private var attempts = [String:Int]()
+    private var lease: Int32 = -1
+    private let home: URL
+    private var ledger = PeerLedger()
+    @Published private(set) var connected = Set<String>()
+    @Published private(set) var awaiting = Set<String>()
+    @Published private(set) var pairing = [String:String]()
+    @Published private(set) var services = [String]()
+    @Published private(set) var port: UInt16?
+    @Published private(set) var localID = ""
+    @Published private(set) var online = false
+    @Published private(set) var discovering = false
+    @Published var error = ""
+    var local: PeerProfile { ledger.local }
+    var peers: [PeerDevice] { ledger.links.values.map(\.device).sorted { $0.id < $1.id } }
+    var conflicts: [PeerConflict] { ledger.conflicts }
+    var offers: [PeerOffer] { ledger.offers }
+    var history: [PeerLog] { ledger.history }
+    var inbox: [PeerManifest] { ledger.inbox }
+    var pending: [String:Int] { ledger.links.mapValues { $0.queue.count + $0.sending.count } }
+    var mirrors: [PeerRecord] { ledger.links.values.flatMap { $0.mirrors.values }.sorted { ($0.fields["start"] ?? "") < ($1.fields["start"] ?? "") } }
+    func name(_ id: String) -> String { ledger.links[id]?.device.name ?? "해제한 기기" }
+    private(set) var allowedProjects = Set<String>()
+    func setProjects(_ projects: [Inventory.Project]) {
+        allowedProjects = Set(projects.filter(\.personalAllowed).map(\.path))
+    }
+    init(transport: PeerTransport? = nil, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        self.home = home
+        wire = transport ?? PeerTransport()
+        wire.onEvent = { [weak self] event in self?.handle(event) }
+    }
+    func bind(_ store: SprintStore) {
+        guard self.store !== store else { return }
+        if self.store != nil { stop() }
+        self.store = store
+        observation = store.$data.sink { [weak self] data in
+            guard let self, let journal = data.peer, journal != ledger else { return }
+            objectWillChange.send(); ledger = journal
+        }
+    }
+    private func perform(_ body: () throws -> Void) {
+        do { error = ""; try body() } catch { self.error = error.localizedDescription }
+    }
+    private func commit(_ edit: (inout PeerLedger,inout SprintData) throws -> Void) throws {
+        guard let store else { throw SprintIssue("스프린트 저장소를 열어 주세요.") }
+        guard store.update({ data in
+            var journal = data.peer ?? ledger
+            if data.peer == nil { journal.beforePairing = try PeerBackup.snapshot(data) }
+            try edit(&journal,&data)
+            data.peer = journal
+        }) else { throw SprintIssue(store.error) }
+    }
+    private func permitted() throws {
+        let profile = home.appendingPathComponent("Library/Application Support/MARU WorkBench/network/profile")
+        let fleet = home.appendingPathComponent(".config/maru/fleet.json")
+        for file in [profile,fleet] {
+            var info = stat()
+            if lstat(file.path,&info) != 0 {
+                if errno == ENOENT { continue }
+                throw SprintIssue("기기 정책을 읽을 수 없습니다.")
+            }
+            guard info.st_mode & S_IFMT == S_IFREG, info.st_size < 65536, info.st_uid == getuid() else { throw SprintIssue("기기 정책 파일을 확인하세요.") }
+            if file == profile {
+                guard try String(contentsOf:file,encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines) == "personal" else { throw SprintIssue("기기 연결은 개발환경에서만 허용됩니다.") }
+            } else {
+                struct Policy: Decodable { let offline: Bool? }
+                guard try JSONDecoder().decode(Policy.self,from:Data(contentsOf:file)).offline != true else { throw SprintIssue("오프라인 모드에서는 동기화를 사용할 수 없습니다.") }
+            }
+        }
+    }
+    func start(discover: Bool) {
+        stop()
+        perform {
+            try permitted()
+            guard let store,store.error.isEmpty else { throw SprintIssue("로컬 작업 저장소를 확인하세요.") }
+            let file = home.appendingPathComponent("Library/Application Support/MARU WorkBench/sprints/.peer-session")
+            let fd = open(file.path,O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC,0o600)
+            guard fd >= 0 else { throw SprintIssue("기기 연결 잠금 파일을 열 수 없습니다.") }
+            guard flock(fd,LOCK_EX | LOCK_NB) == 0 else { close(fd); throw SprintIssue("다른 WorkBench에서 이미 연결 중입니다.") }
+            lease = fd
+            do {
+                let identity = try wire.localID
+                if ledger.identity != identity {
+                    try commit { journal,_ in
+                        if journal.identity != nil { journal = PeerLedger(local:journal.local) }
+                        journal.identity = identity
+                    }
+                }
+                localID = identity
+                try wire.start(trusted:Set(ledger.links.keys),discover:discover)
+            } catch { stop(); throw error }
+            online = true; discovering = discover
+            if discover {
+                expiry = Task { [weak self] in
+                    try? await Task.sleep(for:.seconds(120)); guard !Task.isCancelled else {return}
+                    self?.discovering = false; self?.services = []
+                }
+            }
+            timer = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for:.seconds(5))
+                    guard !Task.isCancelled,let self else {return}
+                    self.tick()
+                }
+            }
+        }
+    }
+    func stop() {
+        expiry?.cancel(); timer?.cancel(); wire.stop()
+        if lease >= 0 { close(lease); lease = -1 }
+        online = false; discovering = false; port = nil; services = []; connected = []; pairing = [:]; awaiting = []
+        grants = [:]; inflight = []; requested = []; retries = [:]; attempts = [:]
+    }
+    func connect(host: String, port: UInt16) { perform { try permitted(); try wire.connect(host:host,port:port) } }
+    func connect(service: String) { perform { try permitted(); try wire.connect(service:service) } }
+    func approve(_ id: String) {
+        guard pairing[id] != nil else {return}
+        perform { try permitted(); awaiting.insert(id); wire.approve(id) }
+    }
+    func reject(_ id: String) { wire.disconnect(id) }
+    func revoke(_ id: String) {
+        wire.revoke(id)
+        perform {
+            try commit { journal,_ in
+                journal.links[id] = nil
+                journal.inbox.removeAll { $0.peer == id }; journal.offers.removeAll { $0.peer == id }
+                journal.conflicts.removeAll { $0.peer == id }
+                journal.log(id,"신뢰 해제 · 병합한 작업은 이 Mac에 유지")
+            }
+        }
+    }
+    func decline(_ offer: PeerOffer) {
+        perform { try commit { journal,_ in
+            journal.links[offer.peer]?.declined.insert(offer.id); journal.offers.removeAll { $0 == offer }
+        } }
+    }
+    func saveProfile(_ profile: PeerProfile) throws {
+        guard profile.id == local.id else { throw SprintIssue("기기 정보가 바뀌었습니다.") }
+        try commit { journal,_ in journal.local = try profile.checked() }
+    }
+    func saveRemote(_ profile: PeerProfile,peer: String) throws {
+        try commit { journal,_ in
+            guard let device = journal.links[peer]?.device,device.metadata, device.direction.canSend,
+                  device.profile?.id == profile.id else { throw SprintIssue("기기 정보 송신 범위를 확인하세요.") }
+            journal.links[peer]?.device.profile = try profile.checked()
+        }
+    }
+    func save(_ device: PeerDevice) throws {
+        let id = device.id
+        guard Set(device.scope.projects.values).isSubset(of:allowedProjects),device.scope.sprints.count <= 256,
+              device.scope.notes.count <= 1024 else { throw SprintIssue("개인 프로젝트 연결과 공유 범위를 확인하세요.") }
+        try commit { journal,_ in
+            guard var link = journal.links[id], device.profile == link.device.profile else { throw SprintIssue("기기 정보가 변경되었습니다. 다시 확인하세요.") }
+            let changed = link.device.scope != device.scope || link.device.direction != device.direction || link.device.metadata != device.metadata
+            link.device = device
+            if changed {
+                link.restrict()
+                link.backup = nil
+                journal.conflicts.removeAll { item in
+                    guard item.peer == id, let row = item.remote ?? item.local ?? item.base else {return false}
+                    return !link.permits(row) || !device.direction.canReceive
+                }
+            }
+            journal.links[id] = link
+            if !device.configurations || !device.direction.canReceive { journal.inbox.removeAll { $0.peer == id } }
+            journal.offers.removeAll { $0.peer == id && ($0.isNote ? device.scope.notes : device.scope.sprints).contains($0.id) }
+            journal.log(id,device.paused ? "동기화 일시 정지" : "기기 설정 저장")
+        }
+        if ledger.links[id]?.batch == nil { inflight.remove(id) }
+        if device.paused { inflight.remove(id); grants[id] = nil; wire.disconnect(id) }
+        else if connected.contains(id) { perform { try hello(id,request:true) } }
+    }
+    func restore(_ id: String) {
+        perform {
+            try commit { journal,data in
+                guard var link = journal.links[id],let snapshot = link.backup else { throw SprintIssue("저장된 수신 전 복원점이 없습니다.") }
+                let decoder = JSONDecoder()
+                var now = data; now.peer = nil
+                guard try decoder.decode(SprintData.self,from:snapshot.after) == now else { throw SprintIssue("수신 이후 로컬 변경이 있어 복원하지 않았습니다.") }
+                data = try decoder.decode(SprintData.self,from:snapshot.before)
+                link.mirrors = snapshot.mirrors; link.backup = nil
+                link.device.paused = true; link.known = [:]; link.restrict(); journal.links[id] = link
+                journal.conflicts.removeAll { $0.peer == id }
+                journal.log(id,"수신 전 상태 복원 · 동기화 일시 정지")
+            }
+            wire.disconnect(id)
+        }
+    }
+    func reviewRecords(_ conflict: PeerConflict) -> [PeerRecord] {
+        guard conflicts.contains(conflict),let scope = (conflict.local ?? conflict.remote)?.scope,
+              let data = store?.data,let device = ledger.links[conflict.peer]?.device,device.direction.canSend,
+              let rows = try? PeerMerge.export(data,scope:device.scope) else {return []}
+        return rows.filter { $0.scope == scope && $0.kind != .note && (ledger.origins[$0.id] ?? conflict.peer) == conflict.peer }
+    }
+    func resolve(_ conflict: PeerConflict,choice: PeerChoice) throws {
+        let id = conflict.peer
+        try commit { journal,data in
+            guard let index = journal.conflicts.firstIndex(of:conflict),var link = journal.links[id],
+                  let row = conflict.local ?? conflict.remote ?? conflict.base,PeerGrant(link.device).allows(row),
+                  try journal.current(row,link:link,data:data) == conflict.local else { throw SprintIssue("원본이 변경되었습니다. 다시 비교하세요.") }
+            var copy = false
+            let result: PeerRecord?
+            switch choice {
+            case .local: result = conflict.local
+            case .remote: result = conflict.remote
+            case .copy: result = conflict.remote; copy = true
+            case .manual(let edited):
+                guard edited.id == row.id, edited.kind == row.kind,edited.scope == row.scope else {throw SprintIssue("대상이 변경되었습니다.")}
+                result = edited
+            }
+            if result != conflict.local || copy {
+                try journal.put(result,previous:conflict.local,link:&link,data:&data,resolving:true,copy:copy)
+            }
+            journal.conflicts.remove(at:index); journal.links[id] = link; journal.log(id,"충돌 해결 1건")
+        }
+    }
+    func discard(_ item: PeerManifest) throws {
+        try commit { journal,_ in journal.inbox.removeAll { $0 == item } }
+    }
+    func send(_ data: Data,to id: String) throws {
+        guard let device = ledger.links[id]?.device,device.configurations,device.direction.canSend,grants[id]?.configurations == true else {
+            throw SprintIssue("양쪽의 구성 공유 허용과 연결을 확인하세요.")
+        }
+        _ = try ManagementTransfer.decode(data)
+        try transmit(.manifest(UUID(),data),to:id)
+        try commit { journal,_ in journal.log(id,"구성 전송 요청 · 적용은 상대가 승인") }
+    }
+}
+
+extension PeerSync {
+    private func handle(_ event: PeerTransportEvent) {
+        switch event {
+        case .listening(let value): port = value
+        case .discovered(let values): services = values
+        case .pairing(let id,let code): pairing[id] = code
+        case .failed(let message): error = message
+        case .disconnected(let id):
+            connected.remove(id); pairing[id] = nil; awaiting.remove(id); grants[id] = nil; inflight.remove(id)
+            requested.remove(id)
+        case .connected(let id):
+            do {
+                try permitted()
+                guard ledger.links[id] != nil || awaiting.contains(id) else { throw PeerWireError.approval }
+                try commit { journal,_ in
+                    guard journal.links[id] != nil || journal.links.count < 32 else { throw PeerWireError.limit }
+                    var link = journal.links[id] ?? PeerLink(device:PeerDevice(id:id))
+                    guard !link.device.paused else { throw SprintIssue("일시 정지한 기기입니다.") }
+                        if let date = link.device.lastConnected, date.timeIntervalSinceNow < -90*86400 {
+                        link.device.automatic = false
+                        link.device.scope = PeerScope(); link.device.metadata = false; link.device.configurations = false
+                        link.restrict(); journal.log(id,"장기 미접속 · 공유 범위를 다시 선택하세요.")
+                    }
+                    link.device.lastConnected = Date(); journal.links[id] = link
+                    journal.log(id,"상호 인증 연결 완료")
+                }
+                connected.insert(id); pairing[id] = nil; awaiting.remove(id)
+                try hello(id,request:ledger.links[id]?.device.automatic == true)
+            } catch { self.error = error.localizedDescription; wire.disconnect(id) }
+        case .received(let id,let bytes):
+            do {
+                try permitted()
+                guard connected.contains(id),ledger.links[id]?.device.paused == false else { throw PeerWireError.approval }
+                let packet = try JSONDecoder().decode(PeerFrame.self,from:bytes)
+                guard packet.version == 1 else { throw PeerWireError.incompatible }
+                try receive(packet.message,from:id)
+            } catch { self.error = error.localizedDescription; wire.disconnect(id) }
+        }
+    }
+    private func transmit(_ message: PeerFrame.Message,to id: String) throws {
+        try permitted()
+        guard online,connected.contains(id),ledger.links[id]?.device.paused == false else { throw PeerWireError.unavailable }
+        try wire.send(JSONEncoder().encode(PeerFrame(message:message)),to:id)
+    }
+    private func hello(_ id: String,request: Bool) throws {
+        guard let link = ledger.links[id],let data = store?.data else {throw PeerWireError.unavailable}
+        let device = link.device
+        let rows = device.direction.canSend ? try PeerMerge.export(data,scope:device.scope).filter {
+            (ledger.origins[$0.id] ?? id) == id && (ledger.origins[$0.scope] ?? id) == id
+        } : []
+        let scopes = rows.filter { $0.kind == .sprint }.map(\.id)
+        let notes = Dictionary(uniqueKeysWithValues:rows.filter { $0.kind == .note }.map { ($0.id,$0.scope) })
+        try transmit(.hello(PeerGrant(device),scopes,notes,request),to:id)
+        if request { requested.insert(id) }
+    }
+    func synchronize(_ id: String) {
+        perform { try hello(id,request:true) }
+    }
+    private func flush(_ id: String) throws {
+        guard !inflight.contains(id), let grant = grants[id],let link = ledger.links[id],link.device.direction.canSend,
+              !link.queue.isEmpty || link.batch != nil else {return}
+        guard Set(link.device.scope.projects.values).isSubset(of:allowedProjects) else { throw SprintIssue("개인 프로젝트 연결을 다시 확인하세요.") }
+        var outgoing: (UUID,[PeerDelta])?
+        try commit { journal,_ in outgoing = try journal.links[id]?.prepare(grant) }
+        guard let (batch,items) = outgoing else {return}
+        try transmit(.changes(batch,items),to:id)
+        inflight.insert(id); retries[id] = Date().addingTimeInterval(20)
+    }
+    private func receive(_ message: PeerFrame.Message,from id: String) throws {
+        guard let device = ledger.links[id]?.device else {throw PeerWireError.approval}
+        switch message {
+        case let .hello(grant,scopes,notes,request):
+            guard scopes.count <= 256,notes.count <= 1024, grant.sprints.count <= 256, grant.notes.count <= 1024,
+                  Set(scopes).count == scopes.count, Set(notes.values).isSubset(of:Set(scopes)) else {throw PeerWireError.size}
+            grants[id] = grant
+            try commit { journal,_ in
+                journal.offers.removeAll { $0.peer == id }
+                guard device.direction.canReceive else {return}
+                let ignored = journal.links[id]?.declined ?? []
+                for key in scopes where !device.scope.sprints.contains(key) && !ignored.contains(key) {
+                    journal.offers.append(PeerOffer(id:key,peer:id,sprint:key,isNote:false))
+                }
+                for (key,parent) in notes where !device.scope.notes.contains(key) && !ignored.contains(key) && !ignored.contains(parent) {
+                    journal.offers.append(PeerOffer(id:key,peer:id,sprint:parent,isNote:true))
+                }
+            }
+            if request { try hello(id,request:false) }
+            if grant.metadata && device.metadata && device.direction.canSend {
+                let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0"
+                try transmit(.status(version,PeerStatus.Capability.allCases),to:id)
+            }
+            if requested.remove(id) != nil || device.automatic { try flush(id) }
+        case let .changes(batch,items):
+            guard Set(device.scope.projects.values).isSubset(of:allowedProjects) else { throw SprintIssue("개인 프로젝트 연결을 확인하세요.") }
+            try commit { journal,data in try journal.receive(batch,changes:items,from:id,data:&data) }
+            try transmit(.received(batch),to:id)
+        case .received(let batch):
+            guard ledger.links[id]?.batch == batch else {return}
+            try commit { journal,_ in
+                guard var link = journal.links[id], link.batch == batch else {throw PeerWireError.approval}
+                for delta in link.sending {
+                    guard let key = delta.key else {continue}
+                    if link.known[key] == delta.base { link.known[key] = delta.value }
+                    if delta.value == nil { link.tombstones[key] = Date() }
+                }
+                journal.log(id,"상대 기기에 저장됨 · \(link.sending.count)건")
+                link.batch = nil; link.sending = []; link.device.lastSync = Date(); journal.links[id] = link
+            }
+            inflight.remove(id); retries[id] = nil; attempts[id] = nil
+            try flush(id)
+        case let .status(version,capabilities):
+            guard PeerGrant(device).metadata, version.utf8.count <= 24, version.range(of:#"^[0-9]+(\.[0-9]+)*$"#,options:.regularExpression) != nil,
+                  Set(capabilities).count == capabilities.count else {throw PeerWireError.approval}
+            try commit { journal,_ in
+                journal.links[id]?.device.status = PeerStatus(version:version,capabilities:capabilities)
+            }
+        case let .manifest(token,data):
+            guard PeerGrant(device).configurations else { throw PeerWireError.approval }
+            _ = try ManagementTransfer.decode(data)
+            try commit { journal,_ in
+                guard journal.links[id]?.lastManifest != token else {return}
+                journal.links[id]?.lastManifest = token
+                if !journal.inbox.contains(where: { $0.data == data && $0.peer == id }) {
+                    guard journal.inbox.count < 64 else {throw SprintIssue("구성 수신함이 가득 찼습니다.")}
+                    journal.inbox.append(PeerManifest(id:token,peer:id,data:data))
+                }
+                journal.log(id,"구성 수신 · 적용 전 검토 필요")
+            }
+        }
+    }
+    private func tick() {
+        do { try permitted() } catch { stop(); self.error = error.localizedDescription; return }
+        for id in connected {
+            if let deadline = retries[id],deadline > Date() {continue}
+            if inflight.remove(id) != nil { error = "수신 확인 대기 · 같은 변경만 다시 시도합니다." }
+            guard let link = ledger.links[id],link.device.automatic,!link.device.paused,
+                  link.batch != nil || !link.queue.isEmpty else {continue}
+            let n = min(6,attempts[id,default:0]+1); attempts[id] = n
+            retries[id] = Date().addingTimeInterval(TimeInterval(1 << n))
+            perform { try hello(id,request:true) }
+        }
+    }
+}

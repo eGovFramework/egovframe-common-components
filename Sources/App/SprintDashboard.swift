@@ -12,6 +12,9 @@ struct SprintDashboard: View {
             }.labelsHidden().pickerStyle(.segmented)
         }
         SprintStorageAlert(store:store)
+        if store.data.peer?.links.isEmpty == false {
+            PeerSprintStatus(sync:PeerSync.shared,sprint:store.selectedSprint,navigate:navigate)
+        }
         switch store.section {
         case .today:
             SprintToday(store:store,projects:projects,navigate:navigate)
