@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -20,9 +21,78 @@ class ModelLibrary(unittest.TestCase):
         root.start()
         self.addCleanup(root.stop)
 
-    def request(self,verb,group):
-        with patch.object(library.sys,'stdin',io.TextIOWrapper(io.BytesIO(json.dumps(dict(group=group)).encode()))):
+    def request(self,verb,group,**fields):
+        with patch.object(library.sys,'stdin',io.TextIOWrapper(io.BytesIO(json.dumps(dict(group=group,**fields)).encode()))):
             return library.main([verb])
+
+    def gguf(self):
+        header=struct.pack('<4sIQQ',b'GGUF',3,1,0)
+        tensor=struct.pack('<Q1sIQIQ',1,b'x',1,1,0,0)
+        return (header+tensor).ljust(64,b'\0')+struct.pack('<f',1.0)
+
+    def test_offline_import_preserves_original_and_selects_destination(self):
+        source=self.root/'local mmproj.GGUF'
+        source.write_bytes(self.gguf())
+        with patch.object(library.ops_transport,'network_allowed',return_value=False),patch.object(backup.token_servers,'connection') as ssh:
+            status=library.main(['status'])
+            custom=self.request('create','개인용')
+            for target in (status['importGroup'],custom['importGroup']):
+                result=self.request('import',target,path=str(source))
+                self.assertEqual(result['group'],target)
+                self.assertNotEqual(result['group'],status['group'])
+                copy=self.root/'models'/target/source.name
+                self.assertEqual(copy.read_bytes(),self.gguf())
+                self.assertFalse(copy.samefile(source))
+                self.assertEqual([(m['filename'],m['projector']) for m in result['models']],[(source.name,True)])
+                with self.assertRaisesRegex(ValueError,'덮어쓰지'):
+                    self.request('import',target,path=str(source))
+                self.assertEqual(copy.read_bytes(),self.gguf())
+            self.assertEqual(source.read_bytes(),self.gguf())
+            self.assertEqual(library.main(['status'])['models'],status['models'])
+            ssh.assert_not_called()
+
+    def test_import_rejects_bad_headers_links_and_unsafe_destinations(self):
+        source=self.root/'model.gguf'
+        target=library.main(['status'])['importGroup']
+        for data in (b'GGUF',b'FAIL'+self.gguf()[4:],self.gguf()[:32],b'GGUF'+bytes(64)):
+            source.write_bytes(data)
+            with self.assertRaises(ValueError):
+                self.request('import',target,path=str(source))
+        source.write_bytes(self.gguf())
+        for group in ('Qwen4','../escape','/tmp','missing'):
+            with self.assertRaises(ValueError):
+                self.request('import',group,path=str(source))
+        alias=self.root/'link.gguf'
+        alias.symlink_to(source)
+        for name in ('.hidden.gguf','wrong.bin','a:b.gguf'):
+            (self.root/name).write_bytes(self.gguf())
+        for path in (alias,self.root/'.hidden.gguf',self.root/'wrong.bin',self.root/'a:b.gguf',Path('model.gguf')):
+            with self.assertRaises(ValueError):
+                self.request('import',target,path=str(path))
+        self.assertFalse((self.root/'models').exists())
+        outside=self.root/'outside'
+        outside.mkdir()
+        (self.root/'models').mkdir()
+        (self.root/'models'/target).symlink_to(outside)
+        with self.assertRaises(ValueError):
+            self.request('import',target,path=str(source))
+        self.assertEqual(list(outside.iterdir()),[])
+
+    def test_import_never_publishes_changed_source_or_overwrites_racing_file(self):
+        source=self.root/'model.gguf'
+        source.write_bytes(self.gguf())
+        folder=Path(self.request('create','Local')['modelFolder'])
+        dest=folder/source.name
+        with patch.object(os,'fsync',side_effect=lambda fd: source.write_bytes(b'changed')):
+            with self.assertRaisesRegex(ValueError,'원본이 변경'):
+                self.request('import','Local',path=str(source))
+        self.assertFalse(dest.exists())
+        source.write_bytes(self.gguf())
+        with patch.object(os,'fsync',side_effect=lambda fd: dest.write_bytes(b'other')):
+            with self.assertRaisesRegex(ValueError,'덮어쓰지'):
+                self.request('import','Local',path=str(source))
+        self.assertEqual(dest.read_bytes(),b'other')
+        self.assertEqual(list(self.root.glob('.gguf-*')),[])
 
     def test_offline_model_switch_classifies_only_local_gguf(self):
         with patch.object(library.ops_transport,'network_allowed',return_value=False),patch.object(backup.token_servers,'connection') as ssh:

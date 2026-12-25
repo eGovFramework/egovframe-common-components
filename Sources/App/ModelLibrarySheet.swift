@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 private struct LibrarySnapshot: Decodable {
     struct Model: Decodable, Identifiable {
@@ -15,7 +16,7 @@ private struct LibrarySnapshot: Decodable {
         var enabled: Bool
         let linked: Bool
     }
-    let message, folder, modelFolder, group: String
+    let message, folder, modelFolder, group, importGroup: String
     let groups: [String]
     var builtIn: Bool { folder == modelFolder }
     var directory: URL { URL(fileURLWithPath: modelFolder, isDirectory: true) }
@@ -29,8 +30,9 @@ private struct LibrarySnapshot: Decodable {
 
 struct ModelLibrarySheet: View {
     var checks: [EnvironmentCheck.Item] = []
+    var initialImport = false
     private struct Request: Encodable {
-        var id, repo, revision, token, group: String?
+        var id, repo, revision, token, group, path: String?
         var scale: Double?
         var enabled: Bool?
     }
@@ -42,12 +44,14 @@ struct ModelLibrarySheet: View {
     }
     private enum Action: String {
         case status, select, create, plan, backup
+        case importFile = "import"
         case adapterPlan = "adapter-plan", download = "adapter-download", edit = "adapter-edit"
 
         var progress: String {
             switch self {
             case .status, .select: "이 Mac의 보관함을 읽는 중…"
             case .create: "모델 폴더를 만드는 중…"
+            case .importFile: "GGUF 파일을 보관함에 복사하는 중… 파일 크기에 따라 시간이 걸릴 수 있습니다."
             case .plan: "SSH로 원격 모델 파일과 용량 확인 중…"
             case .adapterPlan: "Hugging Face에서 파일 정보 확인 중…"
             case .backup: "원격 모델 파일 백업 및 SHA-256 대조 중 · 수십 분이 걸릴 수 있습니다."
@@ -94,6 +98,24 @@ struct ModelLibrarySheet: View {
                 if !NSWorkspace.shared.open(urls[0]) { failure = "Finder에서 폴더를 열 수 없습니다." }
             } else {
                 NSWorkspace.shared.activateFileViewerSelecting(urls)
+            }
+        }
+
+        func chooseFile(_ data: LibrarySnapshot) {
+            let panel = NSOpenPanel()
+            panel.title = "GGUF 파일 추가"
+            panel.prompt = "복사하여 추가"
+            let destination = data.groups.contains(data.importGroup) ? "폴더에" : "폴더를 만들어"
+            panel.message = "선택한 파일을 ‘\(data.importGroup)’ \(destination) 복사합니다. 원본은 유지하며 기존 파일을 덮어쓰지 않습니다."
+            panel.resolvesAliases = false
+            if let type = UTType(filenameExtension: "gguf") { panel.allowedContentTypes = [type] }
+            guard let window = NSApp.keyWindow else {
+                failure = "보관함 창을 선택한 뒤 다시 시도하세요."
+                return
+            }
+            panel.beginSheetModal(for: window) { [weak self] response in
+                guard response == .OK, let url = panel.url else { return }
+                self?.run(.importFile, Request(group: data.importGroup, path: url.path))
             }
         }
 
@@ -184,6 +206,9 @@ struct ModelLibrarySheet: View {
         .frame(minWidth: 660, idealWidth: 730, maxWidth: 880, minHeight: 460, idealHeight: 600, maxHeight: 760)
         .interactiveDismissDisabled(model.busy || model.editing)
         .onAppear { if model.data == nil { model.run(.status) } }
+        .onChange(of: model.data != nil) { _, loaded in
+            if loaded, initialImport, let data = model.data { model.chooseFile(data) }
+        }
     }
 
     private func library(_ data: LibrarySnapshot) -> some View {
@@ -198,6 +223,11 @@ struct ModelLibrarySheet: View {
                     Spacer()
                     Button("Finder에서 열기") { model.show([data.directory], open: true) }
                         .fixedSize().accessibilityLabel("\(data.group) 폴더를 Finder에서 열기")
+                }
+                HStack {
+                    Button("GGUF 파일 추가…", systemImage: "plus") { model.chooseFile(data) }
+                    Text("‘\(data.importGroup)’에 복사 · 원본 유지")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 DisclosureGroup("새 모델 폴더", isExpanded: $model.creatingFolder) {
                     HStack {
@@ -218,7 +248,7 @@ struct ModelLibrarySheet: View {
             } else {
                 Section("이 Mac의 모델 구성") {
                     LabeledContent("작업대", value: "미연결 · 로컬 파일 보관 전용")
-                    Text("Finder에서 이 폴더에 직접 GGUF를 복사하거나 옮긴 뒤 새로고침하세요. GGUF 헤더와 파일명(mmproj 포함 여부)으로 구분하며 호환성은 확인하지 않습니다.").foregroundStyle(.secondary)
+                    Text("Finder에서 직접 파일을 넣은 뒤 새로고침해도 됩니다. GGUF 헤더와 파일명(mmproj 포함 여부)으로 구분하며 호환성은 확인하지 않습니다.").foregroundStyle(.secondary)
                     if !data.models.contains(where: { $0.projector == false }) {
                         LabeledContent("모델 본체 · GGUF", value: "확인된 파일 없음")
                     }

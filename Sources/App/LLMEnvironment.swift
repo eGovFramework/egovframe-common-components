@@ -26,7 +26,11 @@ struct LLMEnvironment: View {
     @ViewState private var refreshing = false
     @ViewState private var issue = ""
     @ViewState private var retry = 0
-    @ViewState private var library = false
+    private enum LibraryAction: Int, Identifiable {
+        case browse, add
+        var id: Int { rawValue }
+    }
+    @ViewState private var library: LibraryAction?
 
     private var navigation: some View {
         Group {
@@ -41,7 +45,15 @@ struct LLMEnvironment: View {
     var body: some View {
         let endpoints = registered?.filter { $0.remote == remote }
         if !remote {
-            MacInferenceInventory().id(refresh)
+            MacInferenceInventory(refresh: refresh)
+            Section("모델 파일") {
+                HStack {
+                    Button("GGUF 파일 추가…", systemImage: "plus") { library = .add }
+                    Button("GGUF · LoRA 보관함 열기", systemImage: "folder") { library = .browse }
+                }
+                .sheet(item: $library) { action in ModelLibrarySheet(initialImport: action == .add) }
+                WBNotice("기존 GGUF 파일을 이 Mac의 보관함에 복사합니다. 원본은 유지되며 Ollama 또는 에이전트에 자동 등록되지 않습니다.")
+            }
         }
         Section {
             ViewThatFits(in: .horizontal) {
@@ -78,12 +90,6 @@ struct LLMEnvironment: View {
                     Button("저장된 점검 기록", systemImage: "clock") { navigate(WorkPage.llmLog.rawValue) }
                 }
             }
-        } else {
-            Section("모델 파일") {
-                Button("GGUF · LoRA 보관함 열기", systemImage: "folder") { library = true }
-                    .sheet(isPresented: $library) { ModelLibrarySheet() }
-                WBNotice("이 Mac에 저장한 파일입니다. 파일을 보관해도 서버가 실행되거나 에이전트에 등록되지는 않습니다.")
-            }
         }
     }
 
@@ -102,8 +108,94 @@ struct LLMEnvironment: View {
     }
 }
 
+// One writer across page changes and windows. A refresh never starts a server or download.
+@MainActor private final class LocalInstallState: ObservableObject {
+    static let shared = LocalInstallState()
+    enum Action {
+        case runtime(LocalLLMRuntime), pull(String), list
+        var title: String {
+            switch self {
+            case .runtime(let runtime): return "\(runtime.title) 설치"
+            case .pull(let name): return "\(name) 다운로드"
+            case .list: return "Ollama 모델 조회"
+            }
+        }
+        var detail: String {
+            switch self {
+            case .runtime(let runtime): return "\(runtime.command)\nHomebrew가 이 Mac에 프로그램과 필요한 의존성을 설치합니다. 모델은 별도로 받습니다."
+            case .pull(let name): return "이 Mac의 Ollama(127.0.0.1:11434)에서 \(name) 모델을 받습니다. 예상 용량 \(Self.size(name)). 실제 용량은 버전에 따라 다릅니다."
+            case .list: return ""
+            }
+        }
+        static func size(_ name: String) -> String {
+            switch name {
+            case "qwen3:0.6b": return "약 523 MB"
+            case "llama3.2:1b": return "약 1.3 GB"
+            case "gemma3:4b": return "약 3.3 GB"
+            default: return "미확인"
+            }
+        }
+    }
+    @Published var installed: Set<LocalLLMRuntime>?
+    @Published var hasBrew = false
+    @Published var models: [String]?
+    @Published var operation: Action?
+    @Published var status = ""
+    @Published var failure = ""
+
+    func scan() async {
+        let result = await Task.detached {
+            (LocalLLMRuntime.hasBrew, Set(LocalLLMRuntime.allCases.filter(\.installed)))
+        }.value
+        guard !Task.isCancelled else { return }
+        hasBrew = result.0; installed = result.1
+    }
+
+    func perform(_ action: Action) {
+        guard operation == nil else { return }
+        operation = action; failure = ""; status = ""
+        Task {
+            defer { operation = nil }
+            do {
+                switch action {
+                case .runtime(let runtime):
+                    try await Task.detached { try runtime.install() }.value
+                    await scan()
+                case .pull(let name):
+                    let report: @Sendable (String) -> Void = { text in
+                        Task { @MainActor in
+                            if case .pull(name) = self.operation { self.status = text }
+                        }
+                    }
+                    models = try await Task.detached {
+                        try LocalOllama.pull(name, progress: report)
+                    }.value
+                case .list:
+                    models = try await Task.detached { try LocalOllama.models() }.value
+                }
+                status = action.title + " 완료"
+            } catch {
+                if case .runtime = action { await scan() } else { models = nil }
+                status = ""; failure = error.localizedDescription
+            }
+        }
+    }
+}
+
 private struct MacInferenceInventory: View {
-    @ViewState private var installed: [String]?
+    typealias Action = LocalInstallState.Action
+    let refresh: Int
+    @ObservedObject private var state = LocalInstallState.shared
+    @ViewState private var approval: Action?
+    @ViewState private var selected = LocalOllama.catalog[0]
+
+    private func purpose(_ runtime: LocalLLMRuntime) -> String {
+        switch runtime {
+        case .ollama: return "명령줄 · 모델 다운로드와 로컬 API"
+        case .studio: return "데스크톱 앱 · 모델 검색과 채팅"
+        case .llama: return "llama-server · GGUF 파일 직접 실행"
+        }
+    }
     var body: some View {
         Section("로컬 추론 환경") {
             HStack {
@@ -113,23 +205,58 @@ private struct MacInferenceInventory: View {
                 WBMetric("CPU 코어", value: "\(system.processorCount)개", symbol: "cpu")
                 WBMetric("macOS", value: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)", symbol: "desktopcomputer")
             }
-            if let installed {
-                LabeledContent("설치 감지", value: installed.isEmpty ? "기본 경로에서 찾지 못함" : installed.joined(separator: " · "))
-                WBNotice("응용 프로그램 폴더와 기본 명령어 경로에서 Ollama, LM Studio, llama-server를 확인합니다. 실행 상태는 별도로 확인하세요.")
+            if let installed = state.installed {
+                ForEach(LocalLLMRuntime.allCases) { runtime in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(runtime.title).font(.headline)
+                            Text(purpose(runtime)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if installed.contains(runtime) {
+                            WBBadge("설치됨", symbol: "checkmark.circle", tint: .green)
+                        } else {
+                            Button("\(runtime.title) 설치…") { approval = .runtime(runtime) }
+                                .disabled(!state.hasBrew || state.operation != nil)
+                        }
+                    }
+                }
+                if !state.hasBrew && installed.count < LocalLLMRuntime.allCases.count {
+                    Link("설치에 필요한 Homebrew 안내", destination: URL(string: "https://brew.sh/ko/")!)
+                }
+            } else { ProgressView("설치 상태 확인 중…") }
+            if let operation = state.operation { ProgressView(operation.title + " 중…").controlSize(.small) }
+            if !state.status.isEmpty { Text(state.status).font(.callout).textSelection(.enabled) }
+            if !state.failure.isEmpty { WBNotice(state.failure, symbol: "exclamationmark.triangle") }
+        }.task(id: refresh) { await state.scan() }
+        .confirmationDialog("이 Mac에서 진행할까요?", isPresented: Binding(
+            get: { approval != nil }, set: { if !$0 { approval = nil } }
+        ), titleVisibility: .visible, presenting: approval) { action in
+            Button(action.title) { state.perform(action) }
+            Button("취소", role: .cancel) {}
+        } message: { action in Text(action.detail) }
+
+        Section("Ollama 모델") {
+            HStack {
+                Picker("모델", selection: $selected) {
+                    ForEach(LocalOllama.catalog, id: \.self) { name in
+                        Text("\(name) · \(Action.size(name))").tag(name)
+                    }
+                }.frame(maxWidth: 320)
+                if state.models?.contains(selected) == true {
+                    WBBadge("다운로드됨", symbol: "checkmark.circle", tint: .green)
+                } else {
+                    Button("모델 다운로드…", systemImage: "arrow.down.circle") { approval = .pull(selected) }
+                }
+                Button("설치 모델 조회") { state.perform(.list) }
+            }.disabled(state.operation != nil)
+            if let models = state.models {
+                Text(models.isEmpty ? "설치한 모델이 없습니다." : models.joined(separator: " · ")).textSelection(.enabled)
+            } else {
+                Text("Ollama 앱을 열거나 터미널에서 다음 명령을 실행한 후 조회하세요.").foregroundStyle(.secondary)
+                Text("OLLAMA_HOST=127.0.0.1:11434 ollama serve").font(.body.monospaced()).textSelection(.enabled)
             }
-        }.task {
-            installed = await Task.detached {
-                let fm = FileManager.default
-                let dirs = ["/Applications", fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
-                let bins = ["/opt/homebrew/bin", "/usr/local/bin", fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path]
-                func command(_ name: String) -> Bool { bins.contains { fm.isExecutableFile(atPath: $0 + "/" + name) } }
-                func app(_ name: String) -> Bool { dirs.contains { fm.fileExists(atPath: $0 + "/" + name + ".app") } }
-                var names = [String]()
-                if app("Ollama") || command("ollama") { names.append("Ollama") }
-                if app("LM Studio") || command("lms") { names.append("LM Studio") }
-                if command("llama-server") { names.append("llama-server") }
-                return names
-            }.value
+            WBNotice("이 Mac의 127.0.0.1:11434만 사용합니다. 다운로드한 모델은 모델 관리에서 별도로 등록하세요.")
         }
     }
 }

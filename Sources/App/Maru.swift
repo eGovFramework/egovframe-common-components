@@ -324,7 +324,7 @@ struct MenuGroup: Identifiable {
     static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 인덱스 절감 통계",27:"내 문제 풀이 비교 근거 검색 코딩 자동 수정 Qwen4 JavaScript 측정 이력", 3:"Homebrew brew", 8:"ClamAV 예약 정기 검사 격리 치료 알림 LuLu KnockKnock BlockBlock OverSight", 9:"iCloud Google Exchange 메일 캘린더 연락처 미리알림 메모",
         1:"방화벽 FileVault Gatekeeper SIP XProtect", 23:"Syft Gitleaks Trivy SBOM", 4:"날짜 기간 경고 Markdown 마크다운",
         61:"플랜 잔여량 한도 비용 요금 Claude Copilot",62:"라우팅 대체 모델 인계 체크포인트 예비량 복구",
-        WorkPage.macLLM.rawValue:"이 Mac 로컬 LLM 환경 Ollama LM Studio GGUF 모델 보관함",
+        WorkPage.macLLM.rawValue:"이 Mac 로컬 LLM 환경 Ollama LM Studio llama.cpp 설치 모델 다운로드 GGUF 파일 추가 보관함",
         WorkPage.remoteLLM.rawValue:"원격 LLM 환경 등록 서버 Tailscale 터널",
         WorkPage.spaces.rawValue:"모바일 채팅 Tailscale PWA 자동완성 에이전트 공간 동기화 Spaces Agents 관리형 Herdr",
         WorkPage.permissions.rawValue:"자동 승인 전체 허용 개발 권한 읽기 전용 직접 승인 자동 완성 자동완성 추천",
