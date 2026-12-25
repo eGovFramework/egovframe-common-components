@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/icon.png" width="144" alt="MARU WorkBench · 청록색 도구 상자 안의 터미널">
+<img src="docs/icon.png" width="144" alt="MARU WorkBench · 주황색 W 위의 터미널 프롬프트">
 
 # MARU WorkBench
 
