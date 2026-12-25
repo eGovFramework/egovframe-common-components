@@ -10,10 +10,19 @@ struct PeerIdentity {
         guard let publicKey = SecKeyCopyPublicKey(key),
               let bytes = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?, bytes.count == 65,
               let certificate = PeerCertificate.make(key: key, publicBytes: bytes),
-              let identity = SecIdentityCreate(nil, certificate, key),
+              let identity = Self.makeIdentity(certificate, key),
               let tls = sec_identity_create(identity) else { throw PeerWireError.identity }
         self.tls = tls
         id = Self.fingerprint(bytes)
+    }
+
+    // Security exports this API since macOS 10.12, but older SDK headers omit it.
+    // Keep the key non-exportable and fail closed if the symbol is unavailable.
+    private static func makeIdentity(_ certificate: SecCertificate, _ key: SecKey) -> SecIdentity? {
+        typealias Create = @convention(c) (CFAllocator?, SecCertificate, SecKey) -> Unmanaged<SecIdentity>?
+        let defaultScope = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT on Darwin
+        guard let symbol = dlsym(defaultScope, "SecIdentityCreate") else { return nil }
+        return unsafeBitCast(symbol, to: Create.self)(nil, certificate, key)?.takeRetainedValue()
     }
 
     private static func fingerprint(_ bytes: Data) -> String {
