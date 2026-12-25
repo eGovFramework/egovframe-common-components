@@ -15,6 +15,9 @@ import SwiftUI
                 HStack { status.fixedSize(); Spacer(); buttons }
                 VStack(alignment: .leading, spacing: 10) { status; buttons }
             }
+            Toggle("앱 시작 시 등록 기기 자동 연결", isOn: Binding(get: { sync.reconnect }, set: { sync.setReconnect($0) }))
+            Text("양쪽에서 켜면 같은 네트워크에서 일시 정지하지 않은 기기와 다시 연결합니다. 새 기기는 직접 승인해야 합니다.")
+                .font(.caption).foregroundStyle(.secondary)
             if sync.discovering {
                 WBNotice("두 Mac에서 ‘기기 찾기’를 누른 뒤 한쪽에서만 연결을 요청하세요. 2분 동안 새 기기를 등록할 수 있습니다. 기기를 찾지 못하면 로컬 네트워크 권한과 방화벽을 확인하세요.")
                 ForEach(sync.services, id: \.self) { service in
@@ -68,7 +71,7 @@ import SwiftUI
                     .buttonStyle(.borderedProminent)
             }
             if sync.online {
-                Button("연결 끄기") { sync.stop() }
+                Button("연결 끄기") { sync.turnOff() }
             } else {
                 Button("연결 켜기") { sync.start(discover: false) }
             }

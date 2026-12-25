@@ -45,6 +45,24 @@ struct PeerScheduleRow: Identifiable {
     }
 }
 
+// Peer updates can insert, move and remove rows while AppKit is querying a row.
+// These panels have no table selection; keep live controls out of NSTableView callbacks.
+struct PeerScrollView<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .wbSurface()
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+    }
+}
+
 @MainActor struct PeerWorkspace: View {
     @ObservedObject var sync: PeerSync
     @ObservedObject var store: SprintStore
@@ -68,8 +86,8 @@ struct PeerScheduleRow: Identifiable {
             switch tab {
             case 1:
                 let schedule = PeerScheduleRow.rows(in: store.data)
-                List {
-                    Section("받은 일정 · 이 Mac에서 알림이나 작업을 실행하지 않습니다") {
+                PeerScrollView {
+                    Section {
                         if schedule.isEmpty { Text("공유 받은 일정이 없습니다.").foregroundStyle(.secondary) }
                         ForEach(schedule) { row in
                             VStack(alignment:.leading) {
@@ -79,6 +97,8 @@ struct PeerScheduleRow: Identifiable {
                                 Text("이 Mac 기준 · 원본 \(row.zone)").foregroundStyle(.secondary)
                             }
                         }
+                    } header: {
+                        WBSectionTitle("받은 일정 · 이 Mac에서 알림이나 작업을 실행하지 않습니다", symbol: "calendar")
                     }
                 }
             case 2: PeerConflictPanel(sync:sync)

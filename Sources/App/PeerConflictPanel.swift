@@ -38,7 +38,7 @@ struct PeerConflictPanel: View {
     @ViewState private var deferred = Set<UUID>()
 
     var body: some View {
-        List {
+        PeerScrollView {
             if sync.conflicts.isEmpty {
                 Label("해결할 충돌이 없습니다.", systemImage: "checkmark.circle")
             } else {
@@ -56,7 +56,7 @@ struct PeerConflictPanel: View {
     @ViewBuilder private func group(_ title: String, deferred isDeferred: Bool) -> some View {
         let items = sync.conflicts.filter { deferred.contains($0.id) == isDeferred }
         if !items.isEmpty {
-            Section("\(title) · \(items.count)건") {
+            Section {
                 ForEach(items) { item in
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
@@ -68,6 +68,8 @@ struct PeerConflictPanel: View {
                         Button("비교·해결…") { selection = item }
                     }
                 }
+            } header: {
+                WBSectionTitle("\(title) · \(items.count)건", symbol: "arrow.triangle.branch")
             }
         }
     }
@@ -108,7 +110,7 @@ private struct PeerConflictEditor: View {
             Text(verbatim: conflict.heading).font(.title2).lineLimit(2)
             Text(verbatim: "\(sync.name(conflict.peer)) · \(conflict.reason)")
             if !current { Text("충돌 내용이 달라졌습니다. 다시 열어 비교하세요.").foregroundStyle(.orange) }
-            List {
+            PeerScrollView {
                 Section("버전 비교") {
                     if conflict.base == nil { Text("공통 기준 없음 · 수정 시각으로 우선순위를 정하지 않습니다.") }
                     if conflict.local == nil { Text("이 Mac · 삭제 또는 항목 없음").foregroundStyle(.orange) }

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Security
 import Testing
 @testable import MaruWorkbench
@@ -49,6 +50,11 @@ struct PeerTransportTests {
         func requireDisconnected(from peer: Endpoint) async throws {
             guard case let .disconnected(id) = try await next(), id == peer.id else { throw PeerWireError.unavailable }
         }
+
+        func requireFailure(_ reason: PeerWireError) async throws {
+            guard case let .failed(message) = try await next() else { throw PeerWireError.unavailable }
+            #expect(message == reason.localizedDescription)
+        }
     }
 
     @Test func mutualApprovalFramingAndRevocation() async throws {
@@ -80,8 +86,11 @@ struct PeerTransportTests {
         #expect(throws: PeerWireError.approval) { try a.wire.send(Data([42]), to: b.id) }
         try await a.requireDisconnected(from: b)
         try await b.requireDisconnected(from: a)
+        try await b.requireFailure(.revoked)
         try b.wire.connect(host: "127.0.0.1", port: port)
-        guard case .failed = try await a.next() else { throw PeerWireError.approval }
+        try await a.requireFailure(.revoked)
+        try await b.requireDisconnected(from: a)
+        try await b.requireFailure(.revoked)
     }
 
     @Test func pinnedReconnectAndKeyChangeWithoutDiscovery() async throws {
@@ -94,10 +103,91 @@ struct PeerTransportTests {
         try await b.requireConnected(to: a)
         b.wire.stop()
         try await a.requireDisconnected(from: b)
+        try await a.requireFailure(.disconnected)
         try await replacement.start(trusted: [a.id], discover: false)
         try replacement.wire.connect(host: "127.0.0.1", port: port)
         try await a.requireDisconnected(from: replacement)
+        try await a.requireFailure(.keyMismatch)
+        try await replacement.requireDisconnected(from: a)
+        try await replacement.requireFailure(.keyMismatch)
         #expect(throws: PeerWireError.approval) { try a.wire.send(Data([1]), to: replacement.id) }
+    }
+
+    @Test func duplicateKeepsPrimaryAndReportsReasonOnBothSides() async throws {
+        let a = try Endpoint(), b = try Endpoint()
+        defer { a.wire.stop(); b.wire.stop() }
+        let port = try await a.start(trusted: [b.id], discover: false)
+        try await b.start(trusted: [a.id], discover: false)
+        try b.wire.connect(host: "127.0.0.1", port: port)
+        try await a.requireConnected(to: b)
+        try await b.requireConnected(to: a)
+        try b.wire.connect(host: "127.0.0.1", port: port)
+        try await a.requireFailure(.duplicate)
+        try await b.requireFailure(.duplicate)
+        for (sender, receiver) in [(a, b), (b, a)] {
+            try sender.wire.send(Data([7]), to: receiver.id)
+            guard case let .received(id, bytes) = try await receiver.next() else { throw PeerWireError.network }
+            #expect(id == sender.id && bytes == Data([7]))
+        }
+    }
+
+    @Test func rejectionReachesWaitingPeerWithoutGrantingTrust() async throws {
+        let a = try Endpoint(), b = try Endpoint()
+        defer { a.wire.stop(); b.wire.stop() }
+        let port = try await a.start()
+        try await b.start()
+        try b.wire.connect(host: "127.0.0.1", port: port)
+        _ = try await a.code(for: b)
+        _ = try await b.code(for: a)
+        b.wire.approve(a.id)
+        a.wire.reject(b.id)
+        for (peer, other) in [(a, b), (b, a)] {
+            try await peer.requireDisconnected(from: other)
+            try await peer.requireFailure(.rejected)
+        }
+        try b.wire.connect(host: "127.0.0.1", port: port)
+        let local = try await a.code(for: b)
+        let remote = try await b.code(for: a)
+        #expect(local == remote)
+    }
+
+    @Test func reconnectionRequiresMutualPinsEvenDuringDiscoveryAndSuppressesDeniedService() async throws {
+        let first = try Endpoint(), second = try Endpoint()
+        let (dialer, listener) = first.id < second.id ? (first, second) : (second, first)
+        defer { dialer.wire.stop(); listener.wire.stop() }
+        try await dialer.start(trusted: [listener.id])
+        let port = try await listener.start()
+        let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: try #require(NWEndpoint.Port(rawValue: port)))
+        func advertise(_ name: String, id: String) -> Bool {
+            let token = PeerTransport.reconnectToken(name: name, id: id)
+            return dialer.wire.reconnect(name: name, token: token, endpoint: endpoint)
+        }
+
+        let name = "WorkBench-12345678"
+        listener.wire.setReconnection(true)
+        #expect(!advertise(name, id: listener.id))
+        dialer.wire.setReconnection(true, paused: [listener.id])
+        #expect(!advertise(name, id: listener.id))
+        dialer.wire.setReconnection(true)
+        #expect(!advertise(name, id: first.id + "unknown"))
+        #expect(advertise(name, id: listener.id))
+        for (peer, other) in [(dialer, listener), (listener, dialer)] {
+            try await peer.requireDisconnected(from: other)
+            try await peer.requireFailure(.keyMismatch)
+        }
+
+        // Replaying the denied service must not start another handshake.
+        #expect(!advertise(name, id: listener.id))
+        dialer.wire.setDiscovery(false)
+        listener.wire.stop()
+        let newPort = try await listener.start(trusted: [dialer.id], discover: false)
+        listener.wire.setReconnection(true)
+        let fresh = "WorkBench-ABCDEF01"
+        let token = PeerTransport.reconnectToken(name: fresh, id: listener.id)
+        let newEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: try #require(NWEndpoint.Port(rawValue: newPort)))
+        #expect(dialer.wire.reconnect(name: fresh, token: token, endpoint: newEndpoint))
+        try await dialer.requireConnected(to: listener)
+        try await listener.requireConnected(to: dialer)
     }
 
     @Test func liveDiscoveryKeepsSessionsAndCancelsPendingRegistration() async throws {
@@ -152,8 +242,9 @@ struct PeerTransportTests {
         _ = try await b.code(for: a)
         b.wire.approve(a.id)
         try await a.requireDisconnected(from: b)
-        guard case let .failed(message) = try await a.next() else { throw PeerWireError.approval }
-        #expect(message == PeerWireError.timeout.localizedDescription)
+        try await a.requireFailure(.timeout)
+        try await b.requireDisconnected(from: a)
+        try await b.requireFailure(.timeout)
         a.wire.approve(b.id)
         #expect(throws: PeerWireError.approval) { try a.wire.send(Data([1]), to: b.id) }
     }

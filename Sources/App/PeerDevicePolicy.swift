@@ -4,6 +4,13 @@ import SwiftUI
 // must not be rolled back when an older sheet saves.
 struct PeerDevicePolicy: Equatable {
     var automatic: Bool
+    var automaticReceive: Bool
+    var mode: String {
+        var labels = [String]()
+        if direction.canSend { labels.append(automatic ? "자동 송신" : "수동 송신") }
+        if direction.canReceive { labels.append(automaticReceive ? "자동 수신" : "수동 수신") }
+        return labels.joined(separator: " · ")
+    }
     var configurations: Bool
     var metadata: Bool
     var direction: PeerDirection
@@ -11,6 +18,7 @@ struct PeerDevicePolicy: Equatable {
 
     init(_ device: PeerDevice) {
         automatic = device.automatic
+        automaticReceive = device.receivesAutomatically
         configurations = device.configurations
         metadata = device.metadata
         direction = device.direction
@@ -34,6 +42,7 @@ struct PeerDevicePolicy: Equatable {
         }
         var revised = current
         revised.automatic = automatic
+        revised.automaticReceive = automaticReceive
         revised.configurations = configurations
         revised.metadata = metadata
         revised.direction = direction
@@ -70,10 +79,10 @@ struct PeerDevicePolicy: Equatable {
             Label(review == nil ? "공유 설정 · \(original.name)" : "공유 범위 확인 · \(original.name)", systemImage: "lock.shield")
                 .font(.title3.bold()).lineLimit(2)
             Text(verbatim: original.id).font(.caption.monospaced()).textSelection(.enabled)
-            Form {
+            PeerScrollView {
                 if let review { preview(review) }
                 else { policy; sprintPicker; notePicker }
-            }.formStyle(.grouped)
+            }.id(review != nil)
             if !error.isEmpty { WBNotice(error, symbol: "exclamationmark.triangle", tint: .orange) }
             HStack {
                 Button("취소", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -105,7 +114,13 @@ struct PeerDevicePolicy: Equatable {
             Picker("방향", selection: $draft.direction) {
                 ForEach(PeerDirection.allCases, id: \.self) { Text($0.rawValue) }
             }.pickerStyle(.segmented)
-            Toggle("자동 동기화", isOn: $draft.automatic)
+            if draft.direction.canSend { Toggle("자동 송신", isOn: $draft.automatic) }
+            if draft.direction.canReceive {
+                Toggle("자동 수신", isOn: $draft.automaticReceive)
+                if !draft.automaticReceive {
+                    Text("받은 변경은 ‘지금 동기화’를 누를 때만 적용합니다. 연결이 끊기면 상대가 다시 보내야 합니다.").font(.caption)
+                }
+            }
             Toggle("기기 프로필 · 이름, 유형, 역할, 태그, 아이콘, 색상, 메모", isOn: $draft.metadata)
             Toggle("개발 구성 · 매번 별도 전송 및 적용 승인", isOn: $draft.configurations)
             WBNotice("양쪽에서 모두 허용한 범위만 공유합니다. 역할은 분류용이며 원격 명령, 설치, 모델 전송 권한을 부여하지 않습니다.")
@@ -180,7 +195,7 @@ struct PeerDevicePolicy: Equatable {
 
     @ViewBuilder private func preview(_ records: [PeerRecord]) -> some View {
         Section("승인 후 적용할 범위") {
-            Text("\(draft.direction.rawValue) · \(draft.automatic ? "자동 동기화" : "수동 동기화")")
+            Text("\(draft.direction.rawValue) · \(draft.mode)")
             Text("프로필 \(draft.metadata ? "허용" : "차단") · 개발 구성 \(draft.configurations ? "개별 승인" : "차단")")
             Text("스프린트 \(draft.scope.sprints.count)개 · 문서 \(draft.scope.notes.count)개 · 시간 블록 \(draft.scope.blocks ? "포함" : "제외")")
             if original.paused { WBNotice("일시 정지 상태입니다. 다시 시작할 때 적용됩니다.") }

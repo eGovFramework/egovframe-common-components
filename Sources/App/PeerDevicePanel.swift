@@ -15,7 +15,7 @@ import SwiftUI
     @ViewState private var declining: PeerOffer?
 
     var body: some View {
-        List {
+        PeerScrollView {
             Section {
                 HStack {
                     WBIcon(sync.local.icon, tint: PeerProfile.tint(sync.local.color))
@@ -90,7 +90,7 @@ import SwiftUI
                     PeerDeviceRow(sync: sync, store: store, device: device, projects: projects)
                 }
             } header: {
-                if directory.group != .none { Text(group.id ?? "미분류") }
+                if directory.group != .none { Text(group.id ?? "미분류").font(.headline).accessibilityAddTraits(.isHeader) }
             }
         }
     }
@@ -114,7 +114,7 @@ import SwiftUI
     private var sharing: Bool { PeerDevicePolicy(device).hasSharing }
     private var details: String {
         if !sharing { return "공유 없음" }
-        var text = [device.direction.rawValue, device.automatic ? "자동" : "수동"]
+        var text = [device.direction.rawValue, PeerDevicePolicy(device).mode]
         if device.metadata { text.append("프로필") }
         if device.configurations { text.append("개발 구성") }
         if !device.scope.sprints.isEmpty { text.append("스프린트 \(device.scope.sprints.count)") }
@@ -150,7 +150,7 @@ import SwiftUI
         .sheet(isPresented: $mapping) {
             VStack(alignment: .leading) {
                 Text("프로젝트 연결 · \(device.name)").font(.title3.bold())
-                Form { PeerMappingPanel(sync: sync, peerID: device.id, projects: projects) }.formStyle(.grouped)
+                PeerScrollView { PeerMappingPanel(sync: sync, peerID: device.id, projects: projects) }
                 HStack { Spacer(); Button("닫기") { mapping = false }.keyboardShortcut(.cancelAction) }
             }.padding(20).frame(width: 550, height: 470)
         }
@@ -214,11 +214,16 @@ import SwiftUI
                 WBBadge("상대 기기에서 충돌 \(count)건 검토 중", symbol: "exclamationmark.triangle", tint: .orange)
             } else if device.lastSync != nil && device.remoteConflicts == nil {
                 Text("상대 기기의 병합 결과 미확인").font(.caption).foregroundStyle(.secondary)
-            } else if device.lastSync != nil && connected && conflicts == 0 && sync.pending[device.id] == 0 {
+            } else if device.lastSync != nil && connected && conflicts == 0 && sync.pending[device.id] == 0 && sync.incoming[device.id] == nil {
                 Text("양쪽 충돌 없음").font(.caption).foregroundStyle(.secondary)
             }
             HStack {
-                if let count = sync.pending[device.id], count > 0 { WBBadge("대기 \(count)건", symbol: "clock") }
+                if let count = sync.pending[device.id], count > 0 {
+                    WBBadge(sync.held.contains(device.id) ? "상대 수신 승인 대기" : "송신 대기 \(count)건", symbol: "clock")
+                }
+                if let count = sync.incoming[device.id]?.items.count {
+                    WBBadge("수신 대기 \(count)건 · 지금 동기화로 적용", symbol: "arrow.down.circle", tint: .orange)
+                }
                 if conflicts > 0 { WBBadge("충돌 \(conflicts)건 · 검토 필요", symbol: "exclamationmark.triangle", tint: .orange) }
             }
             if !connected, let date = device.lastConnected, Date().timeIntervalSince(date) > 900 {

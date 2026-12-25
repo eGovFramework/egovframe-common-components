@@ -32,7 +32,7 @@ private struct TransferReview: Identifiable {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        List {
+        PeerScrollView {
             ManagementTransferPanel(ops: ops, navigate: navigate, sync: sync, standalone: true)
         }
         .onAppear {

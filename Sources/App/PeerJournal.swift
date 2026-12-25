@@ -39,6 +39,7 @@ struct PeerFrame: Codable {
     }
     var message: Message
     var reviewCount: Int?
+    var awaitingApproval: UUID?
 }
 
 struct PeerLink: Codable, Equatable {
@@ -149,6 +150,7 @@ struct PeerBackup: Codable, Equatable {
 struct PeerLedger: Codable, Equatable {
     var local = PeerProfile()
     var identity: String?
+    var reconnect: Bool?
     var beforePairing: Data?
     var links: [String:PeerLink] = [:]
     var history: [PeerLog] = []

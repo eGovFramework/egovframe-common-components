@@ -41,6 +41,9 @@ struct PeerDevice: Codable, Equatable, Identifiable {
     var favorite = false
     var paused = false
     var automatic = false
+    // Older devices used one switch for both directions.
+    var automaticReceive: Bool?
+    var receivesAutomatically: Bool { automaticReceive ?? automatic }
     var configurations = false
     var metadata = false
     var direction = PeerDirection.both

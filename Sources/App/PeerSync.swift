@@ -11,6 +11,15 @@ import Foundation
     private var timer: Task<Void,Never>?
     private var grants = [String:PeerGrant]()
     private var inflight = Set<String>()
+    // One unacknowledged batch per session. The sender retains the durable copy.
+    struct Incoming {
+        let batch: UUID
+        let items: [PeerDelta]
+        let reviewCount: Int?
+    }
+    @Published private(set) var incoming = [String:Incoming]()
+    @Published private(set) var held = Set<String>()
+    var reconnect: Bool { ledger.reconnect == true }
     private var requested = [String:UUID]()
     private var retries = [String:Date]()
     private var attempts = [String:Int]()
@@ -47,10 +56,27 @@ import Foundation
         guard self.store !== store else { return }
         if self.store != nil { stop() }
         self.store = store
+        ledger = store.data.peer ?? PeerLedger()
         observation = store.$data.sink { [weak self] data in
             guard let self, let journal = data.peer, journal != ledger else { return }
             objectWillChange.send(); ledger = journal
         }
+        if reconnect { start(discover:false) }
+    }
+    func setReconnect(_ enabled: Bool) {
+        perform {
+            if enabled { try permitted() }
+            try commit { journal,_ in journal.reconnect = enabled }
+            if enabled && !online { start(discover:false) }
+            else if online { updateReconnect() }
+        }
+    }
+    func turnOff() {
+        if reconnect { setReconnect(false) }
+        stop()
+    }
+    private func updateReconnect() {
+        wire.setReconnection(reconnect,paused:Set(ledger.links.compactMap { $0.value.device.paused ? $0.key : nil }))
     }
     private func perform(_ body: () throws -> Void) {
         do { error = ""; try body() } catch { self.error = error.localizedDescription }
@@ -106,6 +132,7 @@ import Foundation
                 }
                 localID = identity
                 try wire.start(trusted:Set(ledger.links.keys),discover:discover)
+                updateReconnect()
             } catch { stop(); throw error }
             online = true
             updateDiscovery(discover)
@@ -134,6 +161,7 @@ import Foundation
         if lease >= 0 { close(lease); lease = -1 }
         online = false; discovering = false; port = nil; services = []; connected = []; pairing = [:]; awaiting = []
         grants = [:]; inflight = []; requested = [:]; retries = [:]; attempts = [:]
+        incoming = [:]; held = []
     }
     func connect(host: String, port: UInt16) { perform { try permitted(); try wire.connect(host:host,port:port) } }
     func connect(service: String) { perform { try permitted(); try wire.connect(service:service) } }
@@ -141,7 +169,7 @@ import Foundation
         guard pairing[id] != nil else {return}
         perform { try permitted(); awaiting.insert(id); wire.approve(id) }
     }
-    func reject(_ id: String) { wire.disconnect(id) }
+    func reject(_ id: String) { wire.reject(id) }
     func revoke(_ id: String) {
         wire.revoke(id)
         perform {
@@ -190,9 +218,18 @@ import Foundation
             journal.offers.removeAll { $0.peer == id && ($0.isNote ? device.scope.notes : device.scope.sprints).contains($0.id) }
             journal.log(id,device.paused ? "동기화 일시 정지" : "기기 설정 저장")
         }
-        if ledger.links[id]?.batch == nil { inflight.remove(id) }
+        if online { updateReconnect() }
+        if ledger.links[id]?.batch == nil { inflight.remove(id); held.remove(id) }
         if device.paused { inflight.remove(id); grants[id] = nil; wire.disconnect(id) }
-        else if connected.contains(id) { perform { try hello(id,request:true) } }
+        else if connected.contains(id) {
+            perform {
+                if let waiting = incoming[id] {
+                    guard accepts(waiting.items,device) else { wire.disconnect(id); return }
+                    if device.receivesAutomatically { try apply(waiting,from:id) }
+                }
+                try hello(id,request:device.automatic && device.direction.canSend)
+            }
+        }
     }
     func restore(_ id: String) {
         perform {
@@ -222,6 +259,7 @@ import Foundation
                 journal.links[id] = link
                 journal.log(id,"수신 전 상태 복원 · 동기화 일시 정지")
             }
+            updateReconnect()
             wire.disconnect(id)
         }
     }
@@ -286,7 +324,7 @@ extension PeerSync {
         case .failed(let message): error = message
         case .disconnected(let id):
             connected.remove(id); pairing[id] = nil; awaiting.remove(id); grants[id] = nil; inflight.remove(id)
-            requested[id] = nil
+            requested[id] = nil; incoming[id] = nil; held.remove(id)
         case .connected(let id):
             do {
                 try permitted()
@@ -297,6 +335,7 @@ extension PeerSync {
                     guard !link.device.paused else { throw SprintIssue("일시 정지한 기기입니다.") }
                     if let date = link.device.lastConnected, date.timeIntervalSinceNow < -90*86400 {
                         link.device.automatic = false
+                        link.device.automaticReceive = false
                         link.device.scope = PeerScope(); link.device.metadata = false; link.device.configurations = false
                         link.restrict(); journal.log(id,"장기 미접속 · 공유 범위를 다시 선택하세요.")
                     }
@@ -315,6 +354,9 @@ extension PeerSync {
                 let packet = try JSONDecoder().decode(PeerFrame.self,from:bytes)
                 guard packet.version == 1 else { throw PeerWireError.incompatible }
                 guard (packet.reviewCount ?? 0) >= 0 else { throw PeerWireError.incompatible }
+                if let batch = packet.awaitingApproval, ledger.links[id]?.batch == batch, inflight.contains(id) {
+                    held.insert(id)
+                }
                 try receive(packet.message,from:id,reviewCount:packet.reviewCount)
             } catch { self.error = error.localizedDescription; wire.disconnect(id) }
         }
@@ -323,7 +365,8 @@ extension PeerSync {
         try permitted()
         guard online,connected.contains(id),ledger.links[id]?.device.paused == false else { throw PeerWireError.unavailable }
         let count = conflicts.lazy.filter { $0.peer == id }.count
-        try wire.send(JSONEncoder().encode(PeerFrame(message:message,reviewCount:count)),to:id)
+        let frame = PeerFrame(message:message,reviewCount:count,awaitingApproval:incoming[id]?.batch)
+        try wire.send(JSONEncoder().encode(frame),to:id)
     }
     private func hello(_ id: String,request: Bool,reply: UUID? = nil) throws {
         guard let link = ledger.links[id],let data = store?.data else {throw PeerWireError.unavailable}
@@ -338,7 +381,27 @@ extension PeerSync {
         if let token { requested[id] = token }
     }
     func synchronize(_ id: String) {
-        perform { try hello(id,request:true) }
+        perform {
+            if let waiting = incoming[id] { try apply(waiting,from:id) }
+            try hello(id,request:true)
+        }
+    }
+    private func accepts(_ items: [PeerDelta],_ device: PeerDevice) -> Bool {
+        let grant = PeerGrant(device)
+        return !items.isEmpty && items.count <= 100 && items.allSatisfy { delta in
+            delta.key != nil && delta.base.map(grant.allows) != false && delta.value.map(grant.allows) != false
+        }
+    }
+    private func apply(_ change: Incoming,from id: String) throws {
+        try permitted()
+        guard connected.contains(id),let device = ledger.links[id]?.device,accepts(change.items,device) else { throw PeerWireError.approval }
+        guard Set(device.scope.projects.values).isSubset(of:allowedProjects) else { throw SprintIssue("개인 프로젝트 연결을 확인하세요.") }
+        try commit { journal,data in
+            try journal.receive(change.batch,changes:change.items,from:id,data:&data)
+            journal.links[id]?.device.remoteConflicts = change.reviewCount
+        }
+        incoming[id] = nil
+        try transmit(.received(change.batch),to:id)
     }
     private func flush(_ id: String) throws {
         guard !inflight.contains(id), let grant = grants[id],let link = ledger.links[id],link.device.direction.canSend,
@@ -380,12 +443,16 @@ extension PeerSync {
                 try flush(id)
             } else if device.automatic && requested[id] == nil { try flush(id) }
         case let .changes(batch,items):
-            guard Set(device.scope.projects.values).isSubset(of:allowedProjects) else { throw SprintIssue("개인 프로젝트 연결을 확인하세요.") }
-            try commit { journal,data in
-                try journal.receive(batch,changes:items,from:id,data:&data)
-                journal.links[id]?.device.remoteConflicts = reviewCount
+            let change = Incoming(batch:batch,items:items,reviewCount:reviewCount)
+            if device.receivesAutomatically || ledger.links[id]?.previousBatch == batch {
+                try apply(change,from:id)
+            } else {
+                guard accepts(items,device) else { throw PeerWireError.approval }
+                if let waiting = incoming[id] {
+                    guard waiting.batch == batch && waiting.items == items else { throw PeerWireError.incompatible }
+                } else { incoming[id] = change }
+                try hello(id,request:false)
             }
-            try transmit(.received(batch),to:id)
         case .received(let batch):
             guard ledger.links[id]?.batch == batch else {return}
             try commit { journal,_ in
@@ -400,7 +467,7 @@ extension PeerSync {
                 journal.log(id,"전달 확인 \(link.sending.count)건 · \(result)")
                 link.batch = nil; link.sending = []; link.device.lastSync = Date(); journal.links[id] = link
             }
-            inflight.remove(id); retries[id] = nil; attempts[id] = nil
+            held.remove(id); inflight.remove(id); retries[id] = nil; attempts[id] = nil
             try flush(id)
         case let .status(version,capabilities):
             guard PeerGrant(device).metadata, version.utf8.count <= 24, version.range(of:#"^[0-9]+(\.[0-9]+)*$"#,options:.regularExpression) != nil,
@@ -424,7 +491,7 @@ extension PeerSync {
     }
     private func tick() {
         do { try permitted() } catch { stop(); self.error = error.localizedDescription; return }
-        for id in connected {
+        for id in connected where !held.contains(id) {
             if let deadline = retries[id],deadline > Date() {continue}
             if inflight.remove(id) != nil { error = "수신 확인 대기 · 같은 변경만 다시 시도합니다." }
             guard let link = ledger.links[id],link.device.automatic,!link.device.paused,

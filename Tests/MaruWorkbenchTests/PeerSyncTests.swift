@@ -78,10 +78,12 @@ import Testing
         try #require(left.update { $0.sprints = [sprint]; $0.tasks = [task] })
         var receiver = try #require(a.peers.first)
         receiver.scope.sprints.insert(sprint.id)
+        receiver.automaticReceive = true
         try a.save(receiver)
         try await until(a,b) { b.offers.contains { $0.id == sprint.id } }
         var sender = try #require(b.peers.first)
         sender.scope = receiver.scope
+        sender.automaticReceive = true
         try b.save(sender); a.synchronize(y)
         try await until(a,b) { right.data.tasks.first?.title == task.title && a.pending[y] == 0 }
 
@@ -160,6 +162,24 @@ import Testing
         #expect(ledger.conflicts.first?.remote == incoming)
     }
 
+    @Test func reconnectRequiresOptInAndNeverOpensRegistrationOnLaunch() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let (sync,store) = try endpoint(root)
+        defer { sync.stop() }
+        sync.setReconnect(true)
+        let directory = root.appendingPathComponent("Library/Application Support/MARU WorkBench/sprints")
+        sync.stop()
+        let reopened = SprintStore(directory:directory)
+        sync.bind(reopened)
+        #expect(sync.reconnect && sync.online && !sync.discovering)
+        sync.turnOff()
+        let again = SprintStore(directory:directory)
+        sync.bind(again)
+        #expect(!sync.online && !sync.reconnect)
+        #expect(store.data.peer?.reconnect == true)
+    }
+
     @Test func restrictedProfileStopsBeforeListening() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -191,12 +211,18 @@ import Testing
         let task = SprintTask(sprintID:item.id,project:"",title:"검토할 작업")
         try #require(source.update { $0.sprints.append(item); $0.tasks.append(task) })
         var receiver = try #require(a.peers.first); receiver.scope.sprints.insert(item.id); receiver.metadata = true
+        receiver.automaticReceive = true
         try a.save(receiver)
         try await until(a,b) { b.offers.contains { $0.id == item.id } }
         #expect(target.data.sprints.isEmpty)
         var sender = try #require(b.peers.first); sender.scope.sprints.insert(item.id); sender.metadata = true
         try b.save(sender); a.synchronize(y)
+        try await until(a,b) { b.incoming[x] != nil && a.held.contains(y) }
+        #expect(target.data.tasks.isEmpty && b.peers.first?.profile == nil)
+        #expect(a.pending[y] != 0 && a.peers.first?.lastSync == nil)
+        b.synchronize(x)
         try await until(a,b) { target.data.tasks.first?.title == task.title && a.pending[y] == 0 && b.peers.first?.profile != nil }
+        #expect(b.incoming.isEmpty && a.held.isEmpty)
         #expect(b.conflicts.isEmpty)
         try await until(a,b) { b.peers.first?.status?.capabilities.contains(.sprint) == true }
         #expect(target.data.peer?.beforePairing != nil)
@@ -208,7 +234,13 @@ import Testing
         a.connect(host:"127.0.0.1",port:try #require(b.port))
         try await until(a,b) { a.connected.contains(y) && b.connected.contains(x) }
         a.synchronize(y)
+        try await until(a,b) { b.incoming[x] != nil && a.held.contains(y) }
+        #expect(target.data.tasks.first?.title == task.title)
+        var receiveOnlyAuto = try #require(b.peers.first)
+        receiveOnlyAuto.automaticReceive = true
+        try b.save(receiveOnlyAuto)
         try await until(a,b) { target.data.tasks.first?.title == "오프라인 편집" && a.pending[y] == 0 }
+        #expect(!receiveOnlyAuto.automatic && a.held.isEmpty)
         try #require(target.update { $0.sprints[0].title = "수신 측" })
         try #require(source.update { $0.sprints[0].title = "송신 측" })
         a.synchronize(y)

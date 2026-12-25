@@ -102,7 +102,7 @@ struct SprintTrashPanel: View {
 
     var body: some View {
         Section("휴지통 · \(store.data.trash.count)건") {
-            Text("삭제한 날부터 30일 동안 보관합니다. 복원하면 작업과 예약이 함께 돌아오며 앞으로의 알림이 다시 예약됩니다.")
+            Text("삭제한 날부터 30일 동안 보관합니다. 공유 자료는 이전 버전까지 복원됩니다. 작업을 복원하면 예약과 앞으로의 알림도 돌아옵니다.")
                 .font(.callout).foregroundStyle(.secondary)
             if store.data.trash.isEmpty { WBNotice("휴지통이 비어 있습니다.", symbol: "trash") }
             else { Button("휴지통 비우기…", role: .destructive) { purge = store.data.trash } }
@@ -140,8 +140,12 @@ private struct SprintRestoreSheet: View {
         SprintEditForm(title: "복원할 항목 확인", action: "복원", enabled: approved == collisions, save: {
             let success = store.update { try $0.restore(entry, acceptOverlaps: approved == collisions && !collisions.isEmpty) }
             if success {
-                store.selectedSprint = entry.sprints.first?.id
-                store.selectedTask = entry.tasks.first?.id ?? entry.blocks.first?.taskID
+                if let note = entry.deletedNote {
+                    store.selectedNote = note.id
+                } else {
+                    store.selectedSprint = entry.sprints.first?.id
+                    store.selectedTask = entry.tasks.first?.id ?? entry.blocks.first?.taskID
+                }
             }
             return success
         }) {
@@ -151,8 +155,18 @@ private struct SprintRestoreSheet: View {
                 ForEach(restored) { block in
                     Text(block.status + " · " + SprintSchedule.interval(block.start, block.end))
                 }
-                Text("삭제 후 다른 스프린트로 옮긴 항목은 그대로 유지합니다. 완료된 작업의 남은 예약은 취소 이력으로만 복원됩니다.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let note = entry.deletedNote {
+                    Text(verbatim: entry.label)
+                    if let parent = note.sprintID, !store.data.sprints.contains(where: { $0.id == parent }) {
+                        Text("원래 스프린트가 없어 자료함에만 복원됩니다. 연결을 유지하려면 스프린트를 먼저 복원하세요.")
+                            .foregroundStyle(.orange)
+                    }
+                    Text("삭제할 때 제거한 작업 연결과 제안, 발행 기록은 복원되지 않습니다.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("삭제 후 다른 스프린트로 옮긴 항목은 그대로 유지합니다. 완료된 작업의 남은 예약은 취소 이력으로만 복원됩니다.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             if !collisions.isEmpty {
                 Section("겹치는 일정") {

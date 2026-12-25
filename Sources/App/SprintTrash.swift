@@ -18,8 +18,13 @@ struct SprintTrashEntry: Codable, Equatable, Identifiable {
     let notes: [UUID: UUID]
     let drafts: [UUID: UUID]
     let label: String
+    // `notes` tracks detached sprint memberships, not the contents of a deleted note.
+    var deletedNote: SprintNote?
     var expires: Date { deleted.addingTimeInterval(30 * 86400) }
-    var summary: String { "스프린트 \(sprints.count)개 · 작업 \(tasks.count)개 · 예약 \(blocks.count)개" }
+    var summary: String {
+        if let deletedNote { return "공유 자료 1개 · 버전 \(deletedNote.revisions.count)개" }
+        return "스프린트 \(sprints.count)개 · 작업 \(tasks.count)개 · 예약 \(blocks.count)개"
+    }
 }
 
 struct SprintDeletion {
@@ -88,6 +93,19 @@ struct SprintDeletion {
 }
 
 extension SprintData {
+    mutating func trashSharedNote(_ id: UUID, resolving: Bool) throws {
+        guard let note = notes.first(where: { $0.id == id }) else { throw SprintIssue("삭제할 자료가 없습니다.") }
+        guard !drafts.contains(where: { $0.noteID == id }) else { throw SprintIssue("임시 저장본을 먼저 정리하세요.") }
+        if !resolving && (tasks.contains { $0.sourceIDs.contains(id) } ||
+            trash.contains { $0.tasks.contains { $0.sourceIDs.contains(id) } } ||
+            proposals.contains { $0.noteIDs.contains(id) } || publications.contains { $0.noteID == id }) {
+            throw SprintIssue("자료를 휴지통으로 이동하면 작업 연결과 제안 또는 발행 기록이 제거됩니다. 확인하세요.")
+        }
+        removeNote(id)
+        trash.append(SprintTrashEntry(id: UUID(), deleted: Date(), sprints: [], tasks: [], blocks: [], links: [],
+                                     retainedTasks: [:], notes: [:], drafts: [:], label: note.latest.title, deletedNote: note))
+    }
+
     func restoredBlocks(for entry: SprintTrashEntry) -> [SprintBlock] {
         guard !entry.blocks.isEmpty else { return [] }
         let done = Set(tasks.lazy.filter { $0.status == "완료" }.map(\.id))
@@ -102,6 +120,15 @@ extension SprintData {
 
     mutating func restore(_ entry: SprintTrashEntry, now: Date = Date(), acceptOverlaps: Bool = false) throws {
         guard let index = trash.firstIndex(of: entry), entry.expires > now else { throw SprintIssue("복원 기간이 끝났거나 이미 처리한 항목입니다.") }
+        if var note = entry.deletedNote {
+            guard !notes.contains(where: { $0.id == note.id }), !drafts.contains(where: { $0.noteID == note.id }),
+                  !sprints.contains(where: { $0.id == note.id }), !tasks.contains(where: { $0.id == note.id }),
+                  !blocks.contains(where: { $0.id == note.id }) else { throw SprintIssue("이미 사용 중인 항목입니다.") }
+            if let parent = note.sprintID, !sprints.contains(where: { $0.id == parent }) { note.sprintID = nil }
+            notes.append(note)
+            trash.remove(at: index)
+            return
+        }
         let sprintIDs = Set(sprints.map(\.id)), taskIDs = Set(tasks.map(\.id)), blockIDs = Set(blocks.map(\.id))
         guard !entry.sprints.contains(where: { sprintIDs.contains($0.id) }),
               !entry.tasks.contains(where: { taskIDs.contains($0.id) }),

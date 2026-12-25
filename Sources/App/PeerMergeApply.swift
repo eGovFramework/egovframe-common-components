@@ -54,7 +54,8 @@ extension PeerMerge {
                 throw SprintIssue("공유하지 않은 로컬 항목과 식별자가 같습니다.")
             }
             if existing == nil, !resolving, data.trash.contains(where: { entry in
-                entry.sprints.contains { $0.id == id } || entry.tasks.contains { $0.id == id } || entry.blocks.contains { $0.id == id }
+                entry.deletedNote?.id == id || entry.sprints.contains { $0.id == id } ||
+                    entry.tasks.contains { $0.id == id } || entry.blocks.contains { $0.id == id }
             }) { throw SprintIssue("이 Mac의 휴지통에 같은 항목이 있습니다.") }
             if existing == record { return }
         }
@@ -141,12 +142,7 @@ extension PeerMerge {
             }
             selection = SprintSelection(tasks: [id])
         case .note:
-            guard !data.drafts.contains(where: { $0.noteID == id }) else { throw SprintIssue("임시 저장본을 먼저 정리하세요.") }
-            if !resolving && (data.tasks.contains { $0.sourceIDs.contains(id) } || data.proposals.contains { $0.noteIDs.contains(id) }
-                              || data.publications.contains { $0.noteID == id }) {
-                throw SprintIssue("자료 삭제로 작업 연결과 제안 또는 발행 기록이 제거됩니다. 확인하세요.")
-            }
-            data.removeNote(id)
+            try data.trashSharedNote(id, resolving: resolving)
             return
         case .block, .device: throw SprintIssue("작업 공간에서 삭제할 수 없는 항목입니다.")
         }

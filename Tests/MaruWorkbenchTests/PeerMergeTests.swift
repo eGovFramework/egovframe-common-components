@@ -120,6 +120,60 @@ struct PeerMergeTests {
         #expect(target.drafts == saved.drafts)
     }
 
+    @Test func remoteStandaloneNoteDeletionSurvivesReloadAndRestoresHistory() throws {
+        let (fixture, scope) = workspace()
+        var data = SprintData(sprints: fixture.sprints, notes: fixture.notes)
+        data.notes[0].revisions.append(SprintRevision(title: "최종 검토", body: "수정", author: "WorkBench 기기"))
+        let original = data
+        let record = try #require(try PeerMerge.export(data, scope: scope).first { $0.kind == .note })
+        var ledger = PeerLedger()
+        var link = PeerLink(device: PeerDevice(id: "peer", scope: scope))
+        link.known[record.id] = record
+        ledger.links["peer"] = link
+        let batch = UUID(), deletion = PeerDelta(base: record, value: nil)
+        try ledger.receive(batch, changes: [deletion], from: "peer", data: &data)
+        try ledger.receive(batch, changes: [deletion], from: "peer", data: &data)
+        #expect(ledger.conflicts.isEmpty)
+        #expect(data.notes.isEmpty)
+        data = try JSONDecoder().decode(SprintData.self, from: JSONEncoder().encode(data))
+        let entry = try #require(data.trash.first)
+        #expect(throws: SprintIssue.self) { try PeerMerge.apply(record, replacing: nil, to: &data, scope: scope, copy: false) }
+        #expect(throws: SprintIssue.self) { try data.restore(entry, now: entry.expires) }
+        try data.restore(entry)
+        #expect(data == original)
+    }
+
+    @Test func remoteNoteDeletionRequiresReviewAndRestoreNeverOverwritesDraftOrRecreatesParent() throws {
+        let (fixture, scope) = workspace()
+        var data = fixture
+        let rows = try PeerMerge.export(data, scope: scope)
+        let note = try #require(rows.first { $0.kind == .note })
+        let sprint = try #require(rows.first { $0.kind == .sprint })
+        #expect(throws: SprintIssue.self) { try PeerMerge.apply(nil, replacing: note, to: &data, scope: scope, copy: false) }
+        #expect(data == fixture)
+        data.drafts.append(SprintNoteDraft(fixture.notes[0]))
+        #expect(throws: SprintIssue.self) {
+            try PeerMerge.apply(nil, replacing: note, to: &data, scope: scope, copy: false, resolving: true)
+        }
+        data.drafts.removeAll()
+        #expect(data == fixture)
+        try PeerMerge.apply(nil, replacing: note, to: &data, scope: scope, copy: false, resolving: true)
+        #expect(data.tasks.first?.sourceIDs == [])
+        let entry = try #require(data.trash.first)
+        try PeerMerge.apply(nil, replacing: sprint, to: &data, scope: scope, copy: false, resolving: true)
+        data.drafts.append(SprintNoteDraft(fixture.notes[0]))
+        let pending = data
+        #expect(throws: SprintIssue.self) { try data.restore(entry) }
+        #expect(data == pending)
+        data.drafts.removeAll()
+        try data.restore(entry)
+        var detached = fixture.notes[0]
+        detached.sprintID = nil
+        #expect(data.notes == [detached])
+        #expect(data.sprints.isEmpty)
+        #expect(data.trash.first?.sprints == fixture.sprints)
+    }
+
     @Test func duplicateParentsAndSchedulesRequireReview() throws {
         var (data, scope) = workspace()
         let rows = try PeerMerge.export(data, scope: scope)
