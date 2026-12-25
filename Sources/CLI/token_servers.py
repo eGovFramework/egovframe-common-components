@@ -76,7 +76,7 @@ PROFILES={'missing':'없음','ready':'현재 설정','legacy':'이전 설정','p
 SERVICES={'brain':('Qwen4','실시간 모니터링','자동 제어','원격 추론 관리','추론 /health'),
           'home':('local.hermes-gateway','local.knowledge-search','원격 추론 중계','추론 /health')}
 ERRORS={'checking':'점검 중 또는 중단 · 다시 점검하세요.',
-        'uncertain':'복구 진행 중 또는 전송 결과 불확실 · 재실행 전 연결 점검이 필요합니다.',
+        'uncertain':'변경 진행 중 또는 전송 결과 불확실 · 재실행 전 연결 점검이 필요합니다.',
         'stale':'기준 변경 또는 점검 만료 · 실행하지 않았습니다. 다시 점검하세요.',
         'denied':'권한 없음 · SSH 공개키와 계정을 확인하세요.',
         'offline':'오프라인 또는 SSH 연결 실패 · 네트워크와 호스트 지문을 확인하세요.',
@@ -102,7 +102,8 @@ def _target(role):
                 break
     state=[cfg,role,w.fingerprint(WORKER),[w.fingerprint(p) for p in files if p.is_file()]]
     identity=hashlib.sha256(json.dumps(state,sort_keys=True).encode()).hexdigest()
-    return alias,identity,registered
+    # Keep SSH transport aliases out of the presentation, even with Include-only configs.
+    return cfg['alias'] if cfg else '',identity,registered
 
 
 def _valid_versions(role,versions):
@@ -111,11 +112,26 @@ def _valid_versions(role,versions):
                 for v in versions.values()))
 
 
+def _valid_updates(data):
+    updates=data.get('updates')
+    parallel=data.get('parallel')
+    if (not isinstance(updates,dict) or not isinstance(parallel,list) or
+            not all(k in ('codegraph','omp') and k in updates for k in parallel)):
+        return False
+    for key,target in updates.items():
+        current=data['versions'].get(key)
+        if (current in (None,'unknown') or target!=tools.VERSIONS[key] or
+                (key in tools.NPM and data.get('node')!='ready') or
+                tuple(map(int,current.split('.')))>=tuple(map(int,target.split('.')))):
+            return False
+    return True
+
+
 def _valid(role,data):
     return (isinstance(data,dict) and _valid_versions(role,data.get('versions')) and
             data.get('profile') in (PROFILES if role=='home' else (None,)) and
             data.get('node') in (None,'missing','ready','protected') and
-            data.get('outcome') in ('checked','restored','stale','failed','partial') and
+            _valid_updates(data) and data.get('outcome') in ('checked','restored','updated','stale','failed','partial') and
             isinstance(data.get('revision'),str) and re.fullmatch('[0-9a-f]{64}',data['revision']) and
             isinstance(data.get('services'),list) and len(data['services'])==len(SERVICES[role]) and
             all(type(v)==bool for v in data['services']))
@@ -149,8 +165,10 @@ def _save(role,data):
         tmp.replace(path)
 
 
-def _request(role,revision):
-    args=connection(role)+[role]+(['restore',revision] if revision else ['inspect'])
+def _request(role,verb,revision):
+    args=connection(role)+[role,verb]
+    if revision:
+        args.append(revision)
     proc=subprocess.run(args,input=WORKER.read_bytes(),capture_output=True,timeout=1800 if revision else 150)
     if proc.returncode:
         if b'Permission denied' in proc.stderr or '계정 불일치'.encode() in proc.stderr:
@@ -160,8 +178,10 @@ def _request(role,revision):
         raise ValueError('원격 점검 실패')
     require(len(proc.stdout)<=8192,'점검 응답 크기 확인 필요')
     result=json.loads(proc.stdout)
-    require(_valid(role,result) and (result['outcome']=='checked')==(revision is None),'점검 응답 확인 필요')
-    return {key:result[key] for key in ('versions','revision','node','profile','services','outcome')}
+    allowed={'inspect':('checked',),'restore':('restored','failed','partial','stale'),
+             'update':('updated','failed','partial','stale')}
+    require(_valid(role,result) and result['outcome'] in allowed[verb],'점검 응답 확인 필요')
+    return {key:result[key] for key in ('versions','updates','parallel','revision','node','profile','services','outcome')}
 
 
 def _summary(result,local):
@@ -173,6 +193,8 @@ def _summary(result,local):
         issues.append(f'누락 {missing}개')
     if changed:
         issues.append(f'이 Mac과 버전 다름 {changed}개')
+    if result['updates']:
+        issues.append(f"업데이트 가능 {len(result['updates'])}개")
     if 'unknown' in versions.values() or 'unknown' in local.values():
         issues.append('버전 확인 불가')
     if result['profile'] not in (None,'ready'):
@@ -182,30 +204,33 @@ def _summary(result,local):
     if not all(result['services']):
         issues.append('서비스 확인 필요')
     outcome={'checked':'점검 완료','restored':'도구 복구 후 재확인','stale':'기준 변경 · 실행 안 함',
-             'failed':'복구 실패','partial':'일부 복구 실패 · 남은 항목만 재검토하세요.'}[result['outcome']]
+             'updated':'도구 업데이트 후 재확인','failed':'변경 실패','partial':'일부 변경 실패 · 남은 항목만 재검토하세요.'}[result['outcome']]
     return ' · '.join([outcome]+issues),bool(issues) or result['outcome'] in ('failed','partial','stale')
 
 
-def execute(role,data,restore):
-    revision=data['result']['revision'] if restore else None
-    data.update(attempt=time.time_ns(),error='uncertain' if restore else 'checking')
+def execute(role,data,verb):
+    changing=verb!='inspect'
+    revision=data['result']['revision'] if changing else None
+    data.update(attempt=time.time_ns(),error='uncertain' if changing else 'checking')
     _save(role,data)
     try:
         local=tools.tool_versions(tools.ROLES[role])
-        if _target(role)[1]!=data['target'] or (restore and
+        if _target(role)[1]!=data['target'] or (changing and
                 (local!=data['local'] or not 0<=time.time()-data['checked']<MAX_AGE)):
             data['error']='stale'
             _save(role,data)
             return tools.ROLE_LABELS[role]+' · '+ERRORS['stale']
-        result=_request(role,revision)
+        result=_request(role,verb,revision)
+        if result['outcome']=='updated':
+            require(all(result['versions'][k]==v for k,v in data['result']['updates'].items()),'업데이트 결과 불일치')
         require(_target(role)[1]==data['target'],'서버 설정 변경 감지')
         data.update(result=result,local=local,checked=int(time.time()),error=None)
     except (ConnectionError,subprocess.TimeoutExpired):
-        data['error']='uncertain' if restore else 'offline'
+        data['error']='uncertain' if changing else 'offline'
     except PermissionError:
-        data['error']='uncertain' if restore else 'denied'
+        data['error']='uncertain' if changing else 'denied'
     except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError,subprocess.CalledProcessError):
-        data['error']='uncertain' if restore else 'failed'
+        data['error']='uncertain' if changing else 'failed'
     _save(role,data)
     return tools.ROLE_LABELS[role]+' · '+(ERRORS[data['error']] if data['error'] else _summary(result,local)[0])
 
@@ -214,17 +239,21 @@ def _version(value):
     return '미설치' if value is None else '확인 불가' if value=='unknown' else value
 
 
-def _comparison(result,local):
+def _comparison(result,local,*,restoring=False):
     lines=[]
     for key,current in result['versions'].items():
-        after=' → '+tools.VERSIONS[key]+' 설치 예정' if current is None else ' · 유지'
+        after=' · 유지'
+        if current is None and restoring:
+            after=' → '+tools.VERSIONS[key]+' 설치 예정'
+        elif not restoring and key in result['updates']:
+            after=' → '+result['updates'][key]+(' 전용 설치 가능' if key in result['parallel'] else ' 업데이트 가능')
         lines.append(f'{key} · 이 Mac {_version(local[key])} / 원격 {_version(current)}'+after)
     if result['node']:
-        lines.append('전용 Node · '+{'missing':'없음 → '+tools.VERSIONS['node']+' 설치 예정',
+        lines.append('전용 Node · '+{'missing':'없음 → '+tools.VERSIONS['node']+' 설치 예정' if restoring else '없음',
                                   'ready':'유지','protected':'기존 설치 보호'}[result['node']])
     profile=result['profile']
     if profile:
-        lines.append('OMP maru-home · '+PROFILES[profile]+(' → 전용 MCP 설정' if profile in ('missing','legacy') else ''))
+        lines.append('OMP 전용 프로필 · '+PROFILES[profile]+(' → 전용 MCP 설정' if restoring and profile in ('missing','legacy') else ''))
     return '\n'.join(lines)
 
 
@@ -241,7 +270,7 @@ def panel(page):
             page.row(label,'token-servers.json 형식과 권한 확인 필요')
             page.rows[-1].update(role=role,alias=label,status='등록 확인 실패',warning=True)
             continue
-        title=f'{label} · {alias}'
+        title=f'{label} · {alias}' if alias else label
         data=_load(role,identity)
         result=data.get('result')
         status=blocked or ERRORS.get(data.get('error'),'')
@@ -258,18 +287,32 @@ def panel(page):
                      ' / '.join(key+(' 정상' if ok else ' 확인 필요') for key,ok in zip(SERVICES[role],result['services']))]
             warning=warning or (not status and attention)
         page.row(title,'\n'.join(([status] if status else [])+detail) or '미확인 · 점검을 승인하면 SSH로 연결합니다.')
-        page.rows[-1].update(role=role,alias=alias,status=status or (summary if result else '미확인'),
+        page.rows[-1].update(role=role,alias=alias or label,status=status or (summary if result else '미확인'),
                              checked=data.get('checked'),warning=warning,ready=bool(result and not status))
         if blocked or not registered:
             continue
         state=[identity,data.get('attempt')]
         page.action(role+'-check','연결 점검',title+'\n이 Mac과 원격의 도구 버전, 원격 서비스와 추론 /health를 조회합니다. 설치하거나 설정을 바꾸지 않습니다.',
-                    lambda r=role,d=data:execute(r,d,False),state)
-        if (status or not result or 'unknown' in result['versions'].values() or
+                    lambda r=role,d=data:execute(r,d,'inspect'),state)
+        if status or not result:
+            continue
+        if result['updates']:
+            changes=[f"{key} · 원격 {result['versions'][key]} → {target}"+
+                     (' · 별도 설치' if key in result['parallel'] else ' · 관리 경로 전환')
+                     for key,target in result['updates'].items()]
+            if result['parallel']:
+                changes.append('기존 명령은 그대로 두고 WorkBench는 ~/.local/share/maru-tools/bin을 우선합니다. '
+                               '셸에서 새 버전을 쓰려면 이 경로를 PATH 맨 앞에 두세요.')
+                if 'codegraph' in result['parallel']:
+                    changes.append('기존 전용 프로필의 CodeGraph 연결은 설치 후 복구 계획에서 별도로 검토하세요.')
+            message=(title+' · 관리 도구 업데이트\n'+'\n'.join(changes)+
+                     '\n이전 버전은 보관합니다. 누락 도구·외부 설치·프로필은 변경하지 않습니다. 설치 후 버전을 다시 확인합니다.')
+            page.action(role+'-update','업데이트 검토',message,lambda r=role,d=data:execute(r,d,'update'),[state,result['revision']])
+        if ('unknown' in result['versions'].values() or
                 'protected' in (result['profile'],result['node']) or
                 (None not in result['versions'].values() and result['profile'] not in ('missing','legacy'))):
             continue
-        message=(title+' · 원격 도구 복구\n'+_comparison(result,data['local'])+
+        message=(title+' · 원격 도구 복구\n'+_comparison(result,data['local'],restoring=True)+
                  '\n서버 전체 백업이나 서비스·데이터 복원이 아닙니다. 원격 사용자 권한으로 누락 도구만 내려받아 사용자 폴더에 설치합니다. '
                  '기본 프로필·인증·모델·이 Mac은 변경하지 않습니다. 자동 복구는 없으며 전용 경로를 백업한 뒤 수동 분리해야 합니다.')
-        page.action(role+'-setup','복구 계획 검토',message,lambda r=role,d=data:execute(r,d,True),[state,result['revision']])
+        page.action(role+'-setup','복구 계획 검토',message,lambda r=role,d=data:execute(r,d,'restore'),[state,result['revision']])

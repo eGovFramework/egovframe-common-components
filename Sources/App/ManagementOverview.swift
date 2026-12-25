@@ -93,7 +93,7 @@ import SwiftUI
                 } label: {
                     HStack {
                         Image(systemName: "server.rack").foregroundStyle(.secondary)
-                        Text("원격 · " + row.alias).fontWeight(.medium)
+                        Text(row.alias.hasPrefix("원격") ? row.alias : "원격 · " + row.alias).fontWeight(.medium)
                         Spacer()
                         Text(row.status + (row.checked.map { " · " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""))
                             .font(.callout).foregroundStyle(.secondary)

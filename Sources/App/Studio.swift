@@ -120,7 +120,8 @@ private struct RepairDraft {
     fileprivate func updating(_ action: String) {
         rows = rows.map { row in
             guard action.hasPrefix(row.id + "-") else { return row }
-            return Row(id:row.id,alias:row.alias,status:action.hasSuffix("-setup") ? "복구 중" : "확인 중",
+            let progress = action.hasSuffix("-update") ? "업데이트 중" : action.hasSuffix("-setup") ? "복구 중" : "확인 중"
+            return Row(id:row.id,alias:row.alias,status:progress,
                        checked:row.checked,needsAttention:false,verified:false)
         }
     }
@@ -485,7 +486,7 @@ private struct StudioContent: View {
                 Text(page.hint).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             } else if page.key == "tokens" && mode == "servers" {
                 WBSectionTitle("원격 도구",symbol:"server.rack",tint:.orange)
-                Text("연결 점검을 승인할 때만 이 Mac과 원격의 버전을 조회합니다. 점검 후 15분 동안 누락 도구와 전용 프로필 복구를 검토할 수 있습니다. SSH 신뢰 설정은 연결에서 관리하세요.")
+                Text("연결 점검을 승인하면 이 Mac과 원격의 버전을 비교합니다. 15분 안에 관리 도구 업데이트와 누락 항목 복구를 각각 검토하세요. 외부 설치는 변경하지 않습니다.")
                     .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             } else if page.key == "tokens" {
                 StudioTabs(model:model,bench:mode == "bench")

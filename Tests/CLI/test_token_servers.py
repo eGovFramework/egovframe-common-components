@@ -30,8 +30,8 @@ class RemoteToolPlans(unittest.TestCase):
         self.addCleanup(p.stop)
         return p.start()
 
-    def respond(self, version, outcome='checked'):
-        data = dict(versions={'rtk':version}, profile=None, node=None, revision='a'*64,
+    def respond(self, version, outcome='checked', updates=None):
+        data = dict(versions={'rtk':version}, updates=updates or {}, parallel=[], profile=None, node=None, revision='a'*64,
                     services=[True]*5, outcome=outcome, extra='ignored private output')
         self.run.return_value = subprocess.CompletedProcess([], 0, json.dumps(data).encode(), b'')
 
@@ -49,16 +49,48 @@ class RemoteToolPlans(unittest.TestCase):
         self.assertEqual(set(page.actions), {'brain-check'})
         self.assertIn('미등록', page.rows[1]['status'])
         self.assertFalse(any(row['warning'] or row['ready'] for row in page.rows))
-        self.assertIn('maru-brain', page.execute('brain-check')['message'])
+        self.assertNotIn('maru-brain', page.execute('brain-check')['message'])
+        self.assertNotIn('maru-agents', json.dumps(page.rows))
         self.connect.assert_not_called()
         self.local.assert_not_called()
         self.assertEqual({p.name for p in self.root.iterdir()}, {'config'})
         self.approve('brain-check')
         plan = self.panel().execute('brain-setup')['message']
-        for expected in ('maru-brain','이 Mac 1.0.0','원격 미설치',worker.VERSIONS['rtk'],'서버 전체 백업'):
+        for expected in ('원격 추론','이 Mac 1.0.0','원격 미설치',worker.VERSIONS['rtk'],'서버 전체 백업'):
             self.assertIn(expected, plan)
         self.run.assert_called_once()
         self.assertNotIn('ignored private output', servers._cache('brain').read_text())
+
+    def test_update_requires_worker_ownership_and_verifies_pinned_version(self):
+        target = worker.VERSIONS['rtk']
+        self.respond('1.0.0')
+        self.approve('brain-check')
+        self.assertNotIn('brain-update', self.panel().actions)
+        self.respond('1.0.0', updates={'rtk':target})
+        self.approve('brain-check')
+        page = self.panel()
+        self.assertNotIn('brain-setup', page.actions)
+        preview = page.execute('brain-update')
+        self.assertIn('1.0.0 → '+target, preview['message'])
+        self.assertEqual(self.run.call_count, 2)
+        with patch.object(servers.time, 'time', return_value=page.rows[0]['checked']+servers.MAX_AGE):
+            self.assertNotIn('brain-update', self.panel().actions)
+        self.respond(target, 'updated')
+        self.assertIn('업데이트 후 재확인', self.approve('brain-update'))
+        self.assertEqual(self.run.call_args.args[0][-2:], ['update','a'*64])
+        self.assertNotIn('brain-update', self.panel().actions)
+        with self.assertRaises(ValueError):
+            self.panel().execute('brain-update',preview['token'])
+
+    def test_untrusted_target_or_unverified_success_blocks_repeat(self):
+        self.respond('1.0.0', updates={'rtk':'99.0.0'})
+        self.assertIn('실패',self.approve('brain-check'))
+        self.assertNotIn('brain-update',self.panel().actions)
+        self.respond('1.0.0', updates={'rtk':worker.VERSIONS['rtk']})
+        self.approve('brain-check')
+        self.respond('1.0.0','updated')
+        self.assertIn('불확실',self.approve('brain-update'))
+        self.assertNotIn('brain-update', self.panel().actions)
 
     def test_offline_and_expired_keep_last_result_without_actions(self):
         self.approve('brain-check')
