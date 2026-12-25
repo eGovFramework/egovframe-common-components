@@ -36,6 +36,8 @@ private struct StudioResult: Decodable {
         let title, detail: String
         let buttons: [Action]
         let kind, role: String?
+        let alias, status: String?
+        let checked: Double?
         let ready, warning: Bool?
     }
     struct Model: Decodable, Identifiable {
@@ -86,6 +88,41 @@ private struct RepairDraft {
         guard let data = try? JSONSerialization.data(withJSONObject:["problem":problem,"tests":cases],options:[.withoutEscapingSlashes]),
               data.count <= 8192 else { return ("",limit) }
         return (String(decoding:data,as:UTF8.self),"테스트 \(cases.count)개 · 전송 JSON \(data.count) / 8192 B")
+    }
+}
+
+@MainActor final class ManagementRemoteStatus: ObservableObject {
+    struct Row: Identifiable {
+        let id, alias, status: String
+        let checked: Date?
+        let needsAttention, verified: Bool
+    }
+
+    static let shared = ManagementRemoteStatus()
+    @Published private(set) var rows: [Row] = []
+    fileprivate let model = StudioModel()
+
+    // Reads local registration and cached evidence only, never an SSH probe.
+    func reload() {
+        guard !model.busy, !model.confirming else { return }
+        if model.tokenTab == "servers" { model.refresh() }
+        else { model.select("tokens", mode:"servers") }
+    }
+
+    fileprivate func display(_ results: [StudioResult.Row]) {
+        rows = results.compactMap { row in
+            guard let role = row.role, let alias = row.alias, let status = row.status else { return nil }
+            return Row(id:role,alias:alias,status:status,checked:row.checked.map { Date(timeIntervalSince1970:$0) },
+                       needsAttention:row.warning ?? true,verified:row.ready == true)
+        }
+    }
+
+    fileprivate func updating(_ action: String) {
+        rows = rows.map { row in
+            guard action.hasPrefix(row.id + "-") else { return row }
+            return Row(id:row.id,alias:row.alias,status:action.hasSuffix("-setup") ? "복구 중" : "확인 중",
+                       checked:row.checked,needsAttention:false,verified:false)
+        }
     }
 }
 
@@ -331,6 +368,7 @@ private struct RepairDraft {
     }
     private func display(_ result:StudioResult) {
         rows = result.rows ?? []
+        if tokenTab == "servers" { ManagementRemoteStatus.shared.display(rows) }
         matrix = result.matrix ?? []
         if page == "tokens" && ["lab","solve","repair"].contains(tokenTab) {
             updateModels(result.models ?? [])
@@ -348,6 +386,9 @@ private struct RepairDraft {
         loadFailed = false
         let ticket = generation
         let status = args[1] == "status"
+        if tokenTab == "servers", args[1] == "apply" {
+            ManagementRemoteStatus.shared.updating(args[2])
+        }
         let task = Task {
             defer {
                 if !Task.isCancelled {
@@ -380,12 +421,22 @@ private struct RepairDraft {
                 }
             } catch {
                 if !Task.isCancelled, generation == ticket {
-                    if status { rows = []; matrix = []; loadFailed = true }
+                    if tokenTab == "servers" {
+                        if args[1] == "apply",
+                           let latest = try? await fetch([page,"status"]+options(status:true)) {
+                            display(latest)
+                        } else if status || args[1] == "apply" {
+                            loadFailed = true
+                            ManagementRemoteStatus.shared.display([])
+                        }
+                    } else if status {
+                        rows = []; matrix = []; loadFailed = true
+                    }
                     message = error.localizedDescription
                 }
             }
         }
-        if status { statusTask = task }
+        if status || (tokenTab == "servers" && args[1] == "plan") { statusTask = task }
     }
 }
 
@@ -396,6 +447,20 @@ struct StudioPanel: View {
     var openReports: (() -> Void)? = nil
     var mode:String = ""
     @StateObject private var model = StudioModel()
+    var body: some View {
+        StudioContent(page:page,refresh:refresh,initialFolder:mode == "servers" ? nil : initialFolder,
+                      openReports:openReports,mode:mode,model:mode == "servers" ? ManagementRemoteStatus.shared.model : model)
+    }
+}
+
+private struct StudioContent: View {
+    let page: StudioPage
+    let refresh: Int
+    let initialFolder: String?
+    let openReports: (() -> Void)?
+    let mode: String
+    @ObservedObject var model: StudioModel
+
     var body: some View {
         if page.key == "access" {
             AccessSection(scope:page.key,refresh:refresh)
@@ -419,8 +484,9 @@ struct StudioPanel: View {
                 WBSectionTitle("검사 대상",symbol:"folder")
                 Text(page.hint).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             } else if page.key == "tokens" && mode == "servers" {
-                WBSectionTitle("서버 도구 복구",symbol:"server.rack",tint:.orange)
-                Text("기존 SSH 신뢰 설정으로 점검합니다. 도구 재설정은 서버 초기화나 서비스 복원이 아닙니다.").foregroundStyle(.secondary)
+                WBSectionTitle("원격 도구",symbol:"server.rack",tint:.orange)
+                Text("연결 점검을 승인할 때만 이 Mac과 원격의 버전을 조회합니다. 점검 후 15분 동안 누락 도구와 전용 프로필 복구를 검토할 수 있습니다. SSH 신뢰 설정은 연결에서 관리하세요.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             } else if page.key == "tokens" {
                 StudioTabs(model:model,bench:mode == "bench")
                 if model.tokenTab == "tools" {
@@ -487,15 +553,18 @@ struct StudioPanel: View {
             }
             if page.key == "tokens" && model.tokenTab == "repair" { RepairForm(model:model) }
             if model.busy && model.reading {
-                if model.rows.isEmpty && model.matrix.isEmpty && !["tokens","containers","fleet"].contains(page.key) {
+                if mode == "servers" && model.rows.isEmpty {
+                    WBLoading("마지막 원격 점검 결과 확인 중…")
+                } else if model.rows.isEmpty && model.matrix.isEmpty && !["tokens","containers","fleet"].contains(page.key) {
                     WBLoading("\(page.title) 상태 확인 중…")
                 } else {
-                    WBInlineProgress("\(page.title) 갱신 중…")
+                    WBInlineProgress(mode == "servers" ? "저장된 결과 갱신 중…" : "\(page.title) 갱신 중…")
                 }
             } else if model.busy {
                 HStack {
                     ProgressView().controlSize(.small)
-                    if page.key == "security" { Text("공급망 작업을 처리하고 있습니다…") }
+                    if mode == "servers" { Text("원격 도구 작업 처리 중…") }
+                    else if page.key == "security" { Text("공급망 작업을 처리하고 있습니다…") }
                     else if model.tokenTab == "lab" { Text("문제와 근거를 비교하고 있습니다…") }
                     else if model.tokenTab == "repair" { Text("처리 중입니다. 코드 생성과 테스트에는 몇 분이 걸릴 수 있습니다.") }
                     else { Text("\(page.title) 작업 처리 중…") }
@@ -507,16 +576,26 @@ struct StudioPanel: View {
                 WBNotice(model.message)
             }
         }.disabled(model.busy && !(model.reading && (page.key == "tokens" || page.key == "containers")))
-        .onChange(of:[page.key,initialFolder,mode],initial:true) { _,_ in model.select(page.key,initialFolder,mode:mode) }
-        .onDisappear { model.cancelStatus() }
+        .onChange(of:[page.key,initialFolder,mode],initial:true) { _,_ in
+            if mode == "servers" {
+                ManagementRemoteStatus.shared.reload()
+            } else {
+                model.select(page.key,initialFolder,mode:mode)
+            }
+        }
+        .onDisappear {
+            if mode == "servers" { model.clearApproval() }
+            model.cancelStatus()
+        }
         .onChange(of:refresh) { _,_ in model.refresh() }
-        .confirmationDialog("작업 확인",isPresented:$model.confirming,titleVisibility:.visible) {
+        .confirmationDialog(mode == "servers" ? "원격 대상 및 영향 확인" : "작업 확인",isPresented:$model.confirming,titleVisibility:.visible) {
             if let title = model.removalTitle {
                 Button(title,role:.destructive) { model.apply() }
             } else {
-                Button("계속") { model.apply() }
+                Button(mode == "servers" ? "승인 및 실행" : "계속") { model.apply() }
+                    .disabled(!model.canApply)
             }
-            Button("취소",role:.cancel) {}
+            Button("취소",role:.cancel) { model.clearApproval() }
         } message: { Text(model.preview) }
         .sheet(isPresented:Binding(get:{model.reviewingQuestion},set:{ if !$0 { model.clearApproval() } })) {
             VStack(alignment:.leading,spacing:12) {

@@ -1,5 +1,6 @@
 """User-only, standalone installer. Also runs via ssh python3 -I -B - on a restored Mac."""
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -110,7 +111,7 @@ def upgradeable(tool,version):
             (old/tool).resolve()==old/tool and (old/tool).is_file())
 
 
-def install(tool):
+def install(tool,*,missing_only=False):
     check(platform.system()=='Darwin' and platform.machine()=='arm64','Apple Silicon Mac 전용입니다.')
     check(tool in ROLES['home'],'지원하지 않는 도구')
     private_dir(ROOT)
@@ -119,6 +120,7 @@ def install(tool):
     slot=ROOT/(tool+'-'+VERSIONS[tool])
     previous=None
     if os.path.lexists(dest):
+        check(not missing_only,'도구 경로 변경 감지')
         check(dest.is_symlink() and dest.resolve().parent.parent==ROOT and dest.resolve().name==tool,tool+' 기존 설치 보호')
         current=version(dest)
         if current==VERSIONS[tool] and dest.readlink()==Path('..')/slot.name/tool:
@@ -177,13 +179,17 @@ def health(role):
     return '원격 추론 서버 /health 정상' if role=='brain' else '원격 서비스 → 원격 추론 /health 정상'
 
 
+def _profile_data(tools):
+    return {'mcpServers':{'codegraph':dict(command=str(tools['codegraph']),args=['serve','--mcp','--no-telemetry']),
+                          'context-mode':dict(command=str(tools['context-mode']),args=['server','--agent','omp'])}}
+
+
 def home_profile(tools):
     # An opt-in profile: no changes to running agents, logins or the default profile.
     folder=HOME/'.omp/profiles/maru-home/agent'
     private_dir(folder)
     path=folder/'mcp.json'
-    data={'mcpServers':{'codegraph':dict(command=str(tools['codegraph']),args=['serve','--mcp','--no-telemetry']),
-                        'context-mode':dict(command=str(tools['context-mode']),args=['server','--agent','omp'])}}
+    data=_profile_data(tools)
     if path.exists():
         check(not path.is_symlink() and path.stat().st_nlink==1,'프로필 경로 확인 필요')
         current=json.loads(path.read_text())
@@ -203,24 +209,9 @@ def home_profile(tools):
             json.dump(data,f,indent=2)
 
 
-def server(role,apply):
-    check(role in ROLES and os.getuid()!=0,'서버 사용자 계정으로 실행하세요.')
-    expected={'home':'agents','brain':'cortex'}[role]
-    check(run('/usr/bin/id','-un')==expected,ROLE_LABELS[role]+' 계정 불일치')
+def _services(role):
     lines=[]
-    tools={}
-    for key in ROLES[role]:
-        path=executable(key)
-        if not path and apply:
-            path=install(key)
-        if path:
-            tools[key]=path
-        lines.append(key+' '+(version(path) if path else '미설치'))
-    if role=='home':
-        if apply:
-            home_profile(tools)
-        lines.append('OMP 원격 서비스 프로필 '+('있음' if (HOME/'.omp/profiles/maru-home/agent/mcp.json').is_file() else '없음'))
-    else:
+    if role=='brain':
         for label in ('local.qwen4-korean','local.brain-live.server','local.brain-auto.server'):
             result=subprocess.run(['/bin/launchctl','list',label],capture_output=True,text=True,timeout=5)
             name={'local.qwen4-korean':'Qwen4','local.brain-live.server':'실시간 모니터링','local.brain-auto.server':'자동 제어'}[label]
@@ -235,13 +226,131 @@ def server(role,apply):
         lines.append(health(role))
     except (OSError,ValueError,KeyError,subprocess.TimeoutExpired) as e:
         lines.append('원격 추론 서버 연결 미확인 · '+(str(e) if type(e)==ValueError else '네트워크 및 서비스 확인 필요'))
-    return '\n'.join(lines)
+    return lines
+
+
+def tool_versions(names):
+    versions={}
+    for key in names:
+        try:
+            path=executable(key)
+            versions[key]=version(path) if path else None
+        except (OSError,ValueError,subprocess.TimeoutExpired):
+            versions[key]='unknown'
+    return versions
+
+
+def _profile_state(paths):
+    path=HOME/'.omp/profiles/maru-home/agent/mcp.json'
+    if path.resolve()!=path:
+        return 'protected'
+    if not path.exists():
+        return 'missing'
+    if not path.is_file() or path.stat().st_nlink!=1:
+        return 'protected'
+    try:
+        current=json.loads(path.read_text())
+    except (OSError,ValueError):
+        return 'protected'
+    data=_profile_data(paths)
+    if current==data:
+        return 'ready'
+    data['mcpServers']['context-mode']['args']=[]
+    return 'legacy' if current==data else 'protected'
+
+
+def _snapshot(role):
+    versions=tool_versions(ROLES[role])
+    paths={key:executable(key) or BIN/key for key in versions}
+    profile=_profile_state(paths) if role=='home' else None
+    node_state=None
+    if any(key in NPM and value is None for key,value in versions.items()):
+        folder=ROOT/'node'
+        if not os.path.lexists(folder):
+            node_state='missing'
+        else:
+            try:
+                node_state='ready' if folder.resolve()==folder and version(folder/'bin/node')==VERSIONS['node'] else 'protected'
+            except (OSError,ValueError,subprocess.TimeoutExpired):
+                node_state='protected'
+    # Bind approval to the actual account, machine, tool paths and profile,
+    # not to volatile service health. Never return paths or machine identifiers.
+    home=HOME.stat()
+    identity=[role,platform.node(),home.st_dev,home.st_ino,os.getuid(),versions,profile,node_state]
+    for key,path in paths.items():
+        if versions[key] is None:
+            check(not os.path.lexists(path) and not os.path.lexists(ROOT/(key+'-'+VERSIONS[key])),
+                  key+' 기존 설치 경로 확인 필요')
+        else:
+            info=path.stat()
+            identity.append([str(path.resolve()),info.st_ino,info.st_mtime_ns])
+    revision=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
+    return dict(versions=versions,profile=profile,node=node_state,revision=revision)
+
+
+def _restore(role,state):
+    check('unknown' not in state['versions'].values() and 'protected' not in (state['profile'],state['node']),
+          '기존 프로필과 도구 버전을 먼저 확인하세요.')
+    paths={}
+    for key,current in state['versions'].items():
+        path=executable(key)
+        check((path is None)==(current is None),'도구 경로 변경 감지')
+        paths[key]=path or install(key,missing_only=True)
+    if role=='home' and state['profile'] in ('missing','legacy'):
+        check(_profile_state(paths)==state['profile'],'프로필 변경 감지')
+        home_profile(paths)
+
+
+def server(role,apply,revision=None):
+    check(role in ROLES and os.getuid()!=0,'서버 사용자 계정으로 실행하세요.')
+    expected={'home':'agents','brain':'cortex'}[role]
+    check(run('/usr/bin/id','-un')==expected,ROLE_LABELS[role]+' 계정 불일치')
+    # A disconnected installer can still be running when the next check arrives.
+    fd=os.open(HOME,os.O_RDONLY)
+    try:
+        fcntl.flock(fd,(fcntl.LOCK_EX if apply else fcntl.LOCK_SH)|fcntl.LOCK_NB)
+        result=_snapshot(role)
+        outcome='checked'
+        if apply:
+            if revision is not None and revision!=result['revision']:
+                outcome='stale'
+            else:
+                try:
+                    _restore(role,result)
+                    outcome='restored'
+                except (OSError,ValueError,subprocess.TimeoutExpired):
+                    if revision is None:
+                        raise
+                    outcome='failed'
+                previous=result
+                result=_snapshot(role)
+                if outcome=='failed' and any(v is None and result['versions'][k] not in (None,'unknown')
+                                              for k,v in previous['versions'].items()):
+                    outcome='partial'
+        services=_services(role)
+        result.update(services=[line.endswith((' 실행 중',' 정상')) for line in services],outcome=outcome)
+        result['details']=services
+        return result
+    finally:
+        os.close(fd)
 
 
 if __name__=='__main__':
     os.umask(0o077)
     try:
-        check(len(sys.argv)==3 and sys.argv[2] in ('check','setup'),'역할과 작업을 확인하세요.')
-        print(server(sys.argv[1],sys.argv[2]=='setup'))
+        check((len(sys.argv)==3 and sys.argv[2] in ('check','setup','inspect')) or
+              (len(sys.argv)==4 and sys.argv[2]=='restore' and re.fullmatch('[0-9a-f]{64}',sys.argv[3])),
+              '역할과 작업을 확인하세요.')
+        verb=sys.argv[2]
+        result=server(sys.argv[1],verb in ('setup','restore'),sys.argv[3] if verb=='restore' else None)
+        if verb in ('inspect','restore'):
+            del result['details']
+            print(json.dumps(result))
+        else:
+            for name,value in result['versions'].items():
+                print(name,value or '미설치')
+            if result['profile']:
+                print('OMP 원격 서비스 프로필',result['profile'])
+            print(*result['details'],sep='\n')
     except (OSError,ValueError,subprocess.TimeoutExpired) as error:
         sys.exit(str(error) if type(error)==ValueError else '경로·권한·네트워크 또는 제한 시간 확인 필요')
