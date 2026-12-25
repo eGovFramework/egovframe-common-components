@@ -158,6 +158,12 @@ struct ModelLibrarySheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model = Library()
+    private struct Launch {
+        let engine: LocalLLMRuntime
+        let file: URL
+    }
+    @ViewState private var launch: Launch?
+    @ObservedObject private var engines = LocalEngines.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -205,6 +211,18 @@ struct ModelLibrarySheet: View {
         }
         .frame(minWidth: 660, idealWidth: 730, maxWidth: 880, minHeight: 460, idealHeight: 600, maxHeight: 760)
         .interactiveDismissDisabled(model.busy || model.editing)
+        .confirmationDialog("보관함 모델 실행", isPresented: Binding(
+            get: { launch != nil }, set: { if !$0 { launch = nil } }
+        ), titleVisibility: .visible, presenting: launch) { choice in
+            Button("\(choice.engine.title)로 실행") {
+                engines.start(choice.engine, source: .file(choice.file))
+                dismiss()
+            }
+            Button("취소", role: .cancel) {}
+        } message: { choice in
+            let detail = choice.engine == .splash ? "Splash 호환 모델과 캐시된 DFlash2 초안 모델이 필요합니다. 텍스트 전용으로 실행합니다." : "파일을 직접 읽으며 원본은 변경하지 않습니다."
+            Text("\(choice.file.lastPathComponent) · 127.0.0.1:\(choice.engine.port)\n\(detail) 신뢰하는 모델만 실행하세요.")
+        }
         .onAppear { if model.data == nil { model.run(.status) } }
         .onChange(of: model.data != nil) { _, loaded in
             if loaded, initialImport, let data = model.data { model.chooseFile(data) }
@@ -319,6 +337,15 @@ struct ModelLibrarySheet: View {
                 }
                 Spacer()
                 if item.backedUp || item.bytes > 0 {
+                    if item.id != "projector", item.projector != true, item.filename.lowercased().hasSuffix(".gguf") {
+                        Menu("엔진 연결") {
+                            ForEach([LocalLLMRuntime.llama, .splash]) { engine in
+                                Button("\(engine.title)로 연결…") {
+                                    launch = Launch(engine: engine, file: data.directory.appendingPathComponent(item.filename))
+                                }.disabled(!engine.installed || engines.running.contains(engine) || engines.starting.contains(engine))
+                            }
+                        }.fixedSize().accessibilityLabel("\(item.filename) 엔진 연결")
+                    }
                     Button("Finder에서 보기") {
                         let file = data.directory.appendingPathComponent(item.filename)
                         model.show(item.backedUp ? [file, file.appendingPathExtension("sha256")] : [file])

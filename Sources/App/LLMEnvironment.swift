@@ -45,7 +45,7 @@ struct LLMEnvironment: View {
     var body: some View {
         let endpoints = registered?.filter { $0.remote == remote }
         if !remote {
-            MacInferenceInventory(refresh: refresh)
+            MacInferenceInventory(refresh: refresh) { library = .browse }
             Section("모델 파일") {
                 HStack {
                     Button("GGUF 파일 추가…", systemImage: "plus") { library = .add }
@@ -186,6 +186,7 @@ struct LLMEnvironment: View {
 private struct MacInferenceInventory: View {
     typealias Action = LocalInstallState.Action
     let refresh: Int
+    let openLibrary: () -> Void
     @ObservedObject private var state = LocalInstallState.shared
     @ViewState private var approval: Action?
     @ViewState private var selected = LocalOllama.catalog[0]
@@ -224,7 +225,12 @@ private struct MacInferenceInventory: View {
                                 .disabled(!state.hasBrew || state.operation != nil)
                         }
                     }
+                    if installed.contains(runtime) {
+                        LocalEngineControls(runtime: runtime, disabled: state.operation != nil && runtime == .ollama,
+                                            openLibrary: openLibrary)
+                    }
                 }
+                WBNotice("WorkBench가 시작한 엔진만 중지하거나 재시작할 수 있습니다. 앱 종료 시 함께 중지됩니다. RSS는 자식 프로세스를 포함한 실제 메모리 합계로, 공유 메모리가 중복될 수 있습니다.")
                 if !state.hasBrew && installed.count < LocalLLMRuntime.allCases.count {
                     Link("설치에 필요한 Homebrew 안내", destination: URL(string: "https://brew.sh/ko/")!)
                 }
@@ -233,12 +239,15 @@ private struct MacInferenceInventory: View {
             if !state.status.isEmpty { Text(state.status).font(.callout).textSelection(.enabled) }
             if !state.failure.isEmpty { WBNotice(state.failure, symbol: "exclamationmark.triangle") }
         }.task(id: refresh) { await state.scan() }
+        .task { await LocalEngines.shared.monitor() }
         .confirmationDialog("이 Mac에서 진행할까요?", isPresented: Binding(
             get: { approval != nil }, set: { if !$0 { approval = nil } }
         ), titleVisibility: .visible, presenting: approval) { action in
             Button(action.title) { state.perform(action) }
             Button("취소", role: .cancel) {}
         } message: { action in Text(action.detail) }
+
+        if state.installed?.contains(.splash) == true { SplashDownloads() }
 
         Section("Ollama 모델") {
             HStack {
@@ -257,8 +266,7 @@ private struct MacInferenceInventory: View {
             if let models = state.models {
                 Text(models.isEmpty ? "설치한 모델이 없습니다." : models.joined(separator: " · ")).textSelection(.enabled)
             } else {
-                Text("Ollama 앱을 열거나 터미널에서 다음 명령을 실행한 후 조회하세요.").foregroundStyle(.secondary)
-                Text("OLLAMA_HOST=127.0.0.1:11434 ollama serve").font(.body.monospaced()).textSelection(.enabled)
+                Text("위에서 Ollama를 실행한 후 설치 모델을 조회하세요.").foregroundStyle(.secondary)
             }
             WBNotice("이 Mac의 127.0.0.1:11434만 사용합니다. 다운로드한 모델은 모델 관리에서 별도로 등록하세요.")
         }

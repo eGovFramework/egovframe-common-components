@@ -2,6 +2,10 @@
 
 Git 커밋과 GitHub Release에서 확인한 내용만 적습니다.
 
+## 11.10.0
+
+- 로컬 LLM에서 엔진과 LM Studio 앱을 실행·중지·재시작하고 메모리 사용량을 확인할 수 있습니다. 보관함 GGUF를 llama.cpp 또는 Splash로 열거나 Splash 추천 모델을 검색해 다운로드하고 실행할 수 있습니다.
+
 ## 11.9.1
 
 - 로컬 LLM의 llama.cpp 아래에서 Apple Silicon용 Splash CLI를 설치할 수 있습니다. 이 Mac의 칩과 macOS 버전에 따라 설치 가능 여부를 안내합니다.

@@ -1,0 +1,30 @@
+import Foundation
+import Testing
+@testable import MaruWorkbench
+
+struct LocalEngineLaunchTests {
+    @Test func localFilesStayOfflineAndCannotEscapeTheLibrary() throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        let root = home.appendingPathComponent("Library/Application Support/MARU WorkBench/model-library")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: home) }
+        let file = root.appendingPathComponent("한글 --port 2000.gguf")
+        let content = Data("GGUF".utf8) + Data(repeating: 0, count: 64)
+        try content.write(to: file)
+        let llama = try LocalLLMRuntime.llama.arguments(.file(file), home: home, download: false)
+        #expect(llama.contains(file.path) && llama.contains("127.0.0.1") && !llama.contains("2000"))
+        let splash = try LocalLLMRuntime.splash.arguments(.file(file), home: home, download: false)
+        #expect(splash.contains("--offline") && splash.contains(file.path) && splash.contains("127.0.0.1"))
+        let outside = home.appendingPathComponent("outside.gguf")
+        try content.write(to: outside)
+        let link = root.appendingPathComponent("link.gguf")
+        try fm.createSymbolicLink(at: link, withDestinationURL: outside)
+        let projector = root.appendingPathComponent("MMProj.gguf")
+        try content.write(to: projector)
+        try Data(repeating: 88, count: 70).write(to: file)
+        for item in [outside, link, projector, file] {
+            #expect(throws: SprintIssue.self) { try LocalLLMRuntime.validateGGUF(item, home: home) }
+        }
+    }
+}
