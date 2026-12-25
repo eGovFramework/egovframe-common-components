@@ -93,7 +93,7 @@ def _model(account, target):
     return max(candidates, key=rank, default=None)
 
 
-def _rank(settings, account, role, now):
+def _rank(settings, account, role, now, meter=None):
     mode = settings['mode']
     provider = account['id']
     local = provider == 'local'
@@ -108,13 +108,16 @@ def _rank(settings, account, role, now):
     else:
         if mode == 'local':
             return None
-        remaining, reset = account['remaining'], account['reset']
+        balance = meter or account
+        remaining, reset = balance['remaining'], balance['reset']
+        if meter and reset <= now:
+            return None
         # A passed reset timestamp is not evidence that a quota was replenished.
         if type(remaining) not in (int, float) or not settings['reserve'] < remaining <= 100:
             return None
         reasons.append(f'잔여 {remaining:g}%')
 
-    model = _model(account, target)
+    model = meter['model'] if meter else _model(account, target)
     if not model:
         return None
     tier = 0 if local else _tier(model)
@@ -158,12 +161,19 @@ def select(settings, snapshot, role, exclude=()):
             model = settings['roles'][role]
             if model not in account['models'] or provider_id(model) != provider:
                 continue
-            remaining = account['remaining']
+            if provider == 'antigravity' and account.get('windows'):
+                meter = next((w for w in account['windows'] if w['model'] == model), None)
+                if meter and meter['reset'] <= snapshot['at']:
+                    continue
+                remaining = meter['remaining'] if meter else None
+            else:
+                remaining = account['remaining']
             if provider == 'local':
                 if not settings['localHelp'] or not account['ready']:
                     continue
                 reason = '원격 Qwen4'
-            elif remaining is None and account.get('manual') is True:
+            elif remaining is None and (account.get('manual') is True or
+                                        (provider == 'antigravity' and account.get('windows'))):
                 reason = 'API 과금 가능 · 잔여량 미확인' if provider == 'nvidia' else '잔여량 미확인'
             elif (provider not in CATALOG_ONLY and account['ready'] and type(remaining) in (int, float)
                   and settings['reserve'] < remaining <= 100):
@@ -173,7 +183,15 @@ def select(settings, snapshot, role, exclude=()):
             return [dict(id=provider, model=model, reason='직접 지정 · ' + reason)]
         if provider in CATALOG_ONLY or account['ready'] is not True:
             continue
-        choice = _rank(settings, account, role, snapshot['at'])
+        if provider == 'antigravity':
+            # The account maximum is for display only. Score each measured model
+            # separately, retaining one approved candidate per provider and role.
+            options = (_rank(settings, account, role, snapshot['at'], w)
+                       for w in account.get('windows', []) if w['model'] in account['models']
+                       and provider_id(w['model']) == provider)
+            choice = max(filter(None, options), key=lambda item: item[0], default=None)
+        else:
+            choice = _rank(settings, account, role, snapshot['at'])
         if choice:
             ranked.append(choice)
     ranked.sort(key=lambda pair: pair[0], reverse=True)

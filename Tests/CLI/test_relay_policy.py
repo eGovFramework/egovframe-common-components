@@ -48,18 +48,16 @@ class RelayPolicy(unittest.TestCase):
             self.routes('unknown')
 
     def test_catalog_entries_do_not_count_as_routable_providers(self):
-        for providers in (['nvidia'], ['antigravity'], ['nvidia', 'antigravity']):
-            with self.subTest(providers=providers):
-                with self.assertRaises(ValueError):
-                    self.routes(enabled=True, providers=providers)
-                with self.assertRaises(ValueError):
-                    self.routes(enabled=True, providers=['local', *providers], localHelp=False)
-                self.assertEqual(self.routes(providers=providers), [])
-                for mode, help_enabled in [('balanced', True), ('local', False)]:
-                    routes = self.routes(enabled=True, providers=[*providers, 'local'], mode=mode, localHelp=help_enabled)
-                    self.assertEqual([route['model'] for route in routes], [LOCAL])
-                routes = self.routes(enabled=True, providers=[*providers, 'codex'], localHelp=False)
-                self.assertEqual([route['model'] for route in routes], [ASTRA])
+        with self.assertRaises(ValueError):
+            self.routes(enabled=True, providers=['nvidia'])
+        with self.assertRaises(ValueError):
+            self.routes(enabled=True, providers=['local','nvidia'], localHelp=False)
+        self.assertEqual(self.routes(providers=['nvidia']), [])
+        for mode, help_enabled in [('balanced', True), ('local', False)]:
+            routes = self.routes(enabled=True, providers=['nvidia','local'], mode=mode, localHelp=help_enabled)
+            self.assertEqual([route['model'] for route in routes], [LOCAL])
+        routes = self.routes(enabled=True, providers=['nvidia','codex'], localHelp=False)
+        self.assertEqual([route['model'] for route in routes], [ASTRA])
 
     def test_legacy_catalog_only_policy_can_be_repaired_but_not_launched(self):
         legacy = dict(self.settings, enabled=True, providers=['local', 'nvidia'], localHelp=False)
@@ -118,6 +116,22 @@ class RelayPolicy(unittest.TestCase):
         self.assertEqual([r['model'] for r in choices], [ASTRA, LOCAL])
         self.copilot['remaining'] = 10
         self.assertEqual(self.routes(mode='custom')[0]['model'], ASTRA)
+
+    def test_antigravity_never_borrows_another_models_balance(self):
+        opus, flash, unknown = ['antigravity-cli/'+m for m in ('claude-opus-5','gemini-3.8-flash','gemini-4-neon')]
+        row = account('antigravity', opus, flash, unknown, remaining=90)
+        row['windows'] = [dict(model=opus, remaining=10, reset=NOW+600),
+                          dict(model=flash, remaining=90, reset=NOW+300)]
+        self.snapshot['accounts'].append(row)
+        self.settings.update(enabled=True, providers=['antigravity','codex'])
+        self.assertEqual(self.routes(exclude=['codex'])[0]['model'], flash)
+        cfg = dict(mode='manual', automatic=False, review=False,
+                   roles=dict(lead=opus,worker='off',review='off',scout='off'))
+        self.assertEqual(self.routes(**cfg), [])
+        cfg['roles']['lead'] = unknown
+        self.assertEqual(self.routes(**cfg)[0]['model'], unknown)
+        row['windows'][1]['reset'] = NOW
+        self.assertEqual(self.routes(exclude=['codex']), [])
 
     def test_new_providers_require_opt_in_and_quota_support(self):
         muse = account('muse', 'muse-code/muse-spark-1.3')

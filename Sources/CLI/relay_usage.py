@@ -1,6 +1,7 @@
 """Read-only subscription limits and registered Brain availability; never run inference."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import http.client
 import json
 import os
 import re
@@ -18,8 +19,7 @@ _CLOUD = {
     'claude': ('anthropic', 'Claude', 'subscriptionPlan', ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')),
     'copilot': ('github-copilot', 'GitHub Copilot', 'plan', ('COPILOT_GITHUB_TOKEN',)),
     'muse': ('muse-code', 'Muse Code', 'tier', ('MODEL_API_KEY', 'META_API_KEY')),
-    # OMP exposes a model catalog but no subscription usage adapter for these.
-    'antigravity': ('antigravity-cli', 'Antigravity CLI', None, ()),
+    'antigravity': ('antigravity-cli', 'Antigravity CLI', 'paidTier', ()),
     'nvidia': ('nvidia', 'NVIDIA NIM', None, ('NVIDIA_API_KEY', 'NIM_API_KEY')),
 }
 PROVIDERS = (*_CLOUD, 'local')
@@ -131,12 +131,78 @@ def _window(item, fallback):
     return row, percent
 
 
+def _agy_usage(cli):
+    # OMP owns OAuth refresh. Never put the grant in argv, logs, or the snapshot.
+    conn = http.client.HTTPSConnection('cloudcode-pa.googleapis.com', timeout=4)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            token = subprocess.check_output(
+                [cli, 'token', 'antigravity-cli', '--account', '1'], cwd=tmp,
+                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).decode('ascii').strip()
+        if not re.fullmatch(r'[A-Za-z0-9._~+/=-]+', token):
+            return {}
+        headers = {'Authorization': 'Bearer '+token, 'Content-Type': 'application/json',
+                   'User-Agent': 'antigravity MARU-WorkBench'}
+
+        def query(method, body):
+            conn.request('POST', '/v1internal:'+method, json.dumps(body), headers)
+            response = conn.getresponse()
+            if response.status != 200:
+                return {}
+            return _obj(json.loads(response.read(2_000_000)))
+
+        info = query('loadCodeAssist', {'metadata': dict(ideType='ANTIGRAVITY', platform='DARWIN_ARM64',
+                                                        pluginType='GEMINI')})
+        tier = _obj(info.get('paidTier') or info.get('currentTier')).get('id')
+        plan = {'g1-pro-tier': 'Google AI Pro', 'g1-ultra-tier': 'Google AI Ultra',
+                'free-tier': 'Free'}.get(tier)
+        if not plan:
+            return {}
+        data = query('fetchAvailableModels', {})
+        return dict(plan=plan, models=_obj(data.get('models')), groups=_obj(data.get('groupedModels')))
+    except (OSError, http.client.HTTPException, subprocess.SubprocessError, ValueError, TypeError):
+        return {}
+    finally:
+        conn.close()
+
+
+def _agy_window(selector, data, now):
+    name = selector.split('/', 1)[1]
+    models = data['models']
+    levels = _obj(data['groups'].get(name)).get('supportedThinkingLevels')
+    if levels is not None:
+        if not isinstance(levels, list) or not levels:
+            return None
+        suffixes = [_obj(level).get('thinkingSuffix') for level in levels]
+        if not all(isinstance(s, str) and s for s in suffixes):
+            return None
+        variants = [name+'-'+s for s in suffixes]
+    elif name in models:
+        variants = [name]
+    else:
+        variants = [name+'-tiered']
+    # OMP may choose any thinking level. Never pool balances or infer that a
+    # missing fraction means a fresh quota.
+    readings = []
+    for variant in variants:
+        quota = _obj(_obj(models.get(variant)).get('quotaInfo'))
+        fraction = _number(quota.get('remainingFraction'))
+        reset = _epoch(quota.get('resetTime'))
+        if fraction is None or fraction > 1 or not reset or reset <= now:
+            return None
+        readings.append((fraction, reset))
+    fraction, reset = min(readings)
+    left = fraction * 100
+    return dict(model=selector, label=name, unit='percent', remaining=left, used=100-left,
+                limit=100, reset=reset)
+
+
 def _account(key, name, models):
     return dict(id=key, name=name, plan='확인 불가', ready=False, manual=False, catalogOnly=key in CATALOG_ONLY, reason='사용량 확인 필요',
                 windows=[], remaining=None, reset=None, models=models)
 
 
-def _cloud(key, reports, auth, models, now):
+def _cloud(key, reports, auth, models, now, agy=None):
     provider, name, plan_field, overrides = _CLOUD[key]
     row = _account(key, name, models)
     matches = [item for item in reports if item.get('provider') == provider]
@@ -146,6 +212,17 @@ def _cloud(key, reports, auth, models, now):
     registered = bool(models) and not override and (key == 'nvidia' or auth.count(provider) == 1)
     if len(matches) > 1 or auth.count(provider) > 1:
         row['reason'] = '계정이 여러 개여서 적용 한도를 확인할 수 없습니다.'
+        return row
+    if key == 'antigravity':
+        row.update(manual=registered, reason='잔여량 미확인 · 직접 지정 전용' if registered
+                   else 'OMP 로그인과 사용 가능한 대화 모델 확인 필요')
+        if registered and agy:
+            row['plan'] = agy['plan']
+            windows = [w for model in models if (w := _agy_window(model, agy, now))]
+            if windows:
+                best = max(windows, key=lambda w: w['remaining'])
+                row.update(windows=windows, remaining=best['remaining'], reset=best['reset'],
+                           ready=best['remaining'] > 0, manual=False, reason='모델별 구독 잔여량 확인')
         return row
     if not matches:
         row['manual'] = registered
@@ -265,6 +342,7 @@ def snapshot(local_only=False):
     cli = lab_inference.executable()
     groups = {key: [] for key in (*_CLOUD, 'local')}
     reports, auth = [], []
+    agy = None
     if cli and not local_only:
         with ThreadPoolExecutor(max_workers=2) as pool:
             usage = pool.submit(_usage, cli)
@@ -273,13 +351,17 @@ def snapshot(local_only=False):
                 key = provider_id(model['id'])
                 if key:
                     groups[key].append(model['id'])
-            # Probe only advertised local models while quota requests finish.
+            auth = logins.result()
+            quota = (pool.submit(_agy_usage, cli) if groups['antigravity']
+                     and auth.count('antigravity-cli') == 1 else None)
             local = _local(cli, groups['local'])
-            reports, auth = usage.result(), logins.result()
+            reports = usage.result()
+            if quota:
+                agy = quota.result()
     else:
         local = _local(cli, None)
     now = int(time.time())
-    accounts = [_cloud(key, reports, auth, groups[key], now) for key in _CLOUD]
+    accounts = [_cloud(key, reports, auth, groups[key], now, agy) for key in _CLOUD]
     if local_only:
         for row in accounts:
             row['reason'] = '원격 Qwen4 전용 · 조회 안 함'

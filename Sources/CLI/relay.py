@@ -96,7 +96,10 @@ def snapshot(db, cfg, dashboard=False, refresh=False):
     with lock(ROOT/'usage.lock', True):
         if not refresh and cache.exists() and 0 <= time.time()-cache.stat().st_mtime < 30:
             snap = read(cache)
-            return available(snap), db.metrics() if dashboard else None
+            now = time.time()
+            if not any(w['reset'] <= now for a in snap['accounts'] if a['id']=='antigravity'
+                       for w in a.get('windows', [])):
+                return available(snap), db.metrics() if dashboard else None
         snap = relay_usage.snapshot(local_only=local)
         metrics = db.metrics(snap)
         store(cache, snap)

@@ -292,6 +292,16 @@ class ManagedSession(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.send('check',choice['priority'][1],fallbackFrom=choice['model'],**child)
 
+    def test_antigravity_handoff_rechecks_the_approved_models_reserve(self):
+        model = 'antigravity-cli/gemini-3.8-flash'
+        meter = dict(model=model, remaining=60, reset=self.snapshot['at']+600)
+        self.accounts.append(dict(account('antigravity',model),windows=[meter]))
+        self.assertEqual(self.start(providers=['codex','antigravity']),ASTRA)
+        self.assertEqual(self.send('failure',ASTRA,kind='limit')['model'],model)
+        meter['remaining'] = self.config['reserve']
+        relay.main('status',{})
+        self.assertIn('blocked',self.send('turn'))
+
     def test_manual_approval_child_binding_and_native_nested_model_accounting(self):
         nim = 'nvidia/nvidia/llama-3.1-nemotron-70b-instruct'
         agy = 'antigravity-cli/gemini-4-neon'

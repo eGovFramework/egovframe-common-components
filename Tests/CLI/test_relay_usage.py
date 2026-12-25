@@ -23,6 +23,27 @@ def report(provider, limits, **metadata):
 
 @patch.dict(os.environ, {}, clear=True)
 class SubscriptionUsage(unittest.TestCase):
+    def test_antigravity_uses_tightest_thinking_level_and_only_live_meters(self):
+        def meter(left, reset=NOW+600):
+            return dict(quotaInfo=dict(remainingFraction=left, resetTime=reset))
+        models = {'claude-opus-5-low': meter(.9), 'claude-opus-5-high': meter(.2),
+                  'gemini-3.8-flash-tiered': meter(.8), 'gemini-4-neon': meter(1, NOW),
+                  'gemini-4-argon': meter(True), 'gemini-4-carbon': meter(1.1)}
+        data = dict(plan='Google AI Pro', models=models, groups={'claude-opus-5': dict(
+            supportedThinkingLevels=[dict(thinkingSuffix=s) for s in ('low', 'high')])})
+        selectors = ['antigravity-cli/'+key for key in ('claude-opus-5','gemini-3.8-flash',
+                     'gemini-4-neon','gemini-4-argon','gemini-4-carbon')]
+        def account(n=1):
+            return usage._cloud('antigravity', [], ['antigravity-cli']*n, selectors, NOW, data)
+        row = account()
+        self.assertEqual([w['remaining'] for w in row['windows']], [20,80])
+        self.assertEqual((row['ready'], row['remaining'], row['manual']), (True,80,False))
+        self.assertFalse(account(2)['ready'])
+        del models['claude-opus-5-low']
+        models['gemini-3.8-flash-tiered'] = meter(0)
+        self.assertFalse(account()['ready'])
+        self.assertEqual(account()['remaining'], 0)
+
     def test_tightest_window_with_own_reset_and_no_identity(self):
         data = report('anthropic', [limit('anthropic:5h', 82), limit('anthropic:7d', 14, 86400)],
                       subscriptionPlan='Pro')
@@ -162,7 +183,7 @@ class SubscriptionUsage(unittest.TestCase):
         self.assertEqual({row['id']: row['models'] for row in rows if row['models']},
                          {key: [value] for key, value in selectors.items()})
         self.assertFalse(any(row['ready'] or row['remaining'] is not None for row in rows))
-        self.assertEqual({row['id'] for row in rows if row['catalogOnly']}, {'antigravity', 'nvidia'})
+        self.assertEqual({row['id'] for row in rows if row['catalogOnly']}, {'nvidia'})
 
     def test_local_only_requires_matching_registered_auth_and_no_cloud_cli(self):
         ai = usage.local_ai

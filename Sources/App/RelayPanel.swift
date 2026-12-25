@@ -14,8 +14,12 @@ struct RelaySettings: Codable, Equatable {
         return account.id == "local" ? mode == "local" || localHelp : mode != "local"
     }
 
-    func availableForAssignment(_ account: RelayStatus.Account) -> Bool {
-        guard permits(account) else { return false }
+    func availableForAssignment(_ account: RelayStatus.Account, model: String) -> Bool {
+        guard permits(account), account.models.contains(model) else { return false }
+        if account.id == "antigravity", !account.windows.isEmpty {
+            guard let meter = account.windows.first(where: { $0.model == model }) else { return mode == "manual" }
+            return (meter.remaining ?? 0) > Double(reserve)
+        }
         if account.id == "local" { return account.ready }
         if let remaining = account.remaining { return account.ready && remaining > Double(reserve) }
         return account.manual == true
@@ -26,7 +30,7 @@ struct RelaySettings: Codable, Equatable {
             if roles["lead"] == "off" { return "허용할 제공자를 켜고 작업 총괄 모델을 지정하세요." }
             for (key, label) in relayRoles {
                 if let model = roles[key], model != "off",
-                   !accounts.contains(where: { availableForAssignment($0) && $0.models.contains(model) }) {
+                   !accounts.contains(where: { availableForAssignment($0, model: model) }) {
                     return "\(label) 모델을 사용할 수 없습니다. 로그인·예비량과 제공자 허용 상태를 확인하세요."
                 }
             }
@@ -50,6 +54,7 @@ struct RelayStatus: Decodable {
     struct Account: Identifiable, Decodable {
         struct Window: Decodable {
             let label, unit: String
+            let model: String?
             let used, limit, remaining, reset: Double?
         }
         let id, name, plan, reason: String
@@ -380,6 +385,10 @@ struct RelayAccountSection: View {
                     if !account.reason.isEmpty && (!account.ready || account.reset == nil) {
                         Text(account.reason).font(.callout).foregroundStyle(.secondary)
                     }
+                    if account.id == "antigravity", !account.windows.isEmpty {
+                        Text("모델별 한도 확인 \(account.windows.count)개 · 최대 잔여율 기준")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if let reset = account.reset {
                         Text("\(relayDate(reset)) 초기화").font(.caption).foregroundStyle(.secondary)
                     }
@@ -593,7 +602,9 @@ struct RelayPolicyForm: View {
 
     private var manualSection: some View {
         Section("역할별 OMP 모델") {
-            let eligible = accounts.filter(draft.availableForAssignment)
+            let eligible = accounts.filter { account in
+                account.models.contains { draft.availableForAssignment(account, model: $0) }
+            }
             Text("아래에서 제공자를 먼저 허용하세요. 작업 총괄은 필수이며 배정하지 않은 역할은 위임할 수 없습니다.")
                 .foregroundStyle(.secondary)
             ForEach(relayRoles, id: \.0) { role in
@@ -601,12 +612,12 @@ struct RelayPolicyForm: View {
                 Picker(role.1, selection: Binding(get: { draft.roles[role.0, default: "off"] },
                                                  set: { draft.roles[role.0] = $0 })) {
                     Text("배정 안 함").tag("off")
-                    if selected != "off" && !eligible.contains(where: { $0.models.contains(selected) }) {
+                    if selected != "off" && !eligible.contains(where: { draft.availableForAssignment($0, model: selected) }) {
                         Text("사용 불가 · \(selected)").tag(selected).disabled(true)
                     }
                     ForEach(eligible) { account in
                         Section(account.name) {
-                            ForEach(account.models, id: \.self) { model in
+                            ForEach(account.models.filter { draft.availableForAssignment(account, model: $0) }, id: \.self) { model in
                                 Text(verbatim: model).tag(model)
                             }
                         }
