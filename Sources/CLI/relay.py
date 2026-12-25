@@ -69,6 +69,26 @@ def personal():
     local_ai.allowed('http://127.0.0.1:8080/v1')
 
 
+def rejected_models():
+    path = ROOT/'rejected-models.json'
+    now = time.time()
+    return {s:t for s,t in read(path).items() if now < t <= now+1800} if path.exists() else {}
+
+
+def available(snap):
+    blocked = rejected_models()
+    if not blocked:
+        return snap
+    accounts = []
+    for account in snap['accounts']:
+        models = [m for m in account['models'] if m not in blocked]
+        if len(models) != len(account['models']):
+            account = dict(account,models=models,ready=account['ready'] and bool(models),
+                           rejected=[m for m in account['models'] if m in blocked])
+        accounts.append(account)
+    return dict(snap,accounts=accounts)
+
+
 def snapshot(db, cfg, dashboard=False, refresh=False):
     import relay_usage
     local = cfg['mode']=='local' or (not dashboard and cfg['providers']==['local'])
@@ -76,11 +96,11 @@ def snapshot(db, cfg, dashboard=False, refresh=False):
     with lock(ROOT/'usage.lock', True):
         if not refresh and cache.exists() and 0 <= time.time()-cache.stat().st_mtime < 30:
             snap = read(cache)
-            return snap, db.metrics() if dashboard else None
+            return available(snap), db.metrics() if dashboard else None
         snap = relay_usage.snapshot(local_only=local)
         metrics = db.metrics(snap)
         store(cache, snap)
-        return snap, metrics
+        return available(snap), metrics
 
 
 def routes(cfg, snap):
@@ -203,9 +223,12 @@ def overlay(cfg, choices, model, allowed, *, predictions):
         roles.update(smol=model, slow=model, task=model, advisor=model)
     else:
         roles.update(smol=first('scout'), slow=first('review'), task=first('worker'), advisor=first('review'))
-    # Only the extension may hand off: native retries cannot check unfinished side effects.
+    # OMP walks a child-specific chain even with zero same-model retries. The
+    # extension must independently authorize the next model before its request.
+    recovery = cfg['automatic'] and len(allowed)>1 and cfg['mode']!='manual'
     return dict(enabledModels=list(allowed), modelRoles=roles, prewalk=dict(enabled=False,auto='off'),
-                retry=dict(enabled=False, usageAwareFallback=False, modelFallback=False,
+                retry=dict(enabled=recovery, maxRetries=0, usageAwareFallback=False, modelFallback=recovery,
+                           fallbackChains=dict(default=[]),fallbackRevertPolicy='never',
                            usageReservePct=cfg['reserve'], usageReservePolicy='fail-closed'),
                 task=dict(maxConcurrency=cfg['concurrency'], perCallModel='off', autoParallel='off',
                           peerMessaging=True, crossInstance=False, speculativeLaunch=False, prewalk=False,
@@ -341,17 +364,42 @@ def event(db,cfg,sid,data):
     root = Path(project)
     info = root.stat()
     require(root.resolve()==root and [info.st_dev,info.st_ino]==scope['identity'], '프로젝트 경로가 변경되었습니다.')
-    if action=='check':
+    if action in ('check','rejected'):
         import lab_inference
         require(provider and lab_inference.target(selector)==scope['targets'][selector], '승인되지 않은 전송 대상입니다.')
         if role=='lead':
             require(selector==session['model'], '진행 중인 작업과 모델이 다릅니다.')
-            return {'ok':True}
-        # Child contexts expose the definition name, not the spawn's @role alias.
-        # Bind the exact model before permitting a request or granting worker tools.
-        assigned = read(delegations).get(data['agent']) if delegations.exists() else None
-        require(assigned and assigned['model']==selector, '위임한 모델과 실행 모델이 다릅니다.')
-        return {'ok':True,'role':assigned['role']}
+        else:
+            with lock(folder/'routing',True):
+                bindings = read(delegations) if delegations.exists() else {}
+                key = data['agent']
+                assigned = bindings.get(key)
+                if not assigned and action=='check' and data.get('definition'):
+                    # A definition can spawn several parallel workers. Pin each
+                    # runtime id separately so one failure never retargets peers.
+                    require(re.fullmatch('[0-9a-f]{64}',key),'위임 ID 확인 필요')
+                    assigned = bindings.get(data['definition'])
+                    require(assigned and assigned['model']==selector,'위임 모델을 확인하세요.')
+                    bindings[key] = assigned
+                    store(delegations,bindings)
+                require(assigned,'위임 기록을 확인하세요.')
+                if action=='check' and data.get('fallbackFrom'):
+                    require(cfg['automatic'] and assigned['model']==data['fallbackFrom'] and
+                            assigned.get('fallback')==selector and assigned['role']==role,
+                            '승인된 대체 모델이 아닙니다.')
+                    snap,_ = snapshot(db,cfg)
+                    require(any(row['model']==selector for row in policy.select(cfg,snap,role)),
+                            '대체 모델의 잔여량과 연결을 확인하세요.')
+                    assigned = bindings[key] = dict(role=role,model=selector)
+                    store(delegations,bindings)
+                require(assigned['model']==selector, '위임한 모델과 실행 모델이 다릅니다.')
+                role = assigned['role']
+        if action=='rejected':
+            with lock(ROOT/'usage.lock',True):
+                blocked = rejected_models()
+                blocked[selector] = time.time()+1800
+                store(ROOT/'rejected-models.json',blocked)
+        return dict(ok=True,role=role)
     require(action in ('start','turn','subagent','failure'), '알 수 없는 협업 요청입니다.')
     require((action=='subagent') == (role!='lead'), '관리 세션의 역할을 확인하세요.')
     if action=='failure':
@@ -384,11 +432,13 @@ def event(db,cfg,sid,data):
             agent = data['agent']
             require(isinstance(agent,str) and re.fullmatch('[0-9a-f]{64}',agent), '위임 대상을 확인하세요.')
             bindings = read(delegations) if delegations.exists() else {}
-            bindings[agent] = dict(role=role,model=picked['model'])
+            fallback = candidates[1]['model'] if cfg['automatic'] and len(candidates)>1 else None
+            bindings[agent] = dict(role=role,model=picked['model'],fallback=fallback)
             store(delegations,bindings)
         else:
             db.record(sid,data,route=picked if changing else None)
         return dict(model=picked['model'], priority=[r['model'] for r in candidates],allowed=list(scope['allowed']),
+                    fallback=fallback if action=='subagent' else None,
                     automatic=cfg['automatic'],quiet=cfg['quiet'],review=cfg['review'],context=context,
                     localOnly=set(scope['allowed'].values())=={'local'},concurrency=cfg['concurrency'],
                     notice=('인계 · '+picked['model']+' · '+picked['reason']) if changing else '')
@@ -399,7 +449,7 @@ def main(action,data):
     require(ROOT.resolve()==ROOT and ROOT.stat().st_uid==os.getuid(),'협업 기록 경로를 확인하세요.')
     if action=='purge-cache':
         with lock(ROOT/'usage.lock',True):
-            for name in ('local.json','usage.json'):
+            for name in ('local.json','usage.json','rejected-models.json'):
                 (ROOT/name).unlink(missing_ok=True)
         return {'message':'협업 사용량 캐시를 비웠습니다.'}
     if action=='save':

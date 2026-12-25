@@ -80,11 +80,14 @@ def _tier(model):
 
 
 def _model(account, target):
-    # Within a tier prefer newer numeric versions, not lexicographic 5.9 over 5.10.
+    # Context sizes and dated snapshots aren't model versions. Prefer a standard
+    # chat selector over a provider-specific routing or context variant.
     def rank(selector):
         tier = _tier(selector)
-        version = tuple(map(int, re.findall(r'\d+', selector.split('/', 1)[1])))
-        return -abs(target - tier), tier, version, selector
+        name = selector.split('/', 1)[1]
+        base = re.sub(r'-(?:\d+[mk]|\d{4}-\d\d-\d\d|\d{4}|free-auto(?:-1m)?|utility)$', '', name)
+        version = tuple(map(int, re.findall(r'\d+', base)))
+        return -abs(target - tier), tier, base == name, version, selector
 
     candidates = (m for m in account['models'] if provider_id(m) == account['id'])
     return max(candidates, key=rank, default=None)

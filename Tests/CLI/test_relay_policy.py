@@ -89,6 +89,14 @@ class RelayPolicy(unittest.TestCase):
         self.local['ready'] = False
         self.assertEqual(self.routes(mode='local'), [])
 
+    def test_context_size_and_snapshot_dates_do_not_outrank_standard_models(self):
+        base='github-copilot/gpt-6-luna'
+        self.copilot['models']=[LUNA,base+'-1m',base,LUNA+'-free-auto',LUNA+'-utility']
+        self.assertEqual(self.routes('worker')[0]['model'],base)
+        general='github-copilot/gpt-4o'
+        self.copilot['models']=[general+'-2024-11-20',general]
+        self.assertEqual(self.routes('worker',providers=['copilot'])[0]['model'],general)
+
     def test_role_fit_with_equal_headroom(self):
         for role, model in [('lead', ASTRA), ('worker', LUNA), ('review', OPUS), ('scout', LOCAL)]:
             with self.subTest(role=role):

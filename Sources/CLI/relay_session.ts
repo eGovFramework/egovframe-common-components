@@ -9,6 +9,7 @@ type Role = "lead" | "worker" | "scout" | "review";
 type Model = { provider: string; id: string };
 type Route = {
 	model: string; priority: string[]; allowed: string[]; concurrency: number;
+	fallback?: string;
 	automatic: boolean; quiet: boolean; review: boolean; context?: string; notice?: string;
 };
 const stopped = "MARU 정책을 확인할 수 없어 중단했습니다. 설정과 연결을 확인한 뒤 세션을 다시 여세요.";
@@ -54,6 +55,12 @@ function sourceRef(project: string, name: string, input: unknown) {
 		&& !/secret|token|credential|password|private|[a-z0-9]{24}/i.test(ref) ? ref : "";
 }
 
+function modelRejected(status: number | undefined, text: string) {
+	if (status !== undefined && ![400, 404, 422].includes(status)) return false;
+	return /\b(?:model_not_found|unsupported_model|model_not_supported|model_unavailable)\b/i.test(text) ||
+		/\b(?:the )?requested model (?:is (?:not (?:available|supported|enabled)|unavailable)|does not exist)\b/i.test(text);
+}
+
 function failureKind(text: string) {
 	if (/\b429\b|rate[_ -]?limit|usage[_ -]?limit|quota exceeded|too many requests/i.test(text)) return "limit";
 	if (/\b(?:ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|502|503|504)\b|network error|fetch failed|connection timed out/i.test(text)) return "network";
@@ -70,6 +77,8 @@ export default function (pi: ExtensionAPI) {
 	let checkpoint = "", goal = "프로젝트 작업";
 	let started = 0, generation = 0, attempts = 0;
 	let unsafe = false, changed = false, reviewAsked = false, recovering = false;
+	let childRetry = false, childAttempted = false, childUsedTools = false;
+	let rejection: Promise<unknown> | undefined;
 	let failure: "limit" | "network" | undefined;
 	const tools = new Map<string, { name: string; ref: string; unsafe: boolean; mayEdit: boolean }>();
 	const commits = commitGate(project || "");
@@ -131,19 +140,30 @@ export default function (pi: ExtensionAPI) {
 
 	async function authorize(ctx: ExtensionContext, starting = false) {
 		const model = ctx.model;
-		if (halted || finished || !model || !valid(expected) || selector(model) !== expected) throw Error(stopped);
-		const reply = await send("check", { provider: model.provider, model: model.id, agent });
+		if (halted || finished || !model || !valid(expected)) throw Error(stopped);
+		const current = selector(model);
+		const switching = current !== expected;
+		if (switching && (!agent || !childRetry || childUsedTools || childAttempted || !valid(current))) throw Error(stopped);
+		// Record the old binding's refusal before atomically replacing it.
+		if (switching && rejection) await rejection;
+		const reply = await send("check", { provider: model.provider, model: model.id, agent,
+			definition: starting ? agentKey(ctx.agent.name) : undefined, fallbackFrom: switching ? expected : undefined });
 		if (reply.ok !== true) throw Error(stopped);
 		if (agent) {
 			if (!["worker", "scout", "review"].includes(reply.role) || (!starting && reply.role !== role)) throw Error(stopped);
 			role = reply.role;
+			if (switching) {
+				expected = current;
+				childAttempted = true;
+				childRetry = false;
+			}
 		}
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
 		try {
 			if (ctx.agent.kind === "sub") {
-				agent = agentKey(ctx.agent.name);
+				agent = agentKey(`session:${ctx.agent.id}`);
 				role = roleFor(ctx.agent.name);
 				expected = selector(ctx.model);
 				await authorize(ctx, true);
@@ -234,12 +254,16 @@ export default function (pi: ExtensionAPI) {
 			}
 			unsafe = true;
 			if (child === "review") reviewAsked = true;
-			return { model: [r.model], note: r.quiet ? undefined : r.notice };
+			const models = [r.model];
+			if (r.automatic && !r.model.startsWith("nvidia/") && r.fallback && valid(r.fallback) && r.priority[1] === r.fallback &&
+				policy.allowed.includes(r.fallback) && !r.fallback.startsWith("nvidia/")) models.push(r.fallback);
+			return { model: models, note: r.quiet ? undefined : r.notice };
 		} catch { return { block: true, reason: "허용된 위임 모델이 없습니다." }; }
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
 		const name = event.toolName;
+		if (agent) childUsedTools = true;
 		const tasks = name === "task" && "tasks" in event.input ? event.input.tasks : undefined;
 		const tooMany = Array.isArray(tasks) && (!policy || tasks.length > policy.concurrency);
 		try {
@@ -292,7 +316,18 @@ export default function (pi: ExtensionAPI) {
 		failure = undefined;
 		if (m.stopReason === "error" && !m.errorInternal && !m.errorFromAgentLoop) {
 			// A quoted 429 in an auth or validation error must not trigger replay.
-			if (m.errorStatus === 429 || m.errorModelScoped) failure = "limit";
+			const rejected = modelRejected(m.errorStatus, m.errorClassificationMessage ?? m.errorMessage ?? "");
+			// OMP can start the fallback while this message's journal write is
+			// still pending. Decide before yielding; empty text isn't partial output.
+			const empty = !m.content?.some(part => part.type !== "text" || part.text.length > 0);
+			childRetry = !!agent && !childUsedTools && !childAttempted && empty &&
+				(rejected || [429,502,503,504].includes(m.errorStatus ?? 0));
+			if (rejected) {
+				rejection = send("rejected", { agent, provider:m.provider, model:m.model });
+				try { await rejection; }
+				catch { halt(ctx); return; }
+			}
+			if (rejected || m.errorStatus === 429 || m.errorModelScoped) failure = "limit";
 			else if (m.errorStatus === 502 || m.errorStatus === 503 || m.errorStatus === 504) failure = "network";
 			else if (!m.errorStatus) failure = failureKind(m.errorClassificationMessage ?? m.errorMessage ?? "");
 		}

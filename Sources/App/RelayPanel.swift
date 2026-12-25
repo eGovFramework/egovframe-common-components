@@ -55,6 +55,7 @@ struct RelayStatus: Decodable {
         let id, name, plan, reason: String
         let ready: Bool
         let catalogOnly, manual: Bool?
+        var rejected: [String]?
         let remaining, reset: Double?
         let windows: [Window]
         let models: [String]
@@ -351,7 +352,7 @@ struct RelayPanel: View {
     }
 }
 
-private struct RelayAccountSection: View {
+struct RelayAccountSection: View {
     let account: RelayStatus.Account
     let settings: RelaySettings
     let metric: RelayStatus.Metric?
@@ -402,6 +403,10 @@ private struct RelayAccountSection: View {
                         .font(.callout).foregroundStyle(.secondary).fixedSize()
                 }
             }.padding(.vertical, 4)
+        }
+        if let rejected = account.rejected, !rejected.isEmpty {
+            WBNotice("서버 거절로 30분간 배정 제외 · " + rejected.joined(separator:", "), symbol:"clock", tint:.orange)
+                .textSelection(.enabled)
         }
     }
 

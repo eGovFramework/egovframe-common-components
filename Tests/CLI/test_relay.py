@@ -257,6 +257,41 @@ class ManagedSession(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.send('check','anthropic/claude-contributor')
 
+    def test_rejected_model_cools_down_and_only_failed_child_can_switch_once(self):
+        self.start()
+        agent='a'*64
+        spawn=self.send('subagent',role='worker',agent=agent)
+        first,second=spawn['model'],spawn['fallback']
+        one=dict(agent='b'*64,role='worker')
+        two=dict(agent='c'*64,role='worker')
+        for child in (one,two):
+            self.send('check',first,definition=agent,**child)
+        self.send('rejected',first,**one)
+        self.assertTrue(self.send('check',second,fallbackFrom=first,**one)['ok'])
+        self.assertTrue(self.send('check',first,**two)['ok'])
+        with self.assertRaises(ValueError):
+            self.send('check',first,fallbackFrom=second,**one)
+        with self.assertRaises(ValueError):
+            self.send('check',second,**two)
+        dashboard=relay.main('status',{})
+        self.assertNotIn(first,[row['model'] for row in dashboard['routes']['worker']])
+        self.assertEqual([m for a in dashboard['snapshot']['accounts'] for m in a.get('rejected',[])],[first])
+        self.assertEqual(self.send('subagent',role='worker',agent='d'*64)['model'],second)
+        with patch.object(relay.time,'time',return_value=relay.time.time()+1801):
+            self.assertIn(first,[row['model'] for row in relay.main('status',{})['routes']['worker']])
+
+    def test_child_cannot_switch_when_disabled_or_when_reserve_is_spent(self):
+        for automatic in (False,True):
+            self.start(automatic=automatic)
+            child=dict(agent='a'*64,role='worker')
+            choice=self.send('subagent',**child)
+            if automatic:
+                for a in self.accounts:
+                    a['ready']=False
+                relay.main('status',{})
+            with self.assertRaises(ValueError):
+                self.send('check',choice['priority'][1],fallbackFrom=choice['model'],**child)
+
     def test_manual_approval_child_binding_and_native_nested_model_accounting(self):
         nim = 'nvidia/nvidia/llama-3.1-nemotron-70b-instruct'
         agy = 'antigravity-cli/gemini-4-neon'

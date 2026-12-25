@@ -90,6 +90,11 @@ import Testing
                 "ready":false,"manual":true,"windows":[],"models":[try #require(assignments[role])]] as [String:Any])
             return try JSONDecoder().decode(RelayStatus.Account.self,from:data)
         }
+        var limited = accounts[1]
+        limited.rejected = ["github-copilot/gpt-6-luna-1m"]
+        try await capture("model-rejection",size:CGSize(width:480,height:240),dark:true,Form {
+            Section("구독과 사용량") { RelayAccountSection(account:limited,settings:config,metric:nil) }
+        }.formStyle(.grouped))
         try await capture("collaboration",size:CGSize(width:550,height:740),dark:true,Form {
             RelayPolicyForm(saved:config,accounts:accounts) { _ in }
         }.formStyle(.grouped))

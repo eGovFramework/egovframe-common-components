@@ -6,7 +6,7 @@ import test from 'node:test';
 import session from '../../Sources/CLI/relay_session.ts';
 
 // Exercise the real subprocess boundary, without invoking OMP, account discovery or a provider.
-async function open(t, fallback = { provider: 'anthropic', id: 'claude-sonnet-4' }) {
+async function open(t, fallback = { provider: 'anthropic', id: 'claude-sonnet-4' }, child = false) {
 	const project = mkdtempSync(join(tmpdir(), 'relay test '));
 	const cli = join(project, 'maru');
 	const primary = { provider: 'openai-codex', id: 'gpt-5' };
@@ -18,14 +18,15 @@ request=$(cat)
 printf '%s\\n' "$request" >> events
 case "$request" in
   *'"event":"failure"'*) echo '${JSON.stringify({ ...decision, model: allowed[1] })}' ;;
-  *'"event":"subagent"'*'"role":"worker"'*) echo '${JSON.stringify({ ...decision, model: allowed[1] })}' ;;
+  *'"event":"subagent"'*'"role":"worker"'*) echo '${JSON.stringify({ ...decision, model: allowed[1], priority: [allowed[1],allowed[0]], fallback: allowed[0] })}' ;;
+  *'"event":"check"'*) echo '{"ok":true,"role":"worker"}' ;;
   *) echo '${JSON.stringify(decision)}' ;;
 esac
 `, { mode: 0o700 });
 	const handlers = new Map();
 	const messages = [], timers = [];
 	const ctx = {
-		cwd: project, agent: { kind: 'main' }, model: primary, hasUI: true,
+		cwd: project, agent: child ? {kind:'sub', id:'alpha', name:'task'} : { kind: 'main' }, model: primary, hasUI: true,
 		models: { current: () => ctx.model, list: () => [primary, fallback] },
 		abort() { ctx.aborted = true; }, shutdown() { ctx.closed = true; },
 		ui: { notify(text) { ctx.notice = text; } }, hasPendingMessages: () => false,
@@ -127,6 +128,43 @@ test('native task roles bind read-only routes and paid delegation requires expli
 	assert.equal((await emit('before_subagent_spawn', worker)).block, true);
 	ctx.ui.confirm = async () => true;
 	assert.deepEqual((await emit('before_subagent_spawn', worker)).model, ['nvidia/01-ai/yi-large']);
+});
+
+test('child allows one clean model refusal, never a generic 400, partial generation or tool replay', async t => {
+	const other = {provider:'anthropic',id:'claude-sonnet-4'};
+	const parent = await open(t,other);
+	const spawn = await parent.emit('before_subagent_spawn',{invocationKind:'task',parentToolCallId:'t',agent:'task'});
+	assert.deepEqual(spawn.model,['anthropic/claude-sonnet-4','openai-codex/gpt-5']);
+	for (const kind of ['rejected','input','tool','partial','auth']) {
+		const {ctx,emit,events} = await open(t,other,true);
+		if (kind==='tool') await emit('tool_call',{toolName:'write',toolCallId:'w',input:{path:'sample'}});
+		await emit('message_end',{message:{role:'assistant',...ctx.model,model:ctx.model.id,stopReason:'error',
+			errorStatus:kind==='auth'?403:400,content:kind==='partial'?[{type:'text',text:'partial'}]:[],
+			errorMessage:kind==='input'?'invalid payload':'The requested model is not supported. SENSITIVE'}});
+		ctx.model=other;
+		await emit('before_provider_request');
+		assert.equal(!!ctx.aborted,kind!=='rejected',kind);
+		assert.doesNotMatch(JSON.stringify(events()),/SENSITIVE/);
+		if (kind==='rejected') {
+			assert.equal(events().at(-1).fallbackFrom,'openai-codex/gpt-5');
+			ctx.model=ctx.models.list()[0];
+			await emit('before_provider_request');
+			assert.equal(ctx.aborted,true);
+		}
+	}
+});
+
+test('a fallback can start before the empty refusal is journaled', async t => {
+	const other = {provider:'anthropic',id:'claude-sonnet-4'};
+	const {emit,ctx,events} = await open(t,other,true);
+	const pending = emit('message_end',{message:{role:'assistant',provider:ctx.model.provider,model:ctx.model.id,
+		stopReason:'error',errorStatus:400,errorMessage:'The requested model is not supported.',content:[{type:'text',text:''}]}});
+	ctx.model=other;
+	await Promise.all([pending,emit('before_provider_request')]);
+	assert.equal(ctx.aborted,undefined);
+	const rows = events();
+	assert.ok(rows.findIndex(e=>e.event==='rejected') >= 0);
+	assert.ok(rows.findIndex(e=>e.fallbackFrom) > rows.findIndex(e=>e.event==='rejected'));
 });
 
 test('structured OMP status wins over diagnostics and loop errors never cause replay', async t => {
