@@ -6,7 +6,7 @@ if [[ -f "$base/../Info.plist" && "$base" == */Contents/Resources ]]; then
     bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$base/../Info.plist")
     if [[ "$bundle" == local.maru.workbench.preview ]]; then
         case "${1:-}/${2:-}" in
-            ops/deploy|ops/rollback|av/enable|av/disable|av/weekly|av/restore)
+            ops/deploy|ops/rollback|ops/retire|ops/retire-plan|av/enable|av/disable|av/weekly|av/restore)
                 echo '정식 앱의 업데이트·복원·검사 예약은 정식 앱에서 관리하세요.' >&2
                 exit 2 ;;
         esac

@@ -178,7 +178,7 @@ struct RestorePreview: Decodable {
     func run(_ args: [String]) {
         guard !busy else { return }
         busy = true
-        runningRoute = ["deploy", "deploy-plan", "rollback", "rollback-plan", "fetch", "sync"].contains(args.first ?? "") ? WorkPage.app.rawValue : 10
+        runningRoute = ["deploy", "deploy-plan", "rollback", "rollback-plan", "retire", "retire-plan", "fetch", "sync"].contains(args.first ?? "") ? WorkPage.app.rawValue : 10
         notice = ""
         error = ""
         let key = profile
@@ -190,7 +190,7 @@ struct RestorePreview: Decodable {
                 runningRoute = nil
                 busy = false
                 total = 0
-                if args.first == "rollback" || args.first == "deploy" { review = nil }
+                if review?.replacesApp == true && review?.args == args { review = nil }
             }
             do {
                 let update: @Sendable (Int)->Void = { [weak self] count in
@@ -201,6 +201,17 @@ struct RestorePreview: Decodable {
                 let output = try await Task.detached {
                     try queryData("ops",args,progress:args.first=="apply" ? update : nil)
                 }.value
+                if args.first == "retire-plan" {
+                    let preview = try JSONDecoder().decode(RestorePreview.self, from: output)
+                    ask("앱과 CLI 제거", preview.changes.joined(separator: "\n") +
+                        "\n\n응용 프로그램과 CLI 폴더 쓰기 권한이 필요합니다. 작업·설정·개발 도구·인증서는 유지됩니다. 보관본은 직접 정리하거나 정식판을 다시 설치하세요. 제거 후 앱이 종료됩니다.", ["retire", preview.token])
+                    return
+                }
+                if args.first == "retire" {
+                    review = nil
+                    NSApp.terminate(nil)
+                    return
+                }
                 if args.first == "rollback-plan" || args.first == "deploy-plan" {
                     let preview = try JSONDecoder().decode(RestorePreview.self,from:output)
                     let deploy = args.first == "deploy-plan"
@@ -581,6 +592,12 @@ struct AppMaintenance:View {
                 ProgressView("백업 확인 중…").controlSize(.small)
             }
         }.disabled(ops.busy || ops.plan?.changing == true)
+        Section("앱 제거") {
+            Button("앱과 CLI 제거 검토…", role: .destructive) { ops.run(["retire-plan"]) }
+                .disabled(ops.busy || ops.plan?.changing == true)
+            Text("이 Mac의 정식 설치본과 기본 실행 명령만 별도로 보관한 뒤 설치 위치에서 제거합니다. 작업과 개발 환경은 삭제하지 않습니다.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
         PerformanceDiagnostics()
         Section("진단 및 로그") {
             LabeledContent("이 Mac",value:model.summary)

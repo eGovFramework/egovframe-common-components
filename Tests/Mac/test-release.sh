@@ -79,6 +79,20 @@ if [[ "$ver" != *-* ]]; then
     test ! -e install-preview.command
     if ./install.command --upgrade >/dev/null 2>&1; then exit 1; fi
     echo 'Stable package and reinstall guard PASS'
+    token=$("$cli" ops retire-plan | /usr/bin/python3 -I -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+    cp "$cli" "$tmp/original-cli"
+    printf '# user edit\n' >> "$cli"
+    if "$cli" ops retire "$token" >/dev/null 2>&1; then exit 1; fi
+    test -x "$app/Contents/MacOS/MaruWorkbench"
+    cat "$tmp/original-cli" > "$cli"
+    "$cli" ops retire "$token"
+    test ! -e "$app" && test ! -e "$cli" || exit 1
+    removed="$HOME/Library/Application Support/MARU WorkBench/removed"
+    cmp "$tmp/original-cli" "$removed"/*/maru
+    codesign --verify --deep --strict "$removed"/*/previous.bundle
+    ./install.command --offline
+    test -x "$cli"
+    echo 'Reversible removal, edited CLI protection and reinstall PASS'
     exit 0
 fi
 ./install-preview.command
@@ -88,7 +102,7 @@ if ./install-preview.command >/dev/null; then exit 1; fi
 codesign --verify --deep --strict "$app"
 echo 'Side-by-side preview PASS'
 if ./install-preview.command --upgrade >/dev/null; then exit 1; fi
-for command in "ops deploy" "ops rollback" "av enable" "av disable" "av weekly"; do
+for command in "ops deploy" "ops rollback" "ops retire" "av enable" "av disable" "av weekly"; do
     read -r section verb <<< "$command"
     reason=$("$HOME/.local/bin/maru-preview" "$section" "$verb" 2>&1 || true)
     [[ "$reason" == *"정식 앱에서 관리하세요"* ]] || exit 1

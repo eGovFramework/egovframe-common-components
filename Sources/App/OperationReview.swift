@@ -43,7 +43,7 @@ struct OperationReview: Identifiable {
     let title, details: String
     let args: [String]
     let blocked: Bool
-    var replacesApp: Bool { args.first == "deploy" || args.first == "rollback" }
+    var replacesApp: Bool { ["deploy", "rollback", "retire"].contains(args.first ?? "") }
 }
 
 struct OperationApproval: View {

@@ -408,6 +408,40 @@ def _label(info):
     return f"{info['version']} (빌드 {info['build']})"
 
 
+# Keep removal reversible without walking user data or deleting arbitrary files.
+WRAPPER = b'#!/bin/bash\nexec "$HOME/Applications/MARU WorkBench.app/Contents/Resources/maru" "$@"\n'
+
+
+def _retirement():
+    current = inspect_app(APP)
+    cli = HOME/'.local/bin/maru'
+    folder = ROOT/'removed'
+    require(cli.resolve()==cli and cli.is_file() and cli.stat().st_size==len(WRAPPER) and cli.read_bytes()==WRAPPER,
+            "사용자가 변경한 CLI 또는 다른 설치 경로입니다. 자동 제거하지 않습니다.")
+    require(cli.stat().st_dev==APP.stat().st_dev and os.access(cli.parent,os.W_OK),"CLI 위치와 쓰기 권한을 확인하세요.")
+    capacity = _capacity(folder,1)
+    token = digest([current,str(cli),cli.stat().st_ino,str(folder)])
+    changes = [f"설치본 · {_label(current)} · 개인 서명 확인",f"앱 · {APP}",f"CLI · {cli}",
+               f"설치 위치에서 제거 → {folder} 아래 시각별 폴더로 이동",capacity]
+    return dict(token=token,changes=changes),cli,folder
+
+
+def retire(token):
+    plan,cli,folder = _retirement()
+    require(token==plan['token'],"설치본이 변경됐습니다. 다시 확인하세요.")
+    destination = folder/stamp()
+    destination.mkdir(mode=0o700,parents=True)
+    require(destination.resolve()==destination,"보관 위치를 확인하세요.")
+    saved = destination/'previous.bundle'
+    APP.rename(saved)
+    try:
+        cli.rename(destination/'maru')
+    except OSError:
+        saved.rename(APP)
+        raise
+    return f"앱과 CLI 제거 완료 · 보관 위치 {destination}"
+
+
 def rollback_plan(ident):
     require(re.fullmatch(r"\d{8}-\d{6}(?:-\d{6})?",ident),"백업 이름 확인 필요")
     folder = ROOT/"backups"/ident
@@ -615,6 +649,10 @@ def execute(args):
         return [p.parent.name for p in sorted((ROOT/"backups").glob("*/previous.bundle"),reverse=True)
                 if re.fullmatch(r"\d{8}-\d{6}(?:-\d{6})?",p.parent.name) and p.is_dir()
                 and not p.parent.is_symlink() and not p.is_symlink() and not os.path.lexists(p.parent/"restored-from.bundle")]
+    if args==["retire-plan"]:
+        return _retirement()[0]
+    if len(args)==2 and args[0]=="retire":
+        return retire(args[1])
     if len(args)==2 and args[0]=="rollback-plan":
         return rollback_plan(args[1])
     if len(args)==3 and args[0]=="rollback":
@@ -662,7 +700,7 @@ def dispatch(args):
         return result
     if args==["busy"]:
         return dict(changing=w.package_busy())
-    if args in (["versions"],["backup-plan"]) or (len(args)==2 and args[0] in ("preview","rollback-plan","deploy-plan")):
+    if args in (["versions"],["backup-plan"],["retire-plan"]) or (len(args)==2 and args[0] in ("preview","rollback-plan","deploy-plan")):
         return execute(args)
     with w.package_change():
         return execute(args)
