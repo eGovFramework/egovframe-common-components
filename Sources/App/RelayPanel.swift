@@ -414,7 +414,7 @@ struct RelayAccountSection: View {
             }.padding(.vertical, 4)
         }
         if let rejected = account.rejected, !rejected.isEmpty {
-            WBNotice("서버 거절로 30분간 배정 제외 · " + rejected.joined(separator:", "), symbol:"clock", tint:.orange)
+            WBNotice("모델 거절·사용 한도·연결 지연으로 일시 제외 · " + rejected.joined(separator:", "), symbol:"clock", tint:.orange)
                 .textSelection(.enabled)
         }
     }

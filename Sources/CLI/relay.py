@@ -97,7 +97,7 @@ def snapshot(db, cfg, dashboard=False, refresh=False):
         if not refresh and cache.exists() and 0 <= time.time()-cache.stat().st_mtime < 30:
             snap = read(cache)
             now = time.time()
-            if not any(w['reset'] <= now for a in snap['accounts'] if a['id']=='antigravity'
+            if not any(w.get('expires',w['reset']) <= now for a in snap['accounts'] if a['id']=='antigravity'
                        for w in a.get('windows', [])):
                 return available(snap), db.metrics() if dashboard else None
         snap = relay_usage.snapshot(local_only=local)
@@ -229,6 +229,11 @@ def overlay(cfg, choices, model, allowed, *, predictions):
     # OMP walks a child-specific chain even with zero same-model retries. The
     # extension must independently authorize the next model before its request.
     recovery = cfg['automatic'] and len(allowed)>1 and cfg['mode']!='manual'
+    providers = dict(cacheWarming='off',anthropic=dict(serverSideFallback=False,cacheKeepalive=False))
+    if recovery and 'antigravity' in allowed.values():
+        # agy can retry HTTP 429 internally without producing an ACP event.
+        # Bound the first real token, not the duration of a streaming response.
+        providers.update(streamFirstEventTimeoutSeconds=35, streamIdleTimeoutSeconds=90)
     return dict(enabledModels=list(allowed), modelRoles=roles, prewalk=dict(enabled=False,auto='off'),
                 retry=dict(enabled=recovery, maxRetries=0, usageAwareFallback=False, modelFallback=recovery,
                            fallbackChains=dict(default=[]),fallbackRevertPolicy='never',
@@ -241,7 +246,7 @@ def overlay(cfg, choices, model, allowed, *, predictions):
                 advisor=dict(enabled=False), composer=dict(predictions=predictions,predictionAlternatives=predictions),
                 recap=dict(enabled=False),
                 autolearn=dict(enabled=False), memory=dict(backend='off'), modelPreset=None,
-                providers=dict(cacheWarming='off',anthropic=dict(serverSideFallback=False,cacheKeepalive=False)),
+                providers=providers,
                 autoResume=False, models=dict(noJudge=True,noSpotlight=True))
 
 
@@ -322,6 +327,11 @@ def attach(db, cfg, sid):
         env.update(MARU_RELAY_ID=sid,MARU_RELAY_CLI=str(BASE/'maru'),MARU_RELAY_PROJECT=project)
         mode = scope['permission']
         env['MARU_RELAY_PERMISSION'] = mode
+        if 'antigravity' in actual['allowed'].values():
+            import relay_usage
+            binary_path = relay_usage.agy_binary()
+            require(binary_path, 'Antigravity CLI 설치 상태를 확인하세요.')
+            env['PI_AGY_PATH'] = str(binary_path)
         with tempfile.TemporaryDirectory(dir=folder) as tmp, journal(folder,mode) as storage:
             config = Path(tmp)/'session.yml'
             store(config,overlay(cfg,choices,model,actual['allowed'],predictions=actual['predictions']))
@@ -388,19 +398,24 @@ def event(db,cfg,sid,data):
                 require(assigned,'위임 기록을 확인하세요.')
                 if action=='check' and data.get('fallbackFrom'):
                     require(cfg['automatic'] and assigned['model']==data['fallbackFrom'] and
-                            assigned.get('fallback')==selector and assigned['role']==role,
+                            selector in assigned['remaining'] and assigned['role']==role,
                             '승인된 대체 모델이 아닙니다.')
                     snap,_ = snapshot(db,cfg)
                     require(any(row['model']==selector for row in policy.select(cfg,snap,role)),
                             '대체 모델의 잔여량과 연결을 확인하세요.')
-                    assigned = bindings[key] = dict(role=role,model=selector)
+                    # OMP can skip a provider in cooldown. Consume the whole prefix
+                    # so no failed, skipped, or previously used model can be revisited.
+                    chain = assigned['remaining']
+                    assigned = bindings[key] = dict(role=role,model=selector,
+                                                     remaining=chain[chain.index(selector)+1:])
                     store(delegations,bindings)
                 require(assigned['model']==selector, '위임한 모델과 실행 모델이 다릅니다.')
                 role = assigned['role']
         if action=='rejected':
             with lock(ROOT/'usage.lock',True):
                 blocked = rejected_models()
-                blocked[selector] = time.time()+1800
+                seconds = {'limit':300, 'network':60}.get(data.get('kind'),1800)
+                blocked[selector] = max(blocked.get(selector,0), time.time()+seconds)
                 store(ROOT/'rejected-models.json',blocked)
         return dict(ok=True,role=role)
     require(action in ('start','turn','subagent','failure'), '알 수 없는 협업 요청입니다.')
@@ -435,13 +450,12 @@ def event(db,cfg,sid,data):
             agent = data['agent']
             require(isinstance(agent,str) and re.fullmatch('[0-9a-f]{64}',agent), '위임 대상을 확인하세요.')
             bindings = read(delegations) if delegations.exists() else {}
-            fallback = candidates[1]['model'] if cfg['automatic'] and len(candidates)>1 else None
-            bindings[agent] = dict(role=role,model=picked['model'],fallback=fallback)
+            chain = [r['model'] for r in candidates[1:]] if cfg['automatic'] else []
+            bindings[agent] = dict(role=role,model=picked['model'],remaining=chain)
             store(delegations,bindings)
         else:
             db.record(sid,data,route=picked if changing else None)
         return dict(model=picked['model'], priority=[r['model'] for r in candidates],allowed=list(scope['allowed']),
-                    fallback=fallback if action=='subagent' else None,
                     automatic=cfg['automatic'],quiet=cfg['quiet'],review=cfg['review'],context=context,
                     localOnly=set(scope['allowed'].values())=={'local'},concurrency=cfg['concurrency'],
                     notice=('인계 · '+picked['model']+' · '+picked['reason']) if changing else '')

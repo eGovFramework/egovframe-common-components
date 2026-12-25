@@ -9,7 +9,6 @@ type Role = "lead" | "worker" | "scout" | "review";
 type Model = { provider: string; id: string };
 type Route = {
 	model: string; priority: string[]; allowed: string[]; concurrency: number;
-	fallback?: string;
 	automatic: boolean; quiet: boolean; review: boolean; context?: string; notice?: string;
 };
 const stopped = "MARU 정책을 확인할 수 없어 중단했습니다. 설정과 연결을 확인한 뒤 세션을 다시 여세요.";
@@ -57,7 +56,7 @@ function sourceRef(project: string, name: string, input: unknown) {
 
 function modelRejected(status: number | undefined, text: string) {
 	if (status !== undefined && ![400, 404, 422].includes(status)) return false;
-	return /\b(?:model_not_found|unsupported_model|model_not_supported|model_unavailable)\b/i.test(text) ||
+	return /^Unknown model ID:/i.test(text) || /\b(?:model_not_found|unsupported_model|model_not_supported|model_unavailable)\b/i.test(text) ||
 		/\b(?:the )?requested model (?:is (?:not (?:available|supported|enabled)|unavailable)|does not exist)\b/i.test(text);
 }
 
@@ -75,9 +74,10 @@ export default function (pi: ExtensionAPI) {
 	let expected: string | undefined;
 	let halted = false, finished = false, active = false, completed = false;
 	let checkpoint = "", goal = "프로젝트 작업";
-	let started = 0, generation = 0, attempts = 0;
+	let started = 0, generation = 0;
+	const attempted = new Set<string>();
 	let unsafe = false, changed = false, reviewAsked = false, recovering = false;
-	let childRetry = false, childAttempted = false, childUsedTools = false;
+	let childRetry = false, childUsedTools = false;
 	let rejection: Promise<unknown> | undefined;
 	let failure: "limit" | "network" | undefined;
 	const tools = new Map<string, { name: string; ref: string; unsafe: boolean; mayEdit: boolean }>();
@@ -138,12 +138,11 @@ export default function (pi: ExtensionAPI) {
 		if (!r.quiet && r.notice) ctx.ui.notify(r.notice, "info");
 	}
 
-	async function authorize(ctx: ExtensionContext, starting = false) {
-		const model = ctx.model;
+	async function authorize(ctx: ExtensionContext, starting = false, model = ctx.model) {
 		if (halted || finished || !model || !valid(expected)) throw Error(stopped);
 		const current = selector(model);
 		const switching = current !== expected;
-		if (switching && (!agent || !childRetry || childUsedTools || childAttempted || !valid(current))) throw Error(stopped);
+		if (switching && (!agent || !childRetry || childUsedTools || attempted.has(current) || !valid(current))) throw Error(stopped);
 		// Record the old binding's refusal before atomically replacing it.
 		if (switching && rejection) await rejection;
 		const reply = await send("check", { provider: model.provider, model: model.id, agent,
@@ -154,7 +153,7 @@ export default function (pi: ExtensionAPI) {
 			role = reply.role;
 			if (switching) {
 				expected = current;
-				childAttempted = true;
+				attempted.add(current);
 				childRetry = false;
 			}
 		}
@@ -166,6 +165,7 @@ export default function (pi: ExtensionAPI) {
 				agent = agentKey(`session:${ctx.agent.id}`);
 				role = roleFor(ctx.agent.name);
 				expected = selector(ctx.model);
+				if (expected) attempted.add(expected);
 				await authorize(ctx, true);
 			} else {
 				if (!project || realpathSync.native(ctx.cwd) !== realpathSync.native(project)) throw Error(stopped);
@@ -212,7 +212,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			if (recovering && event.prompt === resume) { recovering = false; return; }
 			if (!active) {
-				attempts = 0;
+				attempted.clear();
 				unsafe = changed = reviewAsked = false;
 			}
 			active = true;
@@ -231,6 +231,17 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("cache_warming_decision", () => ({ action: "stop" }));
+	// Native ACP providers do not call the HTTP payload hook. Check the
+	// session's actual switch before OMP starts the next stream, too.
+	pi.on("retry_fallback_applied", async (event, ctx) => {
+		const next = event.to.split(":")[0];
+		if (!agent || !valid(next) || event.from.split(":")[0] !== expected) { halt(ctx); return; }
+		try {
+			const model = ctx.models.list().find(m => selector(m) === next);
+			if (!model) throw Error(stopped);
+			await authorize(ctx, false, model);
+		} catch { halt(ctx); }
+	});
 	pi.on("before_provider_request", async (_event, ctx) => {
 		try { await authorize(ctx); }
 		catch {
@@ -255,8 +266,11 @@ export default function (pi: ExtensionAPI) {
 			unsafe = true;
 			if (child === "review") reviewAsked = true;
 			const models = [r.model];
-			if (r.automatic && !r.model.startsWith("nvidia/") && r.fallback && valid(r.fallback) && r.priority[1] === r.fallback &&
-				policy.allowed.includes(r.fallback) && !r.fallback.startsWith("nvidia/")) models.push(r.fallback);
+			if (r.automatic && !r.model.startsWith("nvidia/")) {
+				for (const next of r.priority) {
+					if (valid(next) && policy.allowed.includes(next) && !next.startsWith("nvidia/") && !models.includes(next)) models.push(next);
+				}
+			}
 			return { model: models, note: r.quiet ? undefined : r.notice };
 		} catch { return { block: true, reason: "허용된 위임 모델이 없습니다." }; }
 	});
@@ -320,16 +334,17 @@ export default function (pi: ExtensionAPI) {
 			// OMP can start the fallback while this message's journal write is
 			// still pending. Decide before yielding; empty text isn't partial output.
 			const empty = !m.content?.some(part => part.type !== "text" || part.text.length > 0);
-			childRetry = !!agent && !childUsedTools && !childAttempted && empty &&
-				(rejected || [429,502,503,504].includes(m.errorStatus ?? 0));
-			if (rejected) {
-				rejection = send("rejected", { agent, provider:m.provider, model:m.model });
+			const detail = m.errorClassificationMessage ?? m.errorMessage ?? "";
+			const stalled = !m.errorStatus && /^Provider stream (?:timed out|stalled) while waiting for the (?:first|next) event/.test(detail);
+			if (rejected || m.errorStatus === 429 || (!m.errorStatus && m.errorModelScoped)) failure = "limit";
+			else if (stalled || [502,503,504].includes(m.errorStatus ?? 0)) failure = "network";
+			else if (!m.errorStatus) failure = failureKind(detail);
+			childRetry = !!agent && !childUsedTools && empty && !!failure;
+			if (rejected || (failure && m.provider === "antigravity-cli")) {
+				rejection = send("rejected", { agent, provider:m.provider, model:m.model, kind:rejected ? undefined : failure });
 				try { await rejection; }
 				catch { halt(ctx); return; }
 			}
-			if (rejected || m.errorStatus === 429 || m.errorModelScoped) failure = "limit";
-			else if (m.errorStatus === 502 || m.errorStatus === 503 || m.errorStatus === 504) failure = "network";
-			else if (!m.errorStatus) failure = failureKind(m.errorClassificationMessage ?? m.errorMessage ?? "");
 		}
 		const usage = m.usage;
 		const count = (n: number | undefined) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : 0;
@@ -355,16 +370,16 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_end", async (event, ctx) => {
 		if (role !== "lead" || event.willContinue || halted) return;
 		active = false;
-		if (!failure || !policy?.automatic || !ctx.model || attempts || ctx.hasPendingMessages() || selector(ctx.model) !== expected) return;
+		if (!failure || !policy?.automatic || !ctx.model || !expected || attempted.has(expected) || ctx.hasPendingMessages() || selector(ctx.model) !== expected) return;
 		if (unsafe || tools.size || ctx.getAsyncJobSnapshot()?.running.length) {
 			ctx.ui.notify("실행된 작업을 반복하지 않도록 자동 재개를 멈췄습니다. 상태를 확인하고 이어가세요.", "warning");
 			return;
 		}
 		const ticket = generation;
-		attempts++;
+		attempted.add(expected);
 		try {
 			const r = await route("failure", { provider: ctx.model.provider, model: ctx.model.id, kind: failure });
-			if (!r.automatic || !policy.allowed.includes(r.model) || r.model === expected ||
+			if (!r.automatic || !policy.allowed.includes(r.model) || attempted.has(r.model) ||
 				generation !== ticket || ctx.hasPendingMessages()) return;
 			await select(ctx, r);
 			ctx.setTimeout(async () => {

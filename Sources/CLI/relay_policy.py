@@ -110,7 +110,7 @@ def _rank(settings, account, role, now, meter=None):
             return None
         balance = meter or account
         remaining, reset = balance['remaining'], balance['reset']
-        if meter and reset <= now:
+        if meter and meter.get('expires', reset) <= now:
             return None
         # A passed reset timestamp is not evidence that a quota was replenished.
         if type(remaining) not in (int, float) or not settings['reserve'] < remaining <= 100:
@@ -163,7 +163,7 @@ def select(settings, snapshot, role, exclude=()):
                 continue
             if provider == 'antigravity' and account.get('windows'):
                 meter = next((w for w in account['windows'] if w['model'] == model), None)
-                if meter and meter['reset'] <= snapshot['at']:
+                if meter and meter.get('expires', meter['reset']) <= snapshot['at']:
                     continue
                 remaining = meter['remaining'] if meter else None
             else:

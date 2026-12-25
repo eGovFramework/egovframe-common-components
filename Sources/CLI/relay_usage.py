@@ -1,9 +1,11 @@
 """Read-only subscription limits and registered Brain availability; never run inference."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from hashlib import sha256
 import http.client
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import tempfile
@@ -61,7 +63,7 @@ def provider_id(selector):
 
 def _usage(cli, accounts=False):
     # accounts lists OAuth registrations only. It cannot be combined with --redact;
-    # discard identity fields here, including partial IDs from redacted reports.
+    # retain only the staged directory key needed to scope native agy queries.
     args = ['accounts', '--json'] if accounts else ['--json', '--redact']
     try:
         with tempfile.TemporaryDirectory() as tmp:
@@ -70,7 +72,16 @@ def _usage(cli, accounts=False):
                                     stderr=subprocess.DEVNULL, timeout=12)
         rows = json.loads(result.stdout)['accounts' if accounts else 'reports']
         if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
-            return [row.get('provider') for row in rows] if accounts else rows
+            if accounts:
+                registrations = []
+                for row in rows:
+                    provider, identity = row.get('provider'), row.get('identityKey')
+                    digest = None
+                    if provider == 'antigravity-cli' and isinstance(identity, str) and identity.strip():
+                        digest = sha256(identity.encode()).hexdigest()
+                    registrations.append((provider, digest))
+                return registrations
+            return rows
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         pass
     return []
@@ -131,7 +142,20 @@ def _window(item, fallback):
     return row, percent
 
 
-def _agy_usage(cli):
+def agy_binary():
+    directory = Path.home().absolute()/'.omp/antigravity-cli/bin'
+    try:
+        version = _obj(json.loads((directory/'install.json').read_bytes())).get('version')
+        if isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+            binary = directory/version/'agy'
+            if binary.is_file() and os.access(binary, os.X_OK):
+                return binary
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _agy_plan(cli):
     # OMP owns OAuth refresh. Never put the grant in argv, logs, or the snapshot.
     conn = http.client.HTTPSConnection('cloudcode-pa.googleapis.com', timeout=4)
     try:
@@ -140,61 +164,89 @@ def _agy_usage(cli):
                 [cli, 'token', 'antigravity-cli', '--account', '1'], cwd=tmp,
                 stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).decode('ascii').strip()
         if not re.fullmatch(r'[A-Za-z0-9._~+/=-]+', token):
-            return {}
+            return None
         headers = {'Authorization': 'Bearer '+token, 'Content-Type': 'application/json',
                    'User-Agent': 'antigravity MARU-WorkBench'}
-
-        def query(method, body):
-            conn.request('POST', '/v1internal:'+method, json.dumps(body), headers)
-            response = conn.getresponse()
-            if response.status != 200:
-                return {}
-            return _obj(json.loads(response.read(2_000_000)))
-
-        info = query('loadCodeAssist', {'metadata': dict(ideType='ANTIGRAVITY', platform='DARWIN_ARM64',
-                                                        pluginType='GEMINI')})
+        body = {'metadata': dict(ideType='ANTIGRAVITY', platform='DARWIN_ARM64', pluginType='GEMINI')}
+        conn.request('POST', '/v1internal:loadCodeAssist', json.dumps(body), headers)
+        response = conn.getresponse()
+        if response.status != 200:
+            return None
+        info = _obj(json.loads(response.read(2_000_000)))
         tier = _obj(info.get('paidTier') or info.get('currentTier')).get('id')
-        plan = {'g1-pro-tier': 'Google AI Pro', 'g1-ultra-tier': 'Google AI Ultra',
+        return {'g1-pro-tier': 'Google AI Pro', 'g1-ultra-tier': 'Google AI Ultra',
                 'free-tier': 'Free'}.get(tier)
-        if not plan:
-            return {}
-        data = query('fetchAvailableModels', {})
-        return dict(plan=plan, models=_obj(data.get('models')), groups=_obj(data.get('groupedModels')))
     except (OSError, http.client.HTTPException, subprocess.SubprocessError, ValueError, TypeError):
-        return {}
+        return None
     finally:
         conn.close()
 
 
+def _agy_command(binary, account, *args):
+    # Native commands default to the user's keychain and ~/.gemini. Expose only
+    # the selected OMP file grant, never ambient API keys or another login.
+    try:
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home)/'.gemini').symlink_to(account, target_is_directory=True)
+            env = dict(HOME=home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE='1', SSH_TTY='omp-agy-file-auth',
+                       AGY_CLI_DISABLE_AUTO_UPDATE='1')
+            return subprocess.check_output([binary, *args], cwd=home, env=env, timeout=6,
+                                           stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return ''
+
+
+def _agy_buckets(output):
+    try:
+        result = json.loads(output)
+        if result['status'] != 'SUCCESS':
+            return {}
+        buckets = {}
+        for group in result['command']['data']['groups']:
+            for bucket in group['buckets']:
+                key = bucket['id']
+                if key in buckets:
+                    return {}
+                buckets[key] = bucket
+        return buckets
+    except (KeyError, TypeError, ValueError):
+        return {}
+
+
+def _agy_usage(cli, digest, pool):
+    if not digest:
+        return None
+    binary = agy_binary()
+    if not binary:
+        return None
+    account = binary.parents[2]/'gemini'/digest
+    grant = account/'antigravity-cli/antigravity-oauth-token'
+    if not grant.is_file() or account.is_symlink() or grant.parent.is_symlink() or grant.is_symlink():
+        return None
+    plan = pool.submit(_agy_plan, cli)
+    limits = pool.submit(_agy_command, binary, account, 'usage', '--json')
+    catalog = _agy_command(binary, account, 'models')
+    models = {re.sub(r'-(?:minimal|low|medium|high|xhigh|max)$', '', line.split('\t', 1)[0].strip())
+              for line in catalog.splitlines() if '\t' in line}
+    return dict(plan=plan.result(), models=models, buckets=_agy_buckets(limits.result()))
+
+
 def _agy_window(selector, data, now):
     name = selector.split('/', 1)[1]
-    models = data['models']
-    levels = _obj(data['groups'].get(name)).get('supportedThinkingLevels')
-    if levels is not None:
-        if not isinstance(levels, list) or not levels:
-            return None
-        suffixes = [_obj(level).get('thinkingSuffix') for level in levels]
-        if not all(isinstance(s, str) and s for s in suffixes):
-            return None
-        variants = [name+'-'+s for s in suffixes]
-    elif name in models:
-        variants = [name]
-    else:
-        variants = [name+'-tiered']
-    # OMP may choose any thinking level. Never pool balances or infer that a
-    # missing fraction means a fresh quota.
+    family = 'gemini' if name.startswith('gemini-') else '3p'
     readings = []
-    for variant in variants:
-        quota = _obj(_obj(models.get(variant)).get('quotaInfo'))
-        fraction = _number(quota.get('remainingFraction'))
-        reset = _epoch(quota.get('resetTime'))
+    for period in ('5h', 'weekly'):
+        bucket = data['buckets'].get(family+'-'+period, {})
+        fraction = _number(bucket.get('remaining_fraction'))
+        reset = _epoch(bucket.get('reset_time'))
+        # An unopened window can report 100% even while inference gets 429.
         if fraction is None or fraction > 1 or not reset or reset <= now:
             return None
         readings.append((fraction, reset))
     fraction, reset = min(readings)
     left = fraction * 100
     return dict(model=selector, label=name, unit='percent', remaining=left, used=100-left,
-                limit=100, reset=reset)
+                limit=100, reset=reset, expires=min(t for _, t in readings))
 
 
 def _account(key, name, models):
@@ -204,6 +256,8 @@ def _account(key, name, models):
 
 def _cloud(key, reports, auth, models, now, agy=None):
     provider, name, plan_field, overrides = _CLOUD[key]
+    if key == 'antigravity':
+        models = [m for m in models if agy and m.split('/', 1)[1] in agy['models']]
     row = _account(key, name, models)
     matches = [item for item in reports if item.get('provider') == provider]
     # `models ls` lists configured chat models, not a live quota or token check.
@@ -216,7 +270,7 @@ def _cloud(key, reports, auth, models, now, agy=None):
     if key == 'antigravity':
         row.update(manual=registered, reason='잔여량 미확인 · 직접 지정 전용' if registered
                    else 'OMP 로그인과 사용 가능한 대화 모델 확인 필요')
-        if registered and agy:
+        if registered and agy['plan']:
             row['plan'] = agy['plan']
             windows = [w for model in models if (w := _agy_window(model, agy, now))]
             if windows:
@@ -344,16 +398,19 @@ def snapshot(local_only=False):
     reports, auth = [], []
     agy = None
     if cli and not local_only:
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=4) as pool:
             usage = pool.submit(_usage, cli)
             logins = pool.submit(_usage, cli, True)
             for model in lab_inference.catalog(cli)[0]:
                 key = provider_id(model['id'])
                 if key:
                     groups[key].append(model['id'])
-            auth = logins.result()
-            quota = (pool.submit(_agy_usage, cli) if groups['antigravity']
-                     and auth.count('antigravity-cli') == 1 else None)
+            accounts = logins.result()
+            auth = [provider for provider, _ in accounts]
+            quota = None
+            if groups['antigravity'] and auth.count('antigravity-cli') == 1:
+                digest = accounts[auth.index('antigravity-cli')][1]
+                quota = pool.submit(_agy_usage, cli, digest, pool)
             local = _local(cli, groups['local'])
             reports = usage.result()
             if quota:

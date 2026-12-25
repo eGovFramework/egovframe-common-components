@@ -1,6 +1,9 @@
+from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -23,26 +26,102 @@ def report(provider, limits, **metadata):
 
 @patch.dict(os.environ, {}, clear=True)
 class SubscriptionUsage(unittest.TestCase):
-    def test_antigravity_uses_tightest_thinking_level_and_only_live_meters(self):
-        def meter(left, reset=NOW+600):
-            return dict(quotaInfo=dict(remainingFraction=left, resetTime=reset))
-        models = {'claude-opus-5-low': meter(.9), 'claude-opus-5-high': meter(.2),
-                  'gemini-3.8-flash-tiered': meter(.8), 'gemini-4-neon': meter(1, NOW),
-                  'gemini-4-argon': meter(True), 'gemini-4-carbon': meter(1.1)}
-        data = dict(plan='Google AI Pro', models=models, groups={'claude-opus-5': dict(
-            supportedThinkingLevels=[dict(thinkingSuffix=s) for s in ('low', 'high')])})
-        selectors = ['antigravity-cli/'+key for key in ('claude-opus-5','gemini-3.8-flash',
-                     'gemini-4-neon','gemini-4-argon','gemini-4-carbon')]
+    def test_antigravity_uses_both_live_limits_per_family(self):
+        models = ['gemini-4-neon', 'claude-opus-5', 'gpt-oss-120b']
+        selectors = ['antigravity-cli/'+model for model in models + ['gemini-3.8-flash']]
+        buckets = {key: dict(remaining_fraction=fraction, reset_time=reset) for key, fraction, reset in (
+            ('gemini-5h', .8, NOW+600), ('gemini-weekly', .3, NOW+86400),
+            ('3p-5h', .2, NOW+900), ('3p-weekly', 1, NOW+86400))}
+        data = dict(plan='Google AI Pro', models=models, buckets=buckets)
+
         def account(n=1):
             return usage._cloud('antigravity', [], ['antigravity-cli']*n, selectors, NOW, data)
+
         row = account()
-        self.assertEqual([w['remaining'] for w in row['windows']], [20,80])
-        self.assertEqual((row['ready'], row['remaining'], row['manual']), (True,80,False))
+        self.assertEqual(row['models'], selectors[:3])
+        self.assertEqual([(w['remaining'], w['reset'], w['expires']) for w in row['windows']],
+                         [(30, NOW+86400, NOW+600), (20, NOW+900, NOW+900), (20, NOW+900, NOW+900)])
+        self.assertEqual((row['ready'], row['remaining'], row['manual']), (True,30,False))
         self.assertFalse(account(2)['ready'])
-        del models['claude-opus-5-low']
-        models['gemini-3.8-flash-tiered'] = meter(0)
+        del buckets['3p-weekly']['reset_time']
+        self.assertEqual([w['model'] for w in account()['windows']], selectors[:1])
+        buckets['gemini-5h']['remaining_fraction'] = 0
         self.assertFalse(account()['ready'])
         self.assertEqual(account()['remaining'], 0)
+        for invalid in (True, None, 1.1, -1):
+            buckets['gemini-5h']['remaining_fraction'] = invalid
+            self.assertEqual(account()['windows'], [])
+        buckets['gemini-5h'].update(remaining_fraction=1, reset_time=NOW)
+        self.assertEqual(account()['windows'], [])
+        del buckets['gemini-5h']
+        self.assertTrue(account()['manual'])
+
+    def test_antigravity_native_catalog_scoped_to_exact_login(self):
+        identity = 'google:private@example.com'
+        digest = sha256(identity.encode()).hexdigest()
+        login = dict(provider='antigravity-cli', identityKey=identity, email='private@example.com')
+        selectors = ['antigravity-cli/'+model for model in ('gemini-4-neon', 'claude-opus-5', 'gemini-3.8-flash')]
+        models = [dict(id=model) for model in selectors]
+        buckets = [dict(id='gemini-5h', remaining_fraction=.75, reset_time='2027-02-01T00:00:00Z'),
+                   dict(id='gemini-weekly', remaining_fraction=.25, reset_time='2027-02-03T00:00:00Z'),
+                   dict(id='3p-5h', remaining_fraction=1), dict(id='3p-weekly', remaining_fraction=1)]
+        result = dict(status='SUCCESS', command=dict(data=dict(groups=[dict(buckets=buckets)])))
+
+        def omp(args, **kwargs):
+            return subprocess.CompletedProcess(args, 0, json.dumps(dict(accounts=[login], reports=[])))
+
+        def command(args, **kwargs):
+            self.assertEqual(kwargs['stderr'], subprocess.DEVNULL)
+            if args[0] == 'omp':
+                return b'private-grant'
+            self.assertEqual(args[0], binary)
+            env = kwargs['env']
+            self.assertEqual((Path(env['HOME'])/'.gemini').resolve(), account.resolve())
+            self.assertNotIn('GOOGLE_API_KEY', env)
+            self.assertEqual(env['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'], '1')
+            if args[1:] == ['models']:
+                return 'gemini-4-neon-xhigh\tGemini\nclaude-opus-5\tClaude\ngemini-3.8-flash-tiered\tFlash\n'
+            self.assertEqual(args[1:], ['usage', '--json'])
+            return json.dumps(result)
+
+        def snapshot():
+            row = next(r for r in usage.snapshot()['accounts'] if r['id'] == 'antigravity')
+            self.assertNotIn('private', json.dumps(row))
+            self.assertNotIn(digest, json.dumps(row))
+            return row
+
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, dict(HOME=home, GOOGLE_API_KEY='private')), \
+             patch.object(usage.lab_inference, 'executable', return_value='omp'), \
+             patch.object(usage.lab_inference, 'catalog', return_value=(models, '')), \
+             patch.object(usage.time, 'time', return_value=NOW), \
+             patch.object(usage.http.client, 'HTTPSConnection') as connect, \
+             patch.object(subprocess, 'run', side_effect=omp), \
+             patch.object(subprocess, 'check_output', side_effect=command) as query:
+            root = Path(home)/'.omp/antigravity-cli'
+            binary = root/'bin/1.6.4/agy'
+            binary.parent.mkdir(parents=True)
+            binary.touch(mode=0o700)
+            manifest = root/'bin/install.json'
+            manifest.write_text('{"version":"1.6.4"}')
+            account = root/'gemini'/digest
+            (account/'antigravity-cli').mkdir(parents=True)
+            (account/'antigravity-cli/antigravity-oauth-token').touch()
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"paidTier":{"id":"g1-pro-tier"}}'
+            row = snapshot()
+            self.assertEqual((row['plan'], row['models'], row['remaining']), ('Google AI Pro', selectors[:2], 25))
+            self.assertEqual([w['model'] for w in row['windows']], selectors[:1])
+            self.assertEqual(row['windows'][0]['expires'], 1801440000)
+            result['status'] = 'FAILURE'
+            self.assertTrue(snapshot()['manual'])
+            query.reset_mock()
+            for key in (digest, '../'+identity, None):
+                login['identityKey'] = key
+                self.assertEqual(snapshot()['models'], [])
+            query.assert_not_called()
+            manifest.write_text('{"version":"../bin/1.6.4"}')
+            self.assertIsNone(usage.agy_binary())
 
     def test_tightest_window_with_own_reset_and_no_identity(self):
         data = report('anthropic', [limit('anthropic:5h', 82), limit('anthropic:7d', 14, 86400)],
@@ -122,7 +201,7 @@ class SubscriptionUsage(unittest.TestCase):
             self.assertFalse(row['manual'] or row['ready'])
         agy = ['antigravity-cli/gemini-4-neon']
         self.assertFalse(usage._cloud('antigravity', [], [], agy, NOW)['manual'])
-        self.assertTrue(usage._cloud('antigravity', [], ['antigravity-cli'], agy, NOW)['manual'])
+        self.assertFalse(usage._cloud('antigravity', [], ['antigravity-cli'], agy, NOW)['manual'])
         self.assertFalse(usage._cloud('nvidia', [], [], [], NOW)['manual'])
         nim = usage._cloud('nvidia', [], [], ['nvidia/01-ai/yi-large'], NOW)
         self.assertTrue(nim['manual'])
@@ -181,7 +260,7 @@ class SubscriptionUsage(unittest.TestCase):
             catalog.assert_called_once()
             probe.assert_not_called()
         self.assertEqual({row['id']: row['models'] for row in rows if row['models']},
-                         {key: [value] for key, value in selectors.items()})
+                         {key: [value] for key, value in selectors.items() if key != 'antigravity'})
         self.assertFalse(any(row['ready'] or row['remaining'] is not None for row in rows))
         self.assertEqual({row['id'] for row in rows if row['catalogOnly']}, {'nvidia'})
 

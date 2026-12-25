@@ -18,7 +18,8 @@ request=$(cat)
 printf '%s\\n' "$request" >> events
 case "$request" in
   *'"event":"failure"'*) echo '${JSON.stringify({ ...decision, model: allowed[1] })}' ;;
-  *'"event":"subagent"'*'"role":"worker"'*) echo '${JSON.stringify({ ...decision, model: allowed[1], priority: [allowed[1],allowed[0]], fallback: allowed[0] })}' ;;
+  *'"event":"subagent"'*'"role":"worker"'*) echo '${JSON.stringify({ ...decision, model: allowed[1], priority: [allowed[1],allowed[0]] })}' ;;
+  *'"event":"subagent"'*) echo '${JSON.stringify({ ...decision, priority: [allowed[0]] })}' ;;
   *'"event":"check"'*) echo '{"ok":true,"role":"worker"}' ;;
   *) echo '${JSON.stringify(decision)}' ;;
 esac
@@ -151,6 +152,25 @@ test('child allows one clean model refusal, never a generic 400, partial generat
 			await emit('before_provider_request');
 			assert.equal(ctx.aborted,true);
 		}
+	}
+});
+
+test('native ACP switches are authorized before dispatch and can advance again without a payload hook', async t => {
+	for (const [status, detail] of [[429,'quota'],[undefined,'Provider stream timed out while waiting for the first event'],[undefined,'Unknown model ID: gemini-3.8-flash']]) {
+		const agy = {provider:'antigravity-cli',id:'gemini-4-neon'};
+		const next = {provider:'anthropic',id:'claude-sonnet-4'};
+		const {ctx,emit,events} = await open(t,agy,true);
+		const primary = ctx.model;
+		ctx.models.list = () => [primary,agy,next];
+		for (const [from,to,code,text] of [[primary,agy,400,'The requested model is not supported'],[agy,next,status,detail]]) {
+			await emit('message_end',{message:{role:'assistant',provider:from.provider,model:from.id,stopReason:'error',content:[],errorStatus:code,errorMessage:text}});
+			ctx.model=to;
+			await emit('retry_fallback_applied',{from:`${from.provider}/${from.id}`,to:`${to.provider}/${to.id}`});
+			assert.equal(ctx.aborted,undefined);
+			assert.equal(events().at(-1).fallbackFrom,`${from.provider}/${from.id}`);
+		}
+		await emit('before_provider_request');
+		assert.equal(events().at(-1).provider,'anthropic');
 	}
 });
 

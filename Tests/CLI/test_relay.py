@@ -257,11 +257,11 @@ class ManagedSession(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.send('check','anthropic/claude-contributor')
 
-    def test_rejected_model_cools_down_and_only_failed_child_can_switch_once(self):
+    def test_rejected_model_cools_down_and_only_failed_child_can_advance(self):
         self.start()
         agent='a'*64
         spawn=self.send('subagent',role='worker',agent=agent)
-        first,second=spawn['model'],spawn['fallback']
+        first,second,third=spawn['priority']
         one=dict(agent='b'*64,role='worker')
         two=dict(agent='c'*64,role='worker')
         for child in (one,two):
@@ -269,6 +269,9 @@ class ManagedSession(unittest.TestCase):
         self.send('rejected',first,**one)
         self.assertTrue(self.send('check',second,fallbackFrom=first,**one)['ok'])
         self.assertTrue(self.send('check',first,**two)['ok'])
+        self.assertTrue(self.send('check',third,fallbackFrom=second,**one)['ok'])
+        with self.assertRaises(ValueError):
+            self.send('check',second,fallbackFrom=third,**one)
         with self.assertRaises(ValueError):
             self.send('check',first,fallbackFrom=second,**one)
         with self.assertRaises(ValueError):
@@ -279,6 +282,19 @@ class ManagedSession(unittest.TestCase):
         self.assertEqual(self.send('subagent',role='worker',agent='d'*64)['model'],second)
         with patch.object(relay.time,'time',return_value=relay.time.time()+1801):
             self.assertIn(first,[row['model'] for row in relay.main('status',{})['routes']['worker']])
+
+    def test_temporary_backoff_expires_without_reviving_a_rejected_model(self):
+        self.start()
+        child=dict(agent='a'*64,role='worker')
+        first=self.send('subagent',**child)['model']
+        self.send('rejected',first,kind='network',**child)
+        self.assertNotIn(first,self.send('subagent',role='worker',agent='b'*64)['priority'])
+        with patch.object(relay.time,'time',return_value=relay.time.time()+61):
+            self.assertIn(first,self.send('subagent',role='worker',agent='c'*64)['priority'])
+        self.send('rejected',first,**child)
+        self.send('rejected',first,kind='limit',**child)
+        with patch.object(relay.time,'time',return_value=relay.time.time()+301):
+            self.assertNotIn(first,self.send('subagent',role='worker',agent='d'*64)['priority'])
 
     def test_child_cannot_switch_when_disabled_or_when_reserve_is_spent(self):
         for automatic in (False,True):
