@@ -56,7 +56,7 @@ struct LLMEnvironment: View {
                 if endpoints.isEmpty {
                     WBNotice(remote ? "등록된 원격 LLM이 없습니다. 모델 관리에서 원격 서버에 연결하고 모델을 OMP에 추가하세요." : "등록된 로컬 모델이 없습니다. 모델 관리에서 127.0.0.1과 포트로 연결한 뒤 OMP에 추가하세요.", symbol: "tray")
                 } else {
-                    WBNotice("서버 \(endpoints.count)대 · 등록 모델 \(endpoints.reduce(0) { $0 + $1.models.count })개. 상태 확인을 누른 서버에만 모델 목록을 요청합니다. 질문은 보내지 않습니다.")
+                    WBNotice("서버 \(endpoints.count)대 · 등록 모델 \(endpoints.reduce(0) { $0 + $1.models.count })개. 상태 확인은 선택한 서버의 모델 목록과 지표만 조회합니다. 벤치마크를 승인할 때만 질문을 보냅니다.")
                 }
             }
             if refreshing || (registered == nil && issue.isEmpty) {
@@ -139,8 +139,12 @@ private struct EndpointStatus: View {
         let models: Set<String>
         let device: String
         let auth: Bool
+        let metrics: [String: LLMRuntimeMetrics]?
     }
     let endpoint: LLMEndpoint
+    @ViewState private var running: String?
+    @ViewState private var benchmarks: [String: LLMBenchmark] = [:]
+    @ViewState private var failure: (model: String, message: String)?
     @ViewState private var result: Response?
     @ViewState private var busy = false
     @ViewState private var issue = ""
@@ -153,7 +157,7 @@ private struct EndpointStatus: View {
                 if busy { ProgressView().controlSize(.small) }
                 Button(issue.isEmpty ? "상태 확인" : "다시 확인", systemImage: "arrow.clockwise") {
                     Task { await inspect() }
-                }.disabled(busy).fixedSize()
+                }.disabled(busy || running != nil).fixedSize()
             }
             Text(verbatim: endpoint.base).font(.callout.monospaced()).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -165,22 +169,51 @@ private struct EndpointStatus: View {
                                value: "API 응답 · \(result.auth ? "키 인증" : "키 불필요") · 모델 \(result.models.count)개")
             }
             ForEach(endpoint.models, id: \.self) { model in
-                HStack {
-                    Text(verbatim: model).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    if let result {
-                        let found = result.models.contains(model)
-                        WBBadge(found ? "목록에 있음" : "목록에 없음", tint: found ? .teal : .orange).fixedSize()
-                    } else {
-                        Text(busy ? "확인 중" : "등록됨 · 미확인").font(.callout).foregroundStyle(.secondary).fixedSize()
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        Text(verbatim: model).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        if let result {
+                            let found = result.models.contains(model)
+                            WBBadge(found ? "목록에 있음" : "목록에 없음", tint: found ? .teal : .orange).fixedSize()
+                        } else {
+                            Text(busy ? "확인 중" : "등록됨 · 미확인").font(.callout).foregroundStyle(.secondary).fixedSize()
+                        }
+                    }
+                    if let result, result.models.contains(model) {
+                        LLMModelReport(metrics: result.metrics?[model], benchmark: benchmarks[model])
+                        if running == model {
+                            ProgressView("벤치마크 측정 중 · 순차 요청 3회…").controlSize(.small)
+                        } else {
+                            BenchmarkButton(base: endpoint.base, model: model) {
+                                Task { await benchmark(model) }
+                            }.disabled(running != nil)
+                        }
+                        if let failure, failure.model == model {
+                            WBNotice("벤치마크 실패 · \(failure.message)", symbol: "exclamationmark.triangle", tint: .orange)
+                        }
                     }
                 }
             }
         }
     }
 
+    private func benchmark(_ model: String) async {
+        guard running == nil, !busy, result?.models.contains(model) == true else { return }
+        running = model
+        defer { running = nil }
+        failure = nil
+        benchmarks[model] = nil
+        let base = endpoint.base
+        do {
+            benchmarks[model] = try await Task.detached {
+                try JSONDecoder().decode(LLMBenchmark.self, from: queryData("ai", ["benchmark", base, model]))
+            }.value
+        } catch { failure = (model, error.localizedDescription) }
+    }
+
     private func inspect() async {
-        guard !busy else { return }
+        guard !busy, running == nil else { return }
         busy = true
         defer { busy = false }
         issue = ""
@@ -191,5 +224,129 @@ private struct EndpointStatus: View {
                 try JSONDecoder().decode(Response.self, from: queryData("ai", ["inspect", base]))
             }.value
         } catch { issue = error.localizedDescription }
+    }
+}
+
+private struct BenchmarkButton: View {
+    let base: String
+    let model: String
+    let run: () -> Void
+    @ViewState private var confirming = false
+
+    var body: some View {
+        Button("벤치마크…", systemImage: "speedometer") { confirming = true }
+            .alert("벤치마크를 실행할까요?", isPresented: $confirming) {
+                Button("취소", role: .cancel) {}
+                Button("3회 실행", action: run)
+            } message: {
+                Text(verbatim: """
+                \(base)
+                모델: \(model)
+
+                다음 문장을 3회 순서대로 보냅니다. 응답은 회당 최대 64토큰입니다.
+
+                List the integers from 1 to 100 separated by spaces.
+
+                프로젝트 데이터는 보내지 않습니다. 모델이 로드될 수 있으며 서버 자원과 유료 토큰을 사용할 수 있습니다.
+                """)
+            }
+    }
+}
+
+struct LLMRuntimeMetrics: Decodable {
+    let loaded: Bool?
+    let parameters, quantization: String?
+    let context, memory, input, output: Int?
+    let tps: Double?
+    let active: Int?
+    let source: String?
+}
+
+struct LLMBenchmark: Decodable {
+    struct Sample: Decodable {
+        let input, output: Int?
+        let seconds: Double
+        let tps, decodeTPS: Double?
+    }
+    let samples: [Sample]
+
+    func average(_ value: (Sample) -> Double?) -> Double? {
+        var sum = 0.0, count = 0
+        for sample in samples {
+            if let number = value(sample) {
+                sum += number
+                count += 1
+            }
+        }
+        return count == 0 ? nil : sum / Double(count)
+    }
+}
+
+struct LLMModelReport: View {
+    let metrics: LLMRuntimeMetrics?
+    let benchmark: LLMBenchmark?
+
+    private func number(_ value: Double?) -> String {
+        value?.formatted(.number.precision(.fractionLength(2))) ?? "—"
+    }
+
+    private func count(_ value: Int?) -> String {
+        value?.formatted() ?? "—"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let metrics {
+                HStack {
+                    WBBadge(metrics.loaded.map { $0 ? "로드됨" : "로드 안 됨" } ?? "로드 여부 미제공",
+                            tint: metrics.loaded == true ? .green : .secondary)
+                    Text("상태 확인 시점 · \(metrics.source ?? "서버")").foregroundStyle(.secondary)
+                }
+                let memory = metrics.memory.map {
+                    ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory)
+                } ?? "—"
+                Text("파라미터 \(metrics.parameters ?? "—") · 양자화 \(metrics.quantization ?? "—") · 컨텍스트 \(count(metrics.context)) 토큰")
+                Text("메모리 \(memory) · 처리 중 \(count(metrics.active)) · 서버 TPS \(number(metrics.tps))")
+                Text("서버 누적 토큰 · 입력 \(count(metrics.input)) · 출력 \(count(metrics.output))")
+                Text("— 서버가 제공하지 않은 값").font(.caption).foregroundStyle(.secondary)
+            } else {
+                WBNotice("서버가 이 모델의 로드 상태와 실행 지표를 제공하지 않습니다.")
+            }
+            if let benchmark {
+                Divider()
+                Label("최근 벤치마크 · \(benchmark.samples.count)회", systemImage: "speedometer").font(.headline)
+                Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 6) {
+                    GridRow {
+                        Text("회차")
+                        Text("입력")
+                        Text("출력")
+                        Text("시간(초)")
+                        Text("실효 TPS")
+                        Text("생성 TPS")
+                    }.foregroundStyle(.secondary)
+                    ForEach(benchmark.samples.indices, id: \.self) { index in
+                        let sample = benchmark.samples[index]
+                        GridRow {
+                            Text("\(index + 1)회")
+                            Text(count(sample.input))
+                            Text(count(sample.output))
+                            Text(number(sample.seconds))
+                            Text(number(sample.tps))
+                            Text(number(sample.decodeTPS))
+                        }
+                    }
+                    GridRow {
+                        Text("평균")
+                        Text(number(benchmark.average { $0.input.map { Double($0) } }))
+                        Text(number(benchmark.average { $0.output.map { Double($0) } }))
+                        Text(number(benchmark.average { $0.seconds }))
+                        Text(number(benchmark.average(\.tps)))
+                        Text(number(benchmark.average(\.decodeTPS)))
+                    }.fontWeight(.semibold)
+                }
+                Text("입력·출력은 요청별 토큰 수입니다. 실효 TPS는 출력 토큰 수를 전체 요청 시간으로 나눈 값이고, 생성 TPS는 서버가 보고한 생성 속도입니다. 평균은 미제공 값(—)을 제외합니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.font(.callout).monospacedDigit().fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
     }
 }

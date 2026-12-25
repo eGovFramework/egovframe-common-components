@@ -31,7 +31,57 @@ class Endpoints(unittest.TestCase):
                 del providers[ai.provider(bases[2])]
                 with self.assertRaisesRegex(ValueError,'등록'):
                     ai.main(['inspect',bases[2]])
-                check.assert_called_once_with(bases[2])
+                check.assert_called_once_with(bases[2],inspect_models=['vendor/a','vendor/b'])
+
+    def test_status_and_three_bounded_requests_use_only_the_selected_registration(self):
+        base=ai.address('localhost')
+        providers={ai.provider(base):ai.entry(base,['demo'],False)}
+        reply=dict(choices=[dict(message=dict(content='private'))],usage=dict(prompt_tokens=10,completion_tokens=40),
+                   timings=dict(predicted_per_second=28.5))
+        def response(body):
+            from unittest.mock import Mock
+            return Mock(status=200,read=Mock(return_value=json.dumps(body).encode()))
+        listing=response(dict(data=[dict(id='demo',owned_by='ollama'),dict(id='unregistered')]))
+        with patch.object(ai,'catalog',return_value=('',{'providers':providers})), \
+             patch.object(ai,'HTTPConnection') as client, patch.object(ai,'monotonic',side_effect=[0,2,2,6,6,7]):
+            conn=client.return_value
+            conn.getresponse.side_effect=[listing,response(dict(models=[dict(name='demo',size=4000)])),listing,
+                                          response(reply),response(dict(choices=reply['choices'])),response(reply)]
+            with self.assertRaises(ValueError):
+                ai.main(['benchmark',base,'unregistered'])
+            client.assert_not_called()
+            status=ai.main(['inspect',base])
+            self.assertEqual(status['metrics']['demo']['memory'],4000)
+            self.assertEqual([call.args[:2] for call in conn.request.call_args_list],[('GET','/v1/models'),('GET','/api/ps')])
+            result=ai.main(['benchmark',base,'demo'])
+            self.assertNotIn('private',json.dumps(result))
+            self.assertEqual([s['tps'] for s in result['samples']],[20,None,40])
+            self.assertEqual(result['samples'][0]['decodeTPS'],28.5)
+            self.assertIsNone(result['samples'][1]['input'])
+            posts=[json.loads(c.args[2]) for c in conn.request.call_args_list if c.args[0]=='POST']
+            self.assertEqual(posts,[dict(model='demo',stream=False,max_tokens=64,
+                                        messages=[dict(role='user',content=ai.BENCH_PROMPT)])]*3)
+
+    def test_remote_benchmark_stops_on_policy_change_or_failed_request(self):
+        base=ai.address('100.80.1.2')
+        providers={ai.provider(base):ai.entry(base,['demo'],True)}
+        with patch.object(ai,'catalog',return_value=('',{'providers':providers})), \
+             patch.object(ai,'allowed',side_effect=['host','host',ValueError('offline')]), \
+             patch.object(ai,'listing',side_effect=[(401,None),(200,dict(data=[dict(id='demo')]))]), \
+             patch.object(ai,'key',return_value='fixture'), patch.object(ai,'completion') as post:
+            with self.assertRaisesRegex(ValueError,'offline'):
+                ai.main(['benchmark',base,'demo'])
+            post.assert_called_once_with(base,'demo',ai.BENCH_PROMPT,'fixture',benchmark=True)
+        with patch.object(ai,'HTTPConnection') as client:
+            client.return_value.getresponse.side_effect=TimeoutError()
+            with self.assertRaisesRegex(ValueError,'재시도하지'):
+                ai.completion(base,'demo',ai.BENCH_PROMPT,None,benchmark=True)
+            client.return_value.request.assert_called_once()
+
+    def test_invalid_usage_is_not_reported_as_zero(self):
+        result=ai.sample(dict(usage=dict(prompt_tokens=True,completion_tokens=-1),
+                              timings=dict(predicted_per_second=float('nan'))),2)
+        self.assertEqual(result,dict(input=None,output=None,seconds=2,tps=None,decodeTPS=None))
 
     def test_environment_inspection_obeys_profile_without_reading_keys(self):
         base=ai.address('100.80.1.2')

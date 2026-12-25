@@ -1,6 +1,8 @@
-"""User-selected OpenAI-compatible endpoints. No discovery scans or inference."""
+"""User-selected OpenAI-compatible endpoints. No discovery or automatic inference."""
 import ipaddress
 import json
+import math
+from time import monotonic
 from pathlib import Path
 import re
 import subprocess
@@ -98,24 +100,24 @@ def key(base):
     return secret
 
 
-def listing(base,secret=None):
+def listing(base,secret=None,*,path="/v1/models"):
     url = urlsplit(base)
-    client = (HTTPSConnection if url.scheme=="https" else HTTPConnection)(url.hostname,url.port,timeout=6)
+    client = (HTTPSConnection if url.scheme=="https" else HTTPConnection)(url.hostname,url.port,timeout=6 if path=="/v1/models" else 2)
     try:
-        client.request("GET","/v1/models",headers={"Authorization":"Bearer "+secret} if secret else {})
+        client.request("GET",path,headers={"Authorization":"Bearer "+secret} if secret else {})
         response = client.getresponse()
         if response.status!=200:
             return response.status,None
         raw = response.read(1048577)
         require(len(raw)<=1048576,"모델 목록 크기 초과")
-        return response.status,json.loads(raw)
+        return response.status,raw.decode() if path=="/metrics" else json.loads(raw)
     except (HTTPException,OSError):
         raise ValueError("모델 API 연결 실패 · 주소, 포트와 서버 상태를 확인하세요.") from None
     finally:
         client.close()
 
 
-def check(value,candidate=None):
+def check(value,candidate=None,*,inspect_models=None):
     base = address(value)
     device = allowed(base)
     status,data = listing(base)
@@ -123,7 +125,8 @@ def check(value,candidate=None):
     if candidate is not None:
         require(auth and re.fullmatch("[!-~]{1,4096}",candidate),"인증이 필요하지 않거나 키 형식이 잘못되었습니다.")
     if auth:
-        status,data = listing(base,candidate if candidate is not None else key(base))
+        candidate = candidate if candidate is not None else key(base)
+        status,data = listing(base,candidate)
     if status in (401,403):
         raise AuthenticationNeeded(f"API 키 인증 거부 · HTTP {status}")
     require(status==200,f"모델 목록 요청 실패 · HTTP {status}")
@@ -131,7 +134,18 @@ def check(value,candidate=None):
     models = sorted({item["id"] for item in data["data"] if isinstance(item,dict)
                      and isinstance(item.get("id"),str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}",item["id"])})
     require(0<len(models)<=512,"사용 가능한 모델 ID가 없거나 512개를 초과합니다.")
-    return dict(base=base,device=device,auth=auth,models=models)
+    result = dict(base=base,device=device,auth=auth,models=models)
+    if inspect_models is not None:
+        import inference_metrics
+        def get(path):
+            try:
+                status,extra = listing(base,candidate,path=path)
+                return extra if status==200 else {}
+            except (ValueError,RecursionError):
+                return {}
+        selected = [model for model in inspect_models if model in models]
+        result['metrics'] = inference_metrics.collect(selected,data['data'],get) if selected else {}
+    return result
 
 
 def connect(base,automatic):
@@ -147,20 +161,46 @@ def connect(base,automatic):
         raise ValueError("원격 자동 인증 실패 · SSH 연결과 키체인 권한을 확인하거나 API 키를 직접 입력하세요.") from None
 
 
-def completion(base,model,prompt,secret):
+BENCH_PROMPT = 'List the integers from 1 to 100 separated by spaces.'
+
+
+def sample(result,seconds):
+    usage = result.get('usage')
+    usage = usage if isinstance(usage,dict) else {}
+    def tokens(name):
+        value = usage.get(name)
+        return value if type(value) is int and 0 <= value < 2**63 else None
+    output = tokens('completion_tokens')
+    timings = result.get('timings')
+    decode = timings.get('predicted_per_second') if isinstance(timings,dict) else None
+    if type(decode) not in (int,float) or not 0 < decode < 1e12 or not math.isfinite(decode):
+        decode = None
+    return dict(input=tokens('prompt_tokens'),output=output,seconds=seconds,
+                tps=output/seconds if output is not None and seconds>0 else None,decodeTPS=decode)
+
+
+def completion(base,model,prompt,secret,*,benchmark=False):
     url=urlsplit(base)
     client=(HTTPSConnection if url.scheme=="https" else HTTPConnection)(url.hostname,url.port,timeout=120)
     headers={"Content-Type":"application/json"}
     if secret:
         headers["Authorization"]="Bearer "+secret
-    body=dict(model=model,messages=[dict(role="user",content=prompt)],stream=False,max_tokens=1024)
+    body=dict(model=model,messages=[dict(role="user",content=prompt)],stream=False,max_tokens=64 if benchmark else 1024)
+    start=monotonic()
     try:
         client.request("POST","/v1/chat/completions",json.dumps(body).encode(),headers)
         response=client.getresponse()
         require(response.status==200,f"질문 전송 실패 · HTTP {response.status} · 다른 모델로 전송하지 않았습니다.")
         raw=response.read(1048577)
         require(len(raw)<=1048576,"모델 응답 크기 초과")
-        answer=json.loads(raw)["choices"][0]["message"]["content"]
+        elapsed=monotonic()-start
+        result=json.loads(raw)
+        message=result["choices"][0]["message"]
+        if benchmark:
+            require(isinstance(message,dict) and (message.get('content') or message.get('reasoning_content') or message.get('reasoning')),
+                    '벤치마크 응답에 생성 결과가 없습니다.')
+            return sample(result,elapsed)
+        answer=message["content"]
         require(isinstance(answer,str) and answer.strip(),"모델이 빈 답변을 반환했습니다.")
         return answer
     except (HTTPException,OSError):
@@ -169,6 +209,30 @@ def completion(base,model,prompt,secret):
         raise ValueError("모델 응답 형식을 확인하세요.") from None
     finally:
         client.close()
+
+
+def benchmark(endpoint,model):
+    base = endpoint['base']
+    require(model in endpoint['models'],'등록된 모델을 선택하세요.')
+    current = check(base)
+    require(model in current['models'],'서버의 모델 목록이 변경되었습니다. 다시 확인하세요.')
+    tunnel = endpoint['transport']=='tunnel'
+    if tunnel:
+        import ax_fleet
+        cfg = ax_fleet.validate(json.loads(runtime.read(ax_fleet.CONFIG)))
+        require(cfg.get('brain'),'원격 추론 중계기 등록을 확인하세요.')
+    else:
+        secret = key(base) if current['auth'] else None
+    samples = []
+    for _ in range(3):
+        require(model in registered(base),'모델 등록이 변경되어 측정을 중지했습니다.')
+        allowed(base)
+        if tunnel:
+            result,seconds = ax_fleet.infer(dict(cfg,model=model),BENCH_PROMPT,benchmark=True)
+            samples.append(sample(result,seconds))
+        else:
+            samples.append(completion(base,model,BENCH_PROMPT,secret,benchmark=True))
+    return dict(samples=samples)
 
 
 def ask(base,data):
@@ -318,11 +382,12 @@ def environments():
 def main(args):
     if args == ["environments"]:
         return list(environments())
-    if len(args)==2 and args[0]=="inspect":
+    if (len(args)==2 and args[0]=="inspect") or (len(args)==3 and args[0]=='benchmark'):
         endpoint=next((row for row in environments() if row["base"]==args[1]),None)
         require(endpoint is not None,"등록이 변경되었습니다. 환경 목록을 새로고침하세요.")
-        current=check(endpoint["base"])
-        return dict(models=current["models"],device=current["device"],auth=current["auth"])
+        if args[0]=='benchmark':
+            return benchmark(endpoint,args[2])
+        return check(endpoint['base'],inspect_models=endpoint['models'])
     if len(args)==2 and args[0]=="guard":
         allowed(address(args[1]))
         return True

@@ -63,6 +63,16 @@ import Testing
             }
             try await capture(compact ? "compact" : "projects", size: size, dark: compact, browser)
         }
+        let metrics = LLMRuntimeMetrics(loaded:true,parameters:"8B",quantization:"Q4_K_M",context:8192,
+            memory:5_368_709_120,input:6249,output:1802,tps:38.4,active:0,source:"테스트 서버")
+        let benchmark = LLMBenchmark(samples:[
+            .init(input:16,output:64,seconds:2.5,tps:25.6,decodeTPS:32),
+            .init(input:16,output:64,seconds:2,tps:32,decodeTPS:nil),
+            .init(input:16,output:64,seconds:2,tps:32,decodeTPS:36)])
+        #expect(benchmark.average(\.decodeTPS) == 34)
+        try await capture("llm", size: CGSize(width: 510,height: 430), dark: true, Form {
+            Section("벤치마크 표시 예시") { LLMModelReport(metrics:metrics,benchmark:benchmark) }
+        }.formStyle(.grouped))
         let project = projects[2]
         let summary = ProjectSummary(tasks: 3, todos: 2, ready: 3, required: 4, commands: 2, pending: nil, warnings: [])
         let detail = VStack(spacing: 0) {

@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from http.client import HTTPConnection, HTTPException
 import json
+from time import monotonic
 import os
 from pathlib import Path
 import re
@@ -102,7 +103,7 @@ def request(path,secret,body=None):
         client.close()
 
 
-def infer(config,prompt=None):
+def infer(config,prompt=None,*,benchmark=False):
     require(not config.get("offline"),"오프라인 모드 · 외부 호출 없음")
     profile,policy = network.read_profile()
     require(profile=="personal" and policy.get("valid"),"개발환경 프로필에서만 사용할 수 있습니다.")
@@ -122,11 +123,16 @@ def infer(config,prompt=None):
         counts = {k:v for k,v in queue.items() if type(v) in (float,int) and re.fullmatch("[a-z_]{1,32}",k)}
         return selected+" 연결 확인\n사용 가능 · "+", ".join(available[:32])+"\n대기열 "+(json.dumps(counts) if counts else "응답 수신")
     require(prompt.strip(),"질문을 입력하세요.")
-    result = request("chat/completions",secret,dict(model=selected,stream=False,max_tokens=512,
+    start = monotonic()
+    result = request("chat/completions",secret,dict(model=selected,stream=False,max_tokens=64 if benchmark else 512,
         brain_fact_check="off",messages=[dict(role="user",content=prompt)]))
-    reply = result["choices"][0]["message"]["content"]
-    require(isinstance(reply,str),"응답 형식 확인 필요")
-    return reply
+    elapsed = monotonic()-start
+    try:
+        reply = result["choices"][0]["message"]["content"]
+    except (KeyError,TypeError,IndexError):
+        raise ValueError("응답 형식 확인 필요") from None
+    require(isinstance(reply,str) and (not benchmark or reply.strip()),"응답 형식 확인 필요")
+    return (result,elapsed) if benchmark else reply
 
 
 def panel(page):

@@ -49,6 +49,10 @@ class Fleet(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     f.infer(cfg,"private")
                 self.assertEqual(len(seen),6)
+                result,seconds = f.infer(dict(cfg,model='local/qwen'),'measure',benchmark=True)
+                self.assertGreater(seconds,0)
+                self.assertEqual(result['choices'][0]['message']['content'],'ok')
+                self.assertEqual(seen[-1]['max_tokens'],64)
             finally:
                 server.shutdown()
 
