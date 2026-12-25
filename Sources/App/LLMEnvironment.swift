@@ -377,7 +377,7 @@ private struct EndpointStatus: View {
             Text(verbatim: endpoint.base).font(.callout.monospaced()).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             if !issue.isEmpty {
-                WBNotice(issue, symbol: "exclamationmark.triangle", tint: .orange).textSelection(.enabled)
+                requestNotice(issue).textSelection(.enabled)
             }
             if let result {
                 LabeledContent(endpoint.transport == .tunnel ? "SSH 터널" : result.device,
@@ -398,6 +398,17 @@ private struct EndpointStatus: View {
                     if let result, result.models.contains(model) {
                         LLMModelReport(metrics: result.metrics?[model], usage: result.usage?[model],
                                        benchmark: benchmarks[model])
+                        if let metrics = result.metrics?[model], metrics.original != nil || metrics.aliases != nil {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("같은 모델의 다른 ID · 사용량은 ID별로 집계합니다.").font(.caption)
+                                if let original = metrics.original {
+                                    relatedUsage("원본", id: original, usage: result.usage?[original])
+                                }
+                                ForEach(metrics.aliases ?? [], id: \.self) { alias in
+                                    relatedUsage("실행 별칭", id: alias, usage: result.usage?[alias])
+                                }
+                            }
+                        }
                         if running == model {
                             ProgressView("벤치마크 측정 중 · 순차 요청 3회…").controlSize(.small)
                         } else {
@@ -406,12 +417,19 @@ private struct EndpointStatus: View {
                             }.disabled(running != nil)
                         }
                         if let failure, failure.model == model {
-                            WBNotice("벤치마크 실패 · \(failure.message)", symbol: "exclamationmark.triangle", tint: .orange)
+                            requestNotice(failure.message, prefix: "벤치마크 실패 · ")
                         }
                     }
                 }
             }
         }
+    }
+
+    private func requestNotice(_ message: String, prefix: String = "") -> some View {
+        let loading = message.contains("모델 로딩 중 · HTTP 503")
+        return WBNotice(loading ? message : prefix + message,
+                        symbol: loading ? "hourglass" : "exclamationmark.triangle",
+                        tint: loading ? .blue : .orange)
     }
 
     private func benchmark(_ model: String) async {
@@ -430,11 +448,17 @@ private struct EndpointStatus: View {
         } catch { failure = (model, error.localizedDescription) }
     }
 
+    private func relatedUsage(_ kind: String, id: String, usage: LLMTokenUsage?) -> some View {
+        let counts = usage.map { "\($0.requests)회 · 입력 \($0.input) · 출력 \($0.output) 토큰" } ?? "집계 내역 없음"
+        return Text(verbatim: "\(kind) \(id) · \(counts)").font(.callout).textSelection(.enabled)
+    }
+
     private func inspect() async {
         guard !busy, running == nil else { return }
         busy = true
         defer { busy = false }
         issue = ""
+        failure = nil
         result = nil
         let base = endpoint.base
         do {
@@ -472,6 +496,9 @@ private struct BenchmarkButton: View {
 }
 
 struct LLMRuntimeMetrics: Decodable {
+    var original: String?
+    var aliases: [String]?
+    var disk: Int?
     let loaded: Bool?
     let parameters, quantization: String?
     let context, memory, input, output: Int?
@@ -529,8 +556,17 @@ struct LLMModelReport: View {
                 let memory = metrics.memory.map {
                     ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory)
                 } ?? "—"
-                Text("파라미터 \(metrics.parameters ?? "—") · 양자화 \(metrics.quantization ?? "—") · 컨텍스트 \(count(metrics.context)) 토큰")
-                Text("메모리 \(memory) · 처리 중 \(count(metrics.active)) · 서버 TPS \(number(metrics.tps))")
+                Text("파라미터 \(metrics.parameters ?? "—") · 양자화 \(metrics.quantization ?? "—")")
+                if let disk = metrics.disk {
+                    Text("모델 파일 \(ByteCountFormatter.string(fromByteCount: Int64(disk), countStyle: .file))")
+                }
+                if metrics.loaded == false {
+                    if let context = metrics.context { Text("최대 컨텍스트 \(count(context)) 토큰") }
+                    Text("실행 지표는 모델을 로드한 뒤 상태를 다시 확인하세요.").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("컨텍스트 \(count(metrics.context)) 토큰 · 메모리 \(memory)")
+                    Text("처리 중 \(count(metrics.active)) · 서버 TPS \(number(metrics.tps))")
+                }
                 if metrics.input != nil || metrics.output != nil {
                     Text("서버 누적 토큰 · 입력 \(count(metrics.input)) · 출력 \(count(metrics.output))")
                 }

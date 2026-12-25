@@ -93,6 +93,9 @@ def request(path,secret,body=None):
         client.request("POST" if body else "GET","/v1/"+path,raw,
                        {"Authorization":"Bearer "+secret,"Content-Type":"application/json"})
         response = client.getresponse()
+        if response.status==503:
+            import local_ai
+            local_ai.check_loading(response)
         require(response.status==200,"중계기 응답 "+str(response.status))
         data = response.read(1048577)
         require(len(data)<=1048576,"응답 크기 초과")

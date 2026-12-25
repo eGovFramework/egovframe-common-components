@@ -3,6 +3,16 @@ import Testing
 @testable import MaruWorkbench
 
 struct LocalEngineLaunchTests {
+    @Test func offlineSplashGuidanceDoesNotMaskOtherLaunchFailures() {
+        let log = "cannot resolve private/repo: HF_HUB_OFFLINE is set; missing commit"
+        let message = LocalLLMRuntime.splash.exitMessage(status: 1, log: log, download: false, catalog: true)
+        #expect(message.contains("다운로드 후 실행") && !message.contains("private/repo"))
+        let file = LocalLLMRuntime.splash.exitMessage(status: 1, log: log, download: false, catalog: false)
+        #expect(file.contains("보조 가중치"))
+        let other = LocalLLMRuntime.splash.exitMessage(status: 1, log: "port in use", download: false, catalog: true)
+        #expect(other.contains("port in use"))
+    }
+
     @Test func studioSeedsMissingPacksWithoutMovingOrReplacingFiles() throws {
         let fm = FileManager.default
         let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

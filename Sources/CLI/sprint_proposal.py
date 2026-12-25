@@ -69,6 +69,7 @@ def complete(base, model, auth, prompt, *, has_plan=False, has_task=False):
                     response_format=proposal_format(has_plan, has_task), temperature=0)
         client.request('POST', '/v1/chat/completions', json.dumps(body).encode(), headers)
         response = client.getresponse()
+        ai.check_loading(response)
         require(response.status == 200, 'HTTP 오류')
         raw = response.read(1048577)
         require(len(raw) <= 1048576, '응답 크기 초과')
@@ -130,6 +131,8 @@ def main():
     try:
         request = json.loads(sys.stdin.buffer.read(131073))
         result = models() if request == {'catalog': True} else generate(request)
+    except ai.ModelUnavailable as error:
+        result = dict(message=str(error))
     except KeyboardInterrupt:
         result = dict(message='요청이 취소됐거나 시간이 초과됐습니다. 자동 재시도하지 않습니다.')
     except (ValueError, TypeError, AttributeError, KeyError, IndexError, RecursionError, OSError, HTTPException, subprocess.SubprocessError):

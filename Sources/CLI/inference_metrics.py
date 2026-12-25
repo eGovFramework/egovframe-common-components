@@ -60,7 +60,7 @@ def _update(result, model, source, **fields):
         result.setdefault(model, {}).update(values, source=source)
 
 
-def _ollama(result, models, rows):
+def _ollama(result, models, rows, get):
     seen = set()
     complete = True
     for row in rows:
@@ -76,8 +76,19 @@ def _ollama(result, models, rows):
                     parameters=_parameters(details.get('parameter_size')),
                     quantization=_quant(details.get('quantization_level')))
     if complete:
-        for model in models - seen:
+        cold = models - seen
+        for model in cold:
             _update(result, model, 'Ollama', loaded=False)
+        if cold:
+            tags = _object(get('/api/tags')).get('models')
+            for tag in tags if isinstance(tags, list) else ():
+                tag = _object(tag)
+                model = _id(tag.get('name')) or _id(tag.get('model'))
+                if model in cold:
+                    details = _object(tag.get('details'))
+                    _update(result, model, 'Ollama', disk=_positive(tag.get('size')),
+                            parameters=_parameters(details.get('parameter_size')),
+                            quantization=_quant(details.get('quantization_level')))
 
 
 def _counter(value):
@@ -126,6 +137,7 @@ def _studio(result, models, rows):
         state = row.get('state')
         loaded = state == 'loaded' if state in ('loaded', 'not-loaded') else None
         instances = row.get('loaded_instances')
+        aliases = []
         if isinstance(instances, list):
             loaded = False if not instances else None
             for instance in instances:
@@ -137,12 +149,16 @@ def _studio(result, models, rows):
                 length = _positive(_object(instance.get('config')).get('context_length'))
                 if len(instances) == 1 and length:
                     context = length
+                if key in models and alias != key and alias not in aliases and len(aliases) < 512:
+                    aliases.append(alias)
                 if alias in models and (alias != key or len(instances) > 1):
                     _update(result, alias, 'LM Studio', loaded=True, context=length or context,
-                            parameters=params, quantization=quant)
-        if key in models and not result.get(key, {}).get('loaded'):
-            _update(result, key, 'LM Studio', loaded=loaded, context=context,
-                    parameters=params, quantization=quant)
+                            original=key if alias != key else None, parameters=params, quantization=quant)
+        if key in models:
+            _update(result, key, 'LM Studio', aliases=aliases or None, disk=_positive(row.get('size_bytes')))
+            if not result.get(key, {}).get('loaded'):
+                _update(result, key, 'LM Studio', loaded=loaded, context=context,
+                        parameters=params, quantization=quant)
 
 
 _SERIES = {
@@ -251,7 +267,7 @@ def collect(models, items, get, *, base=None):
         if not owners.intersection(('lmstudio', 'lm studio', 'system')):
             rows = _object(get('/api/ps')).get('models')
             if isinstance(rows, list):
-                _ollama(result, models, rows)
+                _ollama(result, models, rows, get)
                 return result
             if 'ollama' in owners:
                 return result

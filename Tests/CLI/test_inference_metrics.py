@@ -62,11 +62,13 @@ vllm:avg_generation_throughput_toks_per_s 1e999
     def test_ollama_loaded_inventory_is_distinct_from_available_models(self):
         data = {'/api/ps': dict(models=[dict(name='a:latest', size=6000000000, size_vram=1,
                                              context_length=4096, details=dict(parameter_size='7.6B',
-                                             quantization_level='Q4_K_M')), dict(name='other')])}
+                                             quantization_level='Q4_K_M')), dict(name='other')]),
+                '/api/tags': dict(models=[dict(name='cold', size=423, details=dict(parameter_size='2B',
+                                         quantization_level='Q8_0')), dict(name='a:latest', size=10)])}
         self.assertEqual(collect(['a:latest', 'cold'], [dict(id='cold')], data.__getitem__), {
             'a:latest': dict(source='Ollama', loaded=True, context=4096, parameters='7.6B',
                              quantization='Q4_K_M', memory=6000000000),
-            'cold': dict(source='Ollama', loaded=False)})
+            'cold': dict(source='Ollama', loaded=False, disk=423, parameters='2B', quantization='Q8_0')})
 
     def test_unavailable_and_incomplete_inventory_are_not_empty_inventory(self):
         for value in ({}, {'models': [None, {'name': []}]}):
@@ -112,8 +114,15 @@ vllm:avg_generation_throughput_toks_per_s 1e999
                  max_context_length=32768, loaded_instances=[dict(id='alias', config=dict(context_length=4096))]),
             dict(key='cold', loaded_instances=[], size_bytes=12345)]}}
         self.assertEqual(collect(['alias', 'cold'], [dict(id='alias', owned_by='lmstudio')], data.__getitem__), {
-            'alias': dict(source='LM Studio', loaded=True, context=4096, parameters='3B', quantization='Q8_0'),
-            'cold': dict(source='LM Studio', loaded=False)})
+            'alias': dict(source='LM Studio', original='org/model', loaded=True, context=4096, parameters='3B', quantization='Q8_0'),
+            'cold': dict(source='LM Studio', loaded=False, disk=12345)})
+
+    def test_studio_aliases_exclude_self_duplicates_and_invalid_ids(self):
+        rows = [dict(key='base', loaded_instances=[dict(id=i) for i in ('base', 'worker', 'worker', 'bad id')])]
+        report = collect(['base'], [dict(id='base', owned_by='lmstudio')], lambda _: dict(models=rows))
+        self.assertEqual(report['base']['aliases'], ['worker'])
+        self.assertNotIn('original', report['base'])
+        self.assertNotIn('worker', report)
 
     def test_legacy_studio_state(self):
         data = {'/api/v0/models': {'data': [dict(id='a', state='not-loaded', quantization='4bit'),

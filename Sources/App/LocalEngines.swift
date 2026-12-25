@@ -5,6 +5,11 @@ import Foundation
 enum EngineSource: Equatable {
     case standard, file(URL), catalog(SplashModel)
 
+    var isCatalog: Bool {
+        if case .catalog = self { return true }
+        return false
+    }
+
     var title: String {
         switch self {
         case .standard: return ""
@@ -49,6 +54,19 @@ extension LocalLLMRuntime {
             throw SprintIssue("\(title) 실행 파일이 없습니다. 앱 설치 경로를 확인하세요.")
         }
         return url
+    }
+
+    func exitMessage(status: Int32, log: String, download: Bool, catalog: Bool) -> String {
+        if self == .splash, !download,
+           ["hf_hub_offline", "not found in cache", "not in the cache", "not cached",
+            "localentrynotfounderror"].contains(where: log.lowercased().contains) {
+            let action = catalog ? "Splash 추천 모델에서 같은 모델을 선택하고 ‘다운로드 후 실행’을 누르세요."
+                : "Splash 추천 모델에서 호환 모델과 보조 가중치를 받은 뒤 다시 연결하세요."
+            return "오프라인 실행에 필요한 모델 캐시가 없습니다. \(action)"
+        }
+        let detail = log.split(whereSeparator: \.isNewline).last.map { String($0.prefix(220)) } ?? ""
+        let safe = PeerMerge.sensitive(detail) ? "엔진 설정과 모델 호환성을 확인하세요." : detail
+        return "\(title) 종료 (\(status)) · \(safe)"
     }
 
     func arguments(_ source: EngineSource, home: URL, download: Bool) throws -> [String] {
@@ -247,9 +265,8 @@ extension LocalLLMRuntime {
                 running.remove(engine)
                 if engine == .splash { downloading = false }
                 if stopping.remove(engine) == nil && child.terminationStatus != 0 {
-                    let detail = log.split(whereSeparator: \.isNewline).last.map { String($0.prefix(220)) } ?? ""
-                    let safe = PeerMerge.sensitive(detail) ? "엔진 설정과 모델 호환성을 확인하세요." : detail
-                    messages[engine] = "\(engine.title) 종료 (\(child.terminationStatus)) · \(safe)"
+                    messages[engine] = engine.exitMessage(status: child.terminationStatus, log: log,
+                                                          download: download, catalog: source.isCatalog)
                 }
                 if restarting.remove(engine) != nil { start(engine, source: source) }
             } catch {

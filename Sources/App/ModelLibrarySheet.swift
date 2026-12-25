@@ -119,6 +119,24 @@ struct ModelLibrarySheet: View {
             }
         }
 
+        private let groupKey = "modelLibrary.lastGroup"
+
+        func reload() {
+            let group: String?
+            if let data {
+                group = data.builtIn ? nil : data.group
+            } else {
+                group = UserDefaults.standard.string(forKey: groupKey)
+            }
+            run(.status, group.map { Request(group: $0) })
+        }
+
+        private nonisolated static func fetch(_ verb: Action, _ request: Request?) throws -> LibrarySnapshot {
+            let input = try request.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+            let bytes = try queryData("models", [verb.rawValue], input: input)
+            return try JSONDecoder().decode(LibrarySnapshot.self, from: bytes)
+        }
+
         func run(_ verb: Action, _ request: Request? = nil) {
             guard !busy else { return }
             action = verb
@@ -128,9 +146,17 @@ struct ModelLibrarySheet: View {
                 defer { action = nil }
                 do {
                     let result = try await Task.detached {
-                        let input = try request.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
-                        let text = try query("models", [verb.rawValue], input: input)
-                        return try JSONDecoder().decode(LibrarySnapshot.self, from: Data(text.utf8))
+                        guard verb == .status, let group = request?.group else {
+                            return try Self.fetch(verb, request)
+                        }
+                        do {
+                            return try Self.fetch(.select, request)
+                        } catch {
+                            // Only a missing folder warrants replacing the saved selection.
+                            let current = try Self.fetch(.status, nil)
+                            guard !current.groups.contains(group) else { throw error }
+                            return current
+                        }
                     }.value
                     if verb == .plan || verb == .adapterPlan {
                         guard var request, let preview = result.preview, !preview.isEmpty,
@@ -141,6 +167,10 @@ struct ModelLibrarySheet: View {
                         request.token = token
                         review = Review(request: request, preview: preview)
                     } else {
+                        if verb == .select || verb == .create || verb == .importFile ||
+                            (verb == .status && request != nil && result.builtIn) {
+                            UserDefaults.standard.set(result.builtIn ? nil : result.group, forKey: groupKey)
+                        }
                         data = result
                         if verb == .edit { draft = nil }
                         if verb == .create {
@@ -179,9 +209,7 @@ struct ModelLibrarySheet: View {
                         }.frame(maxWidth: 260)
                     }
                     Button("로컬 목록 새로고침", systemImage: "arrow.clockwise") {
-                        if let data = model.data, !data.builtIn {
-                            model.run(.select, Request(group: data.group))
-                        } else { model.run(.status) }
+                        model.reload()
                     }.labelStyle(.iconOnly).help("로컬 목록 새로고침")
                 }
             }.padding(16).disabled(model.busy)
@@ -223,7 +251,7 @@ struct ModelLibrarySheet: View {
             let detail = choice.engine == .splash ? "Splash 호환 모델과 캐시된 DFlash2 초안 모델이 필요합니다. 텍스트 전용으로 실행합니다." : "파일을 직접 읽으며 원본은 변경하지 않습니다."
             Text(verbatim: "\(choice.file.lastPathComponent) · 127.0.0.1:\(choice.engine.port)\n\(detail) 신뢰하는 모델만 실행하세요.")
         }
-        .onAppear { if model.data == nil { model.run(.status) } }
+        .onAppear { if model.data == nil { model.reload() } }
         .onChange(of: model.data != nil) { _, loaded in
             if loaded, initialImport, let data = model.data { model.chooseFile(data) }
         }

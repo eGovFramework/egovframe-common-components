@@ -148,6 +148,62 @@ class Endpoints(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ai.address(value)
 
+    def test_loading_during_discovery_and_authenticated_inspection(self):
+        from unittest.mock import Mock
+        base=ai.address('localhost')
+        providers={ai.provider(base):ai.entry(base,['demo'],True)}
+        loading=Mock(status=503,read=Mock(return_value=b'{"error":{"message":"Loading model","type":"unavailable_error"}}'))
+        with patch.object(ai,'catalog',return_value=('',{'providers':providers})), \
+             patch.object(ai,'HTTPConnection') as client, patch.object(ai,'key',return_value='credential'):
+            conn=client.return_value
+            conn.getresponse.side_effect=[loading,Mock(status=401),loading]
+            with self.assertRaisesRegex(ValueError,'모델 로딩 중.*503.*다시 시도'):
+                ai.connect(base,True)
+            with self.assertRaisesRegex(ValueError,'모델 로딩 중.*503.*다시 시도'):
+                ai.main(['inspect',base])
+            self.assertEqual(conn.request.call_count,3)
+
+    def test_unavailable_is_not_necessarily_loading(self):
+        for status,body in [(503,b'{"error":{"message":"Loading model failed: private"}}'),
+                            (503,b'{"message":"overloaded","model":"loading"}'),
+                            (503,b'{"error":"Loading model"'),(503,bytes([255])),(503,b''),
+                            (503,b'Loading model'+b' '*8192),(500,b'Loading model')]:
+            with self.subTest(body=body[:40]), patch.object(ai,'HTTPConnection') as client:
+                response=client.return_value.getresponse.return_value
+                response.status=status
+                response.read.return_value=body
+                with self.assertRaisesRegex(ValueError,f'모델 목록 요청 실패 · HTTP {status}') as error:
+                    ai.check('localhost')
+                self.assertNotIn('private',str(error.exception))
+
+    def test_loading_and_busy_inference_do_not_replay(self):
+        for backend in (None,'studio','ollama'):
+            for body,expected in [(b'Model is loading...','모델 로딩 중.*다시 시도'),
+                                  (b'{"status":"loading model"}','모델 로딩 중.*다시 시도'),
+                                  (b'{"error":"server busy"}','실패 · HTTP 503')]:
+                with self.subTest(backend=backend,body=body), patch.object(ai,'HTTPConnection') as client:
+                    conn=client.return_value
+                    response=conn.getresponse.return_value
+                    response.status=503
+                    response.read.return_value=body
+                    with self.assertRaisesRegex(ValueError,expected):
+                        ai.completion(ai.address('localhost'),'demo','private',None,
+                                      benchmark=backend is not None,backend=backend)
+                    conn.request.assert_called_once()
+
+    def test_loading_on_tunnel_and_structured_inference(self):
+        import ax_fleet
+        import sprint_proposal
+        for module,request in [(ax_fleet,lambda:ax_fleet.request('models','credential')),
+                               (ai,lambda:sprint_proposal.complete(ai.address('localhost'),'demo',False,'private'))]:
+            with self.subTest(module=module), patch.object(module,'HTTPConnection') as client:
+                response=client.return_value.getresponse.return_value
+                response.status=503
+                response.read.return_value=b'{"error":"Loading model"}'
+                with self.assertRaisesRegex(ValueError,'모델 로딩 중.*다시 시도'):
+                    request()
+                client.return_value.request.assert_called_once()
+
     def test_auth(self):
         with patch.object(ai,'listing',side_effect=[(401,None),(200,{'data':[{'id':'org/Qwen:35b'}, {'id':'!bad'}]})]),patch.object(ai,'key',return_value='secret'):
             result=ai.check('localhost')

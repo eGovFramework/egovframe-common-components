@@ -105,6 +105,32 @@ def key(base):
     return secret
 
 
+class ModelUnavailable(ValueError):
+    pass
+
+
+def check_loading(response):
+    """Only explicit server startup messages distinguish loading from other 503s."""
+    if response.status != 503:
+        return
+    try:
+        raw = response.read(8193)
+        if len(raw) > 8192:
+            return
+        text = raw.decode().strip()
+        if text.startswith('{'):
+            data = json.loads(text)
+            error = data.get('error',data)
+            text = error.get('message',error.get('status')) if isinstance(error,dict) else error
+    except (HTTPException,OSError,ValueError,RecursionError):
+        return
+    # Never echo a provider's response: it could contain credentials or a prompt.
+    if isinstance(text,str) and re.fullmatch(
+            r'(?:loading(?: (?:the )?model)?|(?:the )?model (?:is )?(?:still )?loading)[. …]*',
+            text.strip(),re.IGNORECASE):
+        raise ModelUnavailable("모델 로딩 중 · HTTP 503 · 로딩이 끝난 뒤 다시 시도하세요.")
+
+
 def listing(base,secret=None,*,path="/v1/models"):
     url = urlsplit(base)
     client = (HTTPSConnection if url.scheme=="https" else HTTPConnection)(url.hostname,url.port,timeout=6 if path=="/v1/models" else 2)
@@ -112,6 +138,9 @@ def listing(base,secret=None,*,path="/v1/models"):
         client.request("GET",path,headers={"Authorization":"Bearer "+secret} if secret else {})
         response = client.getresponse()
         if response.status!=200:
+            if path=="/v1/models" and response.status==503:
+                check_loading(response)
+                raise ModelUnavailable("모델 목록 요청 실패 · HTTP 503 · 서버 상태를 확인하세요.")
             return response.status,None
         raw = response.read(1048577)
         require(len(raw)<=1048576,"모델 목록 크기 초과")
@@ -155,7 +184,13 @@ def check(value,candidate=None,*,inspect_models=None,benchmark_model=None):
                 return {}
         selected = [model for model in inspect_models if model in models]
         result['metrics'] = inference_metrics.collect(selected,data['data'],get,base=base) if selected else {}
-        result['usage'] = _usage(base,selected)
+        usage_models = set(selected)
+        for metric in result['metrics'].values():
+            usage_models.update(metric.get('aliases',()))
+            if 'original' in metric:
+                usage_models.add(metric['original'])
+        usage_models.intersection_update(models)
+        result['usage'] = _usage(base,usage_models)
     return result
 
 
@@ -168,6 +203,8 @@ def connect(base,automatic):
             raise
     try:
         return splash_auth.import_verified(base,config)
+    except ModelUnavailable:
+        raise
     except (OSError,ValueError,KeyError,subprocess.SubprocessError):
         raise ValueError("원격 자동 인증 실패 · SSH 연결과 키체인 권한을 확인하거나 API 키를 직접 입력하세요.") from None
 
@@ -275,7 +312,9 @@ def completion(base,model,prompt,secret,*,benchmark=False,backend=None):
     try:
         client.request("POST",path,json.dumps(body).encode(),headers)
         response=client.getresponse()
-        require(response.status==200,f"질문 전송 실패 · HTTP {response.status} · 다른 모델로 전송하지 않았습니다.")
+        check_loading(response)
+        action = "벤치마크" if benchmark else "질문 전송"
+        require(response.status==200,f"{action} 실패 · HTTP {response.status} · 다른 모델로 전송하지 않았습니다.")
         raw=response.read(1048577)
         require(len(raw)<=1048576,"모델 응답 크기 초과")
         elapsed=monotonic()-start
