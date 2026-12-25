@@ -29,7 +29,7 @@ extension PeerMerge {
     }
 
     static func apply(_ record: PeerRecord?, replacing: PeerRecord?, to data: inout SprintData,
-                      scope: PeerScope, copy: Bool, resolving: Bool = false) throws {
+                      scope: PeerScope, copy: Bool, resolving: Bool = false, titles: TitleCache? = nil) throws {
         guard let target = record ?? replacing else { return }
         try validate(target)
         guard scope.sprints.contains(target.scope), target.kind != .note || scope.notes.contains(target.id) else {
@@ -83,7 +83,8 @@ extension PeerMerge {
             if !copy && !resolving && (original?.title != title || original?.project != path) {
                 let key = normalized(title)
                 guard !data.tasks.contains(where: {
-                    $0.id != id && $0.sprintID == record.scope && $0.project == path && normalized($0.title) == key
+                    $0.id != id && $0.sprintID == record.scope && $0.project == path &&
+                        (titles?.key($0.title) ?? normalized($0.title)) == key
                 }) else { throw SprintIssue("같은 스프린트와 프로젝트에 비슷한 제목의 작업이 있습니다.") }
             }
             var task = original ?? SprintTask(id: id, sprintID: record.scope, project: path, title: title)
@@ -118,6 +119,18 @@ extension PeerMerge {
                                              tags: tags, revisions: [revision], localOnly: true))
             }
         case .device, .block: throw SprintIssue("이 항목을 작업 공간에 기록할 수 없습니다.")
+        }
+    }
+
+    // Cache by text, not task ID: earlier changes in the same batch can rename a task.
+    final class TitleCache {
+        private var keys = [String:String]()
+
+        func key(_ title: String) -> String {
+            if let cached = keys[title] { return cached }
+            let key = PeerMerge.normalized(title)
+            keys[title] = key
+            return key
         }
     }
 

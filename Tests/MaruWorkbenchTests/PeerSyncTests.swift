@@ -57,6 +57,70 @@ import Testing
         #expect(store.data.peer?.links["origin"]?.known[sprint.id]?.fields["title"] == sprint.title)
     }
 
+    @Test func pendingMergeRebasesLocalEditsAndChecksAuthorityBeforeSaving() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let (sync,store) = try endpoint(root)
+        defer { sync.stop() }
+        let sprint = Sprint(title:"초기",goal:"초기",start:Date(),end:Date().addingTimeInterval(3600))
+        try #require(store.update { $0.sprints = [sprint] })
+        var checks = 0
+        try await store.updatePeer(authorize: {
+            checks += 1
+            if checks == 2 { try #require(store.update { $0.sprints[0].goal = "동시 로컬 편집" }) }
+        }) { journal,data in
+            data.sprints[0].title = "수신 제목"
+            journal.log("peer","전달")
+        }
+        #expect(store.data.sprints.first?.goal == "동시 로컬 편집")
+        #expect(store.data.sprints.first?.title == "수신 제목")
+        #expect(sync.history.filter { $0.message == "전달" }.count == 1)
+        checks = 0
+        do {
+            try await store.updatePeer(authorize: {
+                checks += 1
+                if checks == 2 { throw PeerWireError.revoked }
+            }) { _,data in data.sprints.removeAll() }
+            Issue.record("승인 철회 후 변경이 저장됨")
+        } catch PeerWireError.revoked {}
+        store.reload()
+        #expect(store.data.sprints.first?.title == "수신 제목")
+    }
+
+    @Test func automaticBurstAcrossBatchesAcknowledgesOnlyFinalValues() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let (a,source) = try endpoint(root.appendingPathComponent("a"))
+        let (b,target) = try endpoint(root.appendingPathComponent("b"))
+        defer { a.stop(); b.stop() }
+        try await until(a,b) { a.port != nil && b.port != nil }
+        let x = a.localID,y = b.localID
+        a.connect(host:"127.0.0.1",port:try #require(b.port))
+        try await until(a,b) { a.pairing[y] != nil && b.pairing[x] != nil }
+        a.approve(y); b.approve(x)
+        try await until(a,b) { a.connected.contains(y) && b.connected.contains(x) }
+        let sprint = Sprint(title:"일괄",goal:"동기화",start:Date(),end:Date().addingTimeInterval(7200))
+        let tasks = (1...205).map { SprintTask(sprintID:sprint.id,project:"",title:"작업 \($0)") }
+        try #require(source.update { $0.sprints = [sprint]; $0.tasks = tasks })
+        var sender = try #require(a.peers.first)
+        sender.scope.sprints = [sprint.id]; sender.automatic = true
+        try a.save(sender)
+        try await until(a,b) { b.offers.contains { $0.id == sprint.id } }
+        var receiver = try #require(b.peers.first)
+        receiver.scope = sender.scope; receiver.automaticReceive = true
+        try b.save(receiver)
+        try await until(a,b) { a.pending[y] == 0 && target.data.tasks.count == tasks.count }
+        #expect(a.progress[y]?.send.completed == 206)
+        #expect(b.progress[x]?.receive.remaining == 0)
+        #expect(b.progress[x]?.receive.completed == 206)
+        #expect(Set(target.data.tasks.map(\.id)) == Set(tasks.map(\.id)))
+        for i in 1...12 { try #require(source.update { $0.tasks[0].title = "수정 \(i)" }) }
+        try await until(a,b) { a.pending[y] == 0 && target.data.tasks.first(where: { $0.id == tasks[0].id })?.title == "수정 12" }
+        #expect(b.conflicts.isEmpty && a.conflicts.isEmpty)
+        #expect(a.progress[y]?.send.completed == 1 && b.progress[x]?.receive.completed == 1)
+        #expect(target.data.tasks.count == tasks.count)
+    }
+
     @Test func crossedChangesConvergeAndRestoreDoesNotEcho() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

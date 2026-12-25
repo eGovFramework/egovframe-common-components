@@ -123,7 +123,7 @@ private final class SprintDatabase {
             return state
         }
     }
-    func save(_ state: SprintData, replacing old: SprintData) throws {
+    func save(_ state: SprintData, replacing old: SprintData, encodedLedger: Data? = nil) throws {
         let encoder = JSONEncoder()
         func sync<T: Encodable & Equatable & Identifiable>(_ kind: String, _ before: [T], _ after: [T]) throws where T.ID == UUID {
             guard before != after else { return }
@@ -161,7 +161,7 @@ private final class SprintDatabase {
             try sync("publication",old.publications,state.publications)
             try sync("calendar",old.calendarLinks,state.calendarLinks)
             try sync("trash",old.trash,state.trash)
-            if let ledger = state.peer, ledger != old.peer {
+            if let ledger = state.peer, encodedLedger != nil || ledger != old.peer {
                 if old.peer == nil {
                     // Existing v1 binaries must not silently write without journaling changes.
                     try exec("""
@@ -169,7 +169,7 @@ private final class SprintDatabase {
                     PRAGMA user_version=2;
                     """)
                 }
-                let payload = try encoder.encode(ledger)
+                let payload = try encodedLedger ?? encoder.encode(ledger)
                 try statement("INSERT OR REPLACE INTO peer_state(id,payload) VALUES(1,?)") { stmt in
                     guard payload.withUnsafeBytes({ sqlite3_bind_blob(stmt,1,$0.baseAddress,Int32($0.count),Self.transient) }) == SQLITE_OK,
                           sqlite3_step(stmt) == SQLITE_DONE else { throw failure }
@@ -230,7 +230,7 @@ extension SprintData {
             if change != data {
                 if var ledger = change.peer, change.sprints != data.sprints || change.tasks != data.tasks ||
                     change.notes != data.notes || change.blocks != data.blocks || ledger != data.peer {
-                    try ledger.capture(change)
+                    try ledger.capture(change,replacing:data)
                     change.peer = ledger
                 }
                 try database.save(change,replacing:data)
@@ -240,6 +240,37 @@ extension SprintData {
             return true
         } catch { self.error = error.localizedDescription; return false }
     }
+    // Merge immutable snapshots away from AppKit. A local edit during the await
+    // invalidates the plan; never publish it or acknowledge an unsaved batch.
+    func updatePeer<T: Sendable>(authorize: () throws -> Void,
+                                 edit: @escaping @Sendable (inout PeerLedger,inout SprintData) throws -> T) async throws -> T {
+        guard let database else { throw SprintIssue("저장소를 먼저 다시 여세요.") }
+        while true {
+            try authorize()
+            let old = data, generation = database.generation
+            let work = Task.detached(priority: .userInitiated) { () throws -> (T,SprintData,Data?) in
+                guard var journal = old.peer else { throw PeerWireError.unavailable }
+                var change = old
+                let result = try edit(&journal,&change)
+                if journal == old.peer && change == old { return (result,old,nil) }
+                try change.validate()
+                try journal.capture(change,replacing:old)
+                change.peer = journal
+                return (result,change,try JSONEncoder().encode(journal))
+            }
+            let outcome = await work.result
+            try authorize()
+            guard database.generation == generation else { continue }
+            let (result,change,encoded) = try outcome.get()
+            if let encoded {
+                try database.save(change,replacing:old,encodedLedger:encoded)
+                publish(change)
+                if !error.isEmpty { error = "" }
+            }
+            return result
+        }
+    }
+
     private func publish(_ value: SprintData) {
         if let id = selectedSprint, !value.sprints.contains(where: { $0.id == id }) { selectedSprint = nil }
         if let id = selectedTask, !value.tasks.contains(where: { $0.id == id }) { selectedTask = nil }

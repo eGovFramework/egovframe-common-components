@@ -207,25 +207,33 @@ import SwiftUI
     private var timestamps: some View {
         let last = device.lastConnected?.formatted(date: .abbreviated, time: .shortened) ?? "없음"
         let synced = device.lastSync?.formatted(date: .abbreviated, time: .shortened) ?? "없음"
-        let conflicts = sync.conflicts.filter { $0.peer == device.id }.count
+        let conflicts = sync.conflicts.lazy.filter { $0.peer == device.id }.count
+        let pending = sync.pending[device.id] ?? 0
+        let incoming = sync.incoming[device.id]?.items.count
+        let progress = connected && !device.paused ? sync.progress[device.id] : nil
+        let held = sync.held.contains(device.id)
         return VStack(alignment: .leading, spacing: 5) {
             Text("마지막 연결 \(last) · 마지막 송수신 \(synced)").font(.caption).foregroundStyle(.secondary)
             if let count = device.remoteConflicts, count > 0 {
                 WBBadge("상대 기기에서 충돌 \(count)건 검토 중", symbol: "exclamationmark.triangle", tint: .orange)
             } else if device.lastSync != nil && device.remoteConflicts == nil {
                 Text("상대 기기의 병합 결과 미확인").font(.caption).foregroundStyle(.secondary)
-            } else if device.lastSync != nil && connected && conflicts == 0 && sync.pending[device.id] == 0 && sync.incoming[device.id] == nil {
+            } else if device.lastSync != nil && connected && conflicts == 0 && pending == 0 && incoming == nil && progress?.receive.active != true {
                 Text("양쪽 충돌 없음").font(.caption).foregroundStyle(.secondary)
             }
-            HStack {
-                if let count = sync.pending[device.id], count > 0 {
-                    WBBadge(sync.held.contains(device.id) ? "상대 수신 승인 대기" : "송신 대기 \(count)건", symbol: "clock")
-                }
-                if let count = sync.incoming[device.id]?.items.count {
-                    WBBadge("수신 대기 \(count)건 · 지금 동기화로 적용", symbol: "arrow.down.circle", tint: .orange)
-                }
-                if conflicts > 0 { WBBadge("충돌 \(conflicts)건 · 검토 필요", symbol: "exclamationmark.triangle", tint: .orange) }
+            if let send = progress?.send, pending > 0 && (send.active || (send.remaining ?? 0) > 0) {
+                PeerProgressRow(direction: send, sending: true, held: held)
+            } else if pending > 0 {
+                WBBadge(held ? "상대 수신 승인 대기" : "송신 대기 \(pending)건", symbol: "clock")
+            } else if let send = progress?.send, send.completed > 0, send.remaining == 0 {
+                PeerProgressRow(direction: send, sending: true)
             }
+            if let incoming {
+                WBBadge("수신 대기 \(incoming)건 · 지금 동기화로 적용", symbol: "arrow.down.circle", tint: .orange)
+            } else if let receive = progress?.receive, receive.active || receive.completed > 0 {
+                PeerProgressRow(direction: receive, sending: false)
+            }
+            if conflicts > 0 { WBBadge("충돌 \(conflicts)건 · 검토 필요", symbol: "exclamationmark.triangle", tint: .orange) }
             if !connected, let date = device.lastConnected, Date().timeIntervalSince(date) > 900 {
                 WBNotice("15분 이상 지난 연결 기록입니다. 현재 상대 기기 상태와 다를 수 있습니다.", symbol: "clock")
             }
@@ -260,6 +268,49 @@ import SwiftUI
         change(&current)
         do { try sync.save(current); error = "" }
         catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct PeerProgressRow: View {
+    let direction: PeerProgress.Direction
+    let sending: Bool
+    var held = false
+
+    private var title: String {
+        if held { return "송신 · 상대 수신 승인 대기" }
+        if direction.active { return sending ? "송신 · 수신 확인 대기" : "수신 처리 중" }
+        if direction.remaining == 0 { return sending ? "최근 송신 완료" : "최근 수신 완료" }
+        if sending { return "송신 · 다음 변경 준비 중" }
+        return direction.total == nil ? "수신 누계" : "수신 · 다음 변경 대기"
+    }
+
+    private var summary: String {
+        let completed = direction.completed.formatted()
+        var text: String
+        if let total = direction.total, let remaining = direction.remaining {
+            text = "총 \(total.formatted())건 중 \(completed)건 완료 · \(remaining.formatted())건 남음"
+        } else {
+            text = "\(completed)건 완료 · 전체 건수 미확인"
+        }
+        if !held, let rate = direction.itemsPerSecond {
+            let speed = rate < 0.1 ? "0.1건 미만" : "\(rate.formatted(.number.precision(.fractionLength(0...1))))건"
+            text += " · 평균 초당 \(speed)"
+        }
+        return text
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(title, systemImage: sending ? "arrow.up.circle" : "arrow.down.circle")
+                .font(.callout.weight(.medium))
+            Text(verbatim: summary).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let total = direction.total, direction.completed < total {
+                ProgressView(value: Double(direction.completed), total: Double(total))
+                    .progressViewStyle(.linear).accessibilityHidden(true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -2,9 +2,14 @@ import Foundation
 
 enum PeerMerge {
     static func merge(base: PeerRecord?, local: PeerRecord?, remote: PeerRecord?) throws -> PeerRecord? {
+        for case let item? in [base, local, remote] { try validate(item) }
+        return try mergeValidated(base:base,local:local,remote:remote)
+    }
+
+    // Receive has already validated both wire endpoints before handling conflicts.
+    static func mergeValidated(base: PeerRecord?, local: PeerRecord?, remote: PeerRecord?) throws -> PeerRecord? {
         guard let identity = base ?? local ?? remote else { return nil }
         for case let item? in [base, local, remote] {
-            try validate(item)
             guard item.id == identity.id, item.kind == identity.kind, item.scope == identity.scope else {
                 throw SprintIssue("자료의 종류 또는 소속 스프린트가 다릅니다.")
             }

@@ -4,8 +4,8 @@ extension PeerMerge {
     private static let privateMaterial = try! NSRegularExpression(pattern: #"(?i)-----BEGIN|(?:ssh-(?:rsa|ed25519)|ecdsa-sha2-\S+)\s|(?:https?|ssh)://[^/\s]+@|(?:^|\s)(?:~/|/Volumes/|/private/)|(?:auth|credential|passphrase|client[_-]?secret|session[_-]?id)\s*[:=]"#)
 
     static func sensitive(_ string: String) -> Bool {
-        string.utf8.contains(0) || SprintProposalPreview.restricted(string) ||
-        privateMaterial.firstMatch(in: string, range: NSRange(string.startIndex..., in: string)) != nil
+        !string.isEmpty && (string.utf8.contains(0) || SprintProposalPreview.restricted(string) ||
+            privateMaterial.firstMatch(in: string, range: NSRange(string.startIndex..., in: string)) != nil)
     }
 
     static func strings(_ value: String) throws -> Set<String> {
@@ -177,21 +177,58 @@ extension PeerMerge {
         }
     }
 
-    static func export(_ data: SprintData, scope: PeerScope) throws -> [PeerRecord] {
+    static func offerIDs(_ data: SprintData, scope: PeerScope, origins: [UUID:String], peer: String) throws -> ([UUID],[UUID:UUID]) {
+        guard !scope.sprints.isEmpty else { return ([],[:]) }
+        var sprints = [UUID](), parents = Set<UUID>(), notes = [UUID:UUID]()
+        let duplicate = SprintIssue("공유 항목의 식별자가 중복됩니다.")
+        for sprint in data.sprints where scope.sprints.contains(sprint.id) && eligible(sprint) {
+            guard parents.insert(sprint.id).inserted else { throw duplicate }
+            if (origins[sprint.id] ?? peer) == peer { sprints.append(sprint.id) }
+        }
+        if !scope.notes.isEmpty {
+            for note in data.notes where scope.notes.contains(note.id) {
+                guard let parent = note.sprintID, parents.contains(parent), eligible(note, scope:scope) else { continue }
+                guard !parents.contains(note.id), notes.updateValue(parent, forKey:note.id) == nil else { throw duplicate }
+            }
+            if !origins.isEmpty {
+                notes = notes.filter { (origins[$0.key] ?? peer) == peer && (origins[$0.value] ?? peer) == peer }
+            }
+        }
+        return (sprints,notes)
+    }
+
+    static func export(_ data: SprintData, scope: PeerScope, changed: Set<UUID>? = nil) throws -> [PeerRecord] {
         guard !scope.sprints.isEmpty else { return [] }
-        var rows = data.sprints.compactMap { scope.sprints.contains($0.id) ? sprintRecord($0) : nil }
-        let parents = Set(rows.map(\.id))
-        var taskParents = [UUID: UUID]()
-        for task in data.tasks {
-            guard let row = taskRecord(task, scope: scope), parents.contains(row.scope) else { continue }
+        // A selected child still requires an eligible parent, even when the parent wasn't edited.
+        var rows = [PeerRecord](), parents = [UUID:Bool]()
+        func eligibleParent(_ id: UUID?) -> Bool {
+            guard let id, scope.sprints.contains(id) else { return false }
+            if let cached = parents[id] { return cached }
+            let valid = data.sprints.contains { $0.id == id && eligible($0) }
+            parents[id] = valid
+            return valid
+        }
+        for sprint in data.sprints where scope.sprints.contains(sprint.id) && changed?.contains(sprint.id) != false {
+            guard let row = sprintRecord(sprint) else { continue }
+            parents[row.id] = true
             rows.append(row)
+        }
+        var taskParents = [UUID: UUID](), requiredTasks = Set<UUID>()
+        if let changed, scope.blocks {
+            for block in data.blocks where changed.contains(block.id) { requiredTasks.insert(block.taskID) }
+        }
+        for task in data.tasks {
+            let selected = changed?.contains(task.id) != false
+            guard selected || requiredTasks.contains(task.id), eligibleParent(task.sprintID),
+                  let row = taskRecord(task, scope: scope) else { continue }
+            if selected { rows.append(row) }
             if scope.blocks { taskParents[row.id] = row.scope }
         }
-        for note in data.notes where scope.notes.contains(note.id) {
-            if let row = noteRecord(note, scope: scope), parents.contains(row.scope) { rows.append(row) }
+        for note in data.notes where scope.notes.contains(note.id) && changed?.contains(note.id) != false {
+            if eligibleParent(note.sprintID), let row = noteRecord(note, scope: scope) { rows.append(row) }
         }
         if scope.blocks {
-            for block in data.blocks {
+            for block in data.blocks where changed?.contains(block.id) != false {
                 if let parent = taskParents[block.taskID], let row = blockRecord(block, parent: parent) { rows.append(row) }
             }
         }
