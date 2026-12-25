@@ -149,7 +149,10 @@ async function refresh(resume = false) {
     }
     if ((resume || !wasReady) && ready() && thread === previousThread) suggest();
   } catch {
-    if (refreshing === request) online = false;
+    if (refreshing === request) {
+      online = false;
+      if (!projects.length) options("project", [], null, "연결 대기");
+    }
   } finally {
     if (refreshing === request) {
       refreshing = null;

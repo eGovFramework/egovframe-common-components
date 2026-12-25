@@ -59,14 +59,15 @@ button:disabled { cursor: default; opacity: .48; }
 svg { display: block; width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 header, main, footer { min-width: 0; }
 header { background: var(--surface); padding: 6px max(var(--gutter), (100% - 920px)/2) 10px; border-bottom: 1px solid var(--line); }
-.mark { width: 30px; height: 30px; padding: 3px; stroke-width: 2.6; border-radius: 9px; background: var(--accent); color: var(--on-accent); }
+.mark { border-radius: 9px; }
 .scope, #status, label, #hint, .author { color: var(--muted); font-size: 13px; }
 #memory { margin-left: auto; padding-inline: 6px; }
 #refresh { color: var(--muted); }
 .targets { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: stretch; gap: 8px; margin: 6px 0 9px; }
 .targets label { position: relative; min-width: 0; min-height: 55px; padding: 6px 10px 0; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; font-size: 12px; }
 select { display: block; width: 100%; background: var(--bg); border: 1px solid var(--line); padding: 0 8px; font-size: 16px; color: var(--ink); text-overflow: ellipsis; }
-.targets select { position: absolute; inset: 0; height: 100%; background: transparent; border: 0; padding: 16px 6px 0; font-weight: 600; }
+.targets select { appearance: none; position: absolute; inset: 0; height: 100%; background: transparent; border: 0; padding: 20px 24px 0 10px; font-weight: 600; }
+.targets label::after { content: ""; position: absolute; right: 10px; bottom: 15px; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); pointer-events: none; }
 #start { background: var(--tint); color: var(--accent); }
 #status { display: flex; align-items: baseline; gap: 8px; margin-inline: 3px; font-weight: 600; }
 #activity::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin: 0 7px 1px 0; }

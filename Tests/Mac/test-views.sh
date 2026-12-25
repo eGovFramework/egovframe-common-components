@@ -410,7 +410,10 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
             precondition(MenuGroup.matches(term).contains { EnvironmentTab.at($0) != nil })
         }
         precondition(groups.allSatisfy{$0.labels.count == $0.routes.count && $0.routes.first == $0.id})
-        precondition(MenuGroup.matches("clamav") == [8] && MenuGroup.matches("SSH") == [17])
+        precondition(MenuGroup.matches("clamav") == [8])
+        precondition(MenuGroup.matches("SSH").contains(17))
+        precondition(MenuGroup.matches("원격 SSH").contains(WorkPage.llm.rawValue))
+        precondition(MenuGroup.matches("Brain").isEmpty && MenuGroup.matches("Home-Server").isEmpty)
         precondition(MenuGroup.matches("자바없는메뉴").isEmpty)
         for id in pages.indices {
             precondition(MenuGroup.matches(pages[id]).contains(id))

@@ -16,6 +16,13 @@ extension Board {
         m.navigate(route,path:path)
     }
 
+    @ViewBuilder private var recoveryActions:some View {
+        Button("다시 확인",action:portfolio.retryInventory)
+            .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+        SettingsLink { Text("프로젝트 폴더 설정…") }
+        Button("목록으로 돌아가기"){m.navigate(18)}.keyboardShortcut(.cancelAction)
+    }
+
     @ViewBuilder var projectContent:some View {
         if let path=m.projectPath, ProjectSection.contains(selected) {
             if let project=portfolio.snapshot?.projects.first(where:{$0.path==path}) {
@@ -24,22 +31,21 @@ extension Board {
             } else if portfolio.busy {
                 WBLoading("프로젝트 확인 중…")
             } else {
-                ContentUnavailableView {
-                    Label(portfolio.error.isEmpty ? "프로젝트를 찾을 수 없습니다" : "프로젝트 목록을 읽지 못했습니다",
-                          systemImage:"folder.badge.questionmark")
-                } description:{
-                    VStack(spacing:8) {
-                        Text(verbatim:path).font(.callout.monospaced()).lineLimit(2).truncationMode(.middle)
-                            .textSelection(.enabled).help(path)
-                        Text(portfolio.error.isEmpty ? "폴더의 위치와 접근 권한을 확인하세요. 이동한 프로젝트는 목록에서 다시 선택하세요." : portfolio.error)
-                            .textSelection(.enabled)
-                    }
-                } actions:{
-                    Button("다시 확인",action:portfolio.retryInventory)
-                        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                    SettingsLink { Text("프로젝트 폴더 설정…") }
-                    Button("목록으로 돌아가기"){m.navigate(18)}.keyboardShortcut(.cancelAction)
-                  }
+                VStack(spacing:12) {
+                    WBIcon("folder.badge.questionmark",tint:.orange,size:44)
+                    Text(portfolio.error.isEmpty ? "프로젝트를 찾을 수 없습니다" : "프로젝트 목록을 읽지 못했습니다")
+                        .font(.title3.bold())
+                    Text(verbatim:path).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled).help(path)
+                    Text(portfolio.error.isEmpty ? "폴더의 위치와 접근 권한을 확인하세요. 이동한 프로젝트는 목록에서 다시 선택하세요." : portfolio.error)
+                        .foregroundStyle(.secondary).textSelection(.enabled)
+                    ViewThatFits(in:.horizontal) {
+                        HStack(spacing:10) { recoveryActions }.fixedSize()
+                        VStack(spacing:8) { recoveryActions }
+                    }.padding(.top,6)
+                }.multilineTextAlignment(.center).frame(maxWidth:420).padding(24)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+                    .background(Color(nsColor:.windowBackgroundColor))
             }
         } else {
             if selected != 18 {
