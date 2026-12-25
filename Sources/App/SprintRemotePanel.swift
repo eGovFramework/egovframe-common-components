@@ -20,59 +20,76 @@ import SwiftUI
     private var connections: [SprintConnection] { store.data.connections.filter { services[$0.service] != nil } }
     private var connection: SprintConnection? { connections.first { $0.id == selected } }
     private var spec: [String] { services[connection?.service ?? service] ?? [] }
+
     var body: some View {
-        Section("선택한 원본만 연결") {
-            Picker("연결",selection:$selected) {
-                Text("새 연결").tag(UUID?.none)
-                ForEach(connections) { row in Text(row.service+" · "+row.workspace+" · "+String(row.account.suffix(6))).tag(Optional(row.id)) }
-            }
-            if let scope = connection { manage(scope) }
-            else { setup }
-            if spec.count == 3 {
-                Text("입력 순서: "+spec[1]).font(.caption).foregroundStyle(.secondary)
-                TextField("대상 ID",text:$target).textFieldStyle(.roundedBorder)
-                if let scope = connection {
-                    Button("원본 새로고침",systemImage:"arrow.clockwise") { fetch(scope) }
-                        .disabled(!scope.active || target.isEmpty || (scope.retryAfter ?? .distantPast) > Date())
-                } else {
-                    SecureField("서비스에서 발급한 OAuth 액세스 토큰",text:$secret).textFieldStyle(.roundedBorder)
-                    Text("\(spec[0]) · 계정 확인과 선택한 원본 1건을 조회합니다. Google은 사용자 확인 및 문서 API에도 연결합니다. 저장을 승인하기 전에는 키체인에 기록하지 않습니다.").font(.caption).foregroundStyle(.secondary)
-                    Button("계정과 원본 미리보기") {
-                        fetch(SprintConnection(service:service,host:spec[0],account:"",workspace:workspace,project:project))
-                    }.disabled(secret.isEmpty || project.isEmpty || workspace.isEmpty || target.isEmpty)
-                }
-            }
-        }.disabled(!activity.isEmpty)
-        .onChange(of:selected) { _,_ in reset(); target = ""; secret = ""; notice = "" }
-        .onChange(of:service) { _,_ in reset(); target = ""; workspace = ""; secret = "" }
-        .onChange(of:[target,workspace,project,secret]) { _,_ in reset() }
-        .task {
-            do {
-                services = try await Task.detached { try JSONDecoder().decode([String:[String]].self,from:queryData("sprint-remote",["services"])) }.value
-            } catch { notice = error.localizedDescription }
-        }
+        connectionSection
+            .disabled(!activity.isEmpty)
+            .onChange(of:selected) { _,_ in reset(); target = ""; secret = ""; notice = "" }
+            .onChange(of:service) { _,_ in reset(); target = ""; workspace = ""; secret = "" }
+            .onChange(of:[target,workspace,project,secret]) { _,_ in reset() }
+            .task { await loadServices() }
         if !activity.isEmpty { WBInlineProgress(activity) }
         if !notice.isEmpty { WBNotice(notice,symbol:"info.circle") }
         if let preview { details(preview).disabled(!activity.isEmpty) }
+        if let scope = connection { publicationHistory(scope) }
+    }
+
+    private func loadServices() async {
+        do {
+            services = try await Task.detached {
+                let data = try queryData("sprint-remote", ["services"])
+                return try JSONDecoder().decode([String:[String]].self, from:data)
+            }.value
+        } catch { notice = error.localizedDescription }
+    }
+
+    private var connectionSection: some View {
+        Section("선택한 원본만 연결") {
+            Picker("연결",selection:$selected) {
+                Text("새 연결").tag(UUID?.none)
+                ForEach(connections) { row in
+                    Text(verbatim:"\(row.service) · \(row.workspace) · \(row.account.suffix(6))").tag(Optional(row.id))
+                }
+            }
+            if let scope = connection { manage(scope) }
+            else { setup }
+            if spec.count == 3 { sourceFields(host:spec[0], order:spec[1]) }
+        }
+    }
+
+    @ViewBuilder private func sourceFields(host: String, order: String) -> some View {
+        Text("입력 순서: "+order).font(.caption).foregroundStyle(.secondary)
+        TextField("대상 ID",text:$target).textFieldStyle(.roundedBorder)
         if let scope = connection {
-            let records = store.data.publications.filter { $0.connectionID == scope.id }
-            if !records.isEmpty {
-                Section("발행 이력") {
-                    ForEach(records) { item in
-                        HStack {
-                            Text(item.operation+" · "+item.target).lineLimit(2)
-                            Spacer()
-                            Text(item.state).foregroundStyle(.secondary)
-                            if item.resultID == nil {
-                                Menu("원본 확인 후 처리") {
-                                    Button("게시됨을 확인") { reconcile(item,posted:true) }
-                                    Button("미게시 확인 · 승인 폐기") { reconcile(item,posted:false) }
-                                }.fixedSize()
-                            }
+            Button("원본 새로고침",systemImage:"arrow.clockwise") { fetch(scope) }
+                .disabled(!scope.active || target.isEmpty || (scope.retryAfter ?? .distantPast) > Date())
+        } else {
+            SecureField("서비스에서 발급한 OAuth 액세스 토큰",text:$secret).textFieldStyle(.roundedBorder)
+            Text("\(host) · 계정 확인과 선택한 원본 1건을 조회합니다. Google은 사용자 확인 및 문서 API에도 연결합니다. 저장을 승인하기 전에는 키체인에 기록하지 않습니다.").font(.caption).foregroundStyle(.secondary)
+            Button("계정과 원본 미리보기") {
+                fetch(SprintConnection(service:service,host:host,account:"",workspace:workspace,project:project))
+            }.disabled(secret.isEmpty || project.isEmpty || workspace.isEmpty || target.isEmpty)
+        }
+    }
+
+    @ViewBuilder private func publicationHistory(_ scope: SprintConnection) -> some View {
+        let records = store.data.publications.filter { $0.connectionID == scope.id }
+        if !records.isEmpty {
+            Section("발행 이력") {
+                ForEach(records) { item in
+                    HStack {
+                        Text(item.operation+" · "+item.target).lineLimit(2)
+                        Spacer()
+                        Text(item.state).foregroundStyle(.secondary)
+                        if item.resultID == nil {
+                            Menu("원본 확인 후 처리") {
+                                Button("게시됨을 확인") { reconcile(item,posted:true) }
+                                Button("미게시 확인 · 승인 폐기") { reconcile(item,posted:false) }
+                            }.fixedSize()
                         }
                     }
-                }.disabled(!activity.isEmpty)
-            }
+                }
+            }.disabled(!activity.isEmpty)
         }
     }
     @ViewBuilder private var setup: some View {
