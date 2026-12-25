@@ -306,6 +306,13 @@ struct MenuGroup: Identifiable {
         if route == WorkPage.setup.rawValue {return 10}
         return route
     }
+    static let agentAreas = [
+        MenuGroup("실행과 세션","terminal",[7,WorkPage.spaces.rawValue,WorkPage.permissions.rawValue],
+                  ["실행","Herdr 공간","세션 권한"]),
+        MenuGroup("모델과 협업","person.2",[20,WorkPage.usage.rawValue,WorkPage.cooperation.rawValue],
+                  ["모델 관리","구독 및 사용량","협업 및 자동 전환"]),
+        MenuGroup("최적화와 평가","chart.bar",[26,27],["토큰 최적화","벤치마크"])
+    ]
     static let all:[MenuGroup] = {
         let tools = ToolArea.tools.flatMap(\.routes)
         let management = [WorkPage.management.rawValue,10,WorkPage.macPreferences.rawValue,5,28,WorkPage.app.rawValue]
@@ -315,7 +322,7 @@ struct MenuGroup: Identifiable {
             .init("개발/운영도구","hammer",tools,labels),
             .init("LLM 환경","cpu",[WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue] + ToolArea.llm.routes,
                   ["로컬 LLM","원격 LLM"] + ToolArea.llm.routes.map { ToolArea.llm.title+" "+pages[$0] }),
-            .init("에이전트","person.2",[7,WorkPage.spaces.rawValue,WorkPage.permissions.rawValue,61,62,20,26,27],["실행","Herdr 공간","세션 권한","구독 및 사용량","협업 및 자동 전환","모델 관리","토큰 최적화","벤치마크"]),
+            .init("에이전트","person.2",agentAreas.flatMap(\.routes),agentAreas.flatMap(\.labels)),
             .init("연결","network",[2,WorkPage.peers.rawValue,17,9,WorkPage.connectors.rawValue],["네트워크","WorkBench 기기","SSH 설정","업무 계정","외부 서비스"]),
             .init("보안","lock.shield",[8,23,4,1,25],["보안","공급망","보고서","시스템",pages[25]]),
             .init("관리","slider.horizontal.3",management,management.map { pages[$0] })
@@ -399,7 +406,10 @@ struct Board:View {
  @StateObject var inference=Standards()
  func manage(_ index:Int,_ profile:String) {
     if index==10 { installSelection(profile,[]); return }
-    if index==7 { assistants.choice=profile }
+    if index==7 {
+        assistants.choice=profile
+        assistants.openOnArrival = true
+    }
     if index==11 { runtimes.folder=nil }
     m.navigate(index)
  }
@@ -448,7 +458,9 @@ struct Board:View {
         if let page = StudioPage.at(selected) {
             if selected == 20 {
                 Section {
-                    WBNotice("에이전트가 사용할 모델을 등록하고 인증·질문 전송을 관리합니다. 서버 상태와 등록 모델은 LLM 환경에서 확인하세요.")
+                    WBSectionTitle("모델 연결", symbol: "point.3.connected.trianglepath.dotted")
+                    Text("서버를 확인하고 모델을 선택해 OMP에 등록하세요. 실행 상태와 속도는 LLM 환경에서 확인할 수 있습니다.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     ViewThatFits(in:.horizontal) {
                         HStack { modelLinks }
                         VStack(alignment:.leading,spacing:8) { modelLinks }

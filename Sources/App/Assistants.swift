@@ -17,6 +17,7 @@ struct AssistantStatus: Decodable {
 }
 
 @MainActor final class AssistantModel: ObservableObject {
+    var openOnArrival = false
     @Published var status: AssistantStatus?
     @Published var choice = "muse" {
         didSet { if choice != oldValue { draft = ""; message = ""; composing = false } }

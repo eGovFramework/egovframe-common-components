@@ -19,9 +19,7 @@ struct LocalEngineControls: View {
                 if let sample {
                     if running {
                         let memory = ByteCountFormatter.string(fromByteCount: Int64(sample.bytes), countStyle: .memory)
-                        let phase = runtime == .studio && engines.waitingForStudioCLI ? "CLI 준비 중" :
-                            sample.ready ? "API 수신 중" : runtime == .studio ? "앱 실행 중" :
-                            runtime == .splash && engines.downloading ? "다운로드·준비 중" : "프로세스 실행 중"
+                        let phase = self.phase(sample, stopping: stopping)
                         Text("\(external ? "외부 실행 · " : "")\(phase) · RSS \(sample.pids.isEmpty ? "측정 중" : memory)")
                     } else if sample.occupied && runtime != .studio {
                         Text("다른 앱이 포트 \(String(runtime.port))를 사용 중입니다.").foregroundStyle(.orange)
@@ -55,6 +53,11 @@ struct LocalEngineControls: View {
             if let source, !source.title.isEmpty, !external {
                 Text("\(managed ? "연결 모델" : "최근 선택") · \(source.title)").font(.caption).textSelection(.enabled)
             }
+            if runtime == .splash, running, !stopping, let sample, !sample.ready, !engines.splashPreparing {
+                WBNotice(sample.occupied ? "다른 프로세스가 포트 8000을 사용 중입니다." :
+                    "Splash API가 포트 8000에서 응답하지 않습니다. 다운로드 진행 상황과 실행 포트를 확인하세요.",
+                    symbol: "exclamationmark.triangle")
+            }
             if let error = engines.messages[runtime] {
                 WBNotice(error, symbol: "exclamationmark.triangle")
             }
@@ -65,6 +68,17 @@ struct LocalEngineControls: View {
             Button("강제 종료", role: .destructive) { engines.finishStudioStop(pid: pid, force: true) }
             Button("취소", role: .cancel) {}
         } message: { _ in Text("저장하지 않은 작업은 사라질 수 있습니다. WorkBench에서 실행한 LM Studio만 종료합니다.") }
+    }
+
+    private func phase(_ sample: LocalEngineSample, stopping: Bool) -> String {
+        if stopping { return "중지 중" }
+        if runtime == .studio && engines.waitingForStudioCLI { return "CLI 준비 중" }
+        if sample.ready { return "API 수신 중" }
+        if runtime == .studio { return "앱 실행 중" }
+        if runtime == .splash && engines.splashPreparing {
+            return engines.downloading ? "다운로드·API 준비 중" : "API 준비 중"
+        }
+        return "프로세스 실행 중"
     }
 }
 

@@ -131,6 +131,114 @@ def check_loading(response):
         raise ModelUnavailable("모델 로딩 중 · HTTP 503 · 로딩이 끝난 뒤 다시 시도하세요.")
 
 
+def _splash_commands(candidates,parents,workbenches):
+    # macOS KERN_PROCARGS2: executable, padding, argc strings, then environment.
+    # Never run ps with args, export command lines or decode credentials.
+    import ctypes
+    import os
+    buf = bytearray(os.sysconf('SC_ARG_MAX'))
+    output = (ctypes.c_char * len(buf)).from_buffer(buf)
+    sysctl = ctypes.CDLL(None).sysctl
+    for pid,parent in candidates:
+        size = ctypes.c_size_t(len(buf))
+        mib = (ctypes.c_int * 3)(1,49,int(pid))
+        if not sysctl(mib,3,output,ctypes.byref(size),None,0) and size.value >= 5:
+            if _splash_command(buf,size.value,pid in parents or parent in workbenches):
+                return True
+    return False
+
+
+def _splash_command(buf,size,identified):
+    argc = int.from_bytes(buf[:4],'little')
+    pos = buf.find(0,4,size)
+    if pos < 0:
+        return False
+    while pos < size and not buf[pos]:
+        pos += 1
+    def argument():
+        nonlocal pos,argc
+        if not argc:
+            return None
+        end = buf.find(0,pos,size)
+        if end < 0:
+            return None
+        start,pos,argc = pos,end+1,argc-1
+        return memoryview(buf)[start:end]
+
+    executable = argument()
+    if executable is None:
+        return False
+    path = bytes(executable)
+    first = argument()
+    while first in (b'-s',b'-u',b'-I',b'-B',b'-P'):
+        first = argument()
+    if first == b'-m':
+        if argument()!=b'server.server' or not (identified or b'/splash/' in path or b'/splash-' in path):
+            return False
+    elif first == b'serve':
+        if path.split(b'/')[-1]!=b'splash':
+            return False
+    elif first is not None and first[-len(b'/install/launcher.py'):]==b'/install/launcher.py':
+        script = bytes(first)
+        if not (b'/splash/' in script or b'/splash-' in script) or argument()!=b'serve':
+            return False
+    else:
+        return False
+    while argc:
+        arg = argument()
+        if arg is None:
+            return False
+        if arg in (b'--port',b'-p') and argument()!=b'8000':
+            return False
+        if arg[:7]==b'--port=' and arg[7:]!=b'8000':
+            return False
+        if arg==b'--host' and argument() not in (b'127.0.0.1',b'localhost',b'0.0.0.0'):
+            return False
+        if arg[:7]==b'--host=' and arg[7:] not in (b'127.0.0.1',b'localhost',b'0.0.0.0'):
+            return False
+    return True
+
+
+def _splash_starting():
+    if sys.platform!='darwin':
+        return False
+    try:
+        options = dict(capture_output=True,timeout=2,env={'LC_ALL':'C'})
+        processes = subprocess.run(['/bin/ps','-xww','-o','pid=,ppid=,etime=,state=,comm='],**options)
+        if processes.returncode:
+            return False
+        candidates = []
+        parents = set()
+        workbenches = set()
+        for row in processes.stdout.splitlines():
+            fields = row.split(None,4)
+            if len(fields)!=5:
+                continue
+            pid,parent,age,state,path = fields
+            if state[:1] in (b'Z',b'T',b'X'):
+                continue
+            if path.endswith(b'.app/Contents/MacOS/MaruWorkbench'):
+                workbenches.add(pid)
+                continue
+            if path.endswith(b'/engine/splash'):
+                parents.add(parent)
+                continue
+            name = path.rsplit(b'/',1)[-1]
+            if (name in (b'Python',b'splash') or name.startswith(b'python')) and re.fullmatch(rb'(?:00:)?0?[0-4]:[0-5]\d',age):
+                candidates.append((pid,parent))
+        if not candidates or not _splash_commands(candidates,parents,workbenches):
+            return False
+        listener = subprocess.run(['/usr/sbin/lsof','-nP','-a','-iTCP:8000','-sTCP:LISTEN','-Fp'],**options)
+        return listener.returncode==1 and not listener.stdout and not listener.stderr
+    except (OSError,ValueError,subprocess.TimeoutExpired):
+        return False
+
+
+def _check_preparation(base,error):
+    if base=='http://127.0.0.1:8000/v1' and isinstance(error,ConnectionRefusedError) and _splash_starting():
+        raise ModelUnavailable('Splash API 준비 중 · 포트 8000 수신을 시작한 뒤 다시 시도하세요.') from None
+
+
 def listing(base,secret=None,*,path="/v1/models"):
     url = urlsplit(base)
     client = (HTTPSConnection if url.scheme=="https" else HTTPConnection)(url.hostname,url.port,timeout=6 if path=="/v1/models" else 2)
@@ -145,7 +253,9 @@ def listing(base,secret=None,*,path="/v1/models"):
         raw = response.read(1048577)
         require(len(raw)<=1048576,"모델 목록 크기 초과")
         return response.status,raw.decode() if path=="/metrics" else json.loads(raw)
-    except (HTTPException,OSError):
+    except (HTTPException,OSError) as error:
+        if path=="/v1/models":
+            _check_preparation(base,error)
         raise ValueError("모델 API 연결 실패 · 주소, 포트와 서버 상태를 확인하세요.") from None
     finally:
         client.close()
@@ -335,7 +445,8 @@ def completion(base,model,prompt,secret,*,benchmark=False,backend=None):
         if isinstance(result.get('usage'),dict):
             _usage(base,[model],sample(result,elapsed))
         return answer
-    except (HTTPException,OSError):
+    except (HTTPException,OSError) as error:
+        _check_preparation(base,error)
         raise ValueError("모델 응답을 받지 못했습니다. 전송 여부가 불확실해 자동 재시도하지 않습니다.") from None
     except (TypeError,IndexError,KeyError,json.JSONDecodeError):
         raise ValueError("모델 응답 형식을 확인하세요.") from None

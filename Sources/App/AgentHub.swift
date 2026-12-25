@@ -207,6 +207,11 @@ struct AgentHub: View {
     private var terminal: LaunchTerminal? { terminalName.flatMap(LaunchTerminal.init(rawValue:)) }
     @StateObject private var session = AgentSession()
     @ViewState private var modelSearch = ""
+    private enum Mode: String, CaseIterable {
+        case managed = "관리형 협업", direct = "직접 실행", assistant = "AI 비서"
+    }
+    @ViewState private var mode: Mode = .managed
+    @ViewState private var installedOnly = false
     private var project: String? { session.folder.isEmpty ? nil : session.folder }
 
     private var modelLinks: some View {
@@ -218,6 +223,28 @@ struct AgentHub: View {
     }
 
     var body: some View {
+        Section {
+            Picker("실행 방식", selection: $mode) {
+                ForEach(Mode.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
+            }.pickerStyle(.segmented).labelsHidden().disabled(w.busy)
+        }.onAppear {
+            if assistants.openOnArrival {
+                mode = .assistant
+                assistants.openOnArrival = false
+            }
+        }
+        if mode == .assistant {
+            AssistantPanel(model:assistants)
+        } else {
+            launchContext
+            if let inventory = session.inventory {
+                if mode == .managed { managedLaunch(inventory) }
+                else { directLaunch(inventory) }
+            }
+        }
+    }
+
+    private var launchContext: some View {
         Section {
             if let inventory = session.inventory {
                 HStack(spacing: 12) {
@@ -238,6 +265,11 @@ struct AgentHub: View {
                     }
                 }
                 ManagedTerminalChoice(selection:$terminalName)
+                if !session.folder.isEmpty {
+                    Button("이 프로젝트의 세션 권한", systemImage: "hand.raised") {
+                        navigate(WorkPage.permissions.rawValue, project)
+                    }
+                }
                 if inventory.projects.isEmpty {
                     Button("프로젝트 모음", systemImage: "folder") { navigate(18, nil) }
                 }
@@ -273,7 +305,9 @@ struct AgentHub: View {
             Button("실행") { session.run(reply.launch,token:reply.token,w:w) }
             Button("취소",role:.cancel) {}
         } message: { reply in Text(verbatim:reply.message) }
-        if let inventory = session.inventory {
+    }
+
+    @ViewBuilder private func managedLaunch(_ inventory: AgentInventory) -> some View {
             let installed = inventory.tools.contains { $0.id == "omp" && !$0.path.isEmpty }
             let managed = inventory.projects.first { $0.path == session.folder }?.managed == true
             Section {
@@ -286,7 +320,8 @@ struct AgentHub: View {
                     Button("구독 및 사용량", systemImage: "chart.bar") { navigate(61, project) }
                 }
                 if !session.folder.isEmpty && !managed {
-                    WBNotice("관리형 협업은 개인 폴더의 개인 프로젝트만 지원합니다. 업무·기여 프로젝트는 일반 실행을 사용하세요.", symbol:"lock")
+                    WBNotice("관리형 협업은 개인 폴더의 개인 프로젝트만 지원합니다.", symbol:"lock")
+                    Button("직접 실행으로 전환", systemImage: "terminal") { mode = .direct }
                 }
                 if !installed && inventory.restriction.isEmpty {
                     WBNotice("관리형 실행에는 OMP 설치가 필요합니다.", symbol: "arrow.down.circle", tint: .orange)
@@ -296,6 +331,10 @@ struct AgentHub: View {
             }
             ManagedHerdr(path:session.folder,terminal:terminal?.rawValue) { navigate(WorkPage.spaces.rawValue, $0) }
                 .disabled(session.unavailable || w.busy)
+    }
+
+    @ViewBuilder private func directLaunch(_ inventory: AgentInventory) -> some View {
+            let installed = inventory.tools.filter { !$0.path.isEmpty }
             Section {
                 HStack {
                     Text(terminal?.label ?? "위에서 기본 터미널을 선택하세요.")
@@ -312,8 +351,9 @@ struct AgentHub: View {
                     HStack { modelLinks }.fixedSize()
                     VStack(alignment: .leading, spacing: 8) { modelLinks }
                 }
-                if installed && inventory.restriction.isEmpty {
-                    WBNotice("NVIDIA NIM은 관리형 자동 선택 대상이 아닙니다. 모델 관리에서 연결한 뒤 아래에서 직접 선택해 OMP를 실행하세요.", symbol: "cpu")
+                if installed.contains(where: { $0.id == "omp" }) && inventory.restriction.isEmpty {
+                    Text("OMP는 아래에서 선택한 모델로 시작합니다. NVIDIA NIM은 모델 관리에서 먼저 연결하세요.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 if !inventory.models.isEmpty {
                     let matches = modelSearch.isEmpty ? inventory.models : inventory.models.filter {
@@ -346,7 +386,15 @@ struct AgentHub: View {
                 if !inventory.modelIssue.isEmpty {
                     WBRecovery(title: "OMP 모델 목록 확인 필요", detail: inventory.modelIssue) { w.hubRefresh += 1 }
                 }
-                ForEach(inventory.tools) { tool in
+            } header: {
+                WBSectionTitle("터미널과 OMP 모델", symbol: "slider.horizontal.3")
+            }.disabled(session.loading || w.busy)
+            Section {
+                Toggle("설치된 도구만 표시", isOn: $installedOnly).toggleStyle(.switch)
+                if installedOnly && installed.isEmpty {
+                    WBNotice("설치된 도구가 없습니다. 필터를 끄면 지원하는 도구를 확인할 수 있습니다.")
+                }
+                ForEach(installedOnly ? installed : inventory.tools) { tool in
                     HStack(spacing: 12) {
                         WBIcon(tool.isIDE ? "macwindow" : tool.id == "herdr" ? "rectangle.3.group" : "terminal", tint: tool.path.isEmpty ? .secondary : .indigo, size: 28)
                         VStack(alignment:.leading,spacing:4) {
@@ -372,12 +420,10 @@ struct AgentHub: View {
                     }
                 }
             } header: {
-                WBSectionTitle("일반 실행", symbol: "terminal")
+                WBSectionTitle("직접 실행 · \(installed.count)/\(inventory.tools.count)개 설치됨", symbol: "terminal")
             } footer: {
                 Text("현재 사용자 프로세스 이름으로 확인하므로 스크립트로 실행한 도구는 감지되지 않을 수 있습니다.")
             }
             .disabled(session.loading || w.busy)
-        }
-        AssistantPanel(model:assistants)
     }
 }

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import socket
 import tempfile
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -248,6 +249,16 @@ class HerdrSpaces(unittest.TestCase):
                 spaces.command(args)
         self.assertEqual(len(self.snapshot['workspaces']),1)
         result = spaces.command(['start',row['id'],'codex',row['permission'],'off'])
+        self.assertEqual(result['projects'][0]['agents'][0]['kind'],'codex')
+
+    def test_desktop_launch_accepts_decomposed_permission_but_not_a_different_mode(self):
+        import spaces
+        row = h.inventory()['projects'][0]
+        args = ['start',row['id'],'codex']
+        with self.assertRaisesRegex(ValueError,'세션 권한'):
+            spaces.command([*args,unicodedata.normalize('NFD','전체 허용'),'off'])
+        self.assertFalse(self.snapshot['agents'])
+        result = spaces.command([*args,unicodedata.normalize('NFD',row['permission']),'off'])
         self.assertEqual(result['projects'][0]['agents'][0]['kind'],'codex')
 
     def test_consent_changed_during_workspace_creation_stops_dispatch(self):

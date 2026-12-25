@@ -261,6 +261,7 @@ private struct MacInferenceInventory: View {
             }
             if let installed = state.installed {
                 ForEach(LocalLLMRuntime.allCases) { runtime in
+                    let externalSplash = runtime == .splash && engines.samples[runtime]?.pids.isEmpty == false
                     HStack {
                         VStack(alignment: .leading) {
                             Text(runtime.title).font(.headline)
@@ -279,6 +280,8 @@ private struct MacInferenceInventory: View {
                                 Text("직접 관리").font(.caption).foregroundStyle(.secondary)
                                     .help("Homebrew 설치 기록과 실행 경로가 일치하지 않아 앱에서 삭제할 수 없습니다.")
                             }
+                        } else if externalSplash {
+                            WBBadge("외부 실행", tint: .secondary)
                         } else if let requirement = runtime.requirement {
                             Text(requirement).font(.caption).foregroundStyle(.secondary)
                         } else {
@@ -286,7 +289,7 @@ private struct MacInferenceInventory: View {
                                 .disabled(!state.hasBrew || state.operation != nil)
                         }
                     }
-                    if installed.contains(runtime) {
+                    if installed.contains(runtime) || externalSplash {
                         LocalEngineControls(runtime: runtime, disabled: state.operation != nil && runtime == .ollama,
                                             openLibrary: openLibrary)
                     }
@@ -357,12 +360,17 @@ private struct EndpointStatus: View {
         var usage: [String: LLMTokenUsage]?
     }
     let endpoint: LLMEndpoint
+    @ObservedObject private var engines = LocalEngines.shared
     @ViewState private var running: String?
     @ViewState private var benchmarks: [String: LLMBenchmark] = [:]
     @ViewState private var failure: (model: String, message: String)?
     @ViewState private var result: Response?
     @ViewState private var busy = false
     @ViewState private var issue = ""
+
+    private var preparing: Bool {
+        !endpoint.remote && endpoint.base == "http://127.0.0.1:8000/v1" && engines.splashPreparing
+    }
 
     var body: some View {
         Section {
@@ -372,11 +380,14 @@ private struct EndpointStatus: View {
                 if busy { ProgressView().controlSize(.small) }
                 Button(issue.isEmpty ? "상태 확인" : "다시 확인", systemImage: "arrow.clockwise") {
                     Task { await inspect() }
-                }.disabled(busy || running != nil).fixedSize()
+                }.disabled(busy || running != nil || preparing).fixedSize()
             }
             Text(verbatim: endpoint.base).font(.callout.monospaced()).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-            if !issue.isEmpty {
+            if preparing {
+                WBNotice("Splash API 준비 중 · 포트 8000 수신을 시작한 뒤 상태를 확인하세요.", symbol: "hourglass", tint: .blue)
+            }
+            if !issue.isEmpty && !(preparing && issue.contains("Splash API 준비 중")) {
                 requestNotice(issue).textSelection(.enabled)
             }
             if let result {
@@ -414,26 +425,36 @@ private struct EndpointStatus: View {
                         } else {
                             BenchmarkButton(base: endpoint.base, model: model) {
                                 Task { await benchmark(model) }
-                            }.disabled(running != nil)
+                            }.disabled(running != nil || preparing)
                         }
-                        if let failure, failure.model == model {
+                        if let failure, failure.model == model, !(preparing && failure.message.contains("Splash API 준비 중")) {
                             requestNotice(failure.message, prefix: "벤치마크 실패 · ")
                         }
                     }
                 }
             }
         }
+        .onChange(of: preparing) { _, active in
+            if active {
+                result = nil
+                benchmarks.removeAll()
+                if issue.contains("모델 API 연결 실패") { issue = "" }
+            } else {
+                if issue.contains("Splash API 준비 중") { issue = "" }
+                if failure?.message.contains("Splash API 준비 중") == true { failure = nil }
+            }
+        }
     }
 
     private func requestNotice(_ message: String, prefix: String = "") -> some View {
-        let loading = message.contains("모델 로딩 중 · HTTP 503")
+        let loading = message.contains("모델 로딩 중 · HTTP 503") || message.contains("Splash API 준비 중")
         return WBNotice(loading ? message : prefix + message,
                         symbol: loading ? "hourglass" : "exclamationmark.triangle",
                         tint: loading ? .blue : .orange)
     }
 
     private func benchmark(_ model: String) async {
-        guard running == nil, !busy, result?.models.contains(model) == true else { return }
+        guard running == nil, !busy, !preparing, result?.models.contains(model) == true else { return }
         running = model
         defer { running = nil }
         failure = nil
@@ -454,7 +475,7 @@ private struct EndpointStatus: View {
     }
 
     private func inspect() async {
-        guard !busy, running == nil else { return }
+        guard !busy, running == nil, !preparing else { return }
         busy = true
         defer { busy = false }
         issue = ""

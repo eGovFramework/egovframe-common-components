@@ -164,6 +164,34 @@ struct WorkbenchPicker: View {
     }
 }
 
+private struct AgentNavigation: View {
+    @Binding var selection: Int
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 14) {
+                ForEach(MenuGroup.agentAreas) { area in
+                    if area.id != 7 { Divider().frame(height: 48) }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(area.title).font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.leading, 10)
+                        WorkbenchPicker(title: area.title, routes: area.routes, labels: area.labels, selection: $selection)
+                    }
+                }
+            }.fixedSize()
+            if let area = MenuGroup.agentAreas.first(where: { $0.routes.contains(selection) }) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Picker("에이전트 작업", selection: Binding(get: { area.id }, set: { selection = $0 })) {
+                        ForEach(MenuGroup.agentAreas) { item in
+                            Text(item.title).tag(item.id)
+                        }
+                    }.pickerStyle(.segmented).labelsHidden()
+                    WorkbenchPicker(title: area.title, routes: area.routes, labels: area.labels, selection: $selection)
+                }
+            }
+        }
+    }
+}
+
 extension Board {
     func checks(_ area:ToolArea) -> Standards {
         switch area.id {
@@ -250,6 +278,8 @@ extension Board {
             }
             WorkbenchPicker(title:"도구",routes:area.routes,labels:area.routes.map { pages[$0] },
                             selection:Binding(get:{selected},set:jump))
+        } else if group.id == 7 {
+            AgentNavigation(selection: Binding(get:{selected}, set:jump))
         } else if group.id != WorkPage.macLLM.rawValue {
             WorkbenchPicker(title:group.title,routes:group.routes,labels:group.labels,
                             selection:Binding(get:{MenuGroup.parent(selected)},set:jump))

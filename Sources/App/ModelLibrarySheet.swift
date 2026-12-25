@@ -101,21 +101,40 @@ struct ModelLibrarySheet: View {
             }
         }
 
+        weak var importHost: NSView?
+        private var pendingImport: LibrarySnapshot?
+        private var importPanel: NSOpenPanel?
+
         func chooseFile(_ data: LibrarySnapshot) {
+            guard importPanel == nil else { return }
+            pendingImport = data
+            presentImportIfReady()
+        }
+
+        func cancelImport() {
+            pendingImport = nil
+            let panel = importPanel
+            importPanel = nil
+            panel?.cancel(nil)
+        }
+
+        func presentImportIfReady() {
+            guard let data = pendingImport, let window = importHost?.window else { return }
+            pendingImport = nil
+            let group = data.importGroup
             let panel = NSOpenPanel()
+            importPanel = panel
             panel.title = "GGUF 파일 추가"
             panel.prompt = "복사하여 추가"
             let destination = data.groups.contains(data.importGroup) ? "폴더에" : "폴더를 만들어"
             panel.message = "선택한 파일을 ‘\(data.importGroup)’ \(destination) 복사합니다. 원본은 유지하며 기존 파일을 덮어쓰지 않습니다."
             panel.resolvesAliases = false
             if let type = UTType(filenameExtension: "gguf") { panel.allowedContentTypes = [type] }
-            guard let window = NSApp.keyWindow else {
-                failure = "보관함 창을 선택한 뒤 다시 시도하세요."
-                return
-            }
-            panel.beginSheetModal(for: window) { [weak self] response in
+            panel.beginSheetModal(for: window) { [weak self, weak panel] response in
+                guard let self, let panel, self.importPanel === panel else { return }
+                self.importPanel = nil
                 guard response == .OK, let url = panel.url else { return }
-                self?.run(.importFile, Request(group: data.importGroup, path: url.path))
+                self.run(.importFile, Request(group: group, path: url.path))
             }
         }
 
@@ -186,6 +205,30 @@ struct ModelLibrarySheet: View {
         }
     }
 
+    // Quick import can finish loading before the library sheet has a window.
+    private struct ImportHost: NSViewRepresentable {
+        let model: Library
+
+        final class HostView: NSView {
+            weak var model: Library?
+
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                guard window != nil else { return }
+                Task { @MainActor [weak self] in self?.model?.presentImportIfReady() }
+            }
+        }
+
+        func makeNSView(context: Context) -> HostView {
+            let view = HostView()
+            view.model = model
+            model.importHost = view
+            return view
+        }
+
+        func updateNSView(_ view: HostView, context: Context) {}
+    }
+
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model = Library()
     private struct Launch {
@@ -251,7 +294,9 @@ struct ModelLibrarySheet: View {
             let detail = choice.engine == .splash ? "Splash 호환 모델과 캐시된 DFlash2 초안 모델이 필요합니다. 텍스트 전용으로 실행합니다." : "파일을 직접 읽으며 원본은 변경하지 않습니다."
             Text(verbatim: "\(choice.file.lastPathComponent) · 127.0.0.1:\(choice.engine.port)\n\(detail) 신뢰하는 모델만 실행하세요.")
         }
+        .background { ImportHost(model: model) }
         .onAppear { if model.data == nil { model.reload() } }
+        .onDisappear { model.cancelImport() }
         .onChange(of: model.data != nil) { _, loaded in
             if loaded, initialImport, let data = model.data { model.chooseFile(data) }
         }

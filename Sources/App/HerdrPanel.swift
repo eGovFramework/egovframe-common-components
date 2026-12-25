@@ -5,6 +5,7 @@ import CoreImage.CIFilterBuiltins
 private struct SpaceList: Decodable, Equatable {
     struct Agent: Decodable, Identifiable, Equatable {
         let id, name, kind, state:String
+        var ready: Bool { state == "idle" || state == "done" }
         var status: String {
             switch state {
             case "working": "작업 중"
@@ -351,67 +352,103 @@ struct HerdrPanel:View {
     @ViewState private var action:[String] = []
     private var projects:[SpaceList.Project] { model.list?.projects ?? [] }
     private var selected:SpaceList.Project? { projects.first { $0.path == selection } }
-    private var missing:Int { projects.filter { $0.space.isEmpty }.count }
-    var body:some View {
+    private var missing:Int { projects.reduce(0) { $0 + ($1.space.isEmpty ? 1 : 0) } }
+
+    private var overview: some View {
         Section {
-            HStack(spacing: 12) {
-                if let list = model.list {
-                    WBMetric("Herdr", value: list.online ? "연결됨" : "연결 안 됨", symbol: "rectangle.3.group", tint: list.online ? .teal : .orange)
-                    WBMetric("프로젝트", value: "\(projects.count)개", symbol: "folder")
-                    WBMetric("실행 중", value: "\(projects.reduce(0){$0+$1.running})개", symbol: "terminal", tint: .teal)
-                } else if model.issue.isEmpty {
-                    WBLoading("공간 확인 중…")
-                } else {
-                    WBNotice("공간 상태 미확인", tint: .orange)
+            if let list = model.list {
+                let unlinked = missing
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 124))], alignment: .leading, spacing: 12) {
+                    WBMetric("전용 세션", value: model.readError ? "미확인" : list.online ? "연결됨" : "연결 안 됨",
+                             symbol: "rectangle.3.group", tint: list.online && !model.readError ? .teal : .orange)
+                    WBMetric("공간 연결", value: "\(projects.count - unlinked) / \(projects.count)", symbol: "folder")
+                    WBMetric("전체 에이전트", value: "\(projects.reduce(0){$0+$1.running})개 실행", symbol: "terminal", tint: .teal)
                 }
-                Spacer(minLength: 0)
-                if model.refreshing && model.list != nil {
-                    ProgressView().controlSize(.small).accessibilityLabel("공간 목록 새로고침 중")
-                } else if !model.readError {
-                    Button("목록 새로고침",systemImage:"arrow.clockwise"){model.update()}
-                        .labelStyle(.iconOnly).help("공간 목록 새로고침")
+                if !model.readError && !list.message.isEmpty { WBNotice(list.message) }
+                if !model.readError {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { inventoryActions(unlinked) }.fixedSize()
+                        VStack(alignment: .leading, spacing: 8) { inventoryActions(unlinked) }
+                    }
                 }
+            } else if model.issue.isEmpty {
+                WBLoading("공간 확인 중…")
             }
-            if let message=model.list?.message, !message.isEmpty { WBNotice(message) }
             HerdrIssue(model: model)
-            if !model.activity.isEmpty { ProgressView(model.activity).controlSize(.small) }
+            if !model.activity.isEmpty { WBInlineProgress(model.activity) }
             Toggle("프로젝트 목록에 에이전트 수 표시",isOn:$tracking)
-            if missing > 0 {
-                Button("미연결 \(missing)개 동기화…", systemImage: "arrow.triangle.2.circlepath"){action=["sync"]}
-                    .disabled(model.readError)
+        } header: {
+            WBSectionTitle("프로젝트와 공간", symbol: "rectangle.3.group")
+        }.disabled(!model.activity.isEmpty)
+    }
+
+    @ViewBuilder private func inventoryActions(_ unlinked: Int) -> some View {
+        if model.refreshing {
+            WBInlineProgress("목록 새로고침 중…")
+        } else {
+            Button("목록 새로고침",systemImage:"arrow.clockwise"){model.update()}
+        }
+        if unlinked > 0 {
+            Button("미연결 \(unlinked)개 동기화…", systemImage: "arrow.triangle.2.circlepath"){action=["sync"]}
+        }
+    }
+
+    private func launcherSection(_ p: SpaceList.Project) -> some View {
+        Section {
+            if p.agents.isEmpty {
+                WBNotice(p.spaceAgents.isEmpty
+                         ? "채팅할 에이전트가 없습니다. 아래에서 시작한 뒤 입력 대기 상태가 되면 요청을 보낼 수 있습니다."
+                         : "이 공간에 현재 권한과 일치하는 채팅 세션이 없습니다. 기존 터미널은 그대로 두고 새 에이전트를 시작하세요.",
+                         symbol: "bubble.left")
             }
-            Picker("저장소",selection:$selection) {
-                Text("프로젝트 선택").tag("")
-                ForEach(projects) { p in Text(p.label+" · \(p.running)개 실행").tag(p.path) }
-            }.font(.headline)
+            HStack {
+                WBBadge(p.permission, symbol: "lock.shield", tint: p.permission == "전체 허용" ? .orange : .indigo)
+                Spacer(minLength: 0)
+                Button("세션 권한", systemImage: "slider.horizontal.3") { navigate(WorkPage.permissions.rawValue, p.path) }
+            }
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:150))],alignment:.leading) {
+                ForEach(Self.launchers,id:\.id) { tool in
+                    Button {
+                        action=["start",p.id,tool.id,p.permission,p.predictions ? "on":"off"]
+                    } label: {
+                        Text(tool.name+" 시작…").frame(maxWidth: .infinity)
+                    }.disabled(tool.native && p.permission != "직접 승인")
+                }
+            }.buttonStyle(.bordered).disabled(model.readError)
+            WBNotice("Antigravity·Copilot·Muse CLI는 직접 승인에서만 시작합니다.", symbol: "lock")
+            DisclosureGroup("OMP 모델 선택 안내") {
+                WBNotice("Herdr의 OMP는 모델을 자동으로 선택하며 NVIDIA NIM은 제외됩니다. NIM은 에이전트 실행 → 일반 실행에서 OMP 모델로 직접 선택하세요.", symbol: "cpu")
+                HStack {
+                    Button("에이전트 실행", systemImage: "terminal") { navigate(7, p.path) }
+                    Button("모델 관리", systemImage: "slider.horizontal.3") { navigate(20, p.path) }
+                }
+            }
+        } header: {
+            WBSectionTitle("채팅용 에이전트 시작", symbol: "person.badge.plus")
+        }.disabled(!model.activity.isEmpty)
+    }
+
+    private var projectSection: some View {
+        Section {
+            if !projects.isEmpty {
+                Picker("저장소",selection:$selection) {
+                    Text("프로젝트 선택").tag("")
+                    ForEach(projects) { p in
+                        Text("\(p.label) · \(p.space.isEmpty ? "미연결" : "연결됨") · \(p.running)개 실행").tag(p.path)
+                    }
+                }.font(.headline)
+            }
             if let p = selected {
                 Text(verbatim:p.path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                 ManagedTerminalChoice(selection:$terminal)
                 HerdrLaunchControls(space:p.space, working:p.working, personal:p.personalAllowed,
-                                    ready:terminal != nil && !model.readError) {
+                                    ready:terminal.flatMap { LaunchTerminal(rawValue: $0) } != nil && !model.readError) {
                     if let terminal { model.update(["open",p.id,terminal]) }
                 } openOMP: {
                     if let terminal { action=["start",p.id,"omp",p.permission,p.predictions ? "on":"off",terminal] }
                 }
                 SpaceAgents(project:p)
-                if p.personalAllowed {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("채팅용 에이전트 · \(p.permission)",systemImage: "lock.shield").font(.headline)
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:140))],alignment:.leading) {
-                            ForEach(Self.launchers,id:\.id) { tool in
-                                Button(tool.name+" 시작…") {
-                                    action=["start",p.id,tool.id,p.permission,p.predictions ? "on":"off"]
-                                }.disabled(tool.native && p.permission != "직접 승인")
-                            }
-                        }.buttonStyle(.bordered).disabled(model.readError)
-                        WBNotice("Antigravity·Copilot·Muse CLI는 직접 승인에서만 시작합니다.")
-                        WBNotice("Herdr의 OMP는 모델을 자동으로 선택하며 NVIDIA NIM은 제외됩니다. NIM은 에이전트 실행 → 일반 실행에서 OMP 모델로 직접 선택하세요.", symbol: "cpu")
-                        HStack {
-                            Button("에이전트 실행", systemImage: "terminal") { navigate(7, p.path) }
-                            Button("모델 관리", systemImage: "slider.horizontal.3") { navigate(20, p.path) }
-                        }
-                    }
-                } else {
+                if !p.personalAllowed {
                     WBNotice("채팅용 에이전트와 작업 기억은 개인 프로젝트에서만 사용할 수 있습니다.", symbol: "lock")
                 }
             } else if model.list != nil {
@@ -419,8 +456,12 @@ struct HerdrPanel:View {
                 if projects.isEmpty { Button("프로젝트 모음", systemImage: "folder") { navigate(18, nil) } }
             }
         } header: {
-            WBSectionTitle("프로젝트와 공간", symbol: "rectangle.3.group")
+            WBSectionTitle("프로젝트 열기", symbol: "folder")
         }.disabled(!model.activity.isEmpty)
+    }
+
+    var body:some View {
+        overview
         .task(id:phase) {
             if model.list == nil && phase != .active { model.update() }
             if UserDefaults.standard.object(forKey:"herdrTracking")==nil { tracking=true; UserDefaults.standard.set(true,forKey:"herdrTracking") }
@@ -429,7 +470,7 @@ struct HerdrPanel:View {
         .onChange(of:projects.map(\.path),initial:true){ _,paths in
             if !paths.contains(selection) { selection = initialPath.flatMap { paths.contains($0) ? $0:nil } ?? "" }
         }
-        .onChange(of:initialPath){_,path in selection=path ?? ""}
+        .onChange(of:initialPath){_,path in selection=projects.first { $0.path == path }?.path ?? ""}
         .confirmationDialog(action.first=="sync" ? "미연결 프로젝트의 공간을 만들까요?":"새 채팅 에이전트를 시작할까요?",isPresented:Binding(get:{!action.isEmpty},set:{if !$0 { action=[] }}),titleVisibility:.visible,presenting:action.isEmpty ? nil:action) { args in
             Button(args.first=="sync" ? "공간 동기화":"시작"){model.update(args)}
         } message:{ args in
@@ -444,8 +485,10 @@ struct HerdrPanel:View {
                 Text("\(name) · \(tool?.name ?? args[2]) · \(args[3])\n\(opening)\(policy) 모델 사용량이 차감될 수 있고, 입력 및 프로젝트 자료가 제공자에게 전달될 수 있습니다.\(warning)")
             }
         }
+        if model.list != nil { projectSection }
         if let p=selected, p.personalAllowed {
-            SpaceComposer(project:p).id(p.id).disabled(model.readError)
+            launcherSection(p)
+            SpaceComposer(project:p).id(p.id).disabled(model.readError || !model.activity.isEmpty)
         }
         MobileControls()
     }
@@ -483,9 +526,10 @@ private struct SpaceComposer:View {
     @ViewState private var sending = false
     @ViewState private var suggestions:[String] = []
     @FocusState private var focused:Bool
-    private var ready:Bool { project.agents.contains { $0.id==agent && ["idle","done"].contains($0.state) } }
+    private var selected: SpaceList.Agent? { project.agents.first { $0.id == agent } }
+    private var ready:Bool { selected?.ready == true }
     var body:some View {
-        if !project.agents.isEmpty { chat }
+        if !project.agents.isEmpty || !draft.isEmpty || !reply.isEmpty || sending || !issue.isEmpty { chat }
         Section {
             HStack {
                 if let memory {
@@ -494,13 +538,24 @@ private struct SpaceComposer:View {
                     }))
                 }
                 Spacer()
-                Button("기억 새로고침",systemImage:"arrow.clockwise"){Task {await recall("status")}}.labelStyle(.iconOnly)
+                if recalling {
+                    WBInlineProgress("기억 갱신 중…")
+                } else {
+                    Button("기억 새로고침",systemImage:"arrow.clockwise"){Task {await recall("status")}}.help("작업 기억 새로고침")
+                }
             }
             WBNotice("켜면 최근 요청과 추천을 이 Mac에 저장하고, 직접 전송한 추천을 비슷한 상황에 우선 제안합니다. 민감한 내용은 입력하지 마세요.", symbol: "internaldrive")
-            if !memoryIssue.isEmpty {Text(memoryIssue).foregroundStyle(.orange)}
+            if !memoryIssue.isEmpty {
+                WBNotice(memoryIssue, symbol: "exclamationmark.triangle", tint: .orange).textSelection(.enabled)
+            } else if let memory, memory.enabled && memory.items.isEmpty {
+                WBNotice("저장된 요청과 추천이 없습니다.", symbol: "clock")
+            }
             if let memory, !memory.items.isEmpty {
                 DisclosureGroup("저장된 요청과 추천 \(memory.items.count)개 · 입력창에 복원") {
                     WBNotice("복원은 입력창만 채웁니다. 완료 미확인 요청은 실행 여부를 먼저 확인하세요.", tint: .orange)
+                    if !ready || !draft.isEmpty {
+                        WBNotice("입력 대기 또는 완료 상태의 에이전트를 선택하고 입력창을 비우면 복원할 수 있습니다.", symbol: "bubble.left")
+                    }
                     ForEach(memory.items){item in
                         HStack {
                             VStack(alignment:.leading, spacing: 4){
@@ -525,10 +580,22 @@ private struct SpaceComposer:View {
     private var chat:some View {
         Section {
             Picker("에이전트",selection:$agent) {
+                if selected == nil { Text(agent.isEmpty ? "에이전트 선택" : "기존 세션 연결 안 됨").tag(agent) }
                 ForEach(project.agents){a in Text(a.name+" · "+a.status).tag(a.id)}
             }.disabled(sending)
-            .onChange(of:project.agents.map(\.id),initial:true){_,ids in if !ids.contains(agent){ agent=ids.first ?? "" } }
-            .onChange(of:agent){_,_ in previous=""; draft=""; reply=""; suggestions=[]; issue="" }
+            .onChange(of:project.agents.map(\.id),initial:true){_,ids in
+                if agent.isEmpty { agent = project.agents.first(where: \.ready)?.id ?? ids.first ?? "" }
+            }
+            .onChange(of:agent){_,_ in previous=""; reply=""; suggestions=[]; issue="" }
+            if sending {
+                WBInlineProgress("답변 대기 중… 승인 요청은 Mac의 Herdr에서 확인하세요.")
+            } else if selected == nil && !agent.isEmpty {
+                WBNotice("선택한 세션에 연결할 수 없습니다. 전송 전에 에이전트와 요청 내용을 다시 확인하세요.", symbol: "exclamationmark.triangle", tint: .orange)
+            } else if let selected, !selected.ready {
+                WBNotice(selected.state == "working" ? "작업이 끝나면 다음 요청을 보낼 수 있습니다." : "Mac의 Herdr에서 세션 상태와 승인 요청을 확인하세요.",
+                         symbol: selected.state == "working" ? "clock" : "exclamationmark.circle",
+                         tint: selected.state == "working" ? .secondary : .orange)
+            }
             if !reply.isEmpty { ScrollView { Text(verbatim:reply).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }.frame(maxHeight:200) }
             if !issue.isEmpty { WBNotice(issue, symbol: "exclamationmark.triangle", tint: .orange) }
             let length = draft.count

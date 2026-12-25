@@ -148,6 +148,57 @@ class Endpoints(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ai.address(value)
 
+    def test_splash_launch_identity_and_bind_options(self):
+        def recognized(args,child=False):
+            buf = len(args).to_bytes(4,'little') + b'/python\0\0' + b'\0'.join(args) + b'\0--port\09000\0'
+            return ai._splash_command(buf,len(buf),child)
+        server = [b'python3',b'-u',b'-m',b'server.server']
+        launcher = [b'python3',b'/opt/splash/install/launcher.py',b'serve']
+        self.assertTrue(recognized(launcher+[b'--model',b'private',b'--port',b'8000']))
+        self.assertTrue(recognized(server,True))
+        self.assertTrue(recognized([b'/opt/splash/python/bin/python3',*server[1:]]))
+        self.assertTrue(recognized([b'/opt/bin/splash',b'serve']))
+        self.assertFalse(recognized(server))
+        self.assertFalse(recognized(server+[b'--port=8001'],True))
+        self.assertFalse(recognized(launcher+[b'--host',b'192.168.1.2']))
+        self.assertFalse(recognized([b'python3',b'/other/install/launcher.py',b'serve']))
+
+    def test_splash_recent_process_needs_unoccupied_port(self):
+        from subprocess import CompletedProcess
+        for age,state,listener,expected in [(b'04:59',b'S+',b'',True),(b'05:00',b'S',b'',False),
+                                            (b'00:01',b'Z',b'',False),(b'00:02',b'S',b'p999',False)]:
+            ps = b'71 70 00:01 S /opt/splash/engine/splash\n70 1 '+age+b' '+state+b' python3.13'
+            results = [CompletedProcess([],0,ps,b''),CompletedProcess([],0 if listener else 1,listener,b'')]
+            with self.subTest(age=age),patch.object(ai.sys,'platform','darwin'), \
+                    patch.object(ai.subprocess,'run',side_effect=results),patch.object(ai,'_splash_commands',return_value=True):
+                self.assertEqual(ai._splash_starting(),expected)
+
+    def test_splash_check_registration_and_benchmark_do_not_retry_or_write(self):
+        base = ai.address('localhost:8000')
+        endpoint = dict(base=base,transport='loopback',models=['demo'])
+        for action in (lambda:ai.connect(base,True),lambda:ai.register(base,'demo',False),
+                       lambda:ai.check(base,inspect_models=['demo']),lambda:ai.benchmark(endpoint,'demo'),
+                       lambda:ai.completion(base,'demo','private',None,benchmark=True)):
+            with patch.object(ai,'_splash_starting',return_value=True),patch.object(ai,'HTTPConnection') as client, \
+                    patch.object(ai,'save') as save:
+                client.return_value.request.side_effect = ConnectionRefusedError('private')
+                with self.assertRaisesRegex(ai.ModelUnavailable,'Splash API 준비 중.*다시 시도') as caught:
+                    action()
+                self.assertNotIn('private',str(caught.exception))
+                client.return_value.request.assert_called_once()
+                save.assert_not_called()
+
+    def test_splash_preparation_never_relabels_unrelated_failures(self):
+        for value,error,starting in [('localhost:8000',ConnectionRefusedError(),False),
+                                     ('localhost:8000',TimeoutError(),True),('localhost:8000',ConnectionResetError(),True),
+                                     ('localhost:8001',ConnectionRefusedError(),True),
+                                     ('100.80.1.2:8000',ConnectionRefusedError(),True)]:
+            with self.subTest(value=value),patch.object(ai,'HTTPConnection') as client, \
+                    patch.object(ai,'_splash_starting',return_value=starting):
+                client.return_value.request.side_effect = error
+                with self.assertRaisesRegex(ValueError,'모델 API 연결 실패'):
+                    ai.listing(ai.address(value))
+
     def test_loading_during_discovery_and_authenticated_inspection(self):
         from unittest.mock import Mock
         base=ai.address('localhost')

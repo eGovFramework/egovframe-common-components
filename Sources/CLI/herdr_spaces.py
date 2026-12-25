@@ -377,8 +377,10 @@ def start(project_id,kind,expected=None,predictions=None,*,focus_agent=False):
         projects,roots = _projects(cfg)
         row = _project(projects,project_id)
         mode = permissions.effective(row['path'],cfg)
-        require((expected is None and predictions is None) or
-                (expected==row['permission'] and predictions is row['predictions']),changed)
+        # Foundation can decompose Hangul in Process arguments.
+        if expected is not None or predictions is not None:
+            require(isinstance(expected,str) and unicodedata.normalize('NFC',expected)==row['permission']
+                    and predictions is row['predictions'],changed)
         label,args = _arguments(kind,mode,row['predictions'])
         snapshot = _ensure()
         wid = _spaces(snapshot,projects).get(project_id)

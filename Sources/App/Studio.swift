@@ -490,9 +490,6 @@ private struct StudioContent: View {
                     .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             } else if page.key == "tokens" {
                 StudioTabs(model:model,bench:mode == "bench")
-                if model.tokenTab == "tools" {
-                    Text(page.hint).font(.callout).foregroundStyle(.secondary)
-                }
             } else if page.key != "fleet" {
                 DisclosureGroup("사용 안내") {Text(page.hint).foregroundStyle(.secondary)}
             }
@@ -553,13 +550,14 @@ private struct StudioContent: View {
                 Text("입력을 8 KiB 이하로 줄이세요.").foregroundStyle(.orange)
             }
             if page.key == "tokens" && model.tokenTab == "repair" { RepairForm(model:model) }
+            let statusTitle = mode == "bench" ? "벤치마크" : page.title
             if model.busy && model.reading {
                 if mode == "servers" && model.rows.isEmpty {
                     WBLoading("마지막 원격 점검 결과 확인 중…")
                 } else if model.rows.isEmpty && model.matrix.isEmpty && !["tokens","containers","fleet"].contains(page.key) {
-                    WBLoading("\(page.title) 상태 확인 중…")
+                    WBLoading("\(statusTitle) 상태 확인 중…")
                 } else {
-                    WBInlineProgress(mode == "servers" ? "저장된 결과 갱신 중…" : "\(page.title) 갱신 중…")
+                    WBInlineProgress(mode == "servers" ? "저장된 결과 갱신 중…" : "\(statusTitle) 갱신 중…")
                 }
             } else if model.busy {
                 HStack {
@@ -568,11 +566,11 @@ private struct StudioContent: View {
                     else if page.key == "security" { Text("공급망 작업을 처리하고 있습니다…") }
                     else if model.tokenTab == "lab" { Text("문제와 근거를 비교하고 있습니다…") }
                     else if model.tokenTab == "repair" { Text("처리 중입니다. 코드 생성과 테스트에는 몇 분이 걸릴 수 있습니다.") }
-                    else { Text("\(page.title) 작업 처리 중…") }
+                    else { Text("\(statusTitle) 작업 처리 중…") }
                 }
             }
             if model.loadFailed && !model.busy {
-                WBRecovery(title:page.title + " 조회 실패",detail:model.message) { model.load() }
+                WBRecovery(title:statusTitle + " 조회 실패",detail:model.message) { model.load() }
             } else if !model.message.isEmpty {
                 WBNotice(model.message)
             }
@@ -700,6 +698,19 @@ private struct StudioTabs: View {
     @ObservedObject var model:StudioModel
     let bench:Bool
 
+    private var guide: String {
+        switch model.tokenTab {
+        case "agents": "에이전트를 펼쳐 도구 연결 상태와 적용할 변경을 확인하세요."
+        case "index": "프로젝트를 선택한 뒤 문서 인덱스를 만들거나 검색하세요."
+        case "stats": "기록된 사용량과 절감량을 비교하세요. 측정값과 추정치는 다를 수 있습니다."
+        case "solve": "모델을 고르고 질문을 입력하세요. 전송 전 내용을 검토할 수 있습니다."
+        case "lab": "서로 다른 두 모델의 풀이와 근거를 같은 조건에서 비교합니다."
+        case "repair": "코드 생성과 테스트 결과를 확인한 뒤 다음 시도를 결정하세요."
+        case "history": "이 Mac에 저장된 측정 결과를 확인하거나 보고서로 내보내세요."
+        default: "사용할 도구를 확인한 뒤 에이전트별로 연결하세요."
+        }
+    }
+
     var body:some View {
         Picker(bench ? "벤치마크" : "토큰 최적화",selection:Binding(get:{
             let tabs = bench ? ["solve","lab","repair","history"] : ["tools","agents","index","stats"]
@@ -717,6 +728,7 @@ private struct StudioTabs: View {
                 Text("절감 통계").tag("stats")
             }
         }.pickerStyle(.segmented).labelsHidden()
+        Text(guide).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if model.tokenTab == "history" {
             Button("보고서 내보내기…",systemImage:"square.and.arrow.up",action:model.exportReport)
                 .disabled(model.rows.isEmpty)
@@ -948,17 +960,29 @@ struct AIEndpoint: Decodable {
     var body:some View {
         Section("서버 연결") {
             HStack {
+                Text("이 Mac").font(.callout).foregroundStyle(.secondary)
+                ForEach(LocalLLMRuntime.allCases) { runtime in
+                    Button(runtime.title) { ai.address = "127.0.0.1:\(runtime.port)" }
+                        .help("기본 주소 입력 · 127.0.0.1:\(runtime.port)")
+                        .accessibilityLabel("\(runtime.title) 주소 입력")
+                }
+            }.buttonStyle(.bordered).controlSize(.small)
+            HStack {
                 TextField("주소",text:$ai.address,prompt:Text("원격 IP 또는 로컬 모델 주소"))
                     .textFieldStyle(.roundedBorder)
                     .onChange(of:ai.address) { _,_ in
                         ai.answer = ""; ai.prompt = ""; ai.endpoint = nil; ai.model = ""; ai.message = ""; ai.key = ""; ai.showKey = false
                         ai.connectionMS = nil; ai.inferenceMS = nil
                     }
-                Button("연결 확인") { ai.run("check",studio) }.disabled(ai.address.isEmpty)
+                Button("연결 확인") { ai.run("check",studio) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(ai.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if ai.busy {ProgressView().controlSize(.small)}
             }
-            Toggle("원격 SSH 자동 인증",isOn:$ai.automatic)
-            Text("기본 포트 8080 · 등록된 원격 추론 서버에서만 키체인 인증 실패 시 SSH로 Splash 키를 확인합니다. 인증된 키는 이 Mac의 키체인에 저장됩니다.").font(.caption).foregroundStyle(.secondary)
+            if !LocalLLMRuntime.allCases.contains(where: { ai.address == "127.0.0.1:\($0.port)" }) {
+                Toggle("원격 SSH 자동 인증",isOn:$ai.automatic)
+                Text("기본 포트 8080 · 등록된 원격 추론 서버에서만 키체인 인증 실패 시 SSH로 Splash 키를 확인합니다. 인증된 키는 이 Mac의 키체인에 저장됩니다.").font(.caption).foregroundStyle(.secondary)
+            }
             DisclosureGroup("API 키 관리",isExpanded:$ai.showKey) {
                 SecureField("이 주소의 API 키",text:$ai.key)
                 HStack {
@@ -1122,7 +1146,7 @@ struct AIEndpoint: Decodable {
                 }
             } catch {
                 message = error.localizedDescription
-                if action=="check" || message.contains("API 키") || message.contains("401") || message.contains("403") {showKey = true}
+                if message.contains("API 키") || message.contains("401") || message.contains("403") { showKey = true }
             }
         }
     }

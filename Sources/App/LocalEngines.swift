@@ -130,6 +130,11 @@ extension LocalLLMRuntime {
     @Published private(set) var running = Set<Engine>()
     @Published private(set) var downloading = false
 
+    var splashPreparing: Bool {
+        guard !stopping.contains(.splash), let sample = samples[.splash], !sample.occupied else { return false }
+        return starting.contains(.splash) || sample.preparing
+    }
+
     private init() {
         NotificationCenter.default.addObserver(self, selector: #selector(shutdown), name: NSApplication.willTerminateNotification, object: nil)
     }
@@ -241,7 +246,10 @@ extension LocalLLMRuntime {
                 starting.remove(engine)
                 selected[engine] = source
                 if engine == .studio { observeStudioLaunch(child.processIdentifier) }
-                if engine == .splash { downloading = download }
+                if engine == .splash {
+                    downloading = download
+                    samples[engine] = LocalEngineSample(preparing: true)
+                }
                 let log = await Task.detached(priority: .utility) {
                     var tail = Data()
                     while let pipe {
