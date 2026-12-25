@@ -59,6 +59,30 @@ struct LocalLLMInstallTests {
         #expect(installed(.llama))
     }
 
+    @Test func splashRequiresSupportedHardwareAndOnlyTrustsItsOwnFormula() {
+        let minimum = OperatingSystemVersion(majorVersion: 26, minorVersion: 4, patchVersion: 0)
+        #expect(LocalLLMRuntime.splashSupported(chip: "Apple M3 Max", os: minimum))
+        #expect(LocalLLMRuntime.splashSupported(chip: "Apple M10", os: minimum))
+        #expect(!LocalLLMRuntime.splashSupported(chip: "Apple M2 Ultra", os: minimum))
+        #expect(!LocalLLMRuntime.splashSupported(chip: "Intel Core i9", os: minimum))
+        #expect(!LocalLLMRuntime.splashSupported(chip: "Apple M5 Pro", os: .init(majorVersion: 26, minorVersion: 3, patchVersion: 9)))
+        #expect(LocalLLMRuntime.splash.steps == [["trust", "--formula", "incoai/tap/splash"], ["install", "--formula", "incoai/tap/splash"]])
+    }
+
+    @Test func unrelatedAppAndDirectoryAreNotTheSplashCLI() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root.appendingPathComponent("Splash.app"), withIntermediateDirectories: true)
+        let path = root.appendingPathComponent("splash")
+        try fm.createDirectory(at: path, withIntermediateDirectories: false)
+        func detected() -> Bool { LocalLLMRuntime.splash.detected(applications: [root.path], bins: [root.path]) }
+        #expect(!detected())
+        try fm.removeItem(at: path)
+        try fm.createSymbolicLink(at: path, withDestinationURL: URL(fileURLWithPath: "/usr/bin/true"))
+        #expect(detected())
+    }
+
     @Test func externalDownloadsRequireDevelopmentAndHonorFleetOfflineMode() throws {
         let fm = FileManager.default
         let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

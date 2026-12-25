@@ -5,8 +5,8 @@
 <key>CFBundleIconFile</key><string>MaruMoon.icns</string>
 <key>CFBundleName</key><string>MARU WorkBench</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>95</string>
-<key>CFBundleShortVersionString</key><string>11.9.0</string>
+<key>CFBundleVersion</key><string>96</string>
+<key>CFBundleShortVersionString</key><string>11.9.1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>CFBundleDevelopmentRegion</key><string>ko</string>
 <key>NSHighResolutionCapable</key><true/>

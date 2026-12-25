@@ -1,13 +1,14 @@
 import Foundation
 
 enum LocalLLMRuntime: String, CaseIterable, Identifiable, Sendable {
-    case ollama, studio, llama
+    case ollama, studio, llama, splash
     var id: String { rawValue }
     var title: String {
         switch self {
         case .ollama: "Ollama"
         case .studio: "LM Studio"
         case .llama: "llama.cpp"
+        case .splash: "Splash"
         }
     }
 
@@ -16,9 +17,30 @@ enum LocalLLMRuntime: String, CaseIterable, Identifiable, Sendable {
         case .ollama: ["install", "--formula", "ollama"]
         case .studio: ["install", "--cask", "lm-studio"]
         case .llama: ["install", "--formula", "llama.cpp"]
+        case .splash: ["install", "--formula", "incoai/tap/splash"]
         }
     }
-    var command: String { "brew " + arguments.joined(separator: " ") }
+    var steps: [[String]] {
+        guard self == .splash else { return [arguments] }
+        return [["trust", "--formula", "incoai/tap/splash"], arguments]
+    }
+    var command: String { steps.map { "brew " + $0.joined(separator: " ") }.joined(separator: "\n") }
+
+    var requirement: String? {
+        guard self == .splash else { return nil }
+        var size = 0
+        let key = "machdep.cpu.brand_string"
+        guard sysctlbyname(key, nil, &size, nil, 0) == 0, size > 0 else { return "Mac 칩을 확인할 수 없습니다." }
+        var chip = [CChar](repeating: 0, count: size)
+        guard sysctlbyname(key, &chip, &size, nil, 0) == 0 else { return "Mac 칩을 확인할 수 없습니다." }
+        return Self.splashSupported(chip: String(cString: chip), os: ProcessInfo.processInfo.operatingSystemVersion)
+            ? nil : "Apple M3 이상 · macOS 26.4 이상 필요"
+    }
+
+    static func splashSupported(chip: String, os: OperatingSystemVersion) -> Bool {
+        guard chip.hasPrefix("Apple M"), let generation = Int(chip.dropFirst(7).prefix(while: \.isNumber)) else { return false }
+        return generation >= 3 && (os.majorVersion, os.minorVersion) >= (26, 4)
+    }
 
     private static let prefixes = ["/opt/homebrew/bin", "/usr/local/bin"]
     private static var brew: String? {
@@ -33,27 +55,47 @@ enum LocalLLMRuntime: String, CaseIterable, Identifiable, Sendable {
 
     func detected(applications: [String], bins: [String]) -> Bool {
         let fm = FileManager.default
-        if self != .llama && applications.contains(where: { fm.fileExists(atPath: $0 + "/" + title + ".app") }) { return true }
+        if (self == .ollama || self == .studio) && applications.contains(where: { fm.fileExists(atPath: $0 + "/" + title + ".app") }) { return true }
         let binary = switch self {
         case .ollama: "ollama"
         case .studio: "lms"
         case .llama: "llama-server"
+        case .splash: "splash"
         }
-        return bins.contains { fm.isExecutableFile(atPath: $0 + "/" + binary) }
+        return bins.contains { bin in
+            let path = bin + "/" + binary
+            var directory: ObjCBool = false
+            return fm.fileExists(atPath: path, isDirectory: &directory) && !directory.boolValue && fm.isExecutableFile(atPath: path)
+        }
     }
 
     func install() throws {
         guard !installed else { return }
+        if let requirement { throw SprintIssue(requirement) }
         try DevelopmentNetwork.check(home: FileManager.default.homeDirectoryForCurrentUser, operation: "로컬 LLM 설치")
         guard let brew = Self.brew else { throw SprintIssue("먼저 Homebrew를 설치하세요.") }
+        var environment = ProcessInfo.processInfo.environment
+        environment["HOMEBREW_NO_AUTO_UPDATE"] = "1"
+        environment["HOMEBREW_NO_INSTALL_CLEANUP"] = "1"
+        // Scope third-party formula trust to this operation, never the user's Homebrew configuration.
+        let fm = FileManager.default
+        let config = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        if self == .splash {
+            try fm.createDirectory(at: config, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            environment["XDG_CONFIG_HOME"] = config.path
+            environment.removeValue(forKey: "HOMEBREW_NO_REQUIRE_TAP_TRUST")
+        }
+        defer { if self == .splash { try? fm.removeItem(at: config) } }
+        for step in steps { try run(brew, arguments: step, environment: environment) }
+        guard installed else { throw SprintIssue("설치 후 기본 경로에서 \(title)을 찾지 못했습니다.") }
+    }
+
+    private func run(_ brew: String, arguments: [String], environment: [String:String]) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: brew)
         process.arguments = arguments
         process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
         process.standardInput = FileHandle.nullDevice
-        var environment = ProcessInfo.processInfo.environment
-        environment["HOMEBREW_NO_AUTO_UPDATE"] = "1"
-        environment["HOMEBREW_NO_INSTALL_CLEANUP"] = "1"
         process.environment = environment
         let output = Pipe()
         process.standardOutput = output
@@ -68,7 +110,6 @@ enum LocalLLMRuntime: String, CaseIterable, Identifiable, Sendable {
         guard process.terminationStatus == 0 else {
             throw SprintIssue("\(title) 설치 실패 · \(String(decoding: tail, as: UTF8.self))")
         }
-        guard installed else { throw SprintIssue("설치 후 기본 경로에서 \(title)을 찾지 못했습니다.") }
     }
 }
 

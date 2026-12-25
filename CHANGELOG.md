@@ -2,6 +2,10 @@
 
 Git 커밋과 GitHub Release에서 확인한 내용만 적습니다.
 
+## 11.9.1
+
+- 로컬 LLM의 llama.cpp 아래에서 Apple Silicon용 Splash CLI를 설치할 수 있습니다. 이 Mac의 칩과 macOS 버전에 따라 설치 가능 여부를 안내합니다.
+
 ## 11.9.0
 
 - 로컬 LLM 화면에서 Ollama, LM Studio, llama.cpp를 설치하고 Ollama 모델을 조회하거나 다운로드할 수 있습니다. 기존 GGUF 파일도 원본을 유지한 채 보관함에 직접 추가할 수 있습니다.

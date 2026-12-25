@@ -122,6 +122,7 @@ struct LLMEnvironment: View {
         }
         var detail: String {
             switch self {
+            case .runtime(.splash): return "\(LocalLLMRuntime.splash.command)\n공식 incoai/tap에서 Splash CLI를 설치합니다. 이 설치에만 해당 패키지를 신뢰하며 모델은 별도로 받습니다."
             case .runtime(let runtime): return "\(runtime.command)\nHomebrew가 이 Mac에 프로그램과 필요한 의존성을 설치합니다. 모델은 별도로 받습니다."
             case .pull(let name): return "이 Mac의 Ollama(127.0.0.1:11434)에서 \(name) 모델을 받습니다. 예상 용량 \(Self.size(name)). 실제 용량은 버전에 따라 다릅니다."
             case .list: return ""
@@ -194,6 +195,7 @@ private struct MacInferenceInventory: View {
         case .ollama: return "명령줄 · 모델 다운로드와 로컬 API"
         case .studio: return "데스크톱 앱 · 모델 검색과 채팅"
         case .llama: return "llama-server · GGUF 파일 직접 실행"
+        case .splash: return "Apple Silicon 추론 엔진 · GGUF 및 MLX · splash serve"
         }
     }
     var body: some View {
@@ -215,6 +217,8 @@ private struct MacInferenceInventory: View {
                         Spacer()
                         if installed.contains(runtime) {
                             WBBadge("설치됨", symbol: "checkmark.circle", tint: .green)
+                        } else if let requirement = runtime.requirement {
+                            Text(requirement).font(.caption).foregroundStyle(.secondary)
                         } else {
                             Button("\(runtime.title) 설치…") { approval = .runtime(runtime) }
                                 .disabled(!state.hasBrew || state.operation != nil)
