@@ -112,7 +112,8 @@ struct SprintReviewPanel: View {
         ForEach(snapshot.items) { item in
             HStack(alignment: .top) {
                 VStack(alignment: .leading) {
-                    Text("#\(item.id) · \(store.data.notes.first { $0.id == item.noteID }?.latest.title ?? "") · \(item.plan ? "수정 가능" : "근거") · \(item.localOnly ? "이 Mac 전용" : "외부 허용")").font(.caption)
+                    let name = snapshot.labels[item.noteID] ?? "원본 확인 불가"
+                    Text("#\(item.id) · \(name) · \(item.plan ? "수정 가능" : "근거") · \(item.localOnly ? "이 Mac 전용" : "외부 허용")").font(.caption)
                     Text(verbatim: item.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()

@@ -3,6 +3,21 @@ import Testing
 @testable import MaruWorkbench
 
 struct SprintProposalTests {
+    @Test func quickNoteEvidenceUsesTheFirstVisibleLineWithoutExposingRestrictedText() {
+        var note = SprintNote(project: "", revisions: [SprintRevision(title: "", body: "QA61 빠른 메모\n두 번째 줄")])
+        let preview = SprintProposalPreview(data: SprintData(notes: [note]), ids: [note.id], search: "두 번째", target: nil, omitted: [])
+        #expect(preview.items.map { preview.labels[$0.noteID] } == ["QA61 빠른 메모"])
+        let long = String(repeating: "한", count: 65)
+        note.revisions.append(SprintRevision(title: "  ", body: " \n  \(long)\n다음 줄"))
+        #expect(note.proposalLabel == String(long.prefix(60)))
+        note.revisions.append(SprintRevision(title: "", body: "\(long) 비밀번호\n공개 문장"))
+        #expect(note.proposalLabel == note.kind)
+        note.revisions.append(SprintRevision(title: "직접 작성한 제목", body: "다른 본문"))
+        #expect(note.proposalLabel == "직접 작성한 제목")
+        note.accessible = false
+        #expect(note.proposalLabel == "원본 확인 불가")
+    }
+
     private let target = SprintModelTarget(id: "local", label: "모델", location: "이 Mac", approval: "local")
     private let plan = SprintNote(project: "", kind: "계획서", revisions: [SprintRevision(title: "계획", body: "첫 줄\r\n응답 확인\n마지막 줄")])
     private let memo = SprintNote(project: "", revisions: [SprintRevision(title: "메모", body: "지연 재현\n개인정보 · 비밀번호 입력\n알림 검토")])

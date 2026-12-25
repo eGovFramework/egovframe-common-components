@@ -43,8 +43,13 @@ enum SprintNotebook {
     static let kinds = ["메모", "계획서", "결정", "질문", "외부 링크", "발췌"]
 
     static func label(_ title: String, _ body: String) -> String {
-        if !title.isEmpty { return title }
-        return body.split(maxSplits: 1, whereSeparator: \.isNewline).first.map { String($0.prefix(60)) } ?? "제목 없음"
+        if !title.allSatisfy(\.isWhitespace) { return title }
+        return String(firstLine(body).prefix(60))
+    }
+
+    static func firstLine(_ body: String) -> Substring {
+        let content = body.drop(while: \.isWhitespace)
+        return content.isEmpty ? "제목 없음" : content.prefix { !$0.isNewline }
     }
 
     static func link(_ string: String) -> URL? {

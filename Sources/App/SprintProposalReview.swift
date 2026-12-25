@@ -119,7 +119,7 @@ struct SprintProposalReview: View {
         }
         ProposalDiff(change: item, project: context.project, store: store)
         if let reference = item.reference, let note = store.data.notes.first(where: { $0.id == reference }) {
-            Text("연결 · \(note.latest.title)")
+            Text("연결 · \(note.proposalLabel)")
         }
         if !item.schedule.isEmpty { Text("일정 후보 · \(item.schedule) (미예약)") }
         if p.citations.isEmpty { Label("가설 · 인용한 근거 없음", systemImage: "questionmark.circle") }
@@ -248,7 +248,7 @@ private struct ProposalEditor: View {
                         Picker("기존 자료·이슈 연결", selection: $change.reference) {
                             Text("추가 연결 없음").tag(UUID?.none)
                             ForEach(proposal.references()) { item in
-                                Text(store.data.notes.first { $0.id == item.noteID }?.latest.title ?? item.text).tag(Optional(item.noteID))
+                                Text(verbatim: store.data.notes.first { $0.id == item.noteID }?.proposalLabel ?? "원본 확인 불가").tag(Optional(item.noteID))
                             }
                         }
                         TextField("일정 후보 (자동 예약 안 함)", text: $change.schedule)

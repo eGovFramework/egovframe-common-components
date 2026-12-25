@@ -103,8 +103,21 @@ struct SprintProposalContext: Codable, Equatable {
     }
 }
 
+extension SprintNote {
+    var proposalLabel: String {
+        guard accessible else { return "원본 확인 불가" }
+        let title = latest.title
+        let untitled = title.allSatisfy(\.isWhitespace)
+        let line = untitled ? String(SprintNotebook.firstLine(latest.body)) : title
+        // Check the entire line before truncation so excluded content cannot reappear in a heading.
+        guard !line.contains("-----BEGIN"), !SprintProposalPreview.restricted(line) else { return kind }
+        return untitled ? String(line.prefix(60)) : line
+    }
+}
+
 struct SprintProposalPreview {
     var items: [SprintExcerpt] = []
+    private(set) var labels: [UUID: String] = [:]
     var exclusions: [String] = []
     var project: String?
     var issue: String?
@@ -133,7 +146,7 @@ struct SprintProposalPreview {
             catch { exclusions.append("접근 또는 모델 권한 없음 · \(note.id.uuidString.prefix(6))"); continue }
             if !scope.isEmpty { scopes.insert(scope) }
             guard scopes.count <= 1 else { issue = "계정·조직·저장소 연결을 하나만 선택하세요."; items.removeAll(); return }
-            let name = note.latest.title.isEmpty ? note.kind : note.latest.title
+            let name = note.proposalLabel
             if target?.local == false && (note.localOnly || note.project.isEmpty) {
                 exclusions.append("\(name) · 이 Mac 전용"); continue
             }
@@ -167,6 +180,7 @@ struct SprintProposalPreview {
                     matched += 1
                 }
             }
+            if matched > 0 { labels[note.id] = name }
             if sensitive > 0 { exclusions.append("\(name) · 민감정보 의심 \(sensitive)줄") }
             if skipped > 0 { exclusions.append("\(name) · 선택 제외 또는 크기 제한 \(skipped)개") }
             if matched == 0 { exclusions.append("\(name) · 포함된 발췌 없음") }
