@@ -112,10 +112,11 @@ struct LLMEnvironment: View {
 @MainActor private final class LocalInstallState: ObservableObject {
     static let shared = LocalInstallState()
     enum Action {
-        case runtime(LocalLLMRuntime), pull(String), list
+        case runtime(LocalLLMRuntime), pull(String), list, studioProtection(Bool)
         var title: String {
             switch self {
             case .runtime(let runtime): return "\(runtime.title) 설치"
+            case .studioProtection(let enable): return enable ? "외부 lms 보호 켜기" : "외부 lms 보호 끄기"
             case .pull(let name): return "\(name) 다운로드"
             case .list: return "Ollama 모델 조회"
             }
@@ -123,6 +124,9 @@ struct LLMEnvironment: View {
         var detail: String {
             switch self {
             case .runtime(.splash): return "\(LocalLLMRuntime.splash.command)\n공식 incoai/tap에서 Splash CLI를 설치합니다. 이 설치에만 해당 패키지를 신뢰하며 모델은 별도로 받습니다."
+            case .studioProtection(let enable):
+                let change = enable ? "추가" : "제거"
+                return "~/.zshenv에 WorkBench가 관리하는 export SKIP_DEPS_UNBUNDLING=1 설정을 \(change)합니다. 새 zsh와 모든 자식 프로세스에 적용됩니다. 기존 터미널과 Finder에는 적용되지 않습니다."
             case .runtime(let runtime): return "\(runtime.command)\nHomebrew가 이 Mac에 프로그램과 필요한 의존성을 설치합니다. 모델은 별도로 받습니다."
             case .pull(let name): return "이 Mac의 Ollama(127.0.0.1:11434)에서 \(name) 모델을 받습니다. 예상 용량 \(Self.size(name)). 실제 용량은 버전에 따라 다릅니다."
             case .list: return ""
@@ -138,6 +142,8 @@ struct LLMEnvironment: View {
         }
     }
     @Published var installed: Set<LocalLLMRuntime>?
+    @Published var studioProtected = false
+    @Published var studioProfileIssue = ""
     @Published var hasBrew = false
     @Published var models: [String]?
     @Published var operation: Action?
@@ -146,10 +152,19 @@ struct LLMEnvironment: View {
 
     func scan() async {
         let result = await Task.detached {
-            (LocalLLMRuntime.hasBrew, Set(LocalLLMRuntime.allCases.filter(\.installed)))
+            let installed = Set(LocalLLMRuntime.allCases.filter(\.installed))
+            let profile = Result { try StudioShellProtection.enabled(home: FileManager.default.homeDirectoryForCurrentUser) }
+            return (LocalLLMRuntime.hasBrew, installed, profile)
         }.value
         guard !Task.isCancelled else { return }
         hasBrew = result.0; installed = result.1
+        do {
+            studioProtected = try result.2.get()
+            studioProfileIssue = ""
+        } catch {
+            studioProtected = false
+            studioProfileIssue = error.localizedDescription
+        }
     }
 
     func perform(_ action: Action) {
@@ -159,6 +174,15 @@ struct LLMEnvironment: View {
             defer { operation = nil }
             do {
                 switch action {
+                case .studioProtection(let enable):
+                    try await Task.detached {
+                        let home = FileManager.default.homeDirectoryForCurrentUser
+                        if enable {
+                            try StudioResources.prepare(executable: LocalLLMRuntime.studio.executable(home: home), home: home)
+                        }
+                        try StudioShellProtection.set(enable, home: home)
+                    }.value
+                    await scan()
                 case .runtime(let runtime):
                     try await Task.detached { try runtime.install() }.value
                     await scan()
@@ -228,6 +252,20 @@ private struct MacInferenceInventory: View {
                     if installed.contains(runtime) {
                         LocalEngineControls(runtime: runtime, disabled: state.operation != nil && runtime == .ollama,
                                             openLibrary: openLibrary)
+                    }
+                    if runtime == .studio && (installed.contains(.studio) || state.studioProtected) {
+                        if !state.studioProfileIssue.isEmpty {
+                            WBNotice(state.studioProfileIssue)
+                        } else {
+                            HStack {
+                                Text(state.studioProtected ? "새 zsh 터미널 · 외부 lms 보호 켜짐" : "외부 lms 실행 시 앱 서명 보호")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                let change = Action.studioProtection(!state.studioProtected)
+                                Button(change.title + "…") { approval = change }
+                                    .disabled(state.operation != nil)
+                            }
+                        }
                     }
                 }
                 WBNotice("WorkBench가 시작한 엔진만 중지하거나 재시작할 수 있습니다. 앱 종료 시 함께 중지됩니다. RSS는 자식 프로세스를 포함한 실제 메모리 합계로, 공유 메모리가 중복될 수 있습니다.")

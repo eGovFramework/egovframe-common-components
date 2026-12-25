@@ -169,7 +169,7 @@ extension LocalLLMRuntime {
                 var environment = ProcessInfo.processInfo.environment
                 if engine == .studio {
                     // The default first-run migration moves files out of the signed bundle.
-                    environment["SKIP_DEPS_UNBUNDLING"] = "1"
+                    environment[StudioResources.skipUnbundling] = "1"
                 } else if engine == .ollama {
                     environment["OLLAMA_HOST"] = "127.0.0.1:\(engine.port)"
                     environment["OLLAMA_NO_CLOUD"] = "1"

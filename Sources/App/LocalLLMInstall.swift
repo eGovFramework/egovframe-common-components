@@ -88,6 +88,10 @@ enum LocalLLMRuntime: String, CaseIterable, Identifiable, Sendable {
         defer { if self == .splash { try? fm.removeItem(at: config) } }
         for step in steps { try run(brew, arguments: step, environment: environment) }
         guard installed else { throw SprintIssue("설치 후 기본 경로에서 \(title)을 찾지 못했습니다.") }
+        if self == .studio {
+            let home = fm.homeDirectoryForCurrentUser
+            try StudioResources.prepare(executable: executable(home: home), home: home)
+        }
     }
 
     private func run(_ brew: String, arguments: [String], environment: [String:String]) throws {

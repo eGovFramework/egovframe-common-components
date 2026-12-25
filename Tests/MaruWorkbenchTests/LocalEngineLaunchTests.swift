@@ -27,6 +27,53 @@ struct LocalEngineLaunchTests {
         }
     }
 
+    @Test func studioShellProtectionSurvivesExternalEditsAndRestoresTheProfile() throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: home) }
+        let file = home.appendingPathComponent(".zshenv")
+        let original = "export ORIGINAL=한글"
+        try Data(original.utf8).write(to: file)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try StudioShellProtection.set(true, home: home)
+        try StudioShellProtection.set(true, home: home)
+        #expect(try StudioShellProtection.enabled(home: home))
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        shell.environment = ["ZDOTDIR": home.path, "HOME": home.path]
+        let output = Pipe()
+        shell.standardOutput = output
+        shell.arguments = ["-c", #"/bin/sh -c 'printf "%s:%s" "$ORIGINAL" "$SKIP_DEPS_UNBUNDLING"'"#]
+        try shell.run()
+        shell.waitUntilExit()
+        #expect(shell.terminationStatus == 0)
+        #expect(output.fileHandleForReading.readDataToEndOfFile() == Data("한글:1".utf8))
+        let edited = try String(contentsOf: file, encoding: .utf8) + "\n# another setting\n"
+        try Data(edited.utf8).write(to: file)
+        try StudioShellProtection.set(false, home: home)
+        #expect(try Data(contentsOf: file) == Data((original + "\n# another setting\n").utf8))
+        #expect(try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+    }
+
+    @Test func studioShellProtectionRejectsUserOverridesAndLinks() throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: home) }
+        let file = home.appendingPathComponent(".zshenv")
+        try StudioShellProtection.set(true, home: home)
+        #expect(try StudioShellProtection.enabled(home: home))
+        let custom = Data("export SKIP_DEPS_UNBUNDLING=custom\n".utf8)
+        try custom.write(to: file)
+        #expect(throws: SprintIssue.self) { try StudioShellProtection.set(false, home: home) }
+        let other = home.appendingPathComponent("other")
+        try fm.moveItem(at: file, to: other)
+        try fm.createSymbolicLink(at: file, withDestinationURL: other)
+        #expect(throws: SprintIssue.self) { try StudioShellProtection.set(true, home: home) }
+        #expect(try Data(contentsOf: other) == custom)
+    }
+
     @Test func unsignedStudioCannotSeedUserRuntimes() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         #expect(throws: SprintIssue.self) {

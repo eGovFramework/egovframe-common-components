@@ -109,10 +109,11 @@ import Testing
         let benchmark = LLMBenchmark(samples:[
             .init(input:16,output:64,seconds:2.5,tps:25.6,decodeTPS:32),
             .init(input:16,output:64,seconds:2,tps:32,decodeTPS:nil),
-            .init(input:16,output:64,seconds:2,tps:32,decodeTPS:36)])
+            .init(input:16,output:64,seconds:2,tps:32,decodeTPS:36)],
+            usage: LLMTokenUsage(requests:3,input:48,output:192))
         #expect(benchmark.average(\.decodeTPS) == 34)
-        try await capture("llm", size: CGSize(width: 510,height: 430), dark: true, Form {
-            Section("벤치마크 표시 예시") { LLMModelReport(metrics:metrics,benchmark:benchmark) }
+        try await capture("llm", size: CGSize(width: 510,height: 530), dark: true, Form {
+            Section("벤치마크 표시 예시") { LLMModelReport(metrics:metrics,usage:benchmark.usage,benchmark:benchmark) }
         }.formStyle(.grouped))
         try await capture("agents", size: CGSize(width: 470,height: 360), dark:false, Form {
             Section("관리형 OMP") { ManagedLaunchCard(recent:false,ready:true) {} }

@@ -1,6 +1,7 @@
 import Foundation
 
 enum StudioResources {
+    static let skipUnbundling = "SKIP_DEPS_UNBUNDLING"
     static func prepare(executable: URL, home: URL) throws {
         let contents = executable.deletingLastPathComponent().deletingLastPathComponent()
         let verify = Process()
@@ -35,7 +36,11 @@ enum StudioResources {
                     let stage = destination.appendingPathComponent(".workbench-\(UUID().uuidString)")
                     defer { try? fm.removeItem(at: stage) }
                     try fm.copyItem(at: item, to: stage)
-                    try fm.moveItem(at: stage, to: target)
+                    do {
+                        try fm.moveItem(at: stage, to: target)
+                    } catch CocoaError.fileWriteFileExists where fm.fileExists(atPath: target.path) {
+                        // Another launch installed this pack while it was being staged.
+                    }
                 }
             }
         }
@@ -45,5 +50,67 @@ enum StudioResources {
         }
         try install(source.appendingPathComponent("bundled-models"),
                     at: root.appendingPathComponent(".internal/bundled-models"), depth: 1)
+    }
+}
+
+// lms can start a separate --run-as-service process before the desktop app is ready.
+// It inherits the calling shell's environment, not the WorkBench child's environment.
+enum StudioShellProtection {
+    private static let marker = "# MARU WorkBench: LM Studio CLI"
+    private static let block = "\n\(marker)\nexport \(StudioResources.skipUnbundling)=1\n# End MARU WorkBench: LM Studio CLI\n"
+
+    private static func read(_ file: URL) throws -> String? {
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        } catch CocoaError.fileReadNoSuchFile { return nil }
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              attributes[.ownerAccountID] as? UInt32 == getuid(),
+              attributes[.referenceCount] as? Int == 1,
+              let size = attributes[.size] as? Int, size <= 1_048_576 else {
+            throw SprintIssue("~/.zshenv 파일의 소유자·링크·크기를 확인하세요. 설정은 변경하지 않았습니다.")
+        }
+        return try String(contentsOf: file, encoding: .utf8)
+    }
+
+    private static func enabled(in text: String) throws -> Bool {
+        let parts = text.components(separatedBy: block)
+        guard parts.count <= 2, !parts.contains(where: {
+            $0.contains(marker) || $0.contains(StudioResources.skipUnbundling)
+        }) else {
+            throw SprintIssue("~/.zshenv에 별도 설정 또는 수정된 보호 영역이 있습니다. 직접 확인하세요.")
+        }
+        return parts.count == 2
+    }
+
+    static func enabled(home: URL) throws -> Bool {
+        try enabled(in: read(home.appendingPathComponent(".zshenv")) ?? "")
+    }
+
+    static func set(_ enable: Bool, home: URL) throws {
+        let file = home.appendingPathComponent(".zshenv")
+        let original = try read(file)
+        let text = original ?? ""
+        guard try enabled(in: text) != enable else { return }
+        let updated = enable ? text + block : text.replacingOccurrences(of: block, with: "")
+        let fm = FileManager.default
+        let stage = home.appendingPathComponent(".maru-zshenv-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: stage) }
+        if original != nil {
+            try fm.copyItem(at: file, to: stage)
+        } else {
+            guard fm.createFile(atPath: stage.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                throw SprintIssue("zsh 설정 파일을 만들 수 없습니다.")
+            }
+        }
+        try Data(updated.utf8).write(to: stage)
+        guard try read(file) == original else {
+            throw SprintIssue("~/.zshenv가 변경되었습니다. 새로고침 후 다시 시도하세요.")
+        }
+        if original == nil {
+            try fm.moveItem(at: stage, to: file)
+        } else if rename(stage.path, file.path) != 0 {
+            throw SprintIssue("~/.zshenv를 교체하지 못했습니다. 쓰기 권한을 확인하세요.")
+        }
     }
 }
