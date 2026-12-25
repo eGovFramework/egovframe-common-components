@@ -2,7 +2,7 @@
 
 Git 커밋과 GitHub Release에서 확인한 내용만 적습니다.
 
-## 미배포
+## 11.9.0
 
 - 로컬 LLM 화면에서 Ollama, LM Studio, llama.cpp를 설치하고 Ollama 모델을 조회하거나 다운로드할 수 있습니다. 기존 GGUF 파일도 원본을 유지한 채 보관함에 직접 추가할 수 있습니다.
 
