@@ -134,7 +134,6 @@ extension LocalLLMRuntime {
         messages[engine] = nil
         let ports = self.ports
         Task {
-            defer { starting.remove(engine) }
             do {
                 let (url, args) = try await Task.detached(priority: .userInitiated) {
                     let home = FileManager.default.homeDirectoryForCurrentUser
@@ -147,7 +146,7 @@ extension LocalLLMRuntime {
                     }
                     return (url, args)
                 }.value
-                guard !terminating else { return }
+                guard !terminating else { starting.remove(engine); return }
                 let child = Process(), pipe = Pipe()
                 child.executableURL = url
                 child.arguments = args
@@ -165,6 +164,7 @@ extension LocalLLMRuntime {
                 try child.run()
                 children[engine] = child
                 running.insert(engine)
+                starting.remove(engine)
                 selected[engine] = source
                 if engine == .splash { downloading = download }
                 let log = await Task.detached(priority: .utility) {
@@ -187,7 +187,10 @@ extension LocalLLMRuntime {
                     messages[engine] = "\(engine.title) 종료 (\(child.terminationStatus)) · \(safe)"
                 }
                 if restarting.remove(engine) != nil { start(engine, source: source) }
-            } catch { messages[engine] = error.localizedDescription }
+            } catch {
+                starting.remove(engine)
+                messages[engine] = error.localizedDescription
+            }
         }
     }
 

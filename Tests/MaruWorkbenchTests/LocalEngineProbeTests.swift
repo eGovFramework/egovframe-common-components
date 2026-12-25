@@ -8,7 +8,7 @@ struct LocalEngineProbeTests {
           21 1   120 /opt/homebrew/bin/ollama
           22 1   100 /opt/homebrew/bin/llama-server
           23 1   250 /Applications/LM Studio.app/Contents/MacOS/LM Studio
-          24 1   320 /Users/me/.lmstudio/bin/llmster
+          24 1   320 /tmp/home/.lmstudio/bin/llmster
           25 1   400 /Applications/LM Studio.app/Contents/Frameworks/LM Studio Helper
           26 1   300 /Applications/Splash.app/Contents/MacOS/Splash
           27 1   350 /usr/bin/python3

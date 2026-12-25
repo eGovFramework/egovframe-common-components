@@ -59,6 +59,7 @@ struct SplashModel: Identifiable, Equatable, Sendable {
 struct SplashCatalogView: View {
     let disabled: Bool
     let select: (SplashModel) -> Void
+    let offline: (SplashModel) -> Void
     @ViewState private var models: [SplashModel] = []
     @ViewState private var failure = ""
     @ViewState private var query = ""
@@ -94,6 +95,7 @@ struct SplashCatalogView: View {
                         Picker("모델", selection: Binding(get: { selected.id }, set: { selectedID = $0 })) {
                             ForEach(matches) { model in Text(model.id).tag(model.id) }
                         }.labelsHidden()
+                        Button("오프라인 실행") { offline(selected) }.disabled(disabled)
                         Button("다운로드 후 실행…", systemImage: "arrow.down.circle") { select(selected) }
                             .disabled(disabled)
                     }

@@ -221,7 +221,7 @@ struct ModelLibrarySheet: View {
             Button("취소", role: .cancel) {}
         } message: { choice in
             let detail = choice.engine == .splash ? "Splash 호환 모델과 캐시된 DFlash2 초안 모델이 필요합니다. 텍스트 전용으로 실행합니다." : "파일을 직접 읽으며 원본은 변경하지 않습니다."
-            Text("\(choice.file.lastPathComponent) · 127.0.0.1:\(choice.engine.port)\n\(detail) 신뢰하는 모델만 실행하세요.")
+            Text(verbatim: "\(choice.file.lastPathComponent) · 127.0.0.1:\(choice.engine.port)\n\(detail) 신뢰하는 모델만 실행하세요.")
         }
         .onAppear { if model.data == nil { model.run(.status) } }
         .onChange(of: model.data != nil) { _, loaded in

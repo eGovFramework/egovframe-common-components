@@ -22,10 +22,10 @@ struct LocalEngineControls: View {
                             runtime == .splash && engines.downloading ? "다운로드·준비 중" : "프로세스 실행 중"
                         Text("\(external ? "외부 실행 · " : "")\(phase) · RSS \(sample.pids.isEmpty ? "측정 중" : memory)")
                     } else if sample.occupied && runtime != .studio {
-                        Text("다른 앱이 포트 \(runtime.port)를 사용 중입니다.").foregroundStyle(.orange)
+                        Text("다른 앱이 포트 \(String(runtime.port))를 사용 중입니다.").foregroundStyle(.orange)
                     } else { Text(engines.starting.contains(runtime) ? "시작 중…" : "중지됨") }
                     if runtime != .studio || sample.ready {
-                        Text("127.0.0.1:\(runtime.port)").monospacedDigit().textSelection(.enabled)
+                        Text(verbatim: "127.0.0.1:\(runtime.port)").monospacedDigit().textSelection(.enabled)
                     }
                 } else { Text("실행 상태 확인 중…") }
                 Spacer()
@@ -58,7 +58,9 @@ struct SplashDownloads: View {
     @ObservedObject private var engines = LocalEngines.shared
     @ViewState private var pending: SplashModel?
     var body: some View {
-        SplashCatalogView(disabled: !engines.available(.splash)) { pending = $0 }
+        SplashCatalogView(disabled: !engines.available(.splash), select: { pending = $0 }) { model in
+            engines.start(.splash, source: .catalog(model))
+        }
             .confirmationDialog("Splash 모델 다운로드 및 실행", isPresented: Binding(
                 get: { pending != nil }, set: { if !$0 { pending = nil } }
             ), titleVisibility: .visible, presenting: pending) { model in
