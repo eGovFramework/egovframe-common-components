@@ -27,6 +27,16 @@ struct InstallPlan: Decodable {
     }
     let changing:Bool?
     let observed: Double?
+    let unlinked: [String]?
+    let fetchRequested: Bool?
+    var sourceCheck: String {
+        if unlinked?.contains("maru-workbench") == true { return "구성 저장소에서 앱 저장소를 먼저 연결하세요." }
+        guard repos.contains(where: { $0.id == "maru-workbench" }) else {
+            return fetchRequested == true ? "앱 저장소 원격 확인 실패 · 연결과 인증을 확인하세요." : "앱 저장소의 Git 상태를 확인할 수 없습니다."
+        }
+        guard fetchRequested == true, let observed else { return "마지막으로 가져온 로컬 기록입니다. GitHub 원격 확인으로 갱신하세요." }
+        return "앱 저장소 원격 확인 완료 · " + Date(timeIntervalSince1970: observed).formatted(date: .abbreviated, time: .shortened)
+    }
     var profileName: String { profile == "personal" ? "개발환경" : profile == "si" ? "실행환경" : "운영환경" }
     let selections: [Selection]
     let profile, token: String
@@ -244,7 +254,6 @@ struct RestorePreview: Decodable {
                 }
                 if args.first == "plan" || args.first == "fetch" {
                     try display(output)
-                    if args.first == "fetch" { notice = "원격 확인을 마쳤습니다. 각 저장소의 결과를 확인하세요." }
                     return
                 }
                 notice = String(decoding:output,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
@@ -497,7 +506,9 @@ struct OperationsPanel: View {
                     Text(row.kind).help(row.target).font(.caption).foregroundStyle(.secondary)
                     if row.suggested == false { Text("선택").font(.caption).foregroundStyle(.secondary) }
                     Spacer()
-                    Text([row.status, row.version].compactMap { $0 }.joined(separator: " · ")).foregroundStyle((ops.removing ? row.remove : row.install) ? Color.indigo : .secondary)
+                    let installed = row.presence == "installed" && row.status == "설치 기록 확인 필요"
+                    Text([installed ? "설치됨" : nil, row.version, row.status].compactMap { $0 }.joined(separator: " · "))
+                        .foregroundStyle((ops.removing ? row.remove : row.install) ? Color.indigo : .secondary)
                 }
             }
             HStack {
@@ -565,7 +576,7 @@ struct AppMaintenance:View {
             } header: {
                 Text("소스 업데이트")
             } footer: {
-                Text("원격 확인 전에는 마지막으로 가져온 기록을 표시합니다. 변경 파일이 없고 이력이 갈라지지 않은 main만 업데이트합니다.")
+                Text(plan.sourceCheck + "\n변경 파일이 없고 이력이 갈라지지 않은 main만 업데이트합니다.")
             }.disabled(ops.busy || plan.changing == true)
         }
         Section("이전 버전 복원") {

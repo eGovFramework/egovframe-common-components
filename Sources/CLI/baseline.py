@@ -61,6 +61,8 @@ def package_state(name,root,declarations=None):
     else:
         tool = w.inspect(root or w.BASE,name,declarations)
         result = tool["status"]
+        if name == "omp" and tool["path"] and tool["version"]:
+            return "ready",tool["version"]+" · "+result
         # A leftover keg or broken link prevents installation but is not a usable tool.
         if result=="외부 관리" and (not tool["path"] or
                 (name in w.REQUIRED and not os.access(tool["path"],os.X_OK))):

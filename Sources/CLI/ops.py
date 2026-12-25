@@ -117,7 +117,7 @@ def _package(root,name,suggested,mise_pending):
         else:
             item = w.inspect(root,name)
             status = item["status"]
-            if status in ("MARU 관리","Homebrew 관리"):
+            if status in ("MARU 관리","Homebrew 관리") or (name == "omp" and item.get("path") and item["version"]):
                 presence = "installed"
                 version = _version(item.get("version"))
             elif status == "외부 관리" and item.get("path"):
@@ -642,10 +642,13 @@ def dashboard(key,fetch=False):
         result=dict(profile=key,rows=[],token="")
         errors.append(str(error))
     repos=[]
+    unlinked=[]
     for name in REPOS:
         try:
             repos.append(repository(name,fetch)[1])
         except (OSError,ValueError,subprocess.TimeoutExpired) as error:
+            if isinstance(error,w.MissingRepository):
+                unlinked.append(name)
             message = str(error).replace("agents-workbench 저장소", "agent-workbench 저장소")
             if not message.startswith(name + " "):
                 message = name + " · " + message
@@ -668,7 +671,7 @@ def dashboard(key,fetch=False):
         except (OSError,KeyError,TypeError,ValueError):
             errors.append("복구 목록 확인 필요 · "+file.name)
     return dict(**result,selections=selections,repos=repos,backups=backups,batches=batches,errors=errors,
-                observed=datetime.datetime.now().timestamp())
+                unlinked=unlinked,fetchRequested=fetch,observed=datetime.datetime.now().timestamp())
 
 
 def execute(args):

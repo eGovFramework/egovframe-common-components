@@ -168,10 +168,19 @@ class OperationTests(unittest.TestCase):
 
     def test_missing_repository_notices(self):
         def missing(name):
-            raise ValueError(name + " 저장소를 연결하세요.")
+            raise o.w.MissingRepository(name + " 저장소를 연결하세요.")
         with patch.object(o.w, "repo", side_effect=missing):
-            errors = o.dashboard("personal")["errors"]
-        self.assertCountEqual(errors, [name + " 저장소를 연결하세요." for name in o.REPOS])
+            result = o.dashboard("personal")
+        self.assertCountEqual(result["errors"], [name + " 저장소를 연결하세요." for name in o.REPOS])
+        self.assertEqual(result["unlinked"],list(o.REPOS))
+        self.assertFalse(result["fetchRequested"])
+
+    def test_failed_fetch_does_not_mean_unconfigured(self):
+        with patch.object(o, "repository", side_effect=ValueError("Git 작업 실패")):
+            result = o.dashboard("personal",fetch=True)
+        self.assertTrue(result["fetchRequested"])
+        self.assertFalse(result["unlinked"])
+        self.assertFalse(result["repos"])
 
     def test_only_unconfigured_mac_can_use_signed_install_list(self):
         resources = self.root/"Contents/Resources"

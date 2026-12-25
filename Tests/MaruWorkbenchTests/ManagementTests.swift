@@ -32,6 +32,22 @@ struct ManagementTests {
         #expect(stale.result(.accounts) == "재확인 필요")
     }
 
+    @Test func sourceEvidenceDistinguishesLocalUnlinkedAndFailedFetch() throws {
+        let local = try Self.sample()
+        #expect(local.sourceCheck.contains("로컬 기록"))
+        let json = #"{"profile":"personal","token":"","rows":[],"batches":[],"selections":[],"backups":[],"fetchRequested":true,"observed":100,"unlinked":["chezmoi-dotfiles"],"errors":["maru-workbench · Git 작업 실패"],"repos":[]}"#
+        let failed = try JSONDecoder().decode(InstallPlan.self, from: Data(json.utf8))
+        #expect(failed.sourceCheck.contains("실패"))
+        let result = ManagementAssessment(plan: failed, stale: false, accounts: .unknown, notifications: nil, reminders: false,
+                                          remoteFailures: 0, remoteUnchecked: 0, backupsKnown: true)
+        #expect(result.findings.first { $0.id == .dotfiles }?.evidence.contains("미연결") == true)
+        #expect(result.findings.first { $0.id == .workbench }?.evidence.contains("Git 조회 실패") == true)
+        let success = json.replacingOccurrences(of: #""repos":[]"#, with: #""repos":[{"id":"maru-workbench","head":"a","remote":"a","status":"","update":false,"build":true}]"#)
+        let fetched = try JSONDecoder().decode(InstallPlan.self, from: Data(success.utf8))
+        #expect(fetched.sourceCheck.contains("원격 확인 완료"))
+        #expect(!fetched.sourceCheck.contains("갱신하세요"))
+    }
+
     @Test func sprintRegistrationKeepsOnlyTitleAndSafeLink() throws {
         var data = SprintData()
         let check = ManagementCheck.configuration

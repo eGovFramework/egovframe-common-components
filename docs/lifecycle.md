@@ -7,6 +7,7 @@ MARU는 연결된 chezmoi-dotfiles의 Brewfile, Brewfile.desktop, dot_config/mis
 - Homebrew는 Herdr CLI, mise, Starship, ClamAV, uv, gh, chezmoi, git을 담당한다. 이미 실행 파일이나 패키지 디렉터리가 있으면 외부 관리로 표시한다.
 - OMP는 mise의 github:can1357/oh-my-pi를 전용 데이터 폴더에 설치하고 ~/.local/bin/omp에 연결한다. 기존 링크를 덮어쓰지 않는다. OMP를 제거한 후에만 MARU가 설치한 mise를 제거할 수 있다.
 - 기록은 ~/Library/Application Support/MARU WorkBench/packages/ 아래에 저장한다. 도구별 JSON에는 버전, 실행 파일 경로, 파일 번호, 수정 시각과 크기가 있다. history.jsonl에는 시각, 동작, 대상, 시작과 완료 버전 또는 실패가 남는다.
+- OMP가 자체 업데이트되면 실제 버전과 설치 기록이 다를 수 있다. 서명과 현재 버전을 확인한 경우 설치된 도구로 표시하지만, 기록이 일치하기 전에는 WorkBench에서 업데이트하거나 제거하지 않는다.
 
 ## 문제 해결
 

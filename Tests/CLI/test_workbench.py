@@ -8,6 +8,8 @@ import unittest
 from unittest.mock import patch
 
 import baseline
+import ops
+import package_catalog
 import workbench as w
 
 
@@ -27,6 +29,50 @@ class LocalTests(unittest.TestCase):
                     patch.dict(os.environ, PATH=str(root / "bin") + ":/usr/bin:/bin")]:
             ctx.start()
             self.addCleanup(ctx.stop)
+
+    def stale_omp(self):
+        binary = w.STATE/"mise/installs/github-can1357-oh-my-pi/19.8.6/omp"
+        binary.parent.mkdir(parents=True)
+        binary.touch(mode=0o700)
+        w.LINK.symlink_to(binary)
+        w.receipt("omp").write_text(json.dumps(dict(version="19.8.9",slot="19.8.6",file=w.fingerprint(binary))))
+        binary.write_bytes(b"replacement")
+        return w.BundledProfile("personal",["omp"])
+
+    def test_self_updated_omp_is_installed_but_not_owned(self):
+        root = self.stale_omp()
+        original = w.receipt("omp").read_bytes()
+        profiles = {key:["omp"] for key in ops.PROFILES}
+        context = root, profiles, {key:dict(required=[]) for key in profiles}
+        def run(args, **kwargs):
+            if args[0] == "/usr/bin/codesign":
+                return subprocess.CompletedProcess(args, 0)
+            self.assertEqual(args, [w.LINK.resolve(), "--version"])
+            return subprocess.CompletedProcess(args, 0, b"omp/19.8.14\n")
+        with patch.object(w.subprocess,"run",side_effect=run):
+            row = ops.plan(root,"personal")["rows"][0]
+            self.assertEqual((row["presence"],row["version"],row["status"]),
+                             ("installed","19.8.14","설치 기록 확인 필요"))
+            self.assertFalse(row["install"] or row["remove"])
+            self.assertEqual(baseline.package_state("omp",root),("ready","19.8.14 · 설치 기록 확인 필요"))
+            catalog = package_catalog.describe(context,"personal","omp")
+            self.assertEqual((catalog["state"],catalog["version"],catalog["actions"]),
+                             ("installed","19.8.14",["repair"]))
+            for action in ("install","update","remove"):
+                with self.assertRaises(ValueError):
+                    w.change(root,action,"omp")
+        self.assertEqual(w.receipt("omp").read_bytes(),original)
+        self.assertTrue(w.LINK.is_file())
+
+    def test_stale_omp_never_runs_unverified_replacement_or_reports_receipt_version(self):
+        root = self.stale_omp()
+        with patch.object(w.subprocess,"run",side_effect=subprocess.CalledProcessError(1,"codesign")) as run:
+            row = ops.plan(root,"personal")["rows"][0]
+            self.assertEqual(run.call_args.args[0][0],"/usr/bin/codesign")
+            self.assertEqual((row["presence"],row["version"]),("unknown",None))
+        w.LINK.unlink()
+        self.assertEqual(w.inspect(root,"omp")["version"],"")
+        self.assertEqual(baseline.package_state("omp",root)[0],"unknown")
 
     def fake_brew(self, brew, op, *args, **kwargs):
         self.assertEqual(brew, w.BREW)

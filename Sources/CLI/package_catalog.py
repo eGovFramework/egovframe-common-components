@@ -93,7 +93,8 @@ def describe(context, profile, name, declarations=None):
             source = 'external'
     elif name == 'git' and Path('/usr/bin/git').is_file():
         row['path'], source = '/usr/bin/git', 'system'
-    unknown = (status == '설치 기록 확인 필요' or (status == '외부 관리' and not path) or
+    unknown = ((status == '설치 기록 확인 필요' and not (name == 'omp' and path and row['version'])) or
+               (status == '외부 관리' and not path) or
                bool(path and (not cask or name == GCM) and name not in w.PLUGINS and not os.access(path, os.X_OK)))
     if unknown and not path:
         source = 'external'

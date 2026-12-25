@@ -42,7 +42,8 @@ struct ManagementTransfer: Codable, Equatable {
     }
 
     private static func installed(_ row: InstallPlan.Row) -> Bool {
-        switch row.status {
+        if let presence = row.presence { return presence == "installed" }
+        return switch row.status {
         case "MARU 관리", "Homebrew 관리", "외부 관리": true
         default: false
         }

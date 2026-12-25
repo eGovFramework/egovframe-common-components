@@ -120,6 +120,30 @@ def install_target(name):
     return BREW.parent/BINARIES.get(name, name)
 
 
+def _omp_version(path):
+    # A self-update replaces the binary without changing the mise slot. Neither
+    # the slot nor the old receipt proves its version. Never run an unsigned replacement.
+    requirement = 'anchor apple generic and identifier "omp-darwin-arm64" and certificate leaf[subject.OU] = "VTLHGQC72S"'
+    try:
+        binary = Path(path).resolve(strict=True)
+        before = fingerprint(binary)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R="+requirement, binary],
+                       check=True, timeout=4, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        if fingerprint(binary) != before:
+            return ""
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run([binary, "--version"], cwd=tmp, env=dict(HOME=tmp, PATH="/usr/bin:/bin",
+                                    DISABLE_TELEMETRY="1", DO_NOT_TRACK="1"), check=True, timeout=4,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        match = re.fullmatch(rb"omp/([0-9]+\.[0-9]+\.[0-9]+)", result.stdout.strip())
+        if match and fingerprint(Path(path)) == before:
+            return match[1].decode("ascii")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
 def inspect(root, name, declarations=None):
     if name in PLUGINS:
         plugin = BREW.parent.parent/"share"/name/(name+".zsh")
@@ -157,6 +181,8 @@ def inspect(root, name, declarations=None):
         status = "mise 필요"
     elif name != "omp" and not BREW.is_file():
         status = "Homebrew 필요"
+    if name == "omp" and status != "MARU 관리":
+        version = _omp_version(path) if path else ""
     listed = declared(root, name, declarations)
     if status == "설치 가능" and not listed:
         status = "선언 없음"

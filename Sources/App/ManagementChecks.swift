@@ -92,7 +92,9 @@ struct ManagementAssessment {
                 } else {
                     let reason = plan.errors.first { $0.contains(name) } ?? ""
                     let hint: String
-                    if reason.contains("origin") { hint = "origin 불일치 · 기존 폴더를 덮어쓰지 않습니다." }
+                    if plan.unlinked?.contains(name) == true { hint = "미연결 · 기존 폴더를 선택하거나 새로 복제하세요." }
+                    else if reason.contains("origin") { hint = "origin 불일치 · 기존 폴더를 덮어쓰지 않습니다." }
+                    else if reason.contains("Git 작업 실패") { hint = "Git 조회 실패 · 인증과 main 브랜치, 네트워크를 확인하세요." }
                     else if reason.contains("경로") || reason.contains("폴더") || reason.contains("저장소가 없") { hint = "저장한 위치에 연결할 수 없습니다. 기존 폴더를 확인하세요." }
                     else { hint = "경로 또는 Git 상태 미확인 · 로컬 연결을 확인하세요." }
                     findings.append(.init(id: check, priority: .blocked, evidence: hint, action: "연결 검토"))
