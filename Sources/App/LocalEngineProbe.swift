@@ -12,6 +12,7 @@ enum LocalEngineProbe {
     nonisolated static func scan(owned: [LocalLLMRuntime: Int32], ports: [LocalLLMRuntime: Int]) -> [LocalLLMRuntime: LocalEngineSample] {
         // Never collect command lines in ps output. Only inspect arguments for ambiguous executables.
         let processes = output("/bin/ps", ["-axww", "-o", "pid=,ppid=,rss=,comm="])
+        guard !processes.isEmpty else { return [:] }
         let numbers = Set(ports.values.filter { (1...65535).contains($0) }).map(String.init).joined(separator: ",")
         let listeners = numbers.isEmpty ? "" : output("/usr/sbin/lsof", ["-nP", "-a", "-iTCP:\(numbers)", "-sTCP:LISTEN", "-Fpn"])
         var buffer = [UInt8]()

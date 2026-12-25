@@ -113,9 +113,16 @@ struct LLMEnvironment: View {
     static let shared = LocalInstallState()
     enum Action {
         case runtime(LocalLLMRuntime), pull(String), list, studioProtection(Bool)
+        case remove(LocalLLMRuntime, LocalLLMRuntime.Installation)
+
+        var destructive: Bool {
+            if case .remove = self { return true }
+            return false
+        }
         var title: String {
             switch self {
             case .runtime(let runtime): return "\(runtime.title) 설치"
+            case .remove(let runtime, _): return "\(runtime.title) 삭제"
             case .studioProtection(let enable): return enable ? "외부 lms 보호 켜기" : "외부 lms 보호 끄기"
             case .pull(let name): return "\(name) 다운로드"
             case .list: return "Ollama 모델 조회"
@@ -124,6 +131,9 @@ struct LLMEnvironment: View {
         var detail: String {
             switch self {
             case .runtime(.splash): return "\(LocalLLMRuntime.splash.command)\n공식 incoai/tap에서 Splash CLI를 설치합니다. 이 설치에만 해당 패키지를 신뢰하며 모델은 별도로 받습니다."
+            case .remove(let runtime, let installation):
+                let command = runtime.packageSteps(removing: true).map { "brew " + $0.joined(separator: " ") }.joined(separator: "\n")
+                return "\(runtime.title) \(installation.version) · Homebrew 설치본만 삭제합니다.\n\(command)\n\n이 Mac의 다른 프로그램에서도 이 엔진을 사용할 수 없게 됩니다. 모델 파일, 캐시, 설정, OMP 등록은 남습니다. 다시 사용하려면 엔진을 재설치하세요."
             case .studioProtection(let enable):
                 if !enable { return "~/.zshenv에서 WorkBench가 추가한 서명 보호 설정과 lms 시작 대기 함수만 제거합니다. 새 터미널부터 적용됩니다." }
                 return "~/.zshenv에 서명 보호 설정과 lms 시작 대기 함수를 추가합니다. 새 zsh에서 WorkBench가 LM Studio를 시작할 때 최대 25초 대기하며 명령을 재전송하지 않습니다. 기존 터미널과 Finder에는 적용되지 않습니다."
@@ -142,6 +152,7 @@ struct LLMEnvironment: View {
         }
     }
     @Published var installed: Set<LocalLLMRuntime>?
+    @Published var managed = [LocalLLMRuntime: LocalLLMRuntime.Installation]()
     @Published var studioProtected = false
     @Published var studioProfileIssue = ""
     @Published var hasBrew = false
@@ -154,10 +165,13 @@ struct LLMEnvironment: View {
         let result = await Task.detached {
             let installed = Set(LocalLLMRuntime.allCases.filter(\.installed))
             let profile = Result { try StudioShellProtection.enabled(home: FileManager.default.homeDirectoryForCurrentUser) }
-            return (LocalLLMRuntime.hasBrew, installed, profile)
+            var managed = [LocalLLMRuntime: LocalLLMRuntime.Installation]()
+            for runtime in installed { managed[runtime] = runtime.managedInstallation }
+            return (LocalLLMRuntime.hasBrew, installed, profile, managed)
         }.value
         guard !Task.isCancelled else { return }
         hasBrew = result.0; installed = result.1
+        managed = result.3
         do {
             studioProtected = try result.2.get()
             studioProfileIssue = ""
@@ -183,6 +197,14 @@ struct LLMEnvironment: View {
                         try StudioShellProtection.set(enable, home: home)
                     }.value
                     await scan()
+                case .remove(let runtime, let installation):
+                    try await LocalEngines.shared.uninstall(runtime, installation: installation)
+                    if runtime == .ollama { models = nil }
+                    await scan()
+                    if installed?.contains(runtime) == true {
+                        status = "\(runtime.title) Homebrew 설치본 삭제 완료 · 다른 설치본이 감지되었습니다."
+                        return
+                    }
                 case .runtime(let runtime):
                     try await Task.detached { try runtime.install() }.value
                     await scan()
@@ -200,7 +222,11 @@ struct LLMEnvironment: View {
                 }
                 status = action.title + " 완료"
             } catch {
-                if case .runtime = action { await scan() } else { models = nil }
+                switch action {
+                case .runtime, .remove: await scan()
+                case .list, .pull: models = nil
+                case .studioProtection: break
+                }
                 status = ""; failure = error.localizedDescription
             }
         }
@@ -212,6 +238,7 @@ private struct MacInferenceInventory: View {
     let refresh: Int
     let openLibrary: () -> Void
     @ObservedObject private var state = LocalInstallState.shared
+    @ObservedObject private var engines = LocalEngines.shared
     @ViewState private var approval: Action?
     @ViewState private var selected = LocalOllama.catalog[0]
 
@@ -242,6 +269,16 @@ private struct MacInferenceInventory: View {
                         Spacer()
                         if installed.contains(runtime) {
                             WBBadge("설치됨", symbol: "checkmark.circle", tint: .green)
+                            if let installation = state.managed[runtime] {
+                                Button("\(runtime.title) 삭제…", role: .destructive) {
+                                    approval = .remove(runtime, installation)
+                                }
+                                .disabled(state.operation != nil || !engines.canRemove(runtime))
+                                .help("Homebrew \(installation.version) · 실행 중이면 먼저 중지하세요.")
+                            } else {
+                                Text("직접 관리").font(.caption).foregroundStyle(.secondary)
+                                    .help("Homebrew 설치 기록과 실행 경로가 일치하지 않아 앱에서 삭제할 수 없습니다.")
+                            }
                         } else if let requirement = runtime.requirement {
                             Text(requirement).font(.caption).foregroundStyle(.secondary)
                         } else {
@@ -281,7 +318,7 @@ private struct MacInferenceInventory: View {
         .confirmationDialog("이 Mac에서 진행할까요?", isPresented: Binding(
             get: { approval != nil }, set: { if !$0 { approval = nil } }
         ), titleVisibility: .visible, presenting: approval) { action in
-            Button(action.title) { state.perform(action) }
+            Button(action.title, role: action.destructive ? .destructive : nil) { state.perform(action) }
             Button("취소", role: .cancel) {}
         } message: { action in Text(action.detail) }
 

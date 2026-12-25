@@ -99,6 +99,7 @@ extension LocalLLMRuntime {
     private var children = [Engine:Process]()
     private var restarting = Set<Engine>()
     private var terminating = false
+    @Published private(set) var removing: Engine?
     @Published private(set) var stopping = Set<Engine>()
     @Published private(set) var delayedStudio: Int32?
     private var studioDeadline: Task<Void, Never>?
@@ -134,8 +135,24 @@ extension LocalLLMRuntime {
     }
 
     func available(_ engine: Engine) -> Bool {
-        guard !running.contains(engine), !starting.contains(engine), let sample = samples[engine] else { return false }
+        guard removing != engine, !running.contains(engine), !starting.contains(engine),
+              let sample = samples[engine] else { return false }
         return sample.pids.isEmpty && (engine == .studio || !sample.occupied)
+    }
+
+    func canRemove(_ engine: Engine) -> Bool {
+        available(engine) && samples[engine]?.occupied == false && !stopping.contains(engine)
+    }
+
+    func uninstall(_ engine: Engine, installation: Engine.Installation) async throws {
+        guard removing == nil, canRemove(engine) else {
+            throw SprintIssue("\(engine.title) 삭제 불가 · 실행 중인 엔진을 중지하고 포트 \(engine.port) 사용 여부를 확인하세요.")
+        }
+        removing = engine
+        defer { removing = nil }
+        try await Task.detached { try engine.uninstall(installation) }.value
+        selected[engine] = nil
+        messages[engine] = nil
     }
 
     private func beginStudioLaunch() -> Bool {
@@ -159,7 +176,7 @@ extension LocalLLMRuntime {
     }
 
     func start(_ engine: Engine, source: EngineSource, download: Bool = false) {
-        guard !terminating, children[engine] == nil, !starting.contains(engine) else { return }
+        guard !terminating, removing != engine, children[engine] == nil, !starting.contains(engine) else { return }
         if engine == .studio, !beginStudioLaunch() { return }
         starting.insert(engine)
         messages[engine] = nil

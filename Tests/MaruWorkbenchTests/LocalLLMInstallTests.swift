@@ -69,6 +69,48 @@ struct LocalLLMInstallTests {
         #expect(LocalLLMRuntime.splash.steps == [["trust", "--formula", "incoai/tap/splash"], ["install", "--formula", "incoai/tap/splash"]])
     }
 
+    @Test func removalRequiresMatchingReceiptAndActiveExecutable() throws {
+        let fm = FileManager.default
+        let prefix = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        defer { try? fm.removeItem(at: prefix) }
+        let keg = prefix.appendingPathComponent("Cellar/splash/1.9.1")
+        let opt = prefix.appendingPathComponent("opt/splash")
+        try fm.createDirectory(at: keg, withIntermediateDirectories: true)
+        try fm.createDirectory(at: opt.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: opt, withDestinationURL: keg)
+        let binary = keg.appendingPathComponent("splash")
+        try Data().write(to: binary)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        let receipt = keg.appendingPathComponent("INSTALL_RECEIPT.json")
+        func candidate(_ url: URL) -> LocalLLMRuntime.Installation? {
+            LocalLLMRuntime.splash.installation(prefix: prefix, executable: url)
+        }
+        #expect(candidate(binary) == nil)
+        try Data(#"{"source":{"tap":"other/tap"}}"#.utf8).write(to: receipt)
+        #expect(candidate(binary) == nil)
+        let valid = Data(#"{"source":{"tap":"incoai/tap"}}"#.utf8)
+        try valid.write(to: receipt)
+        let selected = try #require(candidate(binary))
+        #expect(selected.version == "1.9.1")
+        let external = prefix.appendingPathComponent("splash")
+        try fm.copyItem(at: binary, to: external)
+        #expect(candidate(external) == nil)
+        try valid.write(to: receipt, options: .atomic)
+        #expect(candidate(binary) != selected)
+    }
+
+    @Test func removalTargetsOnlyTheSelectedPackageWithoutZapOrForce() {
+        let targets: [LocalLLMRuntime:[String]] = [
+            .ollama:["uninstall","--formula","ollama"], .studio:["uninstall","--cask","lm-studio"],
+            .llama:["uninstall","--formula","llama.cpp"], .splash:["uninstall","--formula","incoai/tap/splash"]
+        ]
+        for (runtime, expected) in targets {
+            let steps = runtime.packageSteps(removing: true)
+            #expect(steps.last == expected)
+            #expect(steps.dropLast().allSatisfy { $0 == ["trust","--formula","incoai/tap/splash"] })
+        }
+    }
+
     @Test func unrelatedAppAndDirectoryAreNotTheSplashCLI() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -12,17 +12,21 @@ enum LocalLLMRuntime: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    private var arguments: [String] {
+    private var package: String {
         switch self {
-        case .ollama: ["install", "--formula", "ollama"]
-        case .studio: ["install", "--cask", "lm-studio"]
-        case .llama: ["install", "--formula", "llama.cpp"]
-        case .splash: ["install", "--formula", "incoai/tap/splash"]
+        case .ollama: "ollama"
+        case .studio: "lm-studio"
+        case .llama: "llama.cpp"
+        case .splash: "splash"
         }
     }
-    var steps: [[String]] {
-        guard self == .splash else { return [arguments] }
-        return [["trust", "--formula", "incoai/tap/splash"], arguments]
+    var steps: [[String]] { packageSteps(removing: false) }
+
+    func packageSteps(removing: Bool) -> [[String]] {
+        let target = self == .splash ? "incoai/tap/" + package : package
+        let command = [removing ? "uninstall" : "install", self == .studio ? "--cask" : "--formula", target]
+        guard self == .splash else { return [command] }
+        return [["trust", "--formula", target], command]
     }
     var command: String { steps.map { "brew " + $0.joined(separator: " ") }.joined(separator: "\n") }
 
@@ -69,14 +73,77 @@ enum LocalLLMRuntime: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    struct Installation: Equatable, Sendable {
+        let version: String
+        let executable: URL
+        let receiptID: UInt64
+    }
+
+    // Match the executable WorkBench actually launches, not just a package with the same name.
+    var managedInstallation: Installation? {
+        guard let brew = Self.brew,
+              let url = try? executable(home: FileManager.default.homeDirectoryForCurrentUser) else { return nil }
+        return installation(prefix: URL(fileURLWithPath: brew).deletingLastPathComponent().deletingLastPathComponent(),
+                            executable: url)
+    }
+
+    func installation(prefix: URL, executable: URL) -> Installation? {
+        struct Receipt: Decodable {
+            struct Source: Decodable { let tap: String; let version: String? }
+            let source: Source
+        }
+        let fm = FileManager.default
+        let name = package
+        let root = prefix.appendingPathComponent(self == .studio ? "Caskroom/\(name)" : "opt/\(name)")
+        let receipt = root.appendingPathComponent(self == .studio ? ".metadata/INSTALL_RECEIPT.json" : "INSTALL_RECEIPT.json")
+        guard let attrs = try? fm.attributesOfItem(atPath: receipt.path),
+              let id = attrs[.systemFileNumber] as? UInt64,
+              let data = try? Data(contentsOf: receipt),
+              let source = try? JSONDecoder().decode(Receipt.self, from: data).source,
+              fm.isExecutableFile(atPath: executable.path) else { return nil }
+        let resolved = executable.resolvingSymlinksInPath()
+        let version: String
+        if self == .studio {
+            guard source.tap == "homebrew/cask", let v = source.version,
+                  !v.isEmpty, !v.contains("/"), v != ".", v != ".." else { return nil }
+            let link = root.appendingPathComponent("\(v)/LM Studio.app")
+            guard (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil,
+                  link.appendingPathComponent("Contents/MacOS/LM Studio").resolvingSymlinksInPath() == resolved,
+                  Bundle(url: link.resolvingSymlinksInPath())?.bundleIdentifier == "ai.elementlabs.lmstudio" else { return nil }
+            version = v
+        } else {
+            let keg = root.resolvingSymlinksInPath()
+            guard source.tap == (self == .splash ? "incoai/tap" : "homebrew/core"),
+                  keg.deletingLastPathComponent().path == prefix.appendingPathComponent("Cellar/\(name)").path,
+                  resolved.path.hasPrefix(keg.path + "/") else { return nil }
+            version = keg.lastPathComponent
+        }
+        return Installation(version: version, executable: resolved, receiptID: id)
+    }
+
     func install() throws {
         guard !installed else { return }
         if let requirement { throw SprintIssue(requirement) }
         try DevelopmentNetwork.check(home: FileManager.default.homeDirectoryForCurrentUser, operation: "로컬 LLM 설치")
+        try changePackage(removing: nil)
+        guard installed else { throw SprintIssue("설치 후 기본 경로에서 \(title)을 찾지 못했습니다.") }
+        if self == .studio {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            try StudioResources.prepare(executable: executable(home: home), home: home)
+        }
+    }
+
+    func uninstall(_ expected: Installation) throws {
+        try changePackage(removing: expected)
+        guard managedInstallation == nil else { throw SprintIssue("\(title) 삭제 후에도 Homebrew 설치본이 남아 있습니다.") }
+    }
+
+    private func changePackage(removing expected: Installation?) throws {
         guard let brew = Self.brew else { throw SprintIssue("먼저 Homebrew를 설치하세요.") }
         var environment = ProcessInfo.processInfo.environment
         environment["HOMEBREW_NO_AUTO_UPDATE"] = "1"
         environment["HOMEBREW_NO_INSTALL_CLEANUP"] = "1"
+        environment["HOMEBREW_NO_AUTOREMOVE"] = "1"
         // Scope third-party formula trust to this operation, never the user's Homebrew configuration.
         let fm = FileManager.default
         let config = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -86,11 +153,17 @@ enum LocalLLMRuntime: String, CaseIterable, Identifiable, Sendable {
             environment.removeValue(forKey: "HOMEBREW_NO_REQUIRE_TAP_TRUST")
         }
         defer { if self == .splash { try? fm.removeItem(at: config) } }
-        for step in steps { try run(brew, arguments: step, environment: environment) }
-        guard installed else { throw SprintIssue("설치 후 기본 경로에서 \(title)을 찾지 못했습니다.") }
-        if self == .studio {
-            let home = fm.homeDirectoryForCurrentUser
-            try StudioResources.prepare(executable: executable(home: home), home: home)
+        for step in packageSteps(removing: expected != nil) {
+            if let expected, step.first == "uninstall" {
+                let sample = LocalEngineProbe.scan(owned: [:], ports: [self: port])[self]
+                guard sample?.pids.isEmpty == true, sample?.occupied == false else {
+                    throw SprintIssue("\(title) 실행 상태와 포트 \(port)를 확인하고 완전히 중지한 뒤 삭제하세요.")
+                }
+                guard managedInstallation == expected else {
+                    throw SprintIssue("설치본이 변경되었습니다. 새로고침한 뒤 삭제 대상을 다시 확인하세요.")
+                }
+            }
+            try run(brew, arguments: step, environment: environment)
         }
     }
 
@@ -112,7 +185,7 @@ enum LocalLLMRuntime: String, CaseIterable, Identifiable, Sendable {
         }
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            throw SprintIssue("\(title) 설치 실패 · \(String(decoding: tail, as: UTF8.self))")
+            throw SprintIssue("\(title) Homebrew 작업 실패 · \(String(decoding: tail, as: UTF8.self))")
         }
     }
 }
