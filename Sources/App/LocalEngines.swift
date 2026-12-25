@@ -152,6 +152,9 @@ extension LocalLLMRuntime {
                     guard let sample, sample.pids.isEmpty, engine == .studio || !sample.occupied else {
                         throw SprintIssue("이미 실행 중이거나 포트가 사용 중입니다. 외부 프로세스는 변경하지 않습니다.")
                     }
+                    if engine == .studio {
+                        try StudioResources.prepare(executable: url, home: home)
+                    }
                     return (url, args)
                 }.value
                 guard !terminating else { starting.remove(engine); return }
@@ -164,7 +167,10 @@ extension LocalLLMRuntime {
                 child.standardOutput = pipe?.fileHandleForWriting ?? FileHandle.nullDevice
                 child.standardError = child.standardOutput
                 var environment = ProcessInfo.processInfo.environment
-                if engine == .ollama {
+                if engine == .studio {
+                    // The default first-run migration moves files out of the signed bundle.
+                    environment["SKIP_DEPS_UNBUNDLING"] = "1"
+                } else if engine == .ollama {
                     environment["OLLAMA_HOST"] = "127.0.0.1:\(engine.port)"
                     environment["OLLAMA_NO_CLOUD"] = "1"
                     environment.removeValue(forKey: "OLLAMA_ORIGINS")

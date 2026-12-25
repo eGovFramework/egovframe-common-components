@@ -3,6 +3,36 @@ import Testing
 @testable import MaruWorkbench
 
 struct LocalEngineLaunchTests {
+    @Test func studioSeedsMissingPacksWithoutMovingOrReplacingFiles() throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: home) }
+        let source = home.appendingPathComponent("bundle")
+        let user = home.appendingPathComponent("user")
+        let paths = ["extensions/backends/llama-1", "extensions/backends/vendor/_amphibian/python@2",
+                     "extensions/frameworks/harmony-1", "bundled-models/vendor/model"]
+        for path in paths {
+            let pack = source.appendingPathComponent(path)
+            try fm.createDirectory(at: pack, withIntermediateDirectories: true)
+            try Data([42]).write(to: pack.appendingPathComponent("file"))
+        }
+        try StudioResources.seed(from: source, into: user)
+        for path in paths {
+            let local = user.appendingPathComponent((path.hasPrefix("bundled-") ? ".internal/" : "") + path + "/file")
+            #expect(try Data(contentsOf: local) == Data([42]))
+            try Data([17]).write(to: local)
+            try StudioResources.seed(from: source, into: user)
+            #expect(try Data(contentsOf: local) == Data([17]))
+            #expect(try Data(contentsOf: source.appendingPathComponent(path + "/file")) == Data([42]))
+        }
+    }
+
+    @Test func unsignedStudioCannotSeedUserRuntimes() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        #expect(throws: SprintIssue.self) {
+            try StudioResources.prepare(executable: home.appendingPathComponent("Fake.app/Contents/MacOS/LM Studio"), home: home)
+        }
+    }
     @Test func localFilesStayOfflineAndCannotEscapeTheLibrary() throws {
         let fm = FileManager.default
         let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
