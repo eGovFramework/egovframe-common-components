@@ -3,6 +3,65 @@ import Testing
 @testable import MaruWorkbench
 
 struct ProjectFlowTests {
+    @Test @MainActor func runningProjectSurvivesNavigationAndRejectsDuplicateApproval() async throws {
+        let model = Model(), runs = ProjectRuns()
+        let path = "/example/a"
+        model.navigate(ProjectSection.tests, path: path)
+        let first = try #require(runs.start(path, command: "swift test") {
+            ProjectCommandResult(status: "실패", command: "swift test", code: 1, seconds: 1)
+        })
+        model.navigate(18)
+        let other = try #require(runs.start("/example/b", command: "make") { throw CocoaError(.fileReadNoPermission) })
+        runs.clearCompleted()
+        model.travel(back: true)
+        let restored = try #require(model.projectPath)
+        #expect(runs.latest(restored)?.running == true)
+        let duplicate = runs.start(path, command: "swift build") { throw CocoaError(.fileReadUnknown) }
+        #expect(duplicate == nil)
+        await first.value
+        await other.value
+        #expect(runs.latest(path)?.status == "실패")
+        #expect(runs.latest("/example/b")?.status == "실행 오류")
+        let next = try #require(runs.start(path, command: "swift build") {
+            ProjectCommandResult(status: "성공", command: "swift build", code: 0, seconds: 1)
+        })
+        runs.clearCompleted()
+        #expect(runs.entries.map(\.path) == [path])
+        await next.value
+        #expect(runs.latest(path)?.status == "성공")
+    }
+
+    @Test func activityDoesNotExposeUnknownCommandsOrDoubleCountBuilds() {
+        let monitor = PerformanceMonitor()
+        monitor.started("private argument", projectRun: false)
+        monitor.started("project-check", projectRun: true)
+        monitor.started("project-check", projectRun: false)
+        #expect(monitor.activeCommands == ["기타 명령": 1, "project-check": 1])
+        monitor.finished("project-check", projectRun: true, seconds: 0)
+        #expect(monitor.activeCommands["project-check"] == 1)
+        monitor.finished("project-check", projectRun: false, seconds: 0)
+        monitor.finished("private argument", projectRun: false, seconds: 0)
+        #expect(monitor.activeCommands.isEmpty)
+    }
+
+    @Test @MainActor func paletteScopeDisambiguatesIdenticalScreenNames() {
+        let model = Model()
+        model.showPalette()
+        model.command = "점검 기록"
+        model.moveCursor(2)
+        model.searchScope = "운영환경"
+        #expect(model.cursor == 0)
+        #expect(model.searchRoutes == [WorkPage.operationsLog.rawValue])
+        model.searchScope = "LLM 환경"
+        #expect(model.searchRoutes == [WorkPage.llmLog.rawValue])
+        model.searchScope = "에이전트"
+        #expect(model.searchRoutes.isEmpty)
+        model.command = ""
+        #expect(model.searchRoutes.contains(20) && !model.searchRoutes.contains(41))
+        model.showPalette()
+        #expect(model.searchScope.isEmpty && model.searchRoutes.contains(18))
+    }
+
     @Test func llmNavigationKeepsRegistrationAndInspectionSeparate() throws {
         let local = WorkPage.macLLM.rawValue, remote = WorkPage.remoteLLM.rawValue
         #expect(MenuGroup.owner(of: remote).id == local)
@@ -40,7 +99,7 @@ struct ProjectFlowTests {
         let model = Portfolio()
         model.snapshot = Inventory(projects: [a, b, c], active: [:], watch: nil)
         model.recent = [c.path, "/missing", a.path]
-        model.favorites = [c.id]
+        model.favorites = [c.path]
         #expect(model.starredProjects == [c])
         #expect(model.recentProjects == [a])
         #expect(model.matches == [c, a, b])
@@ -49,7 +108,7 @@ struct ProjectFlowTests {
         #expect(model.matches == [b, a])
         model.ordering = .name
         #expect(model.matches == [a, b])
-        model.favorites = [a.id]
+        model.favorites = [a.path]
         #expect(model.recentProjects == [c])
         model.snapshot = Inventory(projects: [b], active: [:], watch: nil)
         #expect(model.starredProjects.isEmpty && model.recentProjects.isEmpty)

@@ -25,12 +25,20 @@ extension Board {
                 WBLoading("프로젝트 확인 중…")
             } else {
                 ContentUnavailableView {
-                    Label("프로젝트를 찾을 수 없습니다",systemImage:"folder.badge.questionmark")
-                } description:{ Text(portfolio.error.isEmpty ? "프로젝트 폴더가 이동했거나 접근할 수 없습니다.":portfolio.error) }
-                  actions:{
-                    Button("다시 확인"){portfolio.refresh()}.buttonStyle(.borderedProminent)
+                    Label(portfolio.error.isEmpty ? "프로젝트를 찾을 수 없습니다" : "프로젝트 목록을 읽지 못했습니다",
+                          systemImage:"folder.badge.questionmark")
+                } description:{
+                    VStack(spacing:8) {
+                        Text(verbatim:path).font(.callout.monospaced()).lineLimit(2).truncationMode(.middle)
+                            .textSelection(.enabled).help(path)
+                        Text(portfolio.error.isEmpty ? "폴더의 위치와 접근 권한을 확인하세요. 이동한 프로젝트는 목록에서 다시 선택하세요." : portfolio.error)
+                            .textSelection(.enabled)
+                    }
+                } actions:{
+                    Button("다시 확인",action:portfolio.retryInventory)
+                        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                     SettingsLink { Text("프로젝트 폴더 설정…") }
-                    Button("목록으로 돌아가기"){m.navigate(18)}
+                    Button("목록으로 돌아가기"){m.navigate(18)}.keyboardShortcut(.cancelAction)
                   }
             }
         } else {
@@ -59,8 +67,24 @@ struct ProjectHeader:View {
         id == 0 ? "개요" : id == ProjectSection.settings ? "설정" : pages[id]
     }
 
-    private var agentButton:some View {
+    @ViewBuilder private var workspaceActions:some View {
+        Button("Herdr 공간",systemImage:"rectangle.3.group"){open(WorkPage.spaces.rawValue)}
+            .help("이 프로젝트의 Herdr 공간과 에이전트 열기")
         Button("에이전트 실행",systemImage:"terminal"){open(7)}.help("에이전트 실행")
+    }
+
+    private var startButton:some View {
+        Button("개발 시작…",systemImage:"play.fill"){open(16)}
+            .buttonStyle(.borderedProminent).controlSize(.large).help("개발 시작…")
+    }
+
+    private func moveSection(_ direction:MoveCommandDirection) {
+        guard let index=ProjectSection.routes.firstIndex(of:route) else { return }
+        switch direction {
+        case .left where index > 0: open(ProjectSection.routes[index-1])
+        case .right where index+1 < ProjectSection.routes.count: open(ProjectSection.routes[index+1])
+        default: break
+        }
     }
 
     var body:some View {
@@ -81,21 +105,24 @@ struct ProjectHeader:View {
                                 .lineLimit(1).truncationMode(.middle).help(project.path)
                         }
                     }.font(.callout).foregroundStyle(.secondary)
-                }.frame(minWidth:140,maxWidth:.infinity,alignment:.leading)
-                Button(favorite ? "즐겨찾기 해제":"즐겨찾기",systemImage:favorite ? "star.fill":"star",action:toggleFavorite)
+                }.frame(minWidth:128,maxWidth:.infinity,alignment:.leading)
+                Button(favorite ? "즐겨찾기 해제":"즐겨찾기 추가",systemImage:favorite ? "star.fill":"star",action:toggleFavorite)
                     .labelStyle(.iconOnly).foregroundStyle(favorite ? Color.orange : Color.secondary)
-                    .help(favorite ? "즐겨찾기 해제":"즐겨찾기 추가")
-                Button("Herdr 공간",systemImage:"rectangle.3.group"){open(WorkPage.spaces.rawValue)}
-                    .labelStyle(.iconOnly).help("이 프로젝트의 Herdr 공간과 에이전트 열기")
+                    .keyboardShortcut("d").help(favorite ? "즐겨찾기 해제 (⌘D)":"즐겨찾기 추가 (⌘D)")
                 ViewThatFits(in:.horizontal) {
-                    agentButton.fixedSize()
-                    agentButton.labelStyle(.iconOnly).fixedSize()
+                    HStack { workspaceActions; startButton }.fixedSize()
+                    HStack { workspaceActions.labelStyle(.iconOnly); startButton }.fixedSize()
+                    HStack {
+                        Menu("작업 공간",systemImage:"ellipsis.circle") { workspaceActions }
+                            .labelStyle(.iconOnly).help("Herdr 공간 및 에이전트 실행")
+                        startButton.labelStyle(.iconOnly)
+                    }.fixedSize()
                 }
-                Button("개발 시작…",systemImage:"play.fill"){open(16)}
-                    .buttonStyle(.borderedProminent).controlSize(.large).fixedSize()
             }
             WorkbenchPicker(title:"프로젝트 상세",routes:ProjectSection.routes,
                             labels:Self.sectionLabels,selection:Binding(get:{route},set:open))
+                .focusable().onMoveCommand(perform:moveSection)
+                .accessibilityHint("왼쪽과 오른쪽 화살표로 상세 화면을 전환합니다.")
                 .frame(maxWidth:.infinity,alignment:.leading)
         }.padding(.horizontal,16).padding(.vertical,10)
             .background(Color(nsColor:.windowBackgroundColor))
@@ -112,8 +139,8 @@ private struct ProjectDetail:View {
     @ViewState private var connected=false
     private func open(_ destination:Int) { navigate(destination,project.path) }
     var body:some View {
-        ProjectHeader(project:project,route:route,favorite:portfolio.favorites.contains(project.id),
-                      toggleFavorite:{ portfolio.star(project.id) },navigate:navigate)
+        ProjectHeader(project:project,route:route,favorite:portfolio.favorites.contains(project.path),
+                      toggleFavorite:{ portfolio.star(project) },navigate:navigate)
         Divider()
         Form { detail }.formStyle(.grouped).centeredLoading().id(route)
     }
@@ -185,34 +212,41 @@ private struct ProjectOverview:View {
     @ViewState private var summary:ProjectSummary?
     @ViewState private var error=""
     @ViewState private var retry = 0
+    @ViewState private var loading = true
     var body:some View {
         Section {
+            if refreshing || loading {
+                ProgressView(summary == nil ? "환경과 작업 확인 중…" : "개요 업데이트 중…")
+                    .controlSize(.small)
+            } else if !error.isEmpty {
+                WBRecovery(title:summary == nil ? "개요를 불러오지 못했습니다" : "업데이트 실패 · 이전 개요를 표시합니다",
+                           detail:error) { retry += 1 }
+            }
             if let summary {
                 ProjectPulse(summary:summary,open:open)
                 ForEach(summary.warnings.indices,id:\.self) { i in
                     WBNotice(summary.warnings[i],symbol:"exclamationmark.triangle",tint:.orange)
                 }
-            } else if !error.isEmpty {
-                WBNotice(error,symbol:"exclamationmark.triangle",tint:.orange).textSelection(.enabled)
-                Button("개요 다시 확인",systemImage:"arrow.clockwise"){retry += 1}
-            } else {
-                WBLoading(refreshing ? "프로젝트 업데이트 중…" : "환경과 작업 확인 중…")
+                if !loading && !refreshing && error.isEmpty && (summary.ready == nil || summary.tasks == nil) {
+                    Button("개요 다시 확인",systemImage:"arrow.clockwise"){retry += 1}
+                }
             }
         } footer:{
             if summary != nil {
                 Text("이 Mac의 로컬 상태입니다. 명령 수는 실행 결과가 아닙니다. GitHub 이슈·PR은 작업 및 TODO에서 조회하세요.")
             }
         }.task(id:refreshing ? nil : retry){
-            summary=nil
+            loading=true
             error=""
             guard !refreshing else{return}
+            defer { if !Task.isCancelled { loading=false } }
             let path=project.path
             do {
                 let result=try await Task.detached {
                     try JSONDecoder().decode(ProjectSummary.self,from:queryData("project-overview",["summary",path]))
                 }.value
                 if !Task.isCancelled {summary=result}
-            } catch { if !Task.isCancelled {summary=nil;self.error=error.localizedDescription} }
+            } catch { if !Task.isCancelled {self.error=error.localizedDescription} }
         }
         if let pending=summary?.pending,!pending.isEmpty {
             Section {

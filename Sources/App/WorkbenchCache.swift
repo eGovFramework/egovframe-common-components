@@ -84,6 +84,7 @@ final class WorkbenchCache: @unchecked Sendable {
         case "essential": return args.first != "status"
         case "project-tasks": return args.first == "save"
         case "project-check": return args.first == "run"
+        case "ai" where args.first == "environments" || args.first == "inspect": return false
         case "models","configure","ai","av","github": return !["list","status","plan","read"].contains(args.first ?? "")
         case "start","open","packages","repos","doc-export": return true
         default: return false
@@ -123,6 +124,10 @@ final class WorkbenchCache: @unchecked Sendable {
                 struct Flags: Decodable { let changing, probed: Bool? }
                 if let flags = try? JSONDecoder().decode(Flags.self,from:data),
                    command == "ops" ? flags.changing == false : flags.probed == true { cacheable = data }
+            } else if command == "studio" && args == ["fleet","status","--catalog"] {
+                struct Catalog: Decodable { let message: String? }
+                if let catalog = try? JSONDecoder().decode(Catalog.self, from: data),
+                   catalog.message?.isEmpty != false { cacheable = data }
             } else { cacheable = data }
         }
         lock.withLock {

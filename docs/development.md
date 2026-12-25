@@ -12,7 +12,7 @@
 | 선택 | 연결한 `chezmoi-dotfiles`의 개발용 규격 | `make build`, `make test` |
 | 선택 | uv | `make venv` |
 | 선택 | GitHub CLI | 비공개 저장소 복제와 릴리스 |
-| 선택 | Developer ID 인증서, 공증 프로필 | 서명·공증 배포 |
+| 정식 패키지·소스 업데이트 | 기존 개인 코드 서명 인증서와 키 | 앱·헬퍼 서명 |
 
 ```sh
 gh repo clone leejongyoung/maru-workbench
@@ -101,18 +101,17 @@ node --test Tests/CLI/test_relay_session.mjs Tests/CLI/test_relay_commit.mjs
 
 개인용으로 계속 같은 서명을 쓰려면 로그인 키체인에 코드 서명 인증서와 개인 키를 보관합니다. 자체 서명 인증서는 현재 사용자의 코드 서명 용도로만 신뢰합니다. `~/Library/Application Support/MARU WorkBench/signing/personal.cer`에는 해당 **공개 인증서만 DER 형식**으로 저장합니다. 개인 키는 저장소에 넣지 않습니다.
 
-`make build`, `make package`, `make candidate`와 소스 업데이트는 이 설정을 공유합니다. 서명 폴더가 있는데 인증서나 유효한 키가 없으면 빌드를 중단합니다. 폴더가 없는 Mac에서는 로컬 임시 서명을 사용합니다. `MARU_SIGN_IDENTITY`를 명시하면 개인 설정보다 우선합니다. 개인 서명은 Apple 공증이 아니며 다른 Mac에서 자동으로 신뢰되지 않습니다.
+로컬 개발용 `make build`는 개인 설정이 없으면 임시 서명합니다. 서명 폴더가 있는데 인증서나 유효한 키가 없으면 중단합니다. 개발 빌드에서만 `MARU_SIGN_IDENTITY`로 개인 설정을 재정의할 수 있습니다. 개인 서명은 Apple 공증이 아니며 다른 Mac에서 자동으로 신뢰되지 않습니다.
+
+정식 버전의 `make package`, `make candidate`와 앱 내 소스 업데이트는 기존 `MARU WorkBench Personal Code Signing` 인증서와 개인 키가 필요합니다. `MARU_SIGN_IDENTITY`를 해제하고, 정식 패키지 생성 시에는 `MARU_NOTARY_PROFILE`도 해제하세요. 키가 없거나 검증에 실패하면 중단합니다. 임시 서명으로 바꾸거나 새 인증서를 발급하지 마세요.
+
+ZIP의 `install.command --upgrade`에는 개인 키가 필요 없습니다. ZIP을 풀고 `signing.py`를 포함한 파일을 같은 폴더에 둡니다. 이 경로와 소스 업데이트 모두 설치본과 교체본의 서명을 확인합니다. 기존 임시 서명 앱은 개인 서명으로 업데이트할 수 있지만 개인 서명 앱은 동일한 인증서와 앱 식별 조건을 유지해야 합니다. 예전 버전에 없던 헬퍼는 교체본에서 검사합니다.
 
 - 개인용 빌드는 직접 빌드했거나 이 비공개 저장소의 릴리스에서 받아 SHA-256을 대조한 파일만 실행합니다.
 - macOS가 실행을 차단해도 Gatekeeper를 끄지 않습니다. 출처를 확인하고 해당 앱 하나만 **시스템 설정 → 개인정보 보호 및 보안**에서 허용합니다. 악성 코드나 손상 경고가 뜨면 중단합니다.
 - 다시 서명한 설치본은 macOS가 접근 권한을 다시 요청할 수 있습니다.
 
-Developer ID가 있으면 환경 변수로 지정합니다. 인증 정보는 키체인에만 보관합니다.
-
-```sh
-MARU_SIGN_IDENTITY='Developer ID Application: NAME (TEAMID)' \
-MARU_NOTARY_PROFILE=<키체인 프로필> make package
-```
+배포 전에 `make upgrade-check PREVIOUS=<직전 정식 ZIP>`으로 두 버전의 호환성을 확인합니다. 직전 정식 ZIP과 새 ZIP에서 각각 꺼낸 앱에서 `codesign --verify --deep --strict`가 성공하고 `codesign -dr-`의 `designated =>` 조건이 같아야 합니다. 앱과 각 `Contents/Helpers` 실행 파일에 대해 빈 임시 폴더에서 `codesign -d --extract-certificates`로 추출한 `codesign0`의 SHA-256 지문을 대조하세요. 인증서 이름만으로 판단하지 않습니다.
 
 ## 릴리스
 

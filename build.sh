@@ -53,11 +53,7 @@ cp Resources/Info.plist "$c/"
 cp -R Sources/CLI/. "$c/Resources/"
 find "$c/Resources" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} +
 cp Resources/AppIcon.icns "$c/Resources/MaruMoon.icns"
-for size in 180 192 512; do
-    icon="icon-$size.png"
-    if [[ $size == 180 ]]; then icon=apple-touch-icon.png; fi
-    sips -s format png -z "$size" "$size" Resources/AppIcon.icns --out "$c/Resources/$icon" >/dev/null
-done
+swift scripts/icon.swift --mobile "$c/Resources"
 if [[ -n "${MARU_POLICY_DIR:-}" ]]; then
     for policy in install-v1 runtimes-v1 studio-v1 standards-v1 environments-v3 operations-v1 delivery-v1; do
         file="$MARU_POLICY_DIR/maru-$policy.json"

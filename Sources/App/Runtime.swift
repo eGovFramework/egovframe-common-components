@@ -63,7 +63,7 @@ struct TerminalDiagnostics: View {
                 SecurityWarning(errorMessage)
                 Button("다시 점검", systemImage: "arrow.clockwise") { revision += 1 }
             }
-            else { WBLoading("실행 경로 확인 중…") }
+            else { WBInlineProgress("실행 경로 확인 중…") }
         }.onWorkbenchRefresh {
             revision += 1
         }.task(id:revision) {

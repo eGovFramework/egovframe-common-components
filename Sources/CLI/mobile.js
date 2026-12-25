@@ -33,7 +33,11 @@ async function api(path, data, request = new AbortController()) {
   } finally {
     clearTimeout(timeout);
   }
-  if (!response.ok || result.error) throw new Error(result.error || "요청을 처리하지 못했습니다.");
+  if (!response.ok || result.error) {
+    const error = new Error(result.error || "요청을 처리하지 못했습니다.");
+    error.delivery = result.delivery;
+    throw error;
+  }
   return result;
 }
 
@@ -139,6 +143,10 @@ async function refresh(resume = false) {
     const state = await api("state", null, request);
     if (refreshing !== request) return;
     applyState(state);
+    if (previousThread?.deliveryNotice && thread !== previousThread) {
+      $("notice").textContent = `이전 에이전트 · ${previousThread.deliveryNotice}`;
+      previousThread.deliveryNotice = "";
+    }
     if ((resume || !wasReady) && ready() && thread === previousThread) suggest();
   } catch {
     if (refreshing === request) online = false;
@@ -289,6 +297,7 @@ async function send() {
   lock("답변을 기다리는 중…");
   input.value = "";
   const pending = message("나", text, true);
+  thread.deliveryNotice = "";
   thread.reply = "";
   thread.suggestions = [];
   try {
@@ -300,10 +309,16 @@ async function send() {
       thread.reply = result.text.slice(-1200);
     }
   } catch (error) {
-    pending.remove();
-    input.value = draft;
-    $("notice").textContent = `${error.message} 다시 보내기 전에 Mac에서 처리 여부를 확인하세요.`;
-    agent.state = "unknown";
+    if (error.delivery === "not_sent") {
+      pending.remove();
+      input.value = draft;
+    } else {
+      pending.firstElementChild.textContent = "나 · 전송 여부 미확인";
+      agent.state = "unknown";
+    }
+    thread.deliveryNotice = error.delivery ? error.message :
+      `${error.message} 중복 전송하지 말고 Mac의 Herdr에서 처리 여부를 확인하세요.`;
+    $("notice").textContent = thread.deliveryNotice;
   } finally {
     busy = "";
     render();
@@ -433,6 +448,7 @@ function complete() {
   }, 160);
 }
 function changed() {
+  if (thread) thread.deliveryNotice = "";
   $("notice").textContent = command(input.value) && !/^\s*\/\S*$/.test(input.value) ?
     "명령은 전송할 수 없습니다. 일반 문장으로 입력하세요." : "";
   render();

@@ -33,8 +33,9 @@ func remoteRead(_ action:String, input:String) async throws -> Data {
 private func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,progress:(@Sendable (Int)->Void)?) throws -> Data {
     let monitor = PerformanceMonitor.shared
     let start = ProcessInfo.processInfo.systemUptime
-    monitor.started(command)
-    defer { monitor.finished(command,seconds:ProcessInfo.processInfo.systemUptime-start) }
+    let projectRun = command == "project-check" && extra.first == "run"
+    monitor.started(command,projectRun:projectRun)
+    defer { monitor.finished(command,projectRun:projectRun,seconds:ProcessInfo.processInfo.systemUptime-start) }
     let pipe = Pipe()
     p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("maru")
     p.arguments = [command]+extra
@@ -94,6 +95,7 @@ private func runCommand(_ p:Process,_ command:String,_ extra:[String],input:Stri
     @Published var palette = false
     @Published var cursor = 0
     @Published var command = "" { didSet { cursor = 0 } }
+    @Published var searchScope = "" { didSet { cursor = 0 } }
     func moveCursor(_ delta:Int) {
         cursor = max(0,min(cursor+delta,searchRoutes.count-1))
     }
@@ -122,8 +124,9 @@ private func runCommand(_ p:Process,_ command:String,_ extra:[String],input:Stri
             return
         }
         // A contextual tool can hand the same project to the next screen. Global pages end the chain.
-        let contextual = ProjectSection.contains(route) || [3,7,11,13,14,16,20,23,26,27,61,62,
-            WorkPage.spaces.rawValue,WorkPage.permissions.rawValue].contains(route)
+        let contextual = ProjectSection.contains(route) || ToolArea.containing(route) != nil ||
+            [7,20,23,26,27,61,62,WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue,
+             WorkPage.spaces.rawValue,WorkPage.permissions.rawValue].contains(route)
         let target = Destination(route:route,path:path ?? (contextual ? projectPath:nil))
         if target != current {
             if previous.count == 50 { previous.removeFirst() }
@@ -133,11 +136,15 @@ private func runCommand(_ p:Process,_ command:String,_ extra:[String],input:Stri
         present(target)
     }
     func showPalette() {
+        searchScope = ""
         command = ""
         palette = true
     }
     // Recent destinations are kept in memory. Do not list private project paths.
     var searchRoutes:[Int] {
+        if !searchScope.isEmpty {
+            return MenuGroup.matches(command).filter { MenuGroup.scope($0) == searchScope }
+        }
         if !command.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
             return MenuGroup.results(command)
         }
@@ -300,7 +307,7 @@ struct MenuGroup: Identifiable {
             .init("프로젝트","folder",[18,WorkPage.remote.rawValue,6],["로컬 프로젝트","원격 저장소","Git 계정"]),
             .init("개발/운영도구","hammer",tools,labels),
             .init("LLM 환경","cpu",[WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue] + ToolArea.llm.routes,
-                  ["이 Mac","원격 LLM"] + ToolArea.llm.routes.map { ToolArea.llm.title+" "+pages[$0] }),
+                  ["로컬 LLM","원격 LLM"] + ToolArea.llm.routes.map { ToolArea.llm.title+" "+pages[$0] }),
             .init("에이전트","person.2",[7,WorkPage.spaces.rawValue,WorkPage.permissions.rawValue,61,62,20,26,27],["실행","Herdr 공간","세션 권한","구독 및 사용량","협업 및 자동 전환","모델 관리","토큰 최적화","벤치마크"]),
             .init("연결","network",[2,17,9],["네트워크","SSH 설정","업무 계정"]),
             .init("보안","lock.shield",[8,23,4,1],["보안","공급망","보고서","시스템"]),
@@ -310,15 +317,22 @@ struct MenuGroup: Identifiable {
     static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 인덱스 절감 통계",27:"내 문제 풀이 비교 근거 검색 코딩 자동 수정 Qwen4 JavaScript 측정 이력", 3:"Homebrew brew", 8:"ClamAV 예약 정기 검사 격리 치료 알림 LuLu KnockKnock BlockBlock OverSight", 9:"iCloud Google Exchange 메일 캘린더 연락처 미리알림 메모",
         1:"방화벽 FileVault Gatekeeper SIP XProtect", 23:"Syft Gitleaks Trivy SBOM", 4:"날짜 기간 경고 Markdown 마크다운",
         61:"플랜 잔여량 한도 비용 요금 Claude Copilot",62:"라우팅 대체 모델 인계 체크포인트 예비량 복구",
-        WorkPage.macLLM.rawValue:"로컬 LLM 환경 Ollama LM Studio GGUF 모델 보관함",
+        WorkPage.macLLM.rawValue:"이 Mac 로컬 LLM 환경 Ollama LM Studio GGUF 모델 보관함",
         WorkPage.remoteLLM.rawValue:"원격 LLM 환경 등록 서버 Tailscale 터널",
         WorkPage.spaces.rawValue:"모바일 채팅 Tailscale PWA 자동완성 에이전트 공간 동기화 Spaces Agents 관리형 Herdr",
         WorkPage.permissions.rawValue:"자동 승인 전체 허용 개발 권한 읽기 전용 직접 승인 자동 완성 자동완성 추천",
-        28:"Home Brain 서버 복구",19:"환경 기준 개발 도구",WorkPage.execution.rawValue:"환경 기준 eGovFrame WAS DB",WorkPage.operations.rawValue:"환경 기준",WorkPage.llm.rawValue:"환경 기준 Brain",
+        28:"원격 서버 도구 복구",19:"환경 기준 개발 도구",WorkPage.execution.rawValue:"환경 기준 eGovFrame WAS DB",WorkPage.operations.rawValue:"환경 기준",WorkPage.llm.rawValue:"환경 기준 원격 SSH",
         WorkPage.monitor.rawValue:"Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager",WorkPage.notify.rawValue:"Mattermost ntfy Slack Teams Discord Telegram Matrix Element",
         WorkPage.remote.rawValue:"GitHub GitLab Clone 복제 Sourcetree 브랜치 커밋",5:"저장소 연결 maru-workbench agent-workbench chezmoi-dotfiles",17:"SSH 인증키 공개키 키체인 GitHub GitLab",WorkPage.app.rawValue:"업데이트 이전 버전 복원",
         11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 점검 환경 진단 체크리스트 eGovFrame Spring", 10:"설치 제거 복원", 6:"로그인 인증 GitHub GitLab gh glab", 7:"Herdr OMP Muse Meta 뮤즈 ChatGPT dots Claude Duet AI 비서 연동 Codex Hermes Antigravity agy GitHub Copilot NVIDIA NIM", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM OMP 제공자",
         21:"브랜치 작업 시작 병합",22:"파일 반입 해시 SHA256SUMS",24:"문서 검색 ADR 인수인계 제출",ProjectSection.tasks:"작업 목록 이슈 PR"]
+    static func scope(_ route:Int) -> String {
+        if let area = ToolArea.tools.first(where: { $0.routes.contains(route) }) { return area.title }
+        return owner(of:route).title
+    }
+    static let scopes = all.flatMap { group in
+        group.id == ToolArea.development.overview ? ToolArea.tools.map(\.title) : [group.title]
+    }
     static func results(_ input:String)->[Int] {
         let term = input.trimmingCharacters(in:.whitespacesAndNewlines)
         if term.isEmpty {return [18,15,11,20,7,10,1,4]}
@@ -394,8 +408,8 @@ struct Board:View {
         RemoteBrowser(initialHost:m.remoteHost,accounts:{jump(6)},openProject:{openProject(0,$0)})
     case WorkPage.setup.rawValue: essentials
     case WorkPage.app.rawValue: AppMaintenance(ops:ops,model:m)
-    case 61,62: RelayPanel(route:selected,project:m.projectPath)
-    case WorkPage.spaces.rawValue: HerdrPanel(initialPath:m.projectPath)
+    case 61,62: RelayPanel(route:selected,project:m.projectPath,navigate:jump)
+    case WorkPage.spaces.rawValue: HerdrPanel(initialPath:m.projectPath,navigate:openProject)
     case WorkPage.permissions.rawValue: SessionPermissions(initialPath:m.projectPath,refresh:m.studioRefresh)
     case WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue:
         LLMEnvironment(remote:selected == WorkPage.remoteLLM.rawValue,refresh:m.studioRefresh,navigate:jump)
@@ -406,9 +420,9 @@ struct Board:View {
             if selected == 20 {
                 Section {
                     WBNotice("에이전트가 사용할 모델을 등록하고 인증·질문 전송을 관리합니다. 서버 상태와 등록 모델은 LLM 환경에서 확인하세요.")
-                    HStack {
-                        Button("이 Mac",systemImage:"desktopcomputer") { jump(WorkPage.macLLM.rawValue) }
-                        Button("원격 LLM",systemImage:"server.rack") { jump(WorkPage.remoteLLM.rawValue) }
+                    ViewThatFits(in:.horizontal) {
+                        HStack { modelLinks }
+                        VStack(alignment:.leading,spacing:8) { modelLinks }
                     }
                 }
             }
@@ -423,12 +437,11 @@ struct Board:View {
     case 9: OfficePanel(office:office)
     case 8:
         AntivirusPanel(av:av){jump(3)}
-    case 7: AgentHub(w:agents,assistants:assistants,initialFolder:m.projectPath) { path in
-        openProject(WorkPage.spaces.rawValue,path)
-    }.disabled(packages.busy)
+    case 7: AgentHub(w:agents,assistants:assistants,initialFolder:m.projectPath,navigate:openProject)
+        .disabled(packages.busy)
     case 3:
         ToolPanel(w:packages,m:m).disabled(agents.busy)
-        if m.loadingReadiness { WBLoading("저장소 확인 중…") }
+        if m.loadingReadiness { WBInlineProgress("저장소 확인 중…") }
         else if m.readiness.isEmpty { Text("저장소 상태를 확인할 수 없습니다.") }
         ForEach(m.readiness.components(separatedBy:"@").filter{!$0.isEmpty},id:\.self){group in
             let rows=group.split(separator:"\n").map(String.init)
@@ -448,6 +461,11 @@ struct Board:View {
     default:
         SystemProtection(model:m)
     }
+ }
+ @ViewBuilder private var modelLinks: some View {
+    Button("로컬 LLM",systemImage:"desktopcomputer") { jump(WorkPage.macLLM.rawValue) }.fixedSize()
+    Button("원격 LLM",systemImage:"server.rack") { jump(WorkPage.remoteLLM.rawValue) }.fixedSize()
+    Button("에이전트 실행",systemImage:"play") { jump(7) }.fixedSize()
  }
  var group:MenuGroup { MenuGroup.owner(of:selected) }
  func jump(_ route:Int) {
@@ -526,8 +544,7 @@ struct Board:View {
         } else {
         Form{
             if [2,4].contains(selected) && !m.error.isEmpty {
-                WBNotice(m.error,symbol:"exclamationmark.triangle",tint:.orange)
-                Button("Mac 다시 점검",systemImage:"arrow.clockwise"){m.refresh()}.disabled(m.busy)
+                WBRecovery(title:"Mac 점검 실패",detail:m.error){m.refresh()}.disabled(m.busy)
             }
             content
         }.formStyle(.grouped).centeredLoading().environment(\.workbenchRefresh,m.studioRefresh).id(selected)
@@ -547,7 +564,7 @@ struct Board:View {
                     .disabled(m.upcoming.isEmpty).help("다음 화면 (⌘])")
             }
             ToolbarItemGroup(placement:.primaryAction) {
-                if m.busy {ProgressView("이 Mac 점검 중").labelsHidden().controlSize(.small)}
+                ActivityButton(open:openProject)
                 if !ProjectSection.contains(selected) || selected == 0 || m.projectPath == nil {
                     Button("새로고침",systemImage:"arrow.clockwise"){reload(selected,manual:true)}
                         .keyboardShortcut("r").disabled(refreshBusy).help("현재 화면 새로고침 (⌘R)")

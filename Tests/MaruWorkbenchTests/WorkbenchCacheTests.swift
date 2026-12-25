@@ -16,6 +16,31 @@ struct WorkbenchCacheTests {
         #expect(refreshed == current)
     }
 
+    @Test func endpointReadsStayLiveWithoutEvictingInventory() throws {
+        let cache = WorkbenchCache()
+        let old = Data("old".utf8), current = Data("current".utf8)
+        _ = try cache.read("studio", ["inventory"]) { old }
+        for args in [["environments"], ["inspect", "http://127.0.0.1:8080/v1"]] {
+            _ = try cache.read("ai", args) { old }
+            let live = try cache.read("ai", args) { current }
+            #expect(live == current)
+            let inventory = try cache.read("studio", ["inventory"]) { current }
+            #expect(inventory == old)
+        }
+    }
+
+    @Test func catalogRecoveryReadsAgainAfterReportedFailure() throws {
+        let cache = WorkbenchCache()
+        let args = ["fleet", "status", "--catalog"]
+        let failed = Data(#"{"models":[],"message":"조회 실패"}"#.utf8)
+        let recovered = Data(#"{"models":[{"id":"one/shared","label":"Shared"}],"message":""}"#.utf8)
+        _ = try cache.read("studio", args) { failed }
+        let retry = try cache.read("studio", args) { recovered }
+        #expect(retry == recovered)
+        let next = try cache.read("studio", args) { failed }
+        #expect(next == recovered)
+    }
+
     @Test func failedProjectCommandStillInvalidatesInventory() throws {
         let cache = WorkbenchCache()
         let old = Data("old".utf8), current = Data("current".utf8)

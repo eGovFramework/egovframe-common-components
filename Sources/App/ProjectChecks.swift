@@ -52,10 +52,10 @@ private struct ProjectInspection: Decodable {
             case 13: return "DB 관리"
             case 14: return "컨테이너 관리"
             case 16: return "개발 터미널"
-            case 26: return "에이전트 도구"
-            case 32: return "JAR 관리"
-            case 40: return "추론 엔진"
-            case 41: return "모델 관리"
+            case 26: return "토큰 최적화"
+            case 32: return "실행환경 · eGovFrame JAR"
+            case 40: return "원격 · 추론 엔진"
+            case 41: return "원격 · LLM 모델"
             default: return ""
             }
         }
@@ -63,11 +63,6 @@ private struct ProjectInspection: Decodable {
     struct Command: Decodable, Identifiable {
         let id, kind, command, source, token: String
         let available: Bool
-    }
-    struct Result: Decodable {
-        let status, command: String
-        let code: Int
-        let seconds: Double
     }
     let stack: [String]
     let rows: [Row]
@@ -78,34 +73,26 @@ private struct ProjectInspection: Decodable {
 
 @MainActor private final class ProjectCheckModel: ObservableObject {
     @Published var report: ProjectInspection?
-    @Published var result: ProjectInspection.Result?
     @Published var busy = false
     @Published var error = ""
     @Published var refresh = 0
 
-    func request(_ path: String, approved: ProjectInspection.Command? = nil) {
+    func request(_ path: String) {
         guard !busy else { return }
         busy = true
         error = ""
-        result = nil
-        if approved == nil { report = nil }
         Task {
             defer { busy = false }
             do {
-                if let command = approved {
-                    result = try await Self.read(["run", path, command.id, "--approve", command.token])
-                } else {
-                    report = try await Self.read([path])
-                    refresh += 1
-                }
-            } catch { self.error = error.localizedDescription }
+                report = try await Task.detached {
+                    try JSONDecoder().decode(ProjectInspection.self,from:queryData("project-check",[path]))
+                }.value
+                refresh += 1
+            } catch {
+                report = nil
+                self.error = error.localizedDescription
+            }
         }
-    }
-
-    nonisolated private static func read<T: Decodable>(_ arguments: [String]) async throws -> T {
-        try await Task.detached {
-            try JSONDecoder().decode(T.self,from:queryData("project-check",arguments))
-        }.value
     }
 }
 
@@ -130,6 +117,8 @@ private struct ProjectInspectionPanel: View {
     let tests: Bool
     let navigate: (Int,String?) -> Void
     @StateObject private var model = ProjectCheckModel()
+    @ObservedObject private var runs = ProjectRuns.shared
+    private var running: Bool { runs.latest(path)?.running == true }
     @ViewState private var approval: ProjectInspection.Command?
     private enum Filter { case all, required, optional }
     @ViewState private var filter = Filter.all
@@ -137,10 +126,10 @@ private struct ProjectInspectionPanel: View {
     var body: some View {
         Section {
             HStack(spacing: 12) {
-                if model.busy && model.report == nil {
+                if model.busy && model.report == nil && runs.latest(path) == nil {
                     WBLoading("환경 점검 중…")
                 } else if model.busy {
-                    ProgressView("승인한 명령 실행 중").controlSize(.small)
+                    WBInlineProgress("환경 갱신 중…")
                 } else if let report = model.report {
                     WBIcon(tests ? "hammer" : "checklist")
                     VStack(alignment: .leading, spacing: 4) {
@@ -155,6 +144,7 @@ private struct ProjectInspectionPanel: View {
             }
             if !model.error.isEmpty {
                 WBNotice(model.error,symbol:"exclamationmark.triangle",tint:.orange).textSelection(.enabled)
+                Button("프로젝트 목록으로 돌아가기") { navigate(18,nil) }
             }
             if let report = model.report {
                 if tests {
@@ -166,10 +156,18 @@ private struct ProjectInspectionPanel: View {
         }
         .task { if model.report == nil { model.request(path) } }
         .alert("프로젝트 명령을 실행할까요?", isPresented:Binding(get:{ approval != nil },set:{ if !$0 { approval = nil } }), presenting:approval) { item in
-            Button("승인 후 실행",role:.destructive) { model.request(path,approved:item) }
+            Button("승인 후 실행",role:.destructive) {
+                let args = ["run",path,item.id,"--approve",item.token]
+                runs.start(path,command:item.command) {
+                    try JSONDecoder().decode(ProjectCommandResult.self,from:queryData("project-check",args))
+                }
+            }.disabled(running || model.busy)
             Button("취소",role:.cancel) {}
         } message: { item in
             Text("\(path)\n\(item.command)\n근거: \(item.source)\n스크립트와 의존성이 사용자 권한으로 실행되어 파일 또는 외부 서비스에 영향을 줄 수 있습니다. 내용을 검토한 신뢰하는 프로젝트에서만 승인하세요. 최대 5분 동안 실행됩니다.")
+        }
+        if tests, let run = runs.latest(path) {
+            execution(run)
         }
         if let report = model.report {
             if tests {
@@ -271,21 +269,35 @@ private struct ProjectInspectionPanel: View {
         }.padding(.vertical,4)
     }
 
-    @ViewBuilder private func commands(_ report: ProjectInspection) -> some View {
-        if let result = model.result {
-            let success = result.status == "성공"
-            Section("최근 실행 결과") {
+    @ViewBuilder private func execution(_ run: ProjectRuns.Run) -> some View {
+        Section(run.running ? "실행 중" : "최근 실행 결과") {
+            Text(verbatim:run.command).font(.body.monospaced()).textSelection(.enabled)
+            switch run.outcome {
+            case nil:
+                HStack {
+                    WBInlineProgress("명령 실행 중")
+                    Spacer()
+                    Text(run.started,style:.timer).monospacedDigit()
+                }
+                WBNotice("화면을 옮겨도 실행됩니다. 작업 목록(⇧⌘J)에서 진행 상황을 확인하세요.")
+            case .failure(let error):
+                SecurityWarning(error.localizedDescription)
+                Button("선언 및 실행 도구 다시 확인") { model.request(path) }.disabled(model.busy)
+            case .success(let result):
+                let success = result.status == "성공"
                 HStack {
                     WBBadge(result.status,symbol:success ? "checkmark.circle" : "exclamationmark.triangle",tint:success ? .teal : .orange)
                     Text("종료 코드 \(result.code) · \(result.seconds.formatted())초").monospacedDigit()
                 }
-                Text(verbatim:result.command).font(.body.monospaced()).textSelection(.enabled)
                 if !success {
                     WBNotice("명령을 자동으로 다시 실행하지 않습니다. 프로젝트의 개발 터미널에서 위 명령과 실행 환경을 확인하세요.",symbol:"terminal",tint:.orange)
                     Button("개발 터미널 열기") { navigate(16,path) }
                 }
             }
         }
+    }
+
+    @ViewBuilder private func commands(_ report: ProjectInspection) -> some View {
         Section {
             if report.commands.isEmpty {
                 WBNotice("지원하는 빌드·테스트 명령을 찾지 못했습니다.",symbol:"terminal")
@@ -298,7 +310,7 @@ private struct ProjectInspectionPanel: View {
                     }.textSelection(.enabled)
                     Spacer(minLength:0)
                     if item.available {
-                        Button("실행 검토…") { approval = item }.disabled(model.busy)
+                        Button("실행 검토…") { approval = item }.disabled(model.busy || running)
                             .fixedSize().accessibilityLabel(item.command+" 실행 검토")
                     } else {
                         Button("실행 도구 확인") { navigate(12,path) }.disabled(model.busy)

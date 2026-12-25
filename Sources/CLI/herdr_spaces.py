@@ -28,6 +28,21 @@ CHECK = 'Herdr 전용 세션과 설치 상태를 확인하세요.'
 DENIED = '기기에서 시작한 개인 프로젝트 에이전트를 다시 선택하세요.'
 NOT_READY = '입력 대기 상태가 아닙니다. Mac의 Herdr에서 직접 확인하세요.'
 UNCERTAIN = '응답을 확인하지 못했습니다. 중복 전송하지 말고 Mac의 Herdr를 확인하세요.'
+PERMISSION_CHANGED = '세션 권한을 확인할 수 없거나 변경되었습니다. 새 에이전트를 시작하세요.'
+INVALID_TEXT = '제어 문자 없이 4,000자 이내로 입력하세요.'
+QUESTION_ONLY = '명령이나 승인 대신 질문을 입력하세요.'
+
+
+class PromptError(ValueError):
+    def __init__(self,attempted,reason):
+        self.delivery = 'uncertain' if attempted else 'not_sent'
+        if attempted:
+            super().__init__(UNCERTAIN)
+        else:
+            # Never relay raw filesystem, policy or backend errors to the browser.
+            if reason not in (DENIED,NOT_READY,PERMISSION_CHANGED,INVALID_TEXT,QUESTION_ONLY,CHECK):
+                reason = 'Mac에서 Herdr 연결과 프로젝트 권한을 확인한 뒤 새로고침하세요.'
+            super().__init__('전송하지 않았습니다. '+reason)
 
 
 def _projects(cfg=None):
@@ -372,13 +387,13 @@ def start(project_id,kind,expected=None,predictions=None):
 
 def _question(text):
     require(isinstance(text,str) and 0<len(text)<=4000 and all(c=='\n' or c.isprintable() for c in text),
-            '제어 문자 없이 4,000자 이내로 입력하세요.')
+            INVALID_TEXT)
     # One submission only, even when the application has disabled bracketed paste.
     lines = [s.strip() for s in text.split('\n') if s.strip()]
     approval = r'y(es)?|n(o)?|ok|allow( once| always)?|approve|always( allow)?|[0-9]+|승인|허용|예|아니오|확인'
     require(lines and all(not unicodedata.normalize('NFKC',s).startswith(('/','!','-','>')) for s in lines)
             and not re.fullmatch(approval,unicodedata.normalize('NFKC',lines[0]),re.I),
-            '명령이나 승인 대신 질문을 입력하세요.')
+            QUESTION_ONLY)
     return ' '.join(lines)
 
 
@@ -399,41 +414,55 @@ def _read(name):
 def _authorized_receipt(agent,row):
     record = _receipt(agent,row)
     require(record and record.get('mode')==permissions.effective(row['path']),
-            '세션 권한을 확인할 수 없거나 변경되었습니다. 새 에이전트를 시작하세요.')
+            PERMISSION_CHANGED)
     return record
 
 
-def _submit(row,name,text):
-    # Keep user text out of process listings. Use Herdr's typed agent API, never pane input.
-    path = _sessions().get(SESSION)
-    require(path,DENIED)
-    try:
+class _Dispatch:
+    attempted = False
+    token = None
+    memory_failed = False
+
+    def submit(self,row,name,text):
+        # Keep user text out of process listings. Use Herdr's typed agent API, never pane input.
+        path = _sessions().get(SESSION)
+        require(path,DENIED)
         info = os.lstat(path)
         require(stat.S_ISSOCK(info.st_mode) and info.st_uid==os.getuid(),DENIED)
         params = dict(target=name,text=text)
         if _kind(_live(row,name))!='omp':
             params['wait'] = dict(timeout_ms=120000)
         request = dict(id='maru',method='agent.prompt',params=params)
+        payload = json.dumps(request,ensure_ascii=False).encode()+b'\n'
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
             sock.settimeout(126)
             sock.connect(path)
             agent = _live(row,name)
-            # Serialize only dispatch with permission changes, never the response wait.
-            with permissions.preference_lock():
-                _authorized_receipt(agent,row)
-                sock.sendall(json.dumps(request,ensure_ascii=False).encode()+b'\n')
+            written = False
+            try:
+                # Serialize only the final policy check and write, never storage or the response wait.
+                with permissions.preference_lock():
+                    _authorized_receipt(agent,row)
+                    self.attempted = True
+                    sock.sendall(payload)
+                    written = True
+            finally:
+                # sendall can fail after writing bytes. Keep a checkpoint even then.
+                if self.attempted:
+                    try:
+                        self.token = space_memory.begin(row['path'],name,text,learn=written)
+                    except (OSError,ValueError):
+                        self.memory_failed = True
             with sock.makefile('rb') as stream:
                 reply = json.loads(stream.readline(1024*1024))
-        require(reply.get('id')=='maru' and 'result' in reply,UNCERTAIN)
-    except OSError:
-        raise ValueError(UNCERTAIN) from None
+        require(isinstance(reply,dict) and reply.get('id')=='maru' and 'result' in reply,UNCERTAIN)
 
 
 def _channel(pid):
     return Path('/private/tmp')/f'maru-omp-{int(pid)}'
 
 
-def _omp_reply(row,name,question,pid):
+def _omp_reply(row,name,question,pid,dispatch):
     # The socket path is short enough for macOS even with a long home directory.
     directory = _channel(pid)
     path = directory/hashlib.sha256(unicodedata.normalize('NFC',question).encode()).hexdigest()[:32]
@@ -443,7 +472,7 @@ def _omp_reply(row,name,question,pid):
             listener.bind(str(path))
             listener.listen(1)
             listener.settimeout(2)
-            _submit(row,name,question)
+            dispatch.submit(row,name,question)
             deadline = time.monotonic()+120
             while time.monotonic()<deadline:
                 try:
@@ -457,14 +486,13 @@ def _omp_reply(row,name,question,pid):
                 with conn:
                     conn.settimeout(3)
                     with conn.makefile('rb') as stream:
-                        text = json.loads(stream.read(128*1024)).get('text')
+                        reply = json.loads(stream.read(128*1024))
+                        text = reply.get('text') if isinstance(reply,dict) else None
                 require(isinstance(text,str) and text and len(text)<=16000,UNCERTAIN)
                 agent = _api('agent','get',name)['agent']
                 require(_receipt(agent,row) and _foreground(agent,'omp')==pid,UNCERTAIN)
                 return dict(text=text,state=agent['agent_status'])
             raise ValueError(UNCERTAIN)
-    except OSError:
-        raise ValueError(UNCERTAIN) from None
     finally:
         path.unlink(missing_ok=True)
         directory.rmdir()
@@ -486,6 +514,14 @@ def _reply(before,after,question):
 
 
 def prompt(project_id,agent_id,text):
+    dispatch = _Dispatch()
+    try:
+        return _prompt(project_id,agent_id,text,dispatch)
+    except (ValueError,OSError,RuntimeError,subprocess.SubprocessError,KeyError,TypeError) as error:
+        raise PromptError(dispatch.attempted,str(error)) from None
+
+
+def _prompt(project_id,agent_id,text,dispatch):
     question = _question(text)
     require(isinstance(agent_id,str) and re.fullmatch('maru-[0-9a-f]{24}',agent_id),DENIED)
     projects,_ = _projects()
@@ -496,21 +532,20 @@ def prompt(project_id,agent_id,text):
         row['space'] = _spaces(_snapshot(),projects).get(project_id)
         agent = _live(row,agent_id)
         record = _authorized_receipt(agent,row)
-        token = space_memory.begin(row['path'],agent_id,question)
         if _kind(agent)=='omp':
-            result = _omp_reply(row,agent_id,question,record['pid'])
+            result = _omp_reply(row,agent_id,question,record['pid'],dispatch)
         else:
             before = _read(agent_id)
-            try:
-                _submit(row,agent_id,question)
-                if _api('agent','get',agent_id)['agent']['agent_status']=='blocked':
-                    return dict(text=NOT_READY,state='blocked')
+            dispatch.submit(row,agent_id,question)
+            if _api('agent','get',agent_id)['agent']['agent_status']=='blocked':
+                result = dict(text=NOT_READY,state='blocked')
+            else:
                 agent = _live(row,agent_id)
                 result = dict(text=_reply(before,_read(agent_id),question),state=agent['agent_status'])
-            except ValueError:
-                raise ValueError(UNCERTAIN) from None
         try:
-            space_memory.complete(row['path'],agent_id,token,result)
+            space_memory.complete(row['path'],agent_id,dispatch.token,result)
         except (OSError,ValueError):
+            dispatch.memory_failed = True
+        if dispatch.memory_failed:
             result['text'] += '\n\n작업 기억 갱신 실패 · 요청은 이미 전달되었습니다.'
         return result

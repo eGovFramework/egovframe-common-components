@@ -14,13 +14,13 @@ FILE=Path.home()/".config/maru/splash-ssh.json"
 def profile():
     if not FILE.exists():
         return None
-    require(not FILE.is_symlink() and not FILE.stat().st_mode & 0o077,"Brain 연결 설정 권한을 확인하세요.")
+    require(not FILE.is_symlink() and not FILE.stat().st_mode & 0o077,"원격 추론 서버 연결 설정 권한을 확인하세요.")
     config=json.loads(runtime.read(FILE))
     require(isinstance(config,dict) and all(isinstance(config.get(k),str) and config[k]
-            for k in ("node","host","ip","alias","name","fp","hostfp","user")),"Brain 연결 설정 확인 필요")
+            for k in ("node","host","ip","alias","name","fp","hostfp","user")),"원격 추론 서버 연결 설정 확인 필요")
     require(ipaddress.IPv4Address(config["ip"]) in ipaddress.ip_network("100.64.0.0/10") and
             ipaddress.IPv4Address(config["alias"]).is_private and
-            re.fullmatch("[A-Za-z_][A-Za-z0-9_.-]{0,31}",config["user"]),"Brain 주소 또는 계정 확인 필요")
+            re.fullmatch("[A-Za-z_][A-Za-z0-9_.-]{0,31}",config["user"]),"원격 추론 서버 주소 또는 계정 확인 필요")
     return config
 
 
@@ -46,7 +46,7 @@ def verify(config):
     import local_ai
     local_ai.allowed(base_of(config))
     require(any(p["node"]==config["node"] and p["ip"]==config["ip"] and p["host"]==config["host"] and p["online"]
-                for p in ssh.peers()),"등록한 Brain 기기와 일치하지 않습니다.")
+                for p in ssh.peers()),"등록한 원격 추론 기기와 일치하지 않습니다.")
 
 
 def read_service(config):
@@ -55,7 +55,7 @@ def read_service(config):
     records=ssh.run("/usr/bin/ssh-keygen","-F",alias,"-f",str(ssh.SSH/"known_hosts"))
     pins=[ssh.fingerprint(line.split(" ",1)[1])[0] for line in records.stdout.splitlines()
           if not line.startswith("#") and " ssh-ed25519 " in line]
-    require(pins==[config["hostfp"]],"Brain 호스트 지문이 변경되었습니다.")
+    require(pins==[config["hostfp"]],"원격 추론 서버 호스트 지문이 변경되었습니다.")
     # Only the authenticated service account's designated Splash client file.
     command='f="$HOME/.config/qwen4/api-key"; test -f "$f" && test ! -L "$f" && test -r "$f" && /usr/bin/head -c 4098 "$f"'
     args=ssh.ssh_options(path)+["-T","-oHostKeyAlgorithms=ssh-ed25519","-oHostKeyAlias="+alias,
@@ -63,7 +63,7 @@ def read_service(config):
         config["user"]+"@"+config["ip"],command]
     result=subprocess.run(args,stdin=subprocess.DEVNULL,capture_output=True,timeout=15)
     material=result.stdout.rstrip(b"\r\n")
-    require(not result.returncode and re.fullmatch(rb"[!-~]{1,4096}",material),"Brain SSH 또는 Splash 접근 권한 확인 필요")
+    require(not result.returncode and re.fullmatch(rb"[!-~]{1,4096}",material),"원격 SSH 또는 Splash 접근 권한 확인 필요")
     return material.decode("ascii")
 
 

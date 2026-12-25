@@ -95,6 +95,57 @@ class GitClone(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.clone(data)
 
+    def test_reviewed_branch_and_annotated_tag_with_same_name(self):
+        run = c.git
+        def author(*args):
+            run(self.repo,'-c','user.name=Test','-c','user.email=test@example.invalid',*args)
+        def commit(text):
+            (self.repo/'sample').write_text(text)
+            run(self.repo,'add','sample')
+            author('commit','-m',text)
+            return run(self.repo,'rev-parse','HEAD').stdout.strip()
+        tagged = commit('tag')
+        author('tag','-a','release','-m','version')
+        tip = commit('branch')
+        run(self.repo,'branch','release')
+        def local_transport(cwd,*args,**kwargs):
+            if args[0]=='remote':
+                args = (*args[:-1],self.repo.as_uri())
+            if args[0]=='fetch':
+                kwargs['scheme'] = 'file'
+            return run(cwd,*args,**kwargs)
+        def checkout(kind,sha,shallow,name):
+            dest = self.home/'Developer/si'/name
+            data = dict(self.data,branch='release',kind=kind,sha=sha,name=name,shallow=shallow,confirmed=str(dest))
+            with patch.object(c,'git',local_transport):
+                return Path(c.clone(data)['path'])
+        for shallow in (True,False):
+            for kind,sha in (('branch',tip),('tag',tagged)):
+                with self.subTest(kind=kind,shallow=shallow):
+                    dest = checkout(kind,sha,shallow,kind+str(shallow))
+                    self.assertEqual((dest/'sample').read_text(),kind)
+                    self.assertEqual(run(dest,'rev-parse','HEAD').stdout.strip(),sha)
+                    if kind=='branch':
+                        self.assertEqual(run(dest,'rev-parse','--symbolic-full-name','@{u}').stdout.strip(),
+                                         'refs/remotes/origin/release')
+                    else:
+                        self.assertNotEqual(run(dest,'symbolic-ref','-q','HEAD',check=False).returncode,0)
+        run(self.repo,'branch','-f','release',tagged)
+        author('tag','-f','release',tip)
+        for kind,sha in (('branch',tip),('tag',tagged)):
+            with self.assertRaisesRegex(ValueError,'변경'):
+                checkout(kind,sha,True,'changed')
+            self.assertFalse((self.home/'Developer/si/changed').exists())
+        run(self.repo,'tag','-d','release')
+        with self.assertRaisesRegex(ValueError,'새로고침'):
+            checkout('tag',tagged,False,'missing')
+
+    def test_incomplete_pin_cannot_fall_back_to_manual_clone(self):
+        for pin in (dict(sha='a'*40),dict(kind='branch'),dict(kind='tag',sha='HEAD'),
+                    dict(kind='other',sha='a'*40),dict(kind='tag',sha='a'*40,branch='')):
+            with self.assertRaises(ValueError):
+                c.plan(dict(self.data,**pin))
+
     def test_publish_does_not_replace_empty_directory(self):
         dest = self.home/'occupied'
         dest.mkdir()

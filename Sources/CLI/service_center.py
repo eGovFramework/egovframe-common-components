@@ -278,12 +278,12 @@ def diagnostics(raw):
 def probe(remote):
     args = ['/usr/bin/python3','-I','-B','-','mac']
     if remote:
-        require(token_servers.target('home'),'Home-Server 전용 SSH 설정과 기존 호스트 지문이 필요합니다.')
+        require(token_servers.target('home'),'원격 서비스 전용 SSH 설정과 기존 호스트 지문이 필요합니다.')
         args = token_servers.connection('home')
         require(args[1:3]==['-F','/dev/null'] and args[-5].startswith('agents@'),'전용 SSH 경로를 확인하세요.')
         args += ['home']
     result = subprocess.run(args,input=PROBE.encode(),capture_output=True,timeout=30)
-    require(result.returncode==0,'Home-Server 계정·SSH 지문·연결을 확인하세요.' if remote else '이 Mac의 예약 작업을 확인할 수 없습니다.')
+    require(result.returncode==0,'원격 서비스 계정·SSH 지문·연결을 확인하세요.' if remote else '이 Mac의 예약 작업을 확인할 수 없습니다.')
     try:
         return diagnostics(result.stdout)
     except (TypeError,ValueError,RecursionError,OverflowError):

@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import herdr_spaces
+from herdr_spaces import PromptError
 import session_permissions
 import space_memory
 
@@ -101,6 +102,8 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def send_error(self, code, message=None, explain=None):
+        if getattr(self, 'path', None) == '/api/prompt':
+            return self._json({'delivery': 'not_sent', 'error': '전송하지 않았습니다. 입력 내용을 확인하고 새로고침하세요.'}, code)
         self._json({'error': '지원하지 않는 요청입니다.'}, code)
 
     def _send(self, status, mime, data):
@@ -141,6 +144,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self):
         if not self._authorized():
+            if self.path == '/api/prompt':
+                return self._json({'delivery': 'not_sent', 'error': '전송하지 않았습니다. 접근 권한을 확인하고 새로고침하세요.'}, 403)
             return self._json({'error': '접근이 거부되었습니다.'}, 403)
         if len(self.path) > 4096 or 'Transfer-Encoding' in self.headers:
             return self.send_error(400)
@@ -159,6 +164,8 @@ class _Handler(BaseHTTPRequestHandler):
                     return self.send_error(400)
                 return self._json({'files': files(args['project'][0], args['q'][0])})
             self.send_error(404)
+        except PromptError as error:
+            self._json({'error': str(error), 'delivery': error.delivery}, 400 if error.delivery == 'not_sent' else 502)
         except (ValueError, RecursionError):
             self._json({'error': '요청 또는 에이전트 상태를 확인하세요.'}, 400)
         except (OSError, RuntimeError, subprocess.SubprocessError):
@@ -187,7 +194,10 @@ class _Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(size)
         if len(body) != size:
             return self.send_error(400)
-        data = json.loads(body.decode())
+        try:
+            data = json.loads(body.decode())
+        except (ValueError, RecursionError):
+            return self.send_error(400)
         if (not isinstance(data, dict) or data.keys() != fields
                 or not all(isinstance(v, bool if k=='predictions' else str) for k,v in data.items())):
             return self.send_error(400)

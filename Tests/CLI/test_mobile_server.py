@@ -120,7 +120,8 @@ class MobileTests(unittest.TestCase):
                                    ('Content-Length', '32769', 413), ('Content-Type', 'text/plain', 415),
                                    ('Transfer-Encoding', 'chunked', 400)]:
             with self.subTest(key=key):
-                self.assertEqual(self.request('/api/prompt', body, {key: value})[0], status)
+                code, result = self.request('/api/prompt', body, {key: value})
+                self.assertEqual((code, result['delivery']), (status, 'not_sent'))
         self.assertEqual(self.request('/api/prompt', body, duplicate='Content-Length')[0], 400)
         self.assertEqual(self.request('/api/prompt', dict(body, keys='Enter'))[0], 400)
         self.assertEqual(self.request('/api/prompt', dict(body, text=['x']))[0], 400)
@@ -131,6 +132,17 @@ class MobileTests(unittest.TestCase):
         code, result = self.request('/api/prompt', body)
         self.assertEqual(code, 400)
         self.assertNotIn('hidden', result['error'])
+
+    def test_prompt_denial_and_lost_response_have_distinct_safe_guidance(self):
+        body = dict(project=PROJECT, agent='agent', text='결과를 확인해줘')
+        for attempted, expected, status, guidance in (
+                (False, 'not_sent', 400, '전송하지 않았습니다'),
+                (True, 'uncertain', 502, '중복 전송하지 말고')):
+            self.spaces.prompt.side_effect = mobile.PromptError(attempted, '/hidden/path')
+            code, result = self.request('/api/prompt', body)
+            self.assertEqual((code, result['delivery']), (status, expected))
+            self.assertIn(guidance, result['error'])
+            self.assertNotIn('/hidden/path', result['error'])
 
     def test_suggestions_require_personal_agent_and_do_not_send_prompts(self):
         data = dict(project=PROJECT, agent='agent', previous='처음', reply='응답', draft='다음')

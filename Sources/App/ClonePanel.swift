@@ -21,6 +21,7 @@ private struct CloneOptions:Decodable {
 private struct CloneRequest:Encodable {
     var url = "", branch = "", name = "", group = "personal", custom = "", helper = "", confirmed = ""
     var shallow = false, modules = false
+    var kind, sha: String?
 }
 
 private struct CloneResult:Decodable {
@@ -39,10 +40,13 @@ struct ClonePanel:View {
     @ViewState private var repository = ""
     @ViewState private var ssh = false
     @FocusState private var addressFocused: Bool
+    @ViewState private var reload = 0
+    let refresh:()->Void
     let openProject:(String)->Void
 
-    init(url:String,branch:String,openProject:@escaping (String)->Void) {
-        _request = ViewState(initialValue:CloneRequest(url:url,branch:branch))
+    init(url:String,branch:String,kind:String?,sha:String?,refresh:@escaping ()->Void,openProject:@escaping (String)->Void) {
+        _request = ViewState(initialValue:CloneRequest(url:url,branch:branch,kind:kind,sha:sha))
+        self.refresh = refresh
         self.openProject = openProject
     }
 
@@ -50,8 +54,14 @@ struct ClonePanel:View {
         (host.isEmpty ? request.url : repository).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var revision: String {
+        guard let sha = request.sha else { return request.branch.isEmpty ? "기본 브랜치" : request.branch }
+        return (request.kind == "tag" ? "태그 " : "브랜치 ") + request.branch + " · " + sha
+    }
+
     private var address:String {
         let path = source
+        if request.sha != nil && ssh { return "ssh://git@" + path.dropFirst("https://".count) }
         if host.isEmpty || path.isEmpty { return path }
         return (ssh ? "ssh://git@" : "https://") + host + "/" + path + (path.hasSuffix(".git") ? "" : ".git")
     }
@@ -88,6 +98,13 @@ struct ClonePanel:View {
             }
             HStack {
                 if busy { ProgressView().controlSize(.small); Text(request.confirmed.isEmpty ? "확인 중…" : "복제 중…") }
+                if !error.isEmpty {
+                    if options == nil {
+                        Button("다시 시도") { error = ""; reload += 1 }
+                    } else if request.sha != nil {
+                        Button("원격 새로고침") { dismiss(); refresh() }
+                    }
+                }
                 Spacer()
                 Button(result == nil ? "취소" : "닫기") { dismiss() }.keyboardShortcut(.cancelAction)
                 if let result {
@@ -100,7 +117,7 @@ struct ClonePanel:View {
         }
         .padding(20).frame(width:580,height:result == nil && (options != nil || error.isEmpty) ? 610 : nil)
         .interactiveDismissDisabled(busy)
-        .task {
+        .task(id:reload) {
             do {
                 let value = try await Task.detached {
                     try JSONDecoder().decode(CloneOptions.self,from:queryData("git-clone",["options"]))
@@ -114,18 +131,24 @@ struct ClonePanel:View {
             Button("취소",role:.cancel) {}
             Button("복제") { request.confirmed = info.path; run(true) }
         } message: { info in
-            Text("\(address) · \(info.auth)\n→ \(info.path)\n\(request.branch.isEmpty ? "기본 브랜치" : request.branch) · \(request.shallow ? "최근 커밋만" : "전체 이력") · 서브모듈 \(request.modules ? "포함" : "제외")\n후크나 프로젝트 스크립트를 실행하지 않습니다.")
+            Text("\(address) · \(info.auth)\n→ \(info.path)\n\(revision)\n\(request.shallow ? "최근 커밋만" : "전체 이력") · 서브모듈 \(request.modules ? "포함" : "제외")\n후크나 프로젝트 스크립트를 실행하지 않습니다.")
         }
     }
 
     private func fields(_ value:CloneOptions) -> some View {
         Form {
             Section {
-                Picker("호스트",selection:$host) {
-                    Text("직접 입력").tag("")
-                    ForEach(Array(Set(value.hosts + ["github.com","gitlab.com"])).sorted(),id:\.self) { Text($0).tag($0) }
+                if request.sha == nil {
+                    Picker("호스트",selection:$host) {
+                        Text("직접 입력").tag("")
+                        ForEach(Array(Set(value.hosts + ["github.com","gitlab.com"])).sorted(),id:\.self) { Text($0).tag($0) }
+                    }
                 }
-                if host.isEmpty {
+                if request.sha != nil {
+                    Text(verbatim:address).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                    Picker("연결",selection:$ssh) { Text("HTTPS").tag(false); Text("SSH").tag(true) }.pickerStyle(.segmented)
+                    Text(verbatim:revision).font(.callout.monospaced()).textSelection(.enabled)
+                } else if host.isEmpty {
                     TextField("HTTPS 또는 SSH",text:$request.url,prompt:Text("git@github.com:owner/repo.git"))
                         .focused($addressFocused)
                         .onAppear { if source.isEmpty { addressFocused = true } }
@@ -162,7 +185,9 @@ struct ClonePanel:View {
                 TextField("폴더 이름",text:$request.name,prompt:Text("저장소 이름 사용"))
             }
             Section {
-                TextField("브랜치 또는 태그",text:$request.branch,prompt:Text("기본 브랜치"))
+                if request.sha == nil {
+                    TextField("브랜치 또는 태그",text:$request.branch,prompt:Text("기본 브랜치"))
+                }
                 Toggle("최근 커밋만 받기 (깊이 1)",isOn:$request.shallow)
                 Toggle("같은 서버의 직접 서브모듈 포함",isOn:$request.modules)
             } header: {

@@ -133,6 +133,10 @@ def plan(data):
     name = data['name'] or path.split('/')[-1]
     require(re.fullmatch(r'[\w][\w .+-]{0,179}',name) and not name.endswith((' ','.')),'폴더 이름을 확인하세요.')
     branch = data['branch']
+    if 'kind' in data or 'sha' in data:
+        require(data.get('kind') in ('branch','tag') and branch and
+                re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}',data.get('sha','')),
+                '원격 목록을 새로고침하고 브랜치나 태그를 다시 선택하세요.')
     if branch:
         require(len(branch)<=255 and not branch.startswith('-') and not re.search(r'[\s\x00-\x1f\x7f]',branch) and
                 not git('/','check-ref-format','refs/heads/'+branch,check=False).returncode,'브랜치 또는 태그 이름을 확인하세요.')
@@ -162,6 +166,36 @@ def publish(source,dest):
     require(rename(os.fsencode(source),os.fsencode(dest),4)==0,'대상 폴더가 변경됐거나 이동할 수 없습니다. 기존 항목은 유지됩니다.')
 
 
+def _checkout_reviewed(folder,data,options):
+    # --branch prefers a branch over a same-named tag. Fetch the qualified
+    # ref instead, and verify its peeled commit before writing any files.
+    name,sha = data['branch'],data['sha']
+    branch = data['kind']=='branch'
+    source = ('refs/heads/' if branch else 'refs/tags/')+name
+    target = 'refs/remotes/origin/'+name if branch else source
+    git(folder.parent,'init','--template=','--object-format='+('sha1' if len(sha)==40 else 'sha256'),str(folder))
+    git(folder,'remote','add','origin',data['url'])
+    args = ['fetch','--no-recurse-submodules']
+    if data['shallow']:
+        args.extend(['--depth','1'])
+    specs = [source+':'+target]
+    if not data['shallow']:
+        specs.append('+refs/heads/*:refs/remotes/origin/*')
+    fetched = git(folder,*args,'origin',*specs,check=False,**options)
+    require(not fetched.returncode,'선택한 브랜치나 태그를 가져올 수 없습니다. 원격 목록을 새로고침하고 연결과 계정 권한을 확인하세요.')
+    commit = git(folder,'rev-parse','--verify',target+'^{commit}',check=False)
+    require(not commit.returncode and commit.stdout.strip()==sha,
+            '선택한 브랜치나 태그의 커밋이 변경되었습니다. 원격 목록을 새로고침하고 다시 확인하세요.')
+    if branch:
+        git(folder,'checkout','-b',name,sha,'--')
+        git(folder,'config','branch.'+name+'.remote','origin')
+        git(folder,'config','branch.'+name+'.merge',source)
+    else:
+        git(folder,'checkout','--detach',sha,'--')
+    require(git(folder,'rev-parse','--verify','HEAD').stdout.strip()==sha,
+            '복제한 커밋이 선택한 커밋과 다릅니다. 원격 목록을 새로고침하세요.')
+
+
 def clone(data):
     info = plan(data)
     dest = Path(info['path'])
@@ -172,12 +206,15 @@ def clone(data):
     options = dict(scheme=origin[0],host=origin[1],helper=info['auth'] if info['auth'] in ('gh','glab') else '')
     with tempfile.TemporaryDirectory(prefix='.maru-',dir=dest.parent) as tmp:
         folder = Path(tmp)/'repo'
-        args = ['clone','--template=','--no-local','--no-recurse-submodules']
-        if data['shallow']:
-            args.extend(['--depth','1'])
-        if data['branch']:
-            args.extend(['--branch',data['branch']])
-        git(tmp,*args,'--',data['url'],str(folder),**options)
+        if 'kind' in data:
+            _checkout_reviewed(folder,data,options)
+        else:
+            args = ['clone','--template=','--no-local','--no-recurse-submodules']
+            if data['shallow']:
+                args.extend(['--depth','1'])
+            if data['branch']:
+                args.extend(['--branch',data['branch']])
+            git(tmp,*args,'--',data['url'],str(folder),**options)
         paths = modules(folder,origin) if data['modules'] else []
         if paths:
             git(folder,'submodule','update','--init','--checkout','--',*paths,**options)

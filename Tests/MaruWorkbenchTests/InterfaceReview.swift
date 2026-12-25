@@ -44,7 +44,7 @@ import Testing
                               notes: index == 2 ? ["Java 버전 확인 필요"] : [], stackKey: nil, attention: index == 2)
         }
         portfolio.snapshot = Inventory(projects: projects, active: [:], watch: nil)
-        portfolio.favorites = [projects[0].id, projects[2].id]
+        portfolio.favorites = [projects[0].path, projects[2].path]
         portfolio.recent = []; portfolio.landing = [:]
         model.report = "# 이 Mac\n\n09:30\n| 항목 | 상태 |\n| --- | --- |\n| SIP | 활성 |\n| FileVault | 조회 불가 |\n| Gatekeeper | 활성 |\n| macOS 수신 방화벽 | 비활성 |"
         let artwork = try #require(NSImage(contentsOfFile: "Resources/AppIcon.icns"))
@@ -66,7 +66,7 @@ import Testing
         let project = projects[2]
         let summary = ProjectSummary(tasks: 3, todos: 2, ready: 3, required: 4, commands: 2, pending: nil, warnings: [])
         let detail = VStack(spacing: 0) {
-            ProjectHeader(project: project, route: 0, favorite: true, toggleFavorite: { portfolio.star(project.id) }, navigate: { model.navigate($0, path: $1) })
+            ProjectHeader(project: project, route: 0, favorite: true, toggleFavorite: { portfolio.star(project) }, navigate: { model.navigate($0, path: $1) })
             Divider()
             Form { ProjectPulse(summary: summary, open: { model.navigate($0, path: project.path) }) }.formStyle(.grouped)
         }

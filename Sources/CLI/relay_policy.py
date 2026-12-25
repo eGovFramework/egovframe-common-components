@@ -23,7 +23,7 @@ def defaults():
                 roles=dict.fromkeys(ROLES, 'auto'), fees=dict.fromkeys(PROVIDERS, 0))
 
 
-def validate(settings):
+def validate(settings, *, for_display=False):
     if not isinstance(settings, dict) or settings.keys() != FIELDS:
         raise ValueError('협업 설정 항목을 확인하세요.')
     if settings['mode'] not in MODES or any(type(settings[k]) is not bool for k in FLAGS):
@@ -38,9 +38,13 @@ def validate(settings):
         raise ValueError('허용할 제공자를 중복 없이 선택하세요.')
     if settings['enabled']:
         if settings['mode'] == 'local' and 'local' not in providers:
-            raise ValueError('로컬 전용 모드에서는 Qwen4를 허용하세요.')
-        if not providers or (providers == ['local'] and not settings['localHelp'] and settings['mode'] != 'local'):
-            raise ValueError('이 모드에서 사용할 제공자를 하나 이상 허용하세요.')
+            raise ValueError('원격 Qwen4 전용 모드에서는 Qwen4를 허용하세요.')
+        local = 'local' in providers and (settings['localHelp'] or settings['mode'] == 'local')
+        cloud = any(p != 'local' and p not in CATALOG_ONLY for p in providers)
+        # Older versions counted catalog entries. Let the dashboard show those
+        # settings for repair without rewriting them or authorizing a launch.
+        if not local and not cloud and not (for_display and CATALOG_ONLY.intersection(providers)):
+            raise ValueError('협업 가능한 구독 제공자를 허용하거나 원격 Qwen4를 허용하고 보조 기능을 켜세요.')
     roles = settings['roles']
     if (not isinstance(roles, dict) or roles.keys() != ROLES.keys()
             or any(p != 'auto' and p not in PROVIDERS for p in roles.values())):
@@ -83,7 +87,7 @@ def _rank(settings, account, role, now):
     if local:
         if mode != 'local' and not settings['localHelp']:
             return None
-        reasons.append('로컬 · 구독량 미사용')
+        reasons.append('원격 Qwen4 · 구독량 미사용')
         remaining, reset = 0, None
     else:
         if mode == 'local':

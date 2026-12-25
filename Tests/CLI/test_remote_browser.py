@@ -58,6 +58,13 @@ class RemoteTests(unittest.TestCase):
         self.assertTrue(result['more'])
         self.assertEqual(result['rows'][0]['id'], 'file.swift')
 
+    def test_missing_gitlab_directory_offers_parent_navigation(self):
+        self.response.read.return_value = b'[]'
+        for status in (200,404):
+            self.response.status = status
+            with self.assertRaisesRegex(remote.BrowserError, '상위 폴더'):
+                self.fetch('tree', host='git.example.org', repo='team/app', path='deleted', ref='a'*40)
+
     def test_issues_skip_pull_only_page_without_losing_pagination(self):
         self.response.read.return_value = b'[{"pull_request":{}}]'
         self.response.getheader.side_effect = {'Link': '<https://foreign.test/>; rel="next"'}.get
@@ -77,6 +84,44 @@ class RemoteTests(unittest.TestCase):
         for binary in (b'x\x00y', b'\xff\xff'):
             with self.assertRaises(remote.BrowserError):
                 remote.preview(binary)
+
+    def test_refresh_rebuilds_github_path_from_branch_tip(self):
+        tip, parent, child = 'a'*40, 'b'*40, 'c'*40
+        self.response.read.side_effect = [json.dumps(item).encode() for item in (
+            dict(ref='refs/heads/feature/work', object=dict(type='commit', sha=tip)),
+            dict(tree=[dict(type='tree', path='src', sha=parent)]),
+            dict(tree=[dict(type='tree', path='app', sha=child)]),
+            dict(tree=[dict(type='blob', path='removed')]))]
+        result = self.fetch('resolve', repo='owner/name', ref='feature/work', kind='branch',
+                            previous='d'*40, path='src/app/removed')
+        self.assertEqual(result['selection'], dict(id='feature/work', kind='branch', sha=tip))
+        self.assertEqual([r['sha'] for r in result['folders']], [parent, child])
+        self.assertIn('폴더', result['notice'])
+        self.assertEqual([call.args[1] for call in self.client.request.call_args_list],
+                         ['/repos/owner/name/git/' + s for s in ('ref/heads/feature%2Fwork', 'trees/'+tip,
+                                                                 'trees/'+parent, 'trees/'+child)])
+
+    def test_refresh_peels_github_tag_not_same_named_branch(self):
+        self.response.read.side_effect = [json.dumps(item).encode() for item in (
+            dict(ref='refs/tags/release', object=dict(type='tag', sha='a'*40)),
+            dict(object=dict(type='commit', sha='b'*40)))]
+        result = self.fetch('resolve', repo='owner/name', ref='release', kind='tag')
+        self.assertEqual(result['selection'], dict(id='release', kind='tag', sha='b'*40))
+        self.assertEqual([call.args[1] for call in self.client.request.call_args_list],
+                         ['/repos/owner/name/git/ref/tags/release', '/repos/owner/name/git/tags/'+'a'*40])
+
+    def test_gitlab_tag_uses_commit_not_annotation_and_deleted_ref_fails(self):
+        item = dict(name='release/v1', target='a'*40, commit=dict(id='b'*40))
+        self.response.read.side_effect = [json.dumps([item]).encode(), json.dumps(item).encode()]
+        args = dict(host='git.example.org', repo='team/group/repo')
+        row = self.fetch('tags', **args)['rows'][0]
+        self.assertEqual(row, dict(id=item['name'], kind='tag', sha='b'*40))
+        args.update(ref=row['id'], kind=row['kind'])
+        self.assertEqual(self.fetch('resolve', **args)['selection'], row)
+        self.assertTrue(self.client.request.call_args.args[1].endswith('/repository/tags/release%2Fv1'))
+        self.response.status = 404
+        with self.assertRaises(remote.BrowserError):
+            self.fetch('resolve', **args)
 
     def test_merge_keeps_both_parents(self):
         self.response.read.return_value = json.dumps([dict(sha='merge', parents=[dict(sha='one'), dict(sha='two')],

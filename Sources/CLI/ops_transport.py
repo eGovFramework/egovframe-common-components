@@ -6,9 +6,10 @@ import subprocess
 import local_ai
 import ops_worker
 import token_servers
+from token_runtime import ROLE_LABELS
 from workbench import require
 
-TARGETS = {'mac':'이 Mac','home':'Home-Server','brain':'Brain-Server'}
+TARGETS = {'mac':'로컬',**ROLE_LABELS}
 
 
 def command(target):

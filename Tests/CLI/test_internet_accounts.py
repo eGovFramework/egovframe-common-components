@@ -112,11 +112,40 @@ class InternetAccountsTest(unittest.TestCase):
         self.assertTrue(data['issue'])
         self.assertIsNone(self.result()[0]['notes']['active'])
 
+    def test_valid_empty_index_ignores_historical_mail(self):
+        create(self.mail, '''
+            CREATE TABLE mailboxes(url);
+            INSERT INTO mailboxes VALUES('imap://aaaaaaaa-1111-2222-3333-444444444444/inbox');
+            CREATE TABLE messages(mailbox, deleted);
+        ''')
+        create(self.index, 'DELETE FROM ZACCOUNT WHERE ZACCOUNTTYPE IN (1,2);')
+        # A system-only identity is not a user account.
+        self.assertEqual(accounts.snapshot(self.library), {'accounts': [], 'notice': ''})
+        create(self.index, 'DELETE FROM ZACCOUNT;')
+        self.assertEqual(accounts.snapshot(self.library), {'accounts': [], 'notice': ''})
+
+    def test_generic_open_failure_does_not_request_disk_access(self):
+        with patch.object(sqlite3, 'connect', side_effect=sqlite3.OperationalError('unable to open database file')):
+            data = accounts.snapshot(self.library)
+        self.assertEqual(data['accounts'], [])
+        self.assertIn('다시 조회', data['issue'])
+        self.assertNotIn('전체 디스크 접근', data['issue'])
+        self.assertFalse(data.get('requiresFullDiskAccess'))
+
+    def test_denied_mail_counts_preserve_account_settings(self):
+        with patch.object(accounts, '_mail_path', side_effect=PermissionError('private-path')):
+            data = accounts.snapshot(self.library)
+        self.assertTrue(data['requiresFullDiskAccess'])
+        self.assertTrue(data['accounts'][0]['services'][0]['active'])
+        self.assertIsNone(data['accounts'][0]['services'][0]['count'])
+        self.assertNotIn('private-path', json.dumps(data))
+
     def test_denied_index_reports_recovery_without_raw_error(self):
         with patch.object(accounts, '_open', side_effect=PermissionError('private-path')):
             data = accounts.snapshot(self.library)
         self.assertEqual(data['accounts'], [])
         self.assertIn('전체 디스크 접근 권한', data['issue'])
+        self.assertTrue(data['requiresFullDiskAccess'])
         self.assertNotIn('private-path', json.dumps(data))
 
     def test_unsupported_latest_index_never_reuses_stale_accounts(self):
@@ -124,6 +153,7 @@ class InternetAccountsTest(unittest.TestCase):
         data = accounts.snapshot(self.library)
         self.assertEqual(data['accounts'], [])
         self.assertIn('형식', data['issue'])
+        self.assertFalse(data.get('requiresFullDiskAccess'))
 
     def test_mail_only_fallback_groups_remote_uuid_without_exposing_identity(self):
         self.index.unlink()

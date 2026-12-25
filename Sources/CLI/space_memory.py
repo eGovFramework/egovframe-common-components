@@ -75,7 +75,7 @@ def status(path, action='status'):
         return _view(data)
 
 
-def begin(path,agent,text):
+def begin(path,agent,text,*,learn=True):
     with _record(path) as data:
         if data is None:
             return None
@@ -84,7 +84,7 @@ def begin(path,agent,text):
             items.pop(agent,None)
             return None
         # This agent's own offer describes the context best, then the newest one.
-        source = next((v for v in sorted(items.values(),key=lambda v:(v['agent']!=agent,-v['at']))
+        source = learn and next((v for v in sorted(items.values(),key=lambda v:(v['agent']!=agent,-v['at']))
                        if v['state']=='next' and (v['text']==text or text in v.get('choices',()))),None)
         if source and permissions.predictions_enabled():
             # Learn only a recommendation the user actually submitted, never a model's own output alone.

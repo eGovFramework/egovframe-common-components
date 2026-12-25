@@ -10,7 +10,9 @@ cli="$HOME/.local/bin/maru"
 xcode-select -p >/dev/null || { echo 'xcode-select --install 후 다시 실행하세요.'; exit 1; }
 if [[ "${1:-}" == --upgrade ]]; then
     /usr/bin/python3 -I - "$app" "$cli" <<'UPGRADE'
-import datetime, os, pathlib, plistlib, re, subprocess, sys, tempfile
+import datetime, os, pathlib, plistlib, re, runpy, subprocess, sys, tempfile
+
+verify_release = runpy.run_path("signing.py")["verify_release"]
 
 app, cli = map(pathlib.Path,sys.argv[1:])
 source = pathlib.Path.cwd()/app.name
@@ -19,9 +21,11 @@ def check(ok,message):
     if not ok:
         raise SystemExit(message)
 
-def inspect(bundle):
-    check(bundle.is_dir() and not bundle.is_symlink(),"정식 앱을 확인하세요.")
-    subprocess.run(["/usr/bin/codesign","--verify","--deep","--strict",bundle],check=True)
+def inspect(bundle, *, installed=False):
+    try:
+        verify_release(bundle, installed=installed)
+    except (ValueError, OSError) as error:
+        raise SystemExit(str(error))
     info = plistlib.loads((bundle/"Contents/Info.plist").read_bytes())
     check(info["CFBundleIdentifier"]=="local.maru.workbench" and
           info["CFBundleExecutable"]=="MaruWorkbench" and
@@ -35,7 +39,7 @@ def idle():
     check(exe not in processes.splitlines(),"MARU WorkBench를 먼저 종료하세요.")
 
 idle()
-old = inspect(app)
+old = inspect(app, installed=True)
 new = inspect(source)
 check(new>old,"더 높은 빌드만 설치할 수 있습니다.")
 check(cli.is_file() and not cli.is_symlink() and os.access(cli,os.X_OK),"기존 CLI를 확인하세요.")

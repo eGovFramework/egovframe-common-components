@@ -13,6 +13,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signing
 import workbench as w
 from workbench import require
 
@@ -332,32 +333,36 @@ def rollback(ident,token):
 def deploy(head):
     root,row=repository(REPOS[2],True)
     require(row["build"] and row["head"]==head,"원격 main과 일치하는 깨끗한 로컬 소스가 필요합니다.")
-    require(APP.is_dir() and not APP.is_symlink(),"설치된 MARU 앱을 확인하세요.")
+    signing.require_personal_key()
+    signing.verify_release(APP,installed=True)
     with tempfile.TemporaryDirectory() as tmp:
         archive=Path(tmp)/"source.tar"
         git(root,"archive","-o",archive,head)
         w.run("/usr/bin/tar","-xf",archive,"-C",tmp)
         w.run("/bin/bash",Path(tmp)/"build.sh")
         bundle=Path(tmp)/APP.name
-        info=plistlib.loads((bundle/"Contents/Info.plist").read_bytes())
-        current=plistlib.loads((APP/"Contents/Info.plist").read_bytes())
-        require(info["CFBundleIdentifier"]=="local.maru.workbench" and
-                int(info["CFBundleVersion"])>=int(current["CFBundleVersion"]),"앱 식별자 또는 버전을 확인하세요.")
-        folder=ROOT/"backups"/stamp()
-        folder.mkdir(parents=True)
-        candidate=folder/"next.app"
-        w.run("/usr/bin/ditto",bundle,candidate)
-        w.run("/usr/bin/codesign","--verify","--strict",candidate)
-        previous=folder/"previous.bundle"
-        APP.rename(previous)
-        try:
-            candidate.rename(APP)
-            w.run("/usr/bin/codesign","--verify","--strict",APP)
-        except Exception:
-            if APP.exists():
-                APP.rename(candidate)
-            previous.rename(APP)
-            raise
+        backups=ROOT/"backups"
+        backups.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=backups) as stage:
+            candidate=Path(stage)/APP.name
+            w.run("/usr/bin/ditto",bundle,candidate)
+            signing.verify_release(candidate)
+            info=plistlib.loads((candidate/"Contents/Info.plist").read_bytes())
+            current=plistlib.loads((APP/"Contents/Info.plist").read_bytes())
+            require(info["CFBundleIdentifier"]=="local.maru.workbench" and
+                    info["CFBundleExecutable"]=="MaruWorkbench" and
+                    int(info["CFBundleVersion"])>=int(current["CFBundleVersion"]),"앱 식별자 또는 버전을 확인하세요.")
+            previous=backups/stamp()/"previous.bundle"
+            previous.parent.mkdir()
+            APP.rename(previous)
+            try:
+                candidate.rename(APP)
+                signing.verify_release(APP)
+            except BaseException:
+                if APP.exists():
+                    APP.rename(candidate)
+                previous.rename(APP)
+                raise
     return "설치 완료 · MARU를 종료 후 다시 열어 주세요."
 
 

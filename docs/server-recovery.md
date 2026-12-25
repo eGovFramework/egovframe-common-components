@@ -1,14 +1,14 @@
-# Home·Brain 서비스 백업과 복원
+# 원격 서비스·추론 서버 서비스 백업과 복원
 
 두 Mac 중 하나를 교체하거나 둘 다 잃었을 때 쓰는 절차다. **기존 장비와 백업 원본은 보존하고, 빈 복원 대상에서 검증한 뒤 한쪽만 쓰기를 허용한다.** 이 문서는 방법만 설명한다. 현재 백업의 존재나 복원 성공을 보증하지 않는다.
 
 ## MARU 10.9 · 도구만 다시 구성할 때
 
 1. 서비스 복원은 아래 절차로 별도 진행한다. 두 Mac에 Apple Silicon용 macOS, Command Line Tools의 `/usr/bin/python3`, 복원된 서비스 계정과 신뢰한 SSH 접속, Tailscale을 준비한다. 관리 Mac의 개발환경 프로필에서 기기 오프라인 모드를 해제한다. 새 장비의 지문은 콘솔에서 직접 확인하고, 변경된 호스트 키를 자동 신뢰하지 않는다.
-2. **관리 → 설치 및 복원 → 서버 도구 복원**에서 Brain 연결 점검 → Brain 도구 재설정 → Home 연결 점검 → Home 도구 재설정 순으로 승인한다. 관리 Mac의 `~/.config/maru/token-servers.json`에 역할별 `alias`(known_hosts에 등록된 기존 사설 IP)와 `name`(기존 SSH 키 파일명)이 있으면 Tailscale의 `maru-brain-server`, `maru-home-server`를 사용한다. 이 파일은 0600으로 보관한다. 파일이 없는 새 관리 Mac에서는 신뢰한 SSH 별칭 `maru-brain`(cortex), `maru-agents`(agents)를 사용한다. 기존 Tailscale 장비와 이름이 중복되면 먼저 정리한다.
+2. **관리 → 설치 및 복원 → 서버 도구 복원**에서 원격 추론 서버 연결 점검 → 원격 추론 서버 도구 재설정 → 원격 서비스 서버 연결 점검 → 원격 서비스 서버 도구 재설정 순으로 승인한다. 관리 Mac의 `~/.config/maru/token-servers.json`에 역할별 `alias`(known_hosts에 등록된 기존 사설 IP)와 `name`(기존 SSH 키 파일명)이 있으면 Tailscale의 `maru-brain-server`, `maru-home-server`를 사용한다. 이 파일은 0600으로 보관한다. 파일이 없는 새 관리 Mac에서는 신뢰한 SSH 별칭 `maru-brain`(cortex), `maru-agents`(agents)를 사용한다. 기존 Tailscale 장비와 이름이 중복되면 먼저 정리한다.
 3. 관리 Mac이 없으면 배포 앱의 `Contents/Resources` 또는 소스의 `Sources/CLI`에서 해당 서비스 계정으로 `/usr/bin/python3 -I -B token_runtime.py brain check`처럼 실행한다. `brain`/`home`, `check`/`setup`을 구분한다. 설치 파일은 공식 GitHub, Node.js, npm에서 받으며 직접 내려받는 파일의 고정 해시를 확인한다. npm 하위 의존성은 설치 시 해석하고 설치 스크립트는 끈다. 중단 후에는 표시된 실패 원인을 해결하고 재실행한다.
-4. 도구 경로는 각 사용자 `~/.local/share/maru-tools/bin`이다. 기존 프로그램이 있으면 대신 사용한다. 필요할 때만 `export PATH="$HOME/.local/share/maru-tools/bin:$HOME/.local/bin:$PATH"`를 사용한다. Brain은 RTK로 운영 로그를 줄이고 추론을 전담한다. Home은 RTK, Context Mode, QMD, CodeGraph, OMP를 사용한다. `omp --profile maru-home`으로 전용 CodeGraph·Context Mode 설정을 연다. 기존 로그인과 모델 설정은 복제하지 않으므로 새 프로필에 필요한 로그인은 본인이 별도로 진행한다. 원본 서비스의 기본 프로필이나 자동 시작은 바꾸지 않는다.
-5. 두 역할에서 연결 점검을 반복한다. Home에서 온라인 Brain의 `/health`가 정상이고 각 상시 서비스가 실행 중인지 확인한다. 실패하면 SSH 신뢰, Tailscale, 추론 기동 순으로 구분한다. 도구 설치 성공은 서비스·모델·데이터 복구 성공을 의미하지 않는다. 도구를 되돌릴 때는 전용 프로필 사용을 중단하고 새로 만든 전용 경로만 백업 후 분리한다. 공용 도구와 인증 파일은 유지한다.
+4. 도구 경로는 각 사용자 `~/.local/share/maru-tools/bin`이다. 기존 프로그램이 있으면 대신 사용한다. 필요할 때만 `export PATH="$HOME/.local/share/maru-tools/bin:$HOME/.local/bin:$PATH"`를 사용한다. 원격 추론 서버는 RTK로 운영 로그를 줄이고 추론을 전담한다. 원격 서비스 서버은 RTK, Context Mode, QMD, CodeGraph, OMP를 사용한다. `omp --profile maru-home`으로 전용 CodeGraph·Context Mode 설정을 연다. 기존 로그인과 모델 설정은 복제하지 않으므로 새 프로필에 필요한 로그인은 본인이 별도로 진행한다. 원본 서비스의 기본 프로필이나 자동 시작은 바꾸지 않는다.
+5. 두 역할에서 연결 점검을 반복한다. 원격 서비스 서버에서 온라인 원격 추론 서버의 `/health`가 정상이고 각 상시 서비스가 실행 중인지 확인한다. 실패하면 SSH 신뢰, Tailscale, 추론 기동 순으로 구분한다. 도구 설치 성공은 서비스·모델·데이터 복구 성공을 의미하지 않는다. 도구를 되돌릴 때는 전용 프로필 사용을 중단하고 새로 만든 전용 경로만 백업 후 분리한다. 공용 도구와 인증 파일은 유지한다.
 
 ## 1. 대상과 권한부터 확인하기
 
@@ -16,10 +16,10 @@
 
 | 장비 | 확인한 범위 | 복구할 때 주의할 점 |
 | --- | --- | --- |
-| Home · 16GB | `agents` 사용자 14개(center, trend.home, omp-cli, omp-queue 등), 시스템 46개. `local.appm.brain-relay`, `local.hermes-gateway`, `local.knowledge-search`, `local.maru.paired-receiver` 실행 확인 | `agents` 접속은 가능했지만 `docker` 로그인은 거부됐다. `local.home.gitlab-colima`의 마지막 종료 코드 0만으로 VM·컨테이너·GitLab이 정상이라고 볼 수 없다. |
-| Brain · 32GB | `cortex` 사용자 6개: `local.qwen4-korean`, Python 기반 `local.brain-auto.server`와 `local.brain-live.server`, `local.maru.trend.brain`, `local.maru-probe`, `local.maru.identity-check`. 시스템 7개 중 `local.appm.brain-ops`, `local.maru.paired-receiver` 실행 확인 | 모델 실행 진입점은 `~cortex/bin/qwen4-serve.sh`. Home에서 Tailscale 경유 8080 `/health`가 HTTP 200이었다. 모델 종류·인증·추론 성공은 따로 확인한다. |
+| 원격 서비스 서버 · 16GB | `agents` 사용자 14개(center, trend.home, omp-cli, omp-queue 등), 시스템 46개. `local.appm.brain-relay`, `local.hermes-gateway`, `local.knowledge-search`, `local.maru.paired-receiver` 실행 확인 | `agents` 접속은 가능했지만 `docker` 로그인은 거부됐다. `local.home.gitlab-colima`의 마지막 종료 코드 0만으로 VM·컨테이너·GitLab이 정상이라고 볼 수 없다. |
+| 원격 추론 서버 · 32GB | `cortex` 사용자 6개: `local.qwen4-korean`, Python 기반 `local.brain-auto.server`와 `local.brain-live.server`, `local.maru.trend.brain`, `local.maru-probe`, `local.maru.identity-check`. 시스템 7개 중 `local.appm.brain-ops`, `local.maru.paired-receiver` 실행 확인 | 모델 실행 진입점은 `~cortex/bin/qwen4-serve.sh`. 원격 서비스 서버에서 Tailscale 경유 8080 `/health`가 HTTP 200이었다. 모델 종류·인증·추론 성공은 따로 확인한다. |
 
-사용자 LaunchAgent는 해당 계정의 `~/Library/LaunchAgents`와 GUI 로그인 세션을, 시스템 LaunchDaemon은 `/Library/LaunchDaemons`와 `system` 도메인을 기준으로 조사한다. **등록 도메인과 실행 계정은 다르다.** plist의 `UserName`·`GroupName`, 실제 프로세스 소유자, 데이터 디렉터리 소유자를 대조한다. 이전 운영 기록에서 Home의 `local.maru-probe`는 시스템에 등록되어도 `docker`로 실행됐다. `agents`의 홈이나 Docker 컨텍스트로 다른 계정의 자료를 대신하지 않는다. 접근이 막힌 항목은 해당 소유자나 승인된 관리자가 확인할 때까지 **미확인**으로 남긴다.
+사용자 LaunchAgent는 해당 계정의 `~/Library/LaunchAgents`와 GUI 로그인 세션을, 시스템 LaunchDaemon은 `/Library/LaunchDaemons`와 `system` 도메인을 기준으로 조사한다. **등록 도메인과 실행 계정은 다르다.** plist의 `UserName`·`GroupName`, 실제 프로세스 소유자, 데이터 디렉터리 소유자를 대조한다. 이전 운영 기록에서 원격 서비스 서버의 `local.maru-probe`는 시스템에 등록되어도 `docker`로 실행됐다. `agents`의 홈이나 Docker 컨텍스트로 다른 계정의 자료를 대신하지 않는다. 접근이 막힌 항목은 해당 소유자나 승인된 관리자가 확인할 때까지 **미확인**으로 남긴다.
 
 각 Mac에서 해당 사용자로 실행하는 조회 예시다. `launchctl print` 전체와 plist 본문에는 비밀이 포함될 수 있으므로 필요한 필드만 본다.
 
@@ -27,10 +27,10 @@
 sw_vers -productVersion
 uname -m
 id
-# Brain의 cortex GUI 세션
+# 원격 추론 서버의 cortex GUI 세션
 plutil -lint "$HOME/Library/LaunchAgents/local.qwen4-korean.plist"
 launchctl print "gui/$(id -u)/local.qwen4-korean" | awk '/^[[:space:]]*(state|pid|last exit code) =/'
-# Home의 시스템 작업
+# 원격 서비스 서버의 시스템 작업
 launchctl print system/local.home.gitlab-colima | awk '/^[[:space:]]*(state|pid|last exit code) =/'
 ```
 
@@ -46,9 +46,9 @@ launchctl print system/local.home.gitlab-colima | awk '/^[[:space:]]*(state|pid|
 
 - plist뿐 아니라 연결된 스크립트, 설정 파일, 환경 파일, Python 버전과 의존성 잠금 파일, 설치 패키지·이미지 식별자, 로컬 수정분과 재배포용 산출물을 포함한다. 심볼릭 링크의 실제 대상이 백업 범위에 있는지 확인한다. 파일 소유권·모드·ACL·확장 속성을 보존할 수 있는 형식을 쓴다.
 - SSH의 제한 명령·접속 제한·검증된 호스트 지문, Tailscale 접근 정책과 Serve 매핑, 공유·방화벽 설정, 키체인 항목의 재등록 방법을 기록한다. 기기 신원이나 로그인 상태를 다른 Mac에 그대로 복제하지 않는다. 인증 자료가 들어간 설정은 암호화 영역에만 보관한다.
-- Home의 Center·OMP·Trend·Hermes·검색, Brain의 Trend·자동 제어·실시간 감시, 양쪽의 페어링 수신기와 점검 작업은 실행 경로를 따라 설정과 영속 상태를 구분한다. 큐·처리 이력·승인 소진 기록·페어링 정책·재생성 불가 결과물을 우선한다. 검색 색인은 원본과 분리하고 재생성 조건을 기록한다. 실행 중 표시, 잠금 파일, PID는 복원 후 그대로 사용하지 않는다.
+- 원격 서비스 서버의 Center·OMP·Trend·Hermes·검색, 원격 추론 서버의 Trend·자동 제어·실시간 감시, 양쪽의 페어링 수신기와 점검 작업은 실행 경로를 따라 설정과 영속 상태를 구분한다. 큐·처리 이력·승인 소진 기록·페어링 정책·재생성 불가 결과물을 우선한다. 검색 색인은 원본과 분리하고 재생성 조건을 기록한다. 실행 중 표시, 잠금 파일, PID는 복원 후 그대로 사용하지 않는다.
 
-### Home: GitLab과 Colima
+### 원격 서비스 서버: GitLab과 Colima
 
 이전 기록에는 Colima `gitlab` 프로필과 GitLab 컨테이너가 있다. 현재 프로필과 Docker 컨텍스트의 이름이 같다고 가정하지 않는다. 권한 있는 소유자가 다음과 같이 대상을 확인한다. 변수에는 **확인한** 컨텍스트와 컨테이너 이름을 지정한다. 조회 결과의 경로는 외부에 공유하지 않는다.
 
@@ -63,7 +63,7 @@ docker --context "${CTX:?}" inspect --format '{{range .Mounts}}{{println .Type .
 2. Linux 패키지 기반 공식 이미지라면 쓰기를 차단한 상태에서 컨테이너 안의 `gitlab-backup create`로 애플리케이션 백업을 만든다. 성공 기록과 생성된 백업 ID를 확인하고 보관 파일을 VM 밖으로 옮긴다. 다른 배포 형식은 그 버전의 백업 절차를 따른다.
 3. `/etc/gitlab`의 `gitlab.rb`·`gitlab-secrets.json`, 외부에서 주입한 설정, 인증서·SSH 호스트 키를 별도로 암호화한다. `/var/opt/gitlab` 등 실제 데이터 마운트와 외부 저장소의 범위를 대조한다. DB·저장소·LFS·업로드·CI 작업 산출물·패키지·레지스트리·객체 저장소 중 백업에 포함되지 않은 항목은 별도로 보관한다. 볼륨 단위 복구본도 만들 경우 정상 종료 후 모든 관련 마운트를 같은 시점으로 보존한다.
 
-### Home: Vault 외장 저장소와 SMB
+### 원격 서비스 서버: Vault 외장 저장소와 SMB
 
 여기서 Vault는 파일 공유용 외장 저장소다. **APPM의 OpenBao와 별개**이며 GitLab·검색 색인·서버 설정 사본으로 복원할 수 없다. 이전 기록의 USB RAID 0은 중복 보호가 없었고 SMART 확인도 제한됐다. 현재 디스크 구성과 독립 데이터 백업 유무는 다시 확인한다.
 
@@ -72,13 +72,13 @@ docker --context "${CTX:?}" inspect --format '{{range .Mounts}}{{println .Type .
 
 ### 양쪽: APPM과 서비스 인증
 
-이전 운영 기록에는 Home의 APPM을 유휴 시간에 정지해 암호화하고 Brain에 사본을 보관하는 절차와 관리 Mac에서 만드는 **새 Home용 재등록 복구본**이 있다. 당시 전체 백업에는 볼륨 7개와 이미지 4개가 포함됐다. 현재 수량·예약 실행·최근 성공 시각은 별도로 대조한다.
+이전 운영 기록에는 원격 서비스 서버의 APPM을 유휴 시간에 정지해 암호화하고 원격 추론 서버에 사본을 보관하는 절차와 관리 Mac에서 만드는 **새 원격 서비스 서버용 재등록 복구본**이 있다. 당시 전체 백업에는 볼륨 7개와 이미지 4개가 포함됐다. 현재 수량·예약 실행·최근 성공 시각은 별도로 대조한다.
 
-1. Home 원본과 Brain 수신본의 세대·크기·해시를 맞추고, 관리 Mac 복구본이 어느 세대에서 생성됐는지 확인한다. 파생 복구본은 계정이 재등록되어 원본과 해시가 다를 수 있다.
+1. 원격 서비스 서버 원본과 원격 추론 서버 수신본의 세대·크기·해시를 맞추고, 관리 Mac 복구본이 어느 세대에서 생성됐는지 확인한다. 파생 복구본은 계정이 재등록되어 원본과 해시가 다를 수 있다.
 2. 기존 APPM 전용 백업 절차로 갱신과 감사 작업을 잠그고, 유휴 상태에서 관련 서비스를 정상 종료한 뒤 OpenBao 저장소·DB·감사 및 녹화 볼륨·TLS/SSH CA·런타임 설정·이미지와 양쪽 릴레이·제한 계정 설정을 한 세대로 보관한다. 봉인 해제와 복호화 자료는 백업과 분리한다.
 3. 백업 이후 바뀐 GitLab·검색·Hermes·Qwen 인증의 버전과 만료 여부를 기록한다. 서비스 캐시만으로 관리 원본을 대체하지 않는다. 새 장비에서는 필요에 따라 계정을 재등록하고 소비 서비스까지 같은 세대로 맞춘다.
 
-### Brain: Splash와 모델
+### 원격 추론 서버: Splash와 모델
 
 `~cortex/bin/qwen4-serve.sh`와 plist가 가리키는 실제 Splash 실행 파일·버전, 모델 경로·리비전·양자화 방식, 토크나이저·채팅 템플릿, 포트·메모리·컨텍스트 설정과 인증 참조를 보관한다. 가중치 조각·인덱스·어댑터·직접 변환한 산출물은 크기와 해시로 대조한다. 다시 받을 수 없는 파일은 반드시 별도 사본을 둔다. 재취득 가능한 모델도 정확한 버전과 접근 권한을 확인한다. 모델 캐시 링크만 보관하거나 실행 중인 요청 캐시를 모델로 간주하지 않는다.
 
@@ -88,10 +88,10 @@ docker --context "${CTX:?}" inspect --format '{{range .Mounts}}{{println .Type .
 
 1. **사본 검증 → 기반 준비.** 신뢰하는 목록과 암호문 해시를 대조하고 격리 공간에 복호화한다. 호환되는 arm64 환경, 계정·그룹과 홈 경로, 용량, 런타임을 준비한다. 신규 장비와 기존 장비의 신원을 대조한다. 외부 통신·포트 게시·예약 작업을 막고 plist는 자동 등록 폴더 밖에 둔다.
 2. **저장소 → 권한.** 빈 대상에 데이터와 설정을 복원하고 소유권·ACL·확장 속성·링크를 확인한다. Vault는 담당자가 별도 볼륨에 복원해 식별자와 권한을 확인한 뒤 읽기 전용으로 먼저 검증한다. macOS 외장 볼륨 접근 권한은 실제 데몬 계정에서도 확인한다. 접근 거부를 전체 권한 부여로 해결하지 않는다.
-3. **APPM → 인증.** 격리 컨테이너와 새 볼륨에 해당 세대 이미지·설정·데이터를 복원한다. 기존 봉인 해제 수단으로 OpenBao를 열고 감사 기록·녹화 재생·인증서·MFA·제한 명령을 검증한다. 새 Home이면 대상 신원 확인 후 해당 세대의 재등록 복구본을 사용한다. 양쪽 신뢰 관계와 서비스 자격증명을 맞추기 전에는 릴레이와 자동 교체를 켜지 않는다.
+3. **APPM → 인증.** 격리 컨테이너와 새 볼륨에 해당 세대 이미지·설정·데이터를 복원한다. 기존 봉인 해제 수단으로 OpenBao를 열고 감사 기록·녹화 재생·인증서·MFA·제한 명령을 검증한다. 새 원격 서비스 서버이면 대상 신원 확인 후 해당 세대의 재등록 복구본을 사용한다. 양쪽 신뢰 관계와 서비스 자격증명을 맞추기 전에는 릴레이와 자동 교체를 켜지 않는다.
 4. **GitLab.** 원래 버전과 에디션으로 별도 Colima 프로필·컨텍스트·빈 마운트를 준비한다. 설정과 secrets를 먼저 복원하고 재구성한다. 공식 이미지의 논리 백업 복원은 DB 등 필수 구성 요소를 유지하고 Puma·Sidekiq를 정지한 상태에서 `gitlab-backup restore BACKUP=<백업 ID>`를 사용한다. 별도 저장소도 같은 세대로 맞춰 재구성·재시작한다. 정지 상태의 전체 볼륨 복원 방식을 택했다면 그 위에 논리 백업을 다시 적용하지 않는다. 업그레이드는 복원 검증 이후로 미룬다.
-5. **Brain 모델 → 보조 작업.** `cortex`의 로그인 세션에서 경로·인증·파일 해시를 확인한 뒤 `local.qwen4-korean`만 먼저 올린다. 모델 적재와 제한된 추론을 확인한 뒤 `brain-live`와 `brain-auto`를 복구한다. 기존 인스턴스의 제어 상태를 새 인스턴스에 강제로 적용하지 않는다.
-6. **연결 → 소비 서비스.** 승인된 장비만 Tailscale에 등록하고 접근 정책·Serve·SSH 지문 및 강제 명령을 대조한다. Home 릴레이와 Brain 측 APPM 작업, 양쪽 페어링을 확인한다. Home 검색·Hermes·Center와 Brain 연동을 검증한 뒤 마지막에 큐·Trend·예약 작업·자동 갱신을 하나씩 재개한다. 이전 승인이나 처리 완료 요청을 재실행하지 않는다.
+5. **원격 추론 서버 모델 → 보조 작업.** `cortex`의 로그인 세션에서 경로·인증·파일 해시를 확인한 뒤 `local.qwen4-korean`만 먼저 올린다. 모델 적재와 제한된 추론을 확인한 뒤 `brain-live`와 `brain-auto`를 복구한다. 기존 인스턴스의 제어 상태를 새 인스턴스에 강제로 적용하지 않는다.
+6. **연결 → 소비 서비스.** 승인된 장비만 Tailscale에 등록하고 접근 정책·Serve·SSH 지문 및 강제 명령을 대조한다. 원격 서비스 서버 릴레이와 원격 추론 서버 측 APPM 작업, 양쪽 페어링을 확인한다. 원격 서비스 서버 검색·Hermes·Center와 원격 추론 서버 연동을 검증한 뒤 마지막에 큐·Trend·예약 작업·자동 갱신을 하나씩 재개한다. 이전 승인이나 처리 완료 요청을 재실행하지 않는다.
 
 복원 전용 디렉터리에서의 확인 예시다. `SHA256SUMS`는 신뢰하는 곳에서 받은 해당 세대의 상대 경로 목록이어야 한다. `BRAIN_BASE`는 승인된 복원 대상의 스킴과 8080 포트를 포함한 주소로 지정한다. 요청 본문이나 키는 출력하지 않는다.
 
@@ -105,10 +105,10 @@ curl --noproxy '*' --max-time 5 -sS -o /dev/null -w '%{http_code}\n' "${BRAIN_BA
 
 | 대상 | 전환 전에 확인할 결과 |
 | --- | --- |
-| Home 저장소 | 올바른 볼륨과 SMB 공유, 허용·거부 계정 구분, 기존 점검용 25바이트 표식 대조. 표식 성공은 전체 데이터 무결성 증명이 아니므로 담당자의 복원 목록 대조도 필요하다. |
+| 원격 서비스 서버 저장소 | 올바른 볼륨과 SMB 공유, 허용·거부 계정 구분, 기존 점검용 25바이트 표식 대조. 표식 성공은 전체 데이터 무결성 증명이 아니므로 담당자의 복원 목록 대조도 필요하다. |
 | GitLab | 프로필·컨테이너 상태, 로그인과 권한, 내장 무결성 검사 및 secrets 복호화 검사, 승인된 시험 프로젝트의 참조·LFS·산출물 대조. 로그인 화면만으로 판정하지 않는다. |
 | APPM | 양쪽 제한 계정의 MFA 성공, 허용하지 않은 요청 거부, 감사 기록 추가·과거 녹화 재생, 복원 세대 이후 변경된 인증 대조. |
-| Brain | Brain 내부와 Home 경유 `/health` 200, 무인증 `/v1/models` 401, 승인된 클라이언트로 예상 모델의 짧은 시험 응답 확인. 메모리 압박·스왑·오류도 확인한다. |
+| 원격 추론 서버 | 원격 추론 서버 내부와 원격 서비스 서버 경유 `/health` 200, 무인증 `/v1/models` 401, 승인된 클라이언트로 예상 모델의 짧은 시험 응답 확인. 메모리 압박·스왑·오류도 확인한다. |
 | 자동화 | 합성 요청 한 건의 단일 처리와 중복 방지, 검색·게이트웨이·페어링 상태, 실제 실행 계정의 점검 결과와 기록 시각 갱신. 이전 5분 주기 점검은 두 주기 이상 관찰하고 재로그인·재부팅 후 사용자 작업과 시스템 작업을 구분해 확인한다. |
 
 **중단 조건:** 해시 불일치, 누락된 저장소, 복호화 실패, 인증 우회, 잘못된 장비 신원, 중복 처리 또는 미확인 필수 항목이 있으면 전환하지 않는다. 복원본의 수신·예약·쓰기부터 막고 실패 시각과 세대, 비밀을 제거한 오류 기록을 보존한다.

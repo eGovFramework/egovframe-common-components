@@ -43,7 +43,15 @@ ACCESS = ('인터넷 계정 저장소에 접근할 수 없습니다. 시스템 �
 
 
 def _open(path):
-    db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=0.4)
+    try:
+        db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=0.4)
+    except sqlite3.OperationalError as error:
+        # SQLite hides the OS error behind CANTOPEN. Only suggest changing
+        # privacy settings if macOS actually denies read access.
+        if 'unable to open' in str(error):
+            with path.open('rb'):
+                pass
+        raise
     db.execute('PRAGMA query_only=ON')
     db.execute('PRAGMA trusted_schema=OFF')
     db.execute('BEGIN')
@@ -134,7 +142,7 @@ def _index(db):
     owners = Counter(k for group in keys.values() for k in {v.casefold() for v in group})
     for group in keys.values():
         group.difference_update([k for k in group if owners[k.casefold()] != 1])
-    return accounts, keys, incomplete
+    return accounts, keys, incomplete and bool(roots)
 
 
 def _latest(directory, pattern):
@@ -183,8 +191,10 @@ def _notes(db, keys):
 
 
 def _local_counts(library, sid, selected, keys):
+    """Fill service counts and report explicit read denials separately."""
     if not selected:
-        return
+        return False
+    denied = False
     try:
         if sid == 'mail':
             path = _mail_path(library)
@@ -198,20 +208,24 @@ def _local_counts(library, sid, selected, keys):
                 group = tuple(k.lower() for k in keys[aid])
                 count = query(db, group) if group else None
                 service.update(count=count, note=detail if count is not None else UNLINKED)
-        return
+        return False
     except FileNotFoundError:
         reason = '로컬 저장소를 찾지 못했습니다.'
+    except PermissionError:
+        denied = True
+        reason = '로컬 저장소 읽기가 거부되었습니다.'
     except (OSError, sqlite3.OperationalError) as error:
         reason = ('저장소 구조를 지원하지 않습니다.' if 'no such' in str(error)
-                  else '저장소에 접근할 수 없습니다. 읽기 권한이나 사용 상태를 확인하세요.')
+                  else '로컬 저장소를 읽지 못했습니다. 잠시 후 다시 조회하세요.')
     except (sqlite3.Error, ValueError):
         reason = '저장소 구조를 지원하지 않습니다.'
     for service in selected.values():
         if service['count'] is None:
             service['note'] = reason
+    return denied
 
 
-def _mail_fallback(library, issue):
+def _mail_fallback(library, issue, *, denied=False):
     # Only UUID authorities from remote mailboxes are evidence of a local
     # Mail account. Never retrieve URLs, addresses or mailbox names.
     accounts = []
@@ -237,7 +251,10 @@ def _mail_fallback(library, issue):
         accounts = []
     notice = ('Mail에 저장된 계정만 표시합니다. 이전에 사용한 계정이 포함될 수 있으며, '
               '인터넷 계정의 활성 상태와 다른 서비스는 확인할 수 없습니다.') if accounts else ''
-    return dict(accounts=accounts, notice=notice, issue=issue)
+    result = dict(accounts=accounts, notice=notice, issue=issue)
+    if denied:
+        result['requiresFullDiskAccess'] = True
+    return result
 
 
 def snapshot(library):
@@ -249,23 +266,28 @@ def snapshot(library):
     except FileNotFoundError:
         return _mail_fallback(library, '인터넷 계정 저장소를 찾지 못했습니다. 시스템 설정 → 인터넷 계정에서 연결 상태를 확인하세요.')
     except PermissionError:
-        return _mail_fallback(library, ACCESS)
+        return _mail_fallback(library, ACCESS, denied=True)
     except sqlite3.OperationalError as error:
         if 'locked' in str(error) or 'busy' in str(error):
             return _mail_fallback(library, '인터넷 계정 저장소를 사용 중입니다. 잠시 후 다시 조회하세요.')
-        if 'unable to open' in str(error) or 'permission' in str(error) or 'authorized' in str(error):
-            return _mail_fallback(library, ACCESS)
+        if 'permission denied' in str(error).lower() or 'operation not permitted' in str(error).lower():
+            return _mail_fallback(library, ACCESS, denied=True)
+        if 'unable to open' in str(error):
+            return _mail_fallback(library, '인터넷 계정 저장소를 열지 못했습니다. 잠시 후 다시 조회하세요.')
         return _mail_fallback(library, '인터넷 계정 저장소를 읽지 못했습니다. macOS의 저장소 형식을 확인하세요.')
     except (OSError, sqlite3.Error, ValueError):
         return _mail_fallback(library, '인터넷 계정 저장소를 읽지 못했습니다. macOS의 저장소 형식을 확인하세요.')
     if not accounts:
-        return _mail_fallback(library, '표시 가능한 인터넷 계정을 식별하지 못했습니다. 시스템 설정 → 인터넷 계정에서 연결 상태를 확인하세요.')
+        if incomplete:
+            return _mail_fallback(library, '서비스 설정을 읽지 못해 계정을 식별할 수 없습니다. 인터넷 계정 설정을 확인하세요.')
+        return dict(accounts=[], notice='')
     selected = defaultdict(dict)
     for account in accounts:
         for service in account['services']:
             selected[service['id']][account['id']] = service
+    denied = False
     for sid in ('mail', 'notes'):
-        _local_counts(library, sid, selected[sid], keys)
+        denied |= _local_counts(library, sid, selected[sid], keys)
     if any(selected[s] for s in ('contacts', 'calendar', 'reminders')):
         for aid, counts in account_counts(keys).items():
             for sid, value in counts.items():
@@ -274,6 +296,10 @@ def snapshot(library):
     result = dict(accounts=accounts, notice='설정의 활성 상태와 이 Mac에 저장된 건수입니다. 서버의 전체 건수와 다를 수 있습니다.')
     if incomplete:
         result['issue'] = '이 macOS에서 일부 서비스 설정을 읽을 수 없습니다. 인터넷 계정 설정에서 활성 상태를 확인하세요.'
+    if denied:
+        result['requiresFullDiskAccess'] = True
+        result['issue'] = (result.get('issue', '') + ' 일부 로컬 저장소 읽기가 거부되었습니다. '
+                           '전체 디스크 접근 권한을 확인한 뒤 앱을 다시 여세요.').strip()
     return result
 
 

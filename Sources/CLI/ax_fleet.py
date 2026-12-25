@@ -13,6 +13,7 @@ import runtime
 import workbench as w
 from workbench import require
 from prototypes.fleet import summary
+from token_runtime import ROLE_LABELS
 
 CONFIG = w.HOME/".config/maru/fleet.json"
 CACHE = ops.ROOT/"devices"
@@ -80,7 +81,7 @@ def token():
     ssh_manage.tunnel_guard()
     p = subprocess.run(["/usr/bin/security","find-generic-password","-s","local.maru.brain",
                         "-a",os.environ.get("USER",w.HOME.name),"-w"],capture_output=True,timeout=30)
-    require(p.returncode==0 and p.stdout.strip(),"키체인에 local.maru.brain 항목을 등록하세요.")
+    require(p.returncode==0 and p.stdout.strip(),"모델 관리에서 원격 추론 서버의 키체인 인증을 설정하세요.")
     return p.stdout.decode().strip()
 
 
@@ -96,7 +97,7 @@ def request(path,secret,body=None):
         require(len(data)<=1048576,"응답 크기 초과")
         return json.loads(data)
     except (HTTPException,OSError):
-        raise ValueError("기존 루프백 터널 및 Brain 중계기를 확인하세요.")
+        raise ValueError("기존 루프백 터널 및 원격 추론 중계기를 확인하세요.")
     finally:
         client.close()
 
@@ -107,7 +108,7 @@ def infer(config,prompt=None):
     require(profile=="personal" and policy.get("valid"),"개발환경 프로필에서만 사용할 수 있습니다.")
     item = next(d for d in config["devices"] if d["id"]==config["brain"])
     data = json.loads(runtime.read(cached(item)) or "{}")
-    require(state(item,data)["status"]=="OK","정상 상태의 최근 Brain 기록이 필요합니다.")
+    require(state(item,data)["status"]=="OK","정상 상태의 최근 원격 추론 서버 기록이 필요합니다.")
     secret = token()
     selected = config["model"]
     listing = request("models",secret)
@@ -132,7 +133,7 @@ def panel(page):
     import local_ai
     local_ai.panel(page)
     if not CONFIG.exists():
-        page.row("기기 등록","SSH 상태를 기록하려면 ~/.config/maru/fleet.json에 Home·Brain을 등록하세요.")
+        page.row("기기 등록","SSH 상태를 기록하려면 ~/.config/maru/fleet.json에 원격 서비스와 원격 추론 서버를 등록하세요.")
         return
     cfg = selected_config(validate(json.loads(runtime.read(CONFIG))),page.folder)
     offline = cfg.get("offline",False)
@@ -143,7 +144,7 @@ def panel(page):
     for device in cfg["devices"]:
         record = json.loads(runtime.read(cached(device)) or "{}")
         health = state(device,record)
-        page.row(device["id"]+" · "+device["role"],health["status"]+" · "+record.get("ts","기록 없음")+" · "+
+        page.row(device["id"]+" · "+ROLE_LABELS[device["role"]],health["status"]+" · "+record.get("ts","기록 없음")+" · "+
                  " ".join(f"{k} {v}" for k,v in health["counts"].items()))
         if device["id"]==cfg.get("brain"):
             brain_status = health["status"]
@@ -157,7 +158,7 @@ def panel(page):
         if offline or profile!="personal" or not policy.get("valid") or (workspace and page.folder.parent.name!="personal"):
             page.row("질문 전송 중지","개발환경 프로필과 개인 프로젝트에서만 연결을 허용합니다.")
         elif brain_status!="OK":
-            page.row("기록 갱신 필요","Brain의 최신 상태를 읽으세요. 15분 이내 정상 기록과 기존 로컬 터널이 필요합니다.")
+            page.row("기록 갱신 필요","원격 추론 서버의 최신 상태를 읽으세요. 15분 이내 정상 기록과 기존 로컬 터널이 필요합니다.")
         else:
             page.action("probe","모델 및 대기열","키체인으로 로컬 중계기 모델과 대기열을 조회합니다.",
                         lambda:infer(cfg),cfg)

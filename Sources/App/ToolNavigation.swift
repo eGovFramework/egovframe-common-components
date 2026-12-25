@@ -21,7 +21,7 @@ enum WorkPage: Int, CaseIterable {
         case .cooperation: return "협업 및 자동 전환"
         case .spaces: return "Herdr 공간"
         case .permissions: return "세션 권한"
-        case .macLLM: return "이 Mac"
+        case .macLLM: return "로컬 LLM"
         case .remoteLLM: return "원격 LLM"
         }
     }
@@ -54,7 +54,7 @@ struct ToolArea: Identifiable {
     static let development = ToolArea(id:"personal",title:"개발환경",routes:[19,3,11,WorkPage.services.rawValue,13,14,16,WorkPage.jars.rawValue,WorkPage.developmentLog.rawValue])
     static let execution = ToolArea(id:"si",title:"실행환경",routes:[WorkPage.execution.rawValue,30,31,29,33,34,32,WorkPage.executionLog.rawValue])
     static let operations = ToolArea(id:"public",title:"운영환경",routes:[WorkPage.operations.rawValue,36,37,35,38,39,WorkPage.monitor.rawValue,WorkPage.notify.rawValue,WorkPage.backup.rawValue,WorkPage.operationsLog.rawValue])
-    static let llm = ToolArea(id:"llm",title:"Brain 전용",routes:[WorkPage.llm.rawValue,40,41,42,WorkPage.llmLog.rawValue])
+    static let llm = ToolArea(id:"llm",title:"원격 SSH",routes:[WorkPage.llm.rawValue,40,41,42,WorkPage.llmLog.rawValue])
     static let tools = [development,execution,operations]
     private static func kind(_ route: Int) -> EnvironmentTab.Kind? {
         switch route {
@@ -209,18 +209,18 @@ extension Board {
             }.buttonStyle(.link).help(path)
         }
         if group.id == WorkPage.macLLM.rawValue {
-            let brain = ToolArea.llm.routes.contains(selected)
+            let sshTools = ToolArea.llm.routes.contains(selected)
             HStack(spacing:12) {
                 Picker("LLM 실행 위치",selection:Binding(get:{
-                    brain ? WorkPage.remoteLLM.rawValue : selected
+                    sshTools ? WorkPage.remoteLLM.rawValue : selected
                 },set:jump)) {
                     ForEach([WorkPage.macLLM,.remoteLLM],id:\.self) { page in
                         Label(page.title,systemImage:page.icon).tag(page.rawValue)
                     }
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                if brain {
+                if sshTools {
                     Button("등록 서버 목록",systemImage:"chevron.left") { jump(WorkPage.remoteLLM.rawValue) }
-                    Text("Brain SSH").font(.headline)
+                    Text("원격 SSH").font(.headline)
                 }
             }
         }

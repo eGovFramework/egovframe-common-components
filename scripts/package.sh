@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)
-files=(scripts/install.command docs/install.md docs/studio.md docs/ax.md docs/server-recovery.md)
+files=(scripts/install.command Sources/CLI/signing.py docs/install.md docs/studio.md docs/ax.md docs/server-recovery.md)
 if [[ "$version" == *-* ]]; then files+=(scripts/install-preview.command); fi
 
 # 실제 ZIP에서 꺼낸 파일을 배포 전과 오프라인 설치 테스트에서 같은 기준으로 검사한다.
@@ -13,11 +13,15 @@ verify_package() {
     if [[ "$version" == *-* ]]; then test -x "$folder/install-preview.command"; fi
     test -x "$app/Contents/MacOS/MaruWorkbench"
     test -x "$resources/maru"
-    codesign --verify --deep --strict "$app"
-    for helper in MaruLabRunner MaruKeyStore MaruDocPDF MaruNextTask; do
-        test -x "$app/Contents/Helpers/$helper"
-        codesign --verify --strict "$app/Contents/Helpers/$helper"
-    done
+    if [[ "$version" == *-* ]]; then
+        codesign --verify --deep --strict "$app"
+        for helper in MaruLabRunner MaruKeyStore MaruDocPDF MaruNextTask; do
+            test -x "$app/Contents/Helpers/$helper"
+            codesign --verify --strict "$app/Contents/Helpers/$helper"
+        done
+    else
+        /usr/bin/python3 -I Sources/CLI/signing.py --verify "$app"
+    fi
     for size in 180 192 512; do
         icon="icon-$size.png"
         if [[ $size == 180 ]]; then icon=apple-touch-icon.png; fi
@@ -66,6 +70,10 @@ VERIFY
 if [[ "${1:-}" == --verify-extracted ]]; then
     verify_package "${2:?배포 폴더가 필요합니다.}"
     exit 0
+fi
+if [[ "$version" != *-* ]]; then
+    [[ -z "${MARU_NOTARY_PROFILE:-}" ]] || { echo '정식 개인 서명 배포에서는 MARU_NOTARY_PROFILE을 해제하세요.' >&2; exit 1; }
+    /usr/bin/python3 -I Sources/CLI/signing.py --preflight
 fi
 mkdir -p build
 exec 8>build/.package.lock

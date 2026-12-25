@@ -15,7 +15,7 @@ struct StudioPage {
         StudioPage(key:"projects",title:"프로젝트",icon:"folder.badge.plus",hint:"새 프로젝트 이름을 입력하고 업무 영역과 언어를 선택하세요. 선택한 기존 폴더는 조회만 합니다.",folder:true,input:true),
         StudioPage(key:"terminal",title:"터미널",icon:"terminal",hint:"Ghostty에서 Herdr와 OMP를 실행합니다. Git 프로젝트를 선택하면 CodeGraph 인덱스를 만들거나 갱신할 수 있습니다.",folder:true),
         StudioPage(key:"access",title:"SSH 설정",icon:"key",hint:"~/.ssh/config에서 확인이 필요한 설정을 찾습니다. 추가 설정 파일은 읽지 않으며 서버에 연결하지 않습니다."),
-        StudioPage(key:"fleet",title:"모델 관리",icon:"desktopcomputer",hint:"연결 후 모델을 고르세요. 승인한 질문만 선택한 서버에 보냅니다.",folder:true,input:true,placeholder:"Brain에 보낼 질문"),
+        StudioPage(key:"fleet",title:"모델 관리",icon:"desktopcomputer",hint:"연결 후 모델을 고르세요. 승인한 질문만 선택한 서버에 보냅니다.",folder:true,input:true,placeholder:"선택한 모델에 보낼 질문"),
         StudioPage(key:"agents",title:"워크트리",icon:"person.2",hint:"신뢰하는 Git 프로젝트에서 작업별 워크트리를 만들고 단계마다 결과와 변경 사항을 검토합니다.",folder:true,input:true,placeholder:"작업 목표 또는 지시 사항"),
         StudioPage(key:"delivery",title:"파일 무결성",icon:"building.columns",hint:"반입할 파일은 전용 폴더에서만 선택하세요.",folder:true,input:true,placeholder:"승인된 SHA-256"),
         StudioPage(key:"security",title:"공급망",icon:"shield.checkered",hint:"홈이나 디스크 전체가 아닌 승인된 프로젝트 폴더를 선택하세요. 도구 설치와 검사는 각각 승인해야 합니다. 검사는 오프라인으로 실행됩니다.",folder:true),
@@ -487,7 +487,11 @@ struct StudioPanel: View {
             }
             if page.key == "tokens" && model.tokenTab == "repair" { RepairForm(model:model) }
             if model.busy && model.reading {
-                WBLoading("\(page.title) 상태 확인 중…")
+                if model.rows.isEmpty && model.matrix.isEmpty && !["tokens","containers","fleet"].contains(page.key) {
+                    WBLoading("\(page.title) 상태 확인 중…")
+                } else {
+                    WBInlineProgress("\(page.title) 갱신 중…")
+                }
             } else if model.busy {
                 HStack {
                     ProgressView().controlSize(.small)
@@ -497,12 +501,10 @@ struct StudioPanel: View {
                     else { Text("\(page.title) 작업 처리 중…") }
                 }
             }
-            if !model.message.isEmpty {
-                WBNotice(model.message,symbol:model.loadFailed ? "exclamationmark.triangle":"info.circle",
-                         tint:model.loadFailed ? .orange:.secondary)
-            }
             if model.loadFailed && !model.busy {
-                Button("다시 시도",systemImage:"arrow.clockwise") { model.load() }
+                WBRecovery(title:page.title + " 조회 실패",detail:model.message) { model.load() }
+            } else if !model.message.isEmpty {
+                WBNotice(model.message)
             }
         }.disabled(model.busy && !(model.reading && (page.key == "tokens" || page.key == "containers")))
         .onChange(of:[page.key,initialFolder,mode],initial:true) { _,_ in model.select(page.key,initialFolder,mode:mode) }
@@ -866,7 +868,7 @@ struct AIEndpoint: Decodable {
     var body:some View {
         Section("서버 연결") {
             HStack {
-                TextField("주소",text:$ai.address,prompt:Text("Brain IP 또는 로컬 모델 주소"))
+                TextField("주소",text:$ai.address,prompt:Text("원격 IP 또는 로컬 모델 주소"))
                     .textFieldStyle(.roundedBorder)
                     .onChange(of:ai.address) { _,_ in
                         ai.answer = ""; ai.prompt = ""; ai.endpoint = nil; ai.model = ""; ai.message = ""; ai.key = ""; ai.showKey = false
@@ -875,8 +877,8 @@ struct AIEndpoint: Decodable {
                 Button("연결 확인") { ai.run("check",studio) }.disabled(ai.address.isEmpty)
                 if ai.busy {ProgressView().controlSize(.small)}
             }
-            Toggle("Brain SSH 자동 인증",isOn:$ai.automatic)
-            Text("기본 포트 8080 · 등록된 Brain에서만 키체인 인증 실패 시 SSH로 Splash 키를 확인합니다. 인증된 키는 이 Mac의 키체인에 저장됩니다.").font(.caption).foregroundStyle(.secondary)
+            Toggle("원격 SSH 자동 인증",isOn:$ai.automatic)
+            Text("기본 포트 8080 · 등록된 원격 추론 서버에서만 키체인 인증 실패 시 SSH로 Splash 키를 확인합니다. 인증된 키는 이 Mac의 키체인에 저장됩니다.").font(.caption).foregroundStyle(.secondary)
             DisclosureGroup("API 키 관리",isExpanded:$ai.showKey) {
                 SecureField("이 주소의 API 키",text:$ai.key)
                 HStack {

@@ -17,6 +17,10 @@ class BrowserError(Exception):
     pass
 
 
+class _NotFound(BrowserError):
+    pass
+
+
 def segment(value):
     if not value or value in ('.', '..') or '/' in value or '\\' in value or any(ord(c) < 32 for c in value):
         raise BrowserError('잘못된 원격 경로입니다.')
@@ -44,6 +48,12 @@ def preview(data):
     return {'text': text, 'notice': '처음 96 KiB만 표시합니다.' if cut else ''}
 
 
+def _oid(value):
+    if not re.fullmatch('[a-f0-9]{40}|[a-f0-9]{64}', value):
+        raise BrowserError('Git 객체 ID가 올바르지 않습니다.')
+    return value
+
+
 class Browser:
     def __init__(self, host, token):
         self.host = host
@@ -61,9 +71,11 @@ class Browser:
         try:
             conn.request('GET', url, headers=headers)
             response = conn.getresponse()
+            if response.status == 404:
+                raise _NotFound('대상이 없거나 읽기 권한이 없습니다.')
             if response.status != 200:
                 raise BrowserError({401: '로그인을 갱신하세요.', 403: '접근 권한 또는 API 호출 한도를 확인하세요.',
-                                    404: '대상이 없거나 읽기 권한이 없습니다.', 429: '호출 한도에 도달했습니다. 잠시 후 다시 시도하세요.'}
+                                    429: '호출 한도에 도달했습니다. 잠시 후 다시 시도하세요.'}
                                    .get(response.status, '원격 조회 실패 (HTTP %d)' % response.status))
             if raw:
                 return preview(response.read(PREVIEW + 1))
@@ -88,6 +100,45 @@ class Browser:
                     fork=bool(item.get('fork') or item.get('forked_from_project')), archived=bool(item.get('archived')),
                     branch=item.get('default_branch') or '', language=item.get('language') or '',
                     date=item.get('pushed_at' if gh else 'last_activity_at') or '')
+
+    def _resolve(self, root, args):
+        kind, name = args.get('kind', 'branch'), args['ref']
+        if kind not in ('branch', 'tag'):
+            raise BrowserError('브랜치나 태그를 다시 선택하세요.')
+        path = '%2F'.join(map(segment, name.split('/')))
+        if self.github:
+            namespace = 'heads' if kind == 'branch' else 'tags'
+            ref, _ = self.get(root + '/git/ref/' + namespace + '/' + path)
+            if ref['ref'] != 'refs/' + namespace + '/' + name:
+                raise BrowserError('선택한 브랜치나 태그가 없습니다.')
+            obj = ref['object']
+            for _ in range(8):
+                if obj['type'] != 'tag':
+                    break
+                tag, _ = self.get(root + '/git/tags/' + _oid(obj['sha']))
+                obj = tag['object']
+            if obj['type'] != 'commit':
+                raise BrowserError('커밋을 가리키는 태그를 선택하세요.')
+            sha = _oid(obj['sha'])
+        else:
+            ref, _ = self.get(root + ('/branches/' if kind == 'branch' else '/tags/') + path)
+            if ref['name'] != name:
+                raise BrowserError('선택한 브랜치나 태그가 없습니다.')
+            sha = _oid(ref['commit']['id'])
+        result = dict(selection=dict(id=name, kind=kind, sha=sha), folders=[])
+        # GitHub addresses directories by tree ID. Rebuild each breadcrumb
+        # from the new commit so going up cannot restore a stale tree.
+        if self.github and args.get('path') and sha != args.get('previous'):
+            tree_id = sha
+            for part in args['path'].split('/'):
+                tree, _ = self.get(root + '/git/trees/' + tree_id)
+                entry = next((x for x in tree['tree'] if x['type'] == 'tree' and x['path'] == part), None)
+                if not entry:
+                    result['notice'] = '새 커밋에서 폴더를 찾을 수 없어 상위 폴더를 표시합니다.'
+                    break
+                tree_id = _oid(entry['sha'])
+                result['folders'].append(dict(id=part, kind='tree', sha=tree_id))
+        return result
 
     def browse(self, action, args):
         gh = self.github
@@ -120,16 +171,27 @@ class Browser:
                 except (BrowserError, OSError, http.client.HTTPException, ValueError):
                     result['notice'] = '주요 언어를 가져올 수 없습니다.'
             return result
+        if action == 'resolve':
+            return self._resolve(root, args)
         if action in ('branches', 'tags'):
             items, more = self.get(root + '/' + action, params)
-            return dict(rows=[dict(id=x['name'], sha=x['commit']['sha' if gh else 'id']) for x in items], more=more)
+            kind = 'branch' if action == 'branches' else 'tag'
+            return dict(rows=[dict(id=x['name'], kind=kind, sha=_oid(x['commit']['sha' if gh else 'id'])) for x in items], more=more)
         if action == 'tree':
             if gh:
                 tree, more = self.get(root + '/git/trees/' + (sha or '%2F'.join(map(segment, ref.split('/')))))
                 items = tree['tree']
             else:
                 params.update(path=args.get('path', ''), ref=ref)
-                items, more = self.get(root + '/tree', params)
+                try:
+                    items, more = self.get(root + '/tree', params)
+                except _NotFound:
+                    if not params['path']:
+                        raise
+                    items, more = [], False
+                # Older GitLab versions return an empty list instead of 404.
+                if params['path'] and not items and page == 1:
+                    raise BrowserError('현재 커밋에서 폴더를 찾을 수 없습니다. 상위 폴더로 이동하거나 읽기 권한을 확인하세요.')
             rows = [dict(id=x['path' if gh else 'name'], kind=x['type'], sha=x['sha' if gh else 'id']) for x in items]
             rows.sort(key=lambda x: (x['kind'] != 'tree', x['id'].casefold()))
             return dict(rows=rows, more=more, notice='목록이 잘렸습니다. 웹에서 전체를 확인하세요.' if gh and tree.get('truncated') else '')

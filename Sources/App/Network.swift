@@ -59,6 +59,7 @@ struct NetworkPanel: View {
     var body: some View {
         if let state = model.diagnostics {
             Section {
+                if model.busy { WBInlineProgress("네트워크 갱신 중…") }
                 Picker("환경", selection: Binding(get: { state.profile }, set: { actions.perform(["profile",$0],model:model) })) {
                     Text("개발환경").tag("personal")
                     Text("실행환경").tag("si")
@@ -67,7 +68,8 @@ struct NetworkPanel: View {
                 if state.policy.valid {
                     switch state.profile {
                     case "personal":
-                        Text("Git·SSH 명령과 현재 작업 폴더의 Git 설정 여부를 점검합니다.")
+                        Text("이 Mac의 홈 폴더에서 Git·SSH 명령을 확인합니다. 홈 폴더가 Git 작업 트리 안에 있을 때만 Git 설정 여부를 기록합니다. 선택한 프로젝트는 검사하지 않습니다.")
+                        Button("Git 계정 열기",systemImage:"arrow.triangle.branch") { model.navigate(6) }
                     case "si":
                         Text("시스템 프록시의 활성 유형만 확인합니다. 앱별 설정이나 실제 접속 여부는 확인하지 않습니다.")
                     case "public":
@@ -168,7 +170,9 @@ struct NetworkPanel: View {
         } else if model.busy {
             WBLoading("네트워크 점검 중…")
         } else {
-            ContentUnavailableView("점검 결과가 없습니다", systemImage:"network", description:Text("도구 막대에서 새로고침해 다시 점검하세요."))
+            if model.error.isEmpty {
+                WBRecovery(title:"네트워크 점검 결과를 읽지 못했습니다",detail:"프로필과 기록 파일의 접근 권한을 확인하세요.") { model.refresh() }
+            }
         }
     }
 }

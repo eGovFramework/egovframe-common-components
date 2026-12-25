@@ -20,6 +20,8 @@ private struct RemoteRow: Decodable, Identifiable {
 private struct RemoteResult: Decodable {
     var hosts: [String]?
     var rows: [RemoteRow]?
+    var selection: RemoteRow?
+    var folders: [RemoteRow]?
     var more: Bool?
     var error, notice, text, local, language: String?
 
@@ -80,7 +82,8 @@ private struct RemotePages {
 }
 
 private struct CloneRequest: Identifiable {
-    let url, branch: String
+    let url: String
+    var ref: RemoteRow?
     var id: String { url }
 }
 
@@ -125,10 +128,10 @@ struct RemoteBrowser: View {
                 }
                 Spacer()
                 Button("Git 계정",systemImage:"person.crop.circle",action:accounts).help("Git 계정 및 로그인")
-                Button("URL로 복제…",systemImage:"square.and.arrow.down") { clone = CloneRequest(url:"",branch:"") }
+                Button("URL로 복제…",systemImage:"square.and.arrow.down") { clone = CloneRequest(url:"") }
                     .buttonStyle(.borderedProminent).fixedSize()
-                if loading { WBLoading("호스트 불러오는 중…") }
             }
+            if loading { WBLoading("호스트 불러오는 중…") }
             if !hostError.isEmpty {
                 WBRecovery(title:"원격 호스트 확인 필요",detail:hostError) { refresh += 1 }.disabled(loading)
             }
@@ -150,7 +153,8 @@ struct RemoteBrowser: View {
             revision = refresh
         }
         .sheet(item:$clone) { request in
-            ClonePanel(url:request.url,branch:request.branch,openProject:openProject)
+            ClonePanel(url:request.url,branch:request.ref?.id ?? "",kind:request.ref?.kind,sha:request.ref?.sha,
+                       refresh:{ refresh += 1 },openProject:openProject)
         }
         if hosts.contains(host) {
             RemoteCatalog(host:host,revision:revision,clone:$clone,openProject:openProject).id(host)
@@ -286,12 +290,19 @@ private struct RemoteRepository: View {
     @ViewState private var ref: RemoteRow?
     @ViewState private var path = [RemoteRow]()
     @ViewState private var revision = 0
+    @ViewState private var retry = 0
+    @ViewState private var resolved = [Int]()
+    @ViewState private var refError = ""
+    @ViewState private var pathNotice = ""
+    private var generation: [Int] { [refresh,retry] }
+    private var resolving: Bool { resolved != generation }
+    private var isTag: Bool { ref?.kind == "tag" }
     private var address: String { "https://\(host)/\(repo.id)" }
     private var branch: String { ref?.id ?? repo.branch ?? "" }
     private var gitlab: Bool { host != "github.com" }
     private var fields: [String:String] {
         ["host":host,"repo":repo.id,"ref":ref?.sha ?? branch,"path":path.map(\.id).joined(separator:"/"),
-         "sha":tab == "tree" ? path.last?.sha ?? ref?.sha ?? "" : ""]
+         "sha":tab == "tree" && !gitlab ? path.last?.sha ?? ref?.sha ?? "" : ""]
     }
 
     var body: some View {
@@ -300,7 +311,7 @@ private struct RemoteRepository: View {
                 Button("목록",systemImage:"chevron.left",action:back)
                     .keyboardShortcut("[", modifiers: .command)
                     .help("저장소 목록으로 돌아가기")
-                Text(verbatim:repo.id).font(.headline).textSelection(.enabled)
+                Text(verbatim:repo.id).font(.headline).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
                 Spacer()
                 if let url = URL(string:address) { Link("웹에서 보기",destination:url) }
                 Menu("URL 복사") {
@@ -311,29 +322,68 @@ private struct RemoteRepository: View {
             Text([repo.access,info.language ?? repo.language ?? "","기본 브랜치: " + (repo.branch ?? ""),repo.changed].filter { !$0.isEmpty }.joined(separator:" · "))
             if let notice = info.notice ?? info.error { Text(notice).foregroundStyle(.orange) }
             HStack {
-                Label(branch.isEmpty ? "HEAD" : branch,systemImage:"arrow.triangle.branch")
-                    .lineLimit(1).truncationMode(.middle).help(branch.isEmpty ? "HEAD" : branch)
-                if ref != nil { Button("기본으로") { ref = nil; path = []; tab = "tree" } }
+                Label(branch.isEmpty ? "HEAD" : branch,systemImage:isTag ? "tag" : "arrow.triangle.branch")
+                    .lineLimit(1).truncationMode(.middle).help((isTag ? "태그 " : "브랜치 ") + branch)
+                if !resolving, refError.isEmpty, let sha = ref?.sha {
+                    Text(String(sha.prefix(8))).font(.caption.monospaced()).help(sha).textSelection(.enabled)
+                }
                 Spacer()
-                if let local = info.local, !local.isEmpty {
-                    Button("프로젝트 열기") { openProject(local) }.help(local)
+                if isTag || branch != repo.branch {
+                    Button("기본으로") {
+                        ref = nil; path = []; tab = "tree"; retry += 1
+                    }.disabled(resolving)
+                }
+                Button("복제하기…") { clone = CloneRequest(url:address + ".git",ref:ref) }
+                    .disabled(resolving || !refError.isEmpty || ref?.sha == nil)
+                    .buttonStyle(.borderedProminent)
+            }
+            if let local = info.local, !local.isEmpty {
+                HStack {
+                    Text(verbatim:local).lineLimit(1).truncationMode(.middle).help(local)
+                    Spacer()
+                    Button("프로젝트 열기") { openProject(local) }
                     Button("Sourcetree") { openSourcetree(local) }
                 }
-                Button("복제하기…") { clone = CloneRequest(url:address + ".git",branch:branch) }
+            }
+            if resolving {
+                WBLoading("최신 커밋 확인 중…")
+            } else if !refError.isEmpty {
+                WBRecovery(title:"브랜치 또는 태그 확인 필요",detail:refError) { retry += 1 }
+                Button("다른 브랜치 선택") { tab = "branches" }
             }
             Picker("내용",selection:$tab) {
                 Text("파일").tag("tree"); Text("브랜치").tag("branches"); Text("태그").tag("tags")
                 Text("커밋").tag("commits"); Text("이슈").tag("issues"); Text(gitlab ? "MR" : "PR").tag("pulls")
             }.pickerStyle(.segmented).labelsHidden()
-            if tab == "tree" && !path.isEmpty {
+            if tab == "tree" && !resolving && !pathNotice.isEmpty { WBNotice(pathNotice) }
+            if tab == "tree" && !resolving && !path.isEmpty {
                 HStack {
-                    if path.count > 1 { Button("루트") { path = [] } }
-                    Button("상위 폴더", systemImage:"arrow.up") { path.removeLast() }
+                    if path.count > 1 { Button("루트") { path = []; pathNotice = "" } }
+                    Button("상위 폴더", systemImage:"arrow.up") { path.removeLast(); pathNotice = "" }
                         .keyboardShortcut(.upArrow, modifiers: .command)
                     Text(verbatim:path.map(\.id).joined(separator:"/"))
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                 }
             }
+        }
+        .task(id:generation) {
+            guard resolving else { return }
+            let previous = ref?.sha
+            let response = await RemoteResult.fetch("resolve",["host":host,"repo":repo.id,"ref":branch,
+                "kind":isTag ? "tag" : "branch","previous":previous ?? "","path":path.map(\.id).joined(separator:"/")])
+            guard !Task.isCancelled else { return }
+            resolved = generation
+            pathNotice = ""
+            guard let selection = response.selection else {
+                refError = response.error ?? "원격 목록에서 브랜치나 태그를 다시 선택하세요."
+                return
+            }
+            refError = ""
+            if !gitlab && selection.sha != previous {
+                path = response.folders ?? []
+                pathNotice = response.notice ?? ""
+            }
+            ref = selection
         }
         .task(id:[refresh,revision]) {
             let result = await RemoteResult.fetch("info",["host":host,"repo":repo.id])
@@ -342,10 +392,13 @@ private struct RemoteRepository: View {
             if let name = info.language { language(name) }
         }
         .onChange(of:clone?.id) { _, next in if next == nil { revision += 1 } }
-        RemoteContent(tab:tab,fields:fields,address:address,gitlab:gitlab,revision:refresh) { item in
-            if tab == "tree" { path.append(item) }
-            else { ref = item; path = []; tab = "tree" }
-        }.id([tab,branch,ref?.sha ?? ""] + path.map(\.id))
+        if !resolving && (refError.isEmpty || (tab != "tree" && tab != "commits")) {
+            RemoteContent(tab:tab,fields:fields,address:address,gitlab:gitlab,revision:refresh) { item in
+                pathNotice = ""
+                if tab == "tree" { path.append(item) }
+                else { ref = item; refError = ""; path = []; tab = "tree" }
+            }.id([tab,branch,ref?.kind ?? "",ref?.sha ?? "",String(refresh),String(retry)] + path.map(\.id))
+        }
     }
 }
 

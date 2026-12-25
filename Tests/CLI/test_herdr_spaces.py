@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
 import socket
 import tempfile
@@ -10,7 +12,7 @@ import relay_usage
 
 class HerdrSpaces(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(dir='/tmp')
         self.addCleanup(tmp.cleanup)
         home = Path(tmp.name).resolve()
         self.folder = home/'personal'/'앱 $(not-a-command)'
@@ -32,8 +34,7 @@ class HerdrSpaces(unittest.TestCase):
         self.snapshot = dict(workspaces=[dict(workspace_id='unrelated',label=self.folder.name)],
                              panes=[dict(workspace_id='unrelated',cwd=str(home))],agents=[])
         self.messages = []
-        self.submit = h._submit
-        self.patch(patch.object(h,'_submit',side_effect=lambda row,name,text:self.messages.append(text)))
+        self.kind = 'codex'
         self.terminal = 'terminal-1'
         self.foreground = 23
         self.session_agents = []
@@ -73,7 +74,7 @@ class HerdrSpaces(unittest.TestCase):
             return dict(result=dict(agent=self.snapshot['agents'][0]))
         if action==('pane','process-info'):
             info = dict(shell_pid=12,foreground_process_group_id=self.foreground,
-                        foreground_processes=[dict(name='codex',pid=self.foreground)])
+                        foreground_processes=[dict(name=self.kind,pid=self.foreground)])
             return dict(result=dict(process_info=info))
         if action==('agent','read'):
             return 'previous private transcript\n'+('> '+self.messages[0]+'\n답변' if self.messages else '')
@@ -230,24 +231,86 @@ class HerdrSpaces(unittest.TestCase):
         self.assertFalse(self.messages)
         self.assertEqual(h.relay.read(path),record)
 
-    def test_permission_change_before_socket_write_sends_nothing(self):
-        _,name = self.launch()
-        row = h.inventory()['projects'][0]
-        path = str(h.ROOT/'test.sock')
-        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
-            listener.bind(path)
-            listener.listen(1)
-            listener.settimeout(2)
-            with patch.object(h,'_sessions',return_value={h.SESSION:path}), \
-                    patch.object(h.permissions,'effective',return_value='read'), \
-                    self.assertRaisesRegex(ValueError,'세션 권한'):
-                self.submit(row,name,'전송 직전 취소')
+    def dispatch_target(self,kind):
+        self.kind = kind
+        self.patch(patch.object(h,'_channel',return_value=h.ROOT/'reply'))
+        with patch.object(h,'_arguments',return_value=(kind,[])):
+            result = h.start(self.projects[0],kind)
+        name = result['projects'][0]['agents'][0]['id']
+        h.space_memory.status(self.folder,'enable')
+        listener = socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(str(h.ROOT/'test.sock'))
+        listener.listen(1)
+        listener.settimeout(2)
+        return self.projects[0],name,listener
+
+    def refused_write(self,kind):
+        project,name,listener = self.dispatch_target(kind)
+        with h.permissions.preference_lock():
+            h.relay.store(h.permissions._path(),dict(default='ask',projects={},predictions=True))
+        token = h.space_memory.begin(self.folder,name,'첫 질문')
+        h.space_memory.complete(self.folder,name,token,dict(text='오류',state='idle'))
+        offer = h.space_memory.status(self.folder)['items'][0]['text']
+        file,_ = h.space_memory._location(self.folder)
+        previous = file.read_bytes()
+
+        def revoke():
+            # Change the real isolated policy after initial authorization but before connect.
+            with h.permissions.preference_lock():
+                h.relay.store(h.permissions._path(),dict(default='read',projects={},predictions=True))
+            return {h.SESSION:listener.getsockname()}
+
+        for text in (offer,'비밀번호를 확인해줘'):
+            with h.permissions.preference_lock():
+                h.relay.store(h.permissions._path(),dict(default='ask',projects={},predictions=True))
+            with patch.object(h,'_sessions',side_effect=revoke), \
+                    self.assertRaisesRegex(h.PromptError,'전송하지 않았습니다.*세션 권한') as failure:
+                h.prompt(project,name,text)
+            self.assertEqual(failure.exception.delivery,'not_sent')
             with listener.accept()[0] as peer:
                 self.assertEqual(peer.recv(1),b'')
+            self.assertEqual(file.read_bytes(),previous)
+
+    def test_permission_change_before_socket_write_sends_nothing(self):
+        self.refused_write('codex')
+
+    def test_omp_permission_change_preserves_previous_offer_and_history(self):
+        self.refused_write('omp')
+
+    def lost_response(self,kind):
+        project,name,listener = self.dispatch_target(kind)
+
+        def receive():
+            with listener.accept()[0] as peer,peer.makefile('rb') as stream:
+                peer.settimeout(2)
+                request = json.loads(stream.readline())
+                peer.sendall(b'invalid reply\n')
+                return request
+
+        with ThreadPoolExecutor(max_workers=1) as pool, \
+                patch.object(h,'_sessions',return_value={h.SESSION:listener.getsockname()}):
+            received = pool.submit(receive)
+            with self.assertRaisesRegex(h.PromptError,'중복 전송하지 말고') as failure:
+                h.prompt(project,name,'결과를 확인해줘')
+            self.assertEqual(failure.exception.delivery,'uncertain')
+            self.assertEqual(received.result()['params']['text'],'결과를 확인해줘')
+        listener.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            listener.accept()
+        item, = h.space_memory.status(self.folder)['items']
+        self.assertEqual((item['state'],item['text']),('pending','결과를 확인해줘'))
+
+    def test_lost_response_keeps_single_pending_submission(self):
+        self.lost_response('codex')
+
+    def test_omp_lost_response_keeps_single_pending_submission(self):
+        self.lost_response('omp')
 
     def test_only_new_answer_and_one_submission(self):
         project,name = self.launch()
-        result = h.prompt(project,name,'변경점을\n설명해 줘')
+        with patch.object(h._Dispatch,'submit',side_effect=lambda row,name,text:self.messages.append(text)):
+            result = h.prompt(project,name,'변경점을\n설명해 줘')
         self.assertEqual(result,dict(text='답변',state='idle'))
         self.assertEqual(self.messages,['변경점을 설명해 줘'])
 

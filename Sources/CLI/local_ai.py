@@ -65,7 +65,7 @@ def allowed(base,bind=False):
         if host in peer.get("TailscaleIPs",[]) and peer.get("Online") is True:
             config=splash_auth.match(base)
             if config:
-                require(peer.get("ID")==config["node"] and peer["HostName"]==config["host"],"등록한 Brain이 아닙니다.")
+                require(peer.get("ID")==config["node"] and peer["HostName"]==config["host"],"등록한 원격 추론 서버가 아닙니다.")
             path=binding(base)
             if path.exists() or path.is_symlink():
                 require(peer.get("ID") and json.loads(runtime.read(path))==peer["ID"],
@@ -144,7 +144,7 @@ def connect(base,automatic):
     try:
         return splash_auth.import_verified(base,config)
     except (OSError,ValueError,KeyError,subprocess.SubprocessError):
-        raise ValueError("Brain 자동 인증 실패 · SSH 연결과 키체인 권한을 확인하거나 API 키를 직접 입력하세요.") from None
+        raise ValueError("원격 자동 인증 실패 · SSH 연결과 키체인 권한을 확인하거나 API 키를 직접 입력하세요.") from None
 
 
 def completion(base,model,prompt,secret):
@@ -187,7 +187,7 @@ def ask(base,data):
     if base=="http://127.0.0.1:18765/v1":
         import ax_fleet
         cfg=ax_fleet.validate(json.loads(runtime.read(ax_fleet.CONFIG)))
-        require(cfg.get("brain"),"Brain 중계기 등록을 확인하세요.")
+        require(cfg.get("brain"),"원격 추론 중계기 등록을 확인하세요.")
         answer=ax_fleet.infer(dict(cfg,model=selected),prompt)
     else:
         secret=key(base) if data["auth"] else None

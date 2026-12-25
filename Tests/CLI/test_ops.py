@@ -7,6 +7,81 @@ from unittest.mock import patch
 import ops as o
 
 
+class SigningTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        self.app = self.home / "MARU WorkBench.app"
+        self.helpers = self.app / "Contents/Helpers"
+        self.helpers.mkdir(parents=True)
+        for name in ("MaruLabRunner", "MaruKeyStore", "MaruDocPDF", "MaruNextTask"):
+            (self.helpers / name).touch(mode=0o700)
+
+    def test_preflight_rejects_missing_or_replaced_certificate_and_overrides(self):
+        with patch.dict(o.os.environ, HOME=str(self.home), MARU_SIGN_IDENTITY=""):
+            cert = self.home / "Library/Application Support/MARU WorkBench/signing/personal.cer"
+            with self.assertRaisesRegex(ValueError, "personal.cer"):
+                o.signing.require_personal_key()
+            cert.parent.mkdir(parents=True)
+            cert.write_bytes(b"another certificate")
+            with self.assertRaisesRegex(ValueError, "personal.cer"):
+                o.signing.require_personal_key()
+            with patch.dict(o.os.environ, MARU_SIGN_IDENTITY="-"):
+                with self.assertRaisesRegex(ValueError, "MARU_SIGN_IDENTITY"):
+                    o.signing.require_personal_key()
+
+    def test_rejects_changed_leaf_requirement_and_mixed_helper(self):
+        valid = (o.signing._LEAF, o.signing._REQUIREMENT)
+        for bad in [(None, ""), ("other", valid[1]), (valid[0], "designated => true")]:
+            with self.subTest(identity=bad), patch.object(o.signing, "_identity", return_value=bad):
+                with self.assertRaisesRegex(ValueError, "앱 식별 조건"):
+                    o.signing.verify_release(self.app)
+        for helper in self.helpers.iterdir():
+            def identity(path):
+                return ("other", "") if path == helper else valid
+            with self.subTest(helper=helper.name), patch.object(o.signing, "_identity", identity):
+                with self.assertRaisesRegex(ValueError, helper.name):
+                    o.signing.verify_release(self.app)
+
+    def test_deploy_preserves_install_when_staged_or_final_identity_changes(self):
+        info = dict(CFBundleIdentifier="local.maru.workbench", CFBundleExecutable="MaruWorkbench",
+                    CFBundleVersion="1")
+        (self.app / "Contents/Info.plist").write_bytes(o.plistlib.dumps(info))
+        original = self.app.stat().st_ino
+
+        def run(command, *args):
+            if command == "/usr/bin/ditto":
+                o.shutil.copytree(self.app, args[-1])
+
+        for fail_after_swap in (False, True):
+            def identity(path):
+                if path.name == self.app.name and path.stat().st_ino != original and (
+                        not fail_after_swap or path == self.app):
+                    return None, ""
+                return o.signing._LEAF, o.signing._REQUIREMENT
+
+            with self.subTest(after_swap=fail_after_swap), patch.multiple(o, APP=self.app, ROOT=self.home), \
+                    patch.object(o, "repository", return_value=(self.home, dict(head="abc", build=True))), \
+                    patch.object(o, "git"), patch.object(o.w, "run", run), \
+                    patch.object(o.signing, "require_personal_key"), patch.object(o.signing, "_identity", identity):
+                with self.assertRaisesRegex(ValueError, "앱 식별 조건"):
+                    o.deploy("abc")
+                self.assertEqual(self.app.stat().st_ino, original)
+                self.assertEqual(o.execute(["versions"]), [])
+
+    def test_older_install_may_lack_new_helper_but_update_must_include_it(self):
+        (self.helpers / "MaruNextTask").unlink()
+        with patch.object(o.signing, "_identity", return_value=(None, "")):
+            o.signing.verify_release(self.app, installed=True)
+            with self.assertRaisesRegex(ValueError, "앱 식별 조건"):
+                o.signing.verify_release(self.app)
+        with patch.object(o.signing, "_identity", return_value=(o.signing._LEAF, o.signing._REQUIREMENT)):
+            o.signing.verify_release(self.app, installed=True)
+            with self.assertRaisesRegex(ValueError, "헬퍼 구성"):
+                o.signing.verify_release(self.app)
+
+
 class OperationTests(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()

@@ -391,7 +391,7 @@ private struct DocsWorkspace: View {
     }
 
     @ViewBuilder private var assistant: some View {
-        WBNotice("허가된 개인 프로젝트·개발환경 프로필에 한해 등록 Brain으로 전송합니다. 자동 필터가 모든 기밀을 제거하지는 않습니다. 전송 전 비밀·개인정보와 권한을 확인하세요.", symbol: "lock.shield", tint: .orange)
+        WBNotice("허가된 개인 프로젝트·개발환경 프로필에 한해 등록된 원격 추론 서버로 전송합니다. 자동 필터가 모든 기밀을 제거하지는 않습니다. 전송 전 비밀·개인정보와 권한을 확인하세요.", symbol: "lock.shield", tint: .orange)
         if project.group == "personal" {
             Picker("작업",selection:$mode) { ForEach(["질의","초안 보완","검토","인수인계 요약"],id:\.self) { Text($0) } }
             if mode == "질의" { TextField("문서에서 검색할 질문",text:$question) }
@@ -400,7 +400,7 @@ private struct DocsWorkspace: View {
             HStack {
                 Button("전송 내용 미리보기") { ask(false) }
                     .disabled(mode == "질의" ? question.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty : source.isEmpty)
-                Button("로컬 AI 설정") { navigate(20,project.path) }
+                Button("모델 관리") { navigate(20,project.path) }
             }.onChange(of:[mode,source,question]) { _,_ in aiPreview = ""; aiToken = ""; answer = "" }
             if !aiPreview.isEmpty {
                 WBSectionTitle("전송 전 · 승인 대기", symbol: "hand.raised", tint: .orange)

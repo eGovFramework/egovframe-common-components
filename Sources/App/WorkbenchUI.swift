@@ -19,6 +19,19 @@ private extension EnvironmentValues {
     }
 }
 
+// Updates to a subsection must not cover other controls or an existing result.
+struct WBInlineProgress: View {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small).accessibilityHidden(true)
+            Text(verbatim: message).font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }.accessibilityElement(children: .combine)
+    }
+}
+
 struct WBLoading: View {
     let message: String
     @Environment(\.hostsLoading) private var hosted
@@ -107,14 +120,20 @@ struct WBRecovery: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             WBIcon("exclamationmark.triangle", tint: .orange)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(verbatim: title).font(.headline)
+            VStack(alignment: .leading, spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    HStack { heading; Spacer(); retry }
+                    VStack(alignment: .leading, spacing: 6) { Text(verbatim: title).font(.headline); retry }
+                }
                 Text(verbatim: detail).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            Button("다시 조회", systemImage: "arrow.clockwise", action: reload)
-                .fixedSize().accessibilityLabel(title + " · 다시 조회")
         }.padding(.vertical, 5)
+    }
+    private var heading: some View { Text(verbatim: title).font(.headline).fixedSize() }
+    private var retry: some View {
+        Button("다시 조회", systemImage: "arrow.clockwise", action: reload)
+            .fixedSize().accessibilityLabel(title + " · 다시 조회")
     }
 }
 

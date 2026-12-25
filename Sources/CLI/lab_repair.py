@@ -168,7 +168,7 @@ def panel(page):
         brain = primary(models)
     except (ValueError,OSError):
         brain = None
-    page.row('Qwen4 코드 생성과 자체 수정',error or ('Brain에서 JavaScript solve(input)을 생성합니다. 테스트가 실패하면 첫 실패 사례와 코드를 돌려주고 최대 3번 고칩니다. 전체 통과 시 즉시 중단합니다.' if brain else '개발환경 프로필에서 Brain과 OMP의 brain-uncensored 연결을 확인하세요.'))
+    page.row('Qwen4 코드 생성과 자체 수정',error or ('원격 추론 서버에서 JavaScript solve(input)을 생성합니다. 테스트가 실패하면 첫 실패 사례와 코드를 돌려주고 최대 3번 고칩니다. 전체 통과 시 즉시 중단합니다.' if brain else '개발환경 프로필에서 원격 추론 서버와 OMP의 Qwen4 연결을 확인하세요.'))
     if brain:
         action(page,'repair-run','생성 및 테스트',brain,state)
     if report:
@@ -193,7 +193,7 @@ def action(page,key,label,name,state,previous=None):
             lab_search.clean(request)
             message = (f'외부 전송 대상: {name}\n아래 내용으로 한 번 요청합니다. 제공자 요금과 공유 권한을 확인하세요.\n\n'+request)
         else:
-            message = (f'Brain 전송 대상: {name} · medium\n최초 생성 및 최대 3회 수정 · 회당 최대 900초. '
+            message = (f'원격 전송 대상: {name} · medium\n최초 생성 및 최대 3회 수정 · 회당 최대 900초. '
                        '문제부터 보내고, 실패 시 생성 코드와 첫 실패 사례(입력·기대값·실제 결과)를 보냅니다. '
                        '제출 코드는 격리 실행하고 최근 코드·판정과 실패 사례를 이 Mac에 저장합니다. 외부 위임은 별도 승인합니다.\n\n'+encode(data))
         model = inference.Model(name,inference.target(name))

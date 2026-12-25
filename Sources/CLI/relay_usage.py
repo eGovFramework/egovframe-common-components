@@ -213,7 +213,7 @@ def _measured_muse_limits(limits):
 
 def _local(cli, models):
     row = _account('local', 'Qwen4', [])
-    row.update(plan='로컬', reason='Brain 연결과 OMP 모델 등록 확인 필요')
+    row.update(plan='원격', reason='원격 추론 서버 연결과 OMP 모델 등록 확인 필요')
     if not cli or models == []:
         return row
     try:
@@ -232,9 +232,9 @@ def _local(cli, models):
             return row
         result = local_ai.check(base)
         if result['auth'] == (item['apiKey'] != 'maru-local') and 'brain-uncensored' in result['models']:
-            row.update(models=[selector], ready=True, reason='Brain 연결 확인')
+            row.update(models=[selector], ready=True, reason='원격 추론 서버 연결 확인')
     except (OSError, ValueError, subprocess.SubprocessError, KeyError, TypeError):
-        row['reason'] = 'Brain 연결과 인증 확인 필요'
+        row['reason'] = '원격 추론 서버 연결과 인증 확인 필요'
     return row
 
 
@@ -267,5 +267,5 @@ def snapshot(local_only=False):
     accounts = [_cloud(key, reports, auth, groups[key], now) for key in _CLOUD]
     if local_only:
         for row in accounts:
-            row['reason'] = '로컬 전용 · 조회 안 함'
+            row['reason'] = '원격 Qwen4 전용 · 조회 안 함'
     return dict(accounts=accounts + [local], at=now)

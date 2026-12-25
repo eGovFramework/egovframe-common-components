@@ -37,11 +37,12 @@ private struct SpaceList: Decodable, Equatable {
     @Published private(set) var activity = ""
     @Published private(set) var issue = ""
     private var reading = false
-    private var readError = false
+    fileprivate private(set) var readError = false
+    @Published fileprivate private(set) var refreshing = false
     private var generation = 0
     private var counts = [String:(Int,Int)]()
     private var lastRead = Date.distantPast
-    func count(_ path:String) -> (Int,Int)? { counts[path] }
+    func count(_ path:String) -> (Int,Int)? { readError ? nil : counts[path] }
     func observe(list:Bool = false) async {
         // Keep cold startup free of Herdr subprocesses until the feature is opened.
         if list && !UserDefaults.standard.bool(forKey:"herdrTracking") { return }
@@ -51,7 +52,13 @@ private struct SpaceList: Decodable, Equatable {
             do { try await Task.sleep(for:.seconds(interval)) } catch { return }
         }
     }
-    func update(_ args:[String] = ["list"]) { Task { await load(args) } }
+    func update(_ args:[String] = ["list"]) {
+        if args == ["list"] {
+            guard !reading, !refreshing, activity.isEmpty else { return }
+            refreshing = true
+            Task { await load(args); refreshing = false }
+        } else { Task { await load(args) } }
+    }
     private func load(_ args:[String]) async {
         let read = args == ["list"]
         guard activity.isEmpty, !read || !reading else { return }
@@ -73,7 +80,7 @@ private struct SpaceList: Decodable, Equatable {
             if !read || readError { issue = ""; readError = false }
         } catch {
             guard version == generation else { return }
-            if read { counts.removeAll(); list = nil }
+            // Keep the selected project and unsent chat intact through polling failures.
             readError = read
             issue = error.localizedDescription
         }
@@ -255,7 +262,7 @@ struct ManagedHerdr:View {
                 } else if model.list != nil {
                     Text("Herdr 공간에 연결하려면 프로젝트 모음에 등록하세요.")
                 } else if model.issue.isEmpty {
-                    WBLoading("공간 확인 중…")
+                    ProgressView("공간 확인 중…").controlSize(.small)
                 }
                 Spacer(minLength: 0)
                 ViewThatFits(in: .horizontal) {
@@ -264,7 +271,7 @@ struct ManagedHerdr:View {
                 }
             }
             if let project {SpaceAgents(project:project)}
-            if !model.issue.isEmpty { WBNotice(model.issue, symbol: "exclamationmark.triangle", tint: .orange) }
+            HerdrIssue(model: model)
             if !model.activity.isEmpty {ProgressView(model.activity).controlSize(.small)}
         } header: {
             WBSectionTitle("관리형 Herdr", symbol: "rectangle.3.group")
@@ -279,7 +286,25 @@ struct ManagedHerdr:View {
             .disabled(project == nil).fixedSize()
         Button("관리형 Herdr 실행", systemImage: "play.fill") {
             if let terminal, let project { model.update(["open",project.id,terminal]) }
-        }.buttonStyle(.borderedProminent).disabled(terminal == nil || project == nil).fixedSize()
+        }.buttonStyle(.borderedProminent).disabled(terminal == nil || project == nil || model.readError).fixedSize()
+    }
+}
+
+private struct HerdrIssue: View {
+    @ObservedObject var model: HerdrModel
+
+    var body: some View {
+        if model.readError {
+            WBRecovery(title: model.list == nil ? "공간 목록을 읽을 수 없습니다" : "공간 새로고침 실패 · 이전 목록입니다",
+                       detail: model.issue) { model.update() }
+                .disabled(model.refreshing)
+        } else if !model.issue.isEmpty {
+            HStack {
+                WBNotice(model.issue, symbol: "exclamationmark.triangle", tint: .orange).textSelection(.enabled)
+                Spacer()
+                Button("닫기") { model.dismiss() }
+            }
+        }
     }
 }
 
@@ -289,6 +314,7 @@ struct HerdrPanel:View {
         ("agy","Antigravity",true), ("copilot","GitHub Copilot",true), ("muse","Muse Code",true)
     ]
     let initialPath:String?
+    let navigate: (Int, String?) -> Void
     @Environment(\.scenePhase) private var phase
     @ObservedObject private var model = HerdrModel.shared
     @AppStorage("workspaceTerminal") private var terminal:String?
@@ -311,16 +337,20 @@ struct HerdrPanel:View {
                     WBNotice("공간 상태 미확인", tint: .orange)
                 }
                 Spacer(minLength: 0)
-                Button("목록 새로고침",systemImage:"arrow.clockwise"){model.dismiss(); model.update()}
-                    .labelStyle(.iconOnly).help("공간 목록 새로고침")
+                if model.refreshing && model.list != nil {
+                    ProgressView().controlSize(.small).accessibilityLabel("공간 목록 새로고침 중")
+                } else if !model.readError {
+                    Button("목록 새로고침",systemImage:"arrow.clockwise"){model.update()}
+                        .labelStyle(.iconOnly).help("공간 목록 새로고침")
+                }
             }
             if let message=model.list?.message, !message.isEmpty { WBNotice(message) }
-            if !model.issue.isEmpty { HStack { Text(model.issue).foregroundStyle(.orange).textSelection(.enabled); Spacer(); Button("닫기"){model.dismiss()} } }
+            HerdrIssue(model: model)
             if !model.activity.isEmpty { ProgressView(model.activity).controlSize(.small) }
-            HStack {
-                Toggle("프로젝트 목록에 에이전트 수 표시",isOn:$tracking)
-                Spacer()
-                Button("미연결 \(missing)개 동기화…", systemImage: "arrow.triangle.2.circlepath"){action=["sync"]}.disabled(missing==0)
+            Toggle("프로젝트 목록에 에이전트 수 표시",isOn:$tracking)
+            if missing > 0 {
+                Button("미연결 \(missing)개 동기화…", systemImage: "arrow.triangle.2.circlepath"){action=["sync"]}
+                    .disabled(model.readError)
             }
             Picker("저장소",selection:$selection) {
                 Text("프로젝트 선택").tag("")
@@ -334,7 +364,7 @@ struct HerdrPanel:View {
                              symbol: "rectangle.3.group", tint: p.space.isEmpty ? .secondary : .teal)
                     Spacer()
                     Button("관리형 Herdr 실행", systemImage: "play.fill"){ if let terminal { model.update(["open",p.id,terminal]) } }
-                        .buttonStyle(.borderedProminent).disabled(terminal==nil).fixedSize()
+                        .buttonStyle(.borderedProminent).disabled(terminal==nil || model.readError).fixedSize()
                 }
                 SpaceAgents(project:p)
                 if p.group=="personal" {
@@ -346,14 +376,20 @@ struct HerdrPanel:View {
                                     action=["start",p.id,tool.id,p.permission,p.predictions ? "on":"off"]
                                 }.disabled(tool.native && p.permission != "직접 승인")
                             }
-                        }.buttonStyle(.bordered)
-                        WBNotice("Antigravity·Copilot·Muse CLI는 직접 승인에서만 시작합니다. NVIDIA NIM은 OMP 모델로 이용하세요.")
+                        }.buttonStyle(.bordered).disabled(model.readError)
+                        WBNotice("Antigravity·Copilot·Muse CLI는 직접 승인에서만 시작합니다.")
+                        WBNotice("Herdr의 OMP는 모델을 자동으로 선택하며 NVIDIA NIM은 제외됩니다. NIM은 에이전트 실행 → 일반 실행에서 OMP 모델로 직접 선택하세요.", symbol: "cpu")
+                        HStack {
+                            Button("에이전트 실행", systemImage: "terminal") { navigate(7, p.path) }
+                            Button("모델 관리", systemImage: "slider.horizontal.3") { navigate(20, p.path) }
+                        }
                     }
                 } else {
                     WBNotice("채팅용 에이전트와 작업 기억은 개인 프로젝트에서만 사용할 수 있습니다.", symbol: "lock")
                 }
             } else if model.list != nil {
                 WBNotice(projects.isEmpty ? "프로젝트 모음에서 저장소를 등록하세요." : "저장소를 선택해 공간을 열거나 에이전트를 시작하세요.", symbol: "folder")
+                if projects.isEmpty { Button("프로젝트 모음", systemImage: "folder") { navigate(18, nil) } }
             }
         } header: {
             WBSectionTitle("프로젝트와 공간", symbol: "rectangle.3.group")
@@ -380,7 +416,9 @@ struct HerdrPanel:View {
                 Text("\(name) · \(tool?.name ?? args[2]) · \(args[3])\n\(policy) 모델 사용량이 차감될 수 있고, 입력 및 프로젝트 자료가 제공자에게 전달될 수 있습니다.\(warning)")
             }
         }
-        if let p=selected, p.group=="personal" { SpaceComposer(project:p).id(p.id) }
+        if let p=selected, p.group=="personal" {
+            SpaceComposer(project:p).id(p.id).disabled(model.readError)
+        }
         MobileControls()
     }
 }

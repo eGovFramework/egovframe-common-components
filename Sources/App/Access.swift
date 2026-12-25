@@ -383,7 +383,7 @@ struct AccessSection:View {
     @ViewBuilder private var server:some View {
         HStack {
             Button("기기 찾기",systemImage:"wifi"){m.run("discover")}
-            if m.tunnel {Button("Brain 터널 종료…"){m.run("stop")}}
+            if m.tunnel {Button("원격 추론 터널 종료…"){m.run("stop")}}
         }
         if m.login || m.tunnel {
             Button(m.login ? "로그인 자동 연결 해제…" : "로그인 시 터널 연결…"){m.run(m.login ? "login-off" : "login-on")}
@@ -424,7 +424,7 @@ struct AccessSection:View {
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("키 인증 및 등록 목록"){m.run("server-list")}
-                if !m.tunnel {Button("Brain 터널 연결…"){m.run("start")}}
+                if !m.tunnel {Button("원격 추론 터널 연결…"){m.run("start")}}
             }.disabled(m.key?.pair != true)
             if m.tunnel {Text("모델 주소 127.0.0.1:18765").textSelection(.enabled)}
             if !m.version.isEmpty {

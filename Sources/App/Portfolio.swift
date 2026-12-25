@@ -215,7 +215,12 @@ private final class InventoryObserver {
         UserDefaults.standard.set(landing,forKey:"projectLanding")
     }
     private var refreshPending = false
-    @Published var favorites = Set(UserDefaults.standard.stringArray(forKey:"favoriteProjects") ?? []) {
+    // Older external projects already used absolute paths. A legacy group/name
+    // has no record of its original root, so never attach it to a new inventory.
+    static func favoritePaths(_ stored:[String]) -> Set<String> {
+        Set(stored.lazy.filter { $0.hasPrefix("/") })
+    }
+    @Published var favorites = Portfolio.favoritePaths(UserDefaults.standard.stringArray(forKey:"favoriteProjects") ?? []) {
         didSet { invalidateOrder() }
     }
     enum Ordering: String, CaseIterable {
@@ -230,9 +235,9 @@ private final class InventoryObserver {
     private func sidebarProjects() -> (stars: [Inventory.Project], recent: [Inventory.Project]) {
         if let shortcuts { return shortcuts }
         guard let snapshot, !favorites.isEmpty || !recent.isEmpty else { return ([], []) }
-        let stars = favorites.isEmpty ? [] : snapshot.projects.filter { favorites.contains($0.id) }
+        let stars = favorites.isEmpty ? [] : snapshot.projects.filter { favorites.contains($0.path) }
         let latest = recent.prefix(3).compactMap { path in
-            snapshot.projects.first { $0.path == path && !favorites.contains($0.id) }
+            snapshot.projects.first { $0.path == path && !favorites.contains($0.path) }
         }
         shortcuts = (stars,latest)
         return (stars,latest)
@@ -253,8 +258,8 @@ private final class InventoryObserver {
         let rows = (snapshot?.projects ?? []).sorted { a,b in
             switch ordering {
             case .recent:
-                let star = favorites.contains(a.id)
-                if star != favorites.contains(b.id) { return star }
+                let star = favorites.contains(a.path)
+                if star != favorites.contains(b.path) { return star }
                 let left = recent.firstIndex(of:a.path) ?? Int.max
                 let right = recent.firstIndex(of:b.path) ?? Int.max
                 if left != right { return left < right }
@@ -277,15 +282,20 @@ private final class InventoryObserver {
         if scope == "all" && query.isEmpty { return ordered() }
         let rows = ordered().filter { item in
             let filter = scope == "all" || scope == item.group ||
-                (scope == "star" && favorites.contains(item.id)) || (scope == "check" && item.attention)
+                (scope == "star" && favorites.contains(item.path)) || (scope == "check" && item.attention)
             return filter && item.matches(query)
         }
         filteredRows = rows
         return rows
     }
-    func star(_ id:String) {
-        if !favorites.insert(id).inserted { favorites.remove(id) }
+    func star(_ project:Inventory.Project) {
+        if favorites.contains(project.path) { favorites.remove(project.path) }
+        else { favorites.insert(project.path) }
         UserDefaults.standard.set(Array(favorites).sorted(),forKey:"favoriteProjects")
+    }
+    func retryInventory() {
+        WorkbenchCache.shared.invalidateInventory()
+        refresh()
     }
     private var observer: InventoryObserver?
     private var eventTask: Task<Void,Never>?
@@ -370,6 +380,7 @@ struct ProjectSearchField: View {
 private struct PortfolioSearch:View {
     @ObservedObject var model:Portfolio
     let select:(Inventory.Project)->Void
+    let focusResults:(Inventory.Project)->Void
     @ViewState private var draft:String?
 
     private func apply() {
@@ -380,8 +391,14 @@ private struct PortfolioSearch:View {
     var body:some View {
         ProjectSearchField(prompt:"이름, 경로, 브랜치, 기술 검색",
                            text:Binding(get:{draft ?? model.search},set:{draft = $0}))
-            .help("이름, 경로, 브랜치, 커밋 또는 기술로 검색 · Return으로 첫 결과 열기")
-            .accessibilityHint("Return 키로 첫 결과를 엽니다.")
+            .help("이름, 경로, 브랜치, 커밋 또는 기술로 검색 · ↓ 결과 선택 · Return 열기")
+            .accessibilityHint("아래쪽 화살표로 결과를 선택하거나 Return 키로 첫 결과를 엽니다.")
+            .onKeyPress(.downArrow) {
+                apply()
+                guard let first = model.matches.first else { return .ignored }
+                focusResults(first)
+                return .handled
+            }
             .task(id:draft) {
                 guard let draft else { return }
                 if !draft.isEmpty {
@@ -423,6 +440,8 @@ struct PortfolioBrowser:View {
     let navigate:(Int,String?)->Void
     let create:()->Void
     @Environment(\.openSettings) private var openSettings
+    @ViewState private var selectedPath:String?
+    @FocusState private var resultsFocused:Bool
 
     private func select(_ item:Inventory.Project) {
         navigate(selectionRoute == 18 ? model.startPage(item) : selectionRoute, item.path)
@@ -450,7 +469,10 @@ struct PortfolioBrowser:View {
         VStack(spacing:0) {
             VStack(spacing:12) {
                 HStack(spacing:12) {
-                    PortfolioSearch(model:model,select:select)
+                    PortfolioSearch(model:model,select:select) { first in
+                        selectedPath = first.path
+                        resultsFocused = true
+                    }
                     Button("새 프로젝트…",systemImage:"plus",action:create)
                         .buttonStyle(.borderedProminent).controlSize(.large).fixedSize()
                         .help("새 프로젝트 만들기 (⌘N)")
@@ -488,7 +510,8 @@ struct PortfolioBrowser:View {
                     Text(!model.error.isEmpty ? model.error : filtered ? "검색어나 필터를 변경해 보세요." : "프로젝트를 만들거나 기존 프로젝트가 있는 상위 폴더를 지정하세요.")
                 } actions:{
                     if !model.error.isEmpty {
-                        Button("다시 불러오기") { model.refresh() }.buttonStyle(.borderedProminent)
+                        Button("다시 불러오기",action:model.retryInventory).buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
                         Button("폴더 설정…") { openSettings() }
                     } else if filtered {
                         Button("검색 및 필터 초기화",action:reset)
@@ -510,11 +533,17 @@ struct PortfolioBrowser:View {
                                 .padding(.leading,52).padding(.trailing,16).padding(.vertical,7)
                                 .background(.bar)
                         }
-                        List(items) { item in
+                        List(items,id:\.path,selection:$selectedPath) { item in
                             ProjectRow(item:item,model:model,select:select,navigate:navigate,
-                                       favorite:model.favorites.contains(item.id),wide:wide)
+                                       favorite:model.favorites.contains(item.path),wide:wide)
                                 .alignmentGuide(.listRowSeparatorLeading) { _ in 32 }
                         }.listStyle(.inset).environment(\.defaultMinListRowHeight,60)
+                            .focused($resultsFocused)
+                            .onKeyPress(.return) {
+                                guard let item = items.first(where:{$0.path == selectedPath}) else { return .ignored }
+                                select(item)
+                                return .handled
+                            }
                     }
                 }
             }
@@ -564,11 +593,11 @@ private struct ProjectRow:View {
             NSPasteboard.general.setString(item.path,forType:.string)
         }
         if !item.worktrees.isEmpty { Button("Sourcetree에서 열기"){openSourcetree(item.path)} }
-        Button(favorite ? "즐겨찾기 해제":"즐겨찾기에 추가"){model.star(item.id)}
+        Button(favorite ? "즐겨찾기 해제":"즐겨찾기에 추가"){model.star(item)}
         Divider()
         Button("런타임"){navigate(11,item.path)}
         if item.stack.contains(where:{ $0=="Docker" || $0=="Compose" || $0=="Kubernetes" }) {Button("컨테이너"){navigate(14,item.path)}}
-        if item.group=="personal" { Button("로컬 AI"){navigate(20,item.path)} }
+        if item.group=="personal" { Button("모델 관리"){navigate(20,item.path)} }
         Button("에이전트 실행"){navigate(7,item.path)}
         Button("Herdr 공간"){navigate(WorkPage.spaces.rawValue,item.path)}
         Button("공급망 점검"){navigate(23,item.path)}
@@ -594,7 +623,7 @@ private struct ProjectRow:View {
 
     var body:some View {
         HStack(spacing:12) {
-            Button { model.star(item.id) } label:{
+            Button { model.star(item) } label:{
                 Image(systemName:favorite ? "star.fill" : "star")
                     .foregroundStyle(favorite ? Color.orange : Color.secondary)
                     .frame(width:20,height:28).contentShape(Rectangle())

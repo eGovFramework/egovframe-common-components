@@ -63,8 +63,13 @@ struct AssistantPanel: View {
 
     var body: some View {
         Section {
-            if model.busy { WBLoading("비서 확인 중…") }
-            if !model.message.isEmpty { Text(model.message).textSelection(.enabled) }
+            if model.busy && model.status == nil { WBLoading("비서 확인 중…") }
+            else if model.busy { WBInlineProgress("비서 요청 처리 중…") }
+            if !model.message.isEmpty {
+                if model.status == nil {
+                    WBRecovery(title:"비서 상태 확인 실패",detail:model.message) { model.run() }
+                } else { Text(model.message).textSelection(.enabled) }
+            }
             if let status = model.status {
                 if !status.restriction.isEmpty {
                     Label(status.restriction,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)

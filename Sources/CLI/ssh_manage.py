@@ -163,7 +163,7 @@ def terminal():
         return trust()
     require(action in ("1","2"),"작업 취소")
     print("기존 키",", ".join(x["name"] for x in local()))
-    name=input("~/.ssh/ 아래 키 이름 (예: maru_brain) > ").strip()
+    name=input("~/.ssh/ 아래 키 이름 (예: maru_remote) > ").strip()
     load_key(name,None if action=="1" else public(name)[0])
 
 
@@ -430,7 +430,7 @@ def server_op(action,req,apply):
                 "이 기기의 SSH 별칭을 먼저 대체 키로 갱신하세요.")
         active=json.loads(runtime.read(STATE/"brain.json") or "{}")
         require(active.get("ip")!=req["ip"] or active.get("fp")!=target,
-                "먼저 대체 키로 Brain 터널을 다시 연결하세요.")
+                "먼저 대체 키로 원격 추론 터널을 다시 연결하세요.")
         task["op"]="remove"
         label="회수"
     if not apply:
@@ -514,7 +514,7 @@ def tunnel(action,req,apply):
         if apply:
             require(control("exit"),"터널 종료에 실패했습니다.")
             return "터널 종료 완료"
-        return "MARU가 연 Brain 터널을 종료합니다. 사용 중인 요청이 끊어질 수 있습니다."
+        return "MARU가 연 원격 추론 터널을 종료합니다. 사용 중인 요청이 끊어질 수 있습니다."
     path,_=identity(req)
     dest=destination(req)
     require(not control("check"),"이미 관리 중인 터널이 있습니다.")
@@ -541,7 +541,7 @@ def tunnel(action,req,apply):
 def tunnel_guard():
     record=STATE/"brain.json"
     if record.exists() or record.is_symlink():
-        require(control("check"),"MARU Brain 터널을 먼저 연결하세요.")
+        require(control("check"),"MARU 원격 추론 터널을 먼저 연결하세요.")
         destination(json.loads(runtime.read(record)))
 
 
@@ -557,7 +557,7 @@ def local_op(action,req,apply):
     require(fp not in agent(),"에이전트에서 먼저 해제하세요.")
     require(any(row["pair"] and row["fp"]!=fp for row in local()),"마지막 로컬 키는 분리할 수 없습니다.")
     require(json.loads(runtime.read(STATE/"brain.json") or "{}").get("fp")!=fp,
-            "먼저 새로운 키로 Brain 터널을 연결하세요.")
+            "먼저 새로운 키로 원격 추론 터널을 연결하세요.")
     for alias in (SSH/"maru.d").glob("*.conf"):
         require(not any(line.strip()=="IdentityFile ~/.ssh/"+path.name for line in runtime.read(alias).splitlines()),
                 "먼저 이 키를 사용하는 MARU 별칭을 교체하거나 해제하세요.")
@@ -668,11 +668,11 @@ def login_op(action,apply):
             return "다음 로그인부터 자동 연결하지 않습니다."
         return "로그인 시 터널 자동 시작 해제 · 현재 세션 유지"
     tunnel_guard()
-    require((STATE/"brain.json").is_file() and control("check"),"Brain 터널 연결 후 설정하세요.")
+    require((STATE/"brain.json").is_file() and control("check"),"원격 추론 터널 연결 후 설정하세요.")
     if apply:
         runtime.write(path,plistlib.dumps(spec).decode())
-        return "다음 로그인부터 마지막으로 검증한 Brain 연결을 시도합니다."
-    return "Mac 로그인 시 검증한 Brain에 SSH 터널을 자동 연결합니다. 질문은 전송하지 않습니다."
+        return "다음 로그인부터 마지막으로 검증한 원격 추론 서버 연결을 시도합니다."
+    return "Mac 로그인 시 검증한 원격 추론 서버에 SSH 터널을 자동 연결합니다. 질문은 전송하지 않습니다."
 
 
 def dispatch(action,req,apply):

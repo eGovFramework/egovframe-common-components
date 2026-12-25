@@ -66,7 +66,9 @@ private struct Measurements {
 
 final class PerformanceMonitor: @unchecked Sendable {
     static let shared = PerformanceMonitor()
-    fileprivate static let changed = Notification.Name("MaruPerformanceChanged")
+    static let changed = Notification.Name("MaruPerformanceChanged")
+    private var active = [String: Int]()
+    var activeCommands: [String: Int] { lock.withLock { active } }
     private let lock = NSLock()
     private var startTime: Double?
     private var measurements = Measurements()
@@ -77,7 +79,7 @@ final class PerformanceMonitor: @unchecked Sendable {
         "essential", "git-accounts", "git-clone", "github", "integrity", "models", "network", "office",
         "open", "ops", "package-catalog", "packages", "project-check", "project-overview", "project-tasks",
         "project-trees", "readiness", "relay", "remote-browser", "report", "runtime", "security",
-        "service-center", "ssh", "start", "studio", "tasks", "tools"
+        "service-center", "session-permissions", "spaces", "ssh", "start", "studio", "tasks", "tools"
     ]
 
     fileprivate var snapshot: Measurements { lock.withLock { measurements } }
@@ -112,15 +114,23 @@ final class PerformanceMonitor: @unchecked Sendable {
         }
     }
 
-    func started(_ command: String) {
-        lock.withLock { measurements.running += 1 }
+    func started(_ command: String, projectRun: Bool) {
+        let key = Self.commands.contains(command) ? command : "기타 명령"
+        lock.withLock {
+            measurements.running += 1
+            if !projectRun { active[key, default: 0] += 1 }
+        }
         notify()
     }
 
-    func finished(_ command: String, seconds: Double) {
+    func finished(_ command: String, projectRun: Bool, seconds: Double) {
         let name = Self.commands.contains(command) ? command : "기타 명령"
         lock.withLock {
             measurements.running -= 1
+            if !projectRun {
+                if active[name] == 1 { active.removeValue(forKey: name) }
+                else { active[name]? -= 1 }
+            }
             measurements.record(name, seconds: seconds, screen: false)
         }
         notify()

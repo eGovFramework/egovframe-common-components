@@ -167,7 +167,7 @@ struct OperationsSheet: View {
     }
 
     private func name(_ target: String) -> String {
-        target == "mac" ? "이 Mac" : target == "home" ? "Home-Server" : "Brain-Server"
+        target == "mac" ? "로컬" : target == "home" ? "원격 서비스" : "원격 추론"
     }
 
     private func replacingSelection(_ operation: OperationsSettings.Replacement, confirmed: Bool = false) {

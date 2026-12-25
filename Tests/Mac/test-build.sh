@@ -24,7 +24,7 @@ done
 STUB
 cp "$work/bin/swiftc" "$work/bin/clang"
 printf '#!/bin/bash\nexit 0\n' > "$work/bin/codesign"
-cp "$work/bin/codesign" "$work/bin/sips"
+cp "$work/bin/codesign" "$work/bin/swift"
 # Fail or die exactly when the new app replaces the previous one.
 cat > "$work/bin/mv" <<'STUB'
 #!/bin/bash

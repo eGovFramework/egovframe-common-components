@@ -38,7 +38,7 @@ struct ModelLibrarySheet: View {
         let request: Request
         let preview: String
         var isBackup: Bool { request.id != nil }
-        var title: String { isBackup ? "Brain 파일 백업" : "LoRA 다운로드" }
+        var title: String { isBackup ? "원격 모델 파일 백업" : "LoRA 다운로드" }
     }
     private enum Action: String {
         case status, select, create, plan, backup
@@ -48,9 +48,9 @@ struct ModelLibrarySheet: View {
             switch self {
             case .status, .select: "이 Mac의 보관함을 읽는 중…"
             case .create: "모델 폴더를 만드는 중…"
-            case .plan: "SSH로 Brain 파일과 용량 확인 중…"
+            case .plan: "SSH로 원격 모델 파일과 용량 확인 중…"
             case .adapterPlan: "Hugging Face에서 파일 정보 확인 중…"
-            case .backup: "Brain 파일 백업 및 SHA-256 대조 중 · 수십 분이 걸릴 수 있습니다."
+            case .backup: "원격 모델 파일 백업 및 SHA-256 대조 중 · 수십 분이 걸릴 수 있습니다."
             case .download: "LoRA 다운로드 및 검증 중…"
             case .edit: "로컬 프리셋 저장 중…"
             }
@@ -209,7 +209,7 @@ struct ModelLibrarySheet: View {
                 }
             }
             if data.builtIn {
-                Section("Brain → 이 Mac · GGUF 백업") {
+                Section("원격 → 로컬 · GGUF 백업") {
                     Text("계획 확인과 전송 시 SSH로 연결합니다. 다시 받으려면 백업과 .sha256 파일을 함께 옮기고 목록을 새로고침하세요.")
                         .font(.callout).foregroundStyle(.secondary)
                     files(data)

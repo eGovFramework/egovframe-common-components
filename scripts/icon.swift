@@ -5,7 +5,7 @@ import AppKit
 typealias P = CGPoint
 let folder = "AppIcon.iconset"
 let fm = FileManager.default
-try fm.createDirectory(atPath:folder,withIntermediateDirectories:true)
+let mobile = CommandLine.arguments.dropFirst().first == "--mobile"
 
 func color(_ hex:Int, _ a:CGFloat=1) -> CGColor {
     CGColor(srgbRed: CGFloat(hex >> 16)/255, green: CGFloat((hex >> 8)&255)/255,
@@ -56,8 +56,8 @@ func icon(_ size:Int, _ file:String) throws {
     func stroke(_ p:CGPath,_ c:CGColor,_ width:CGFloat) {
         g.addPath(p); g.setStrokeColor(c); g.setLineWidth(width);g.setLineJoin(.round);g.strokePath()
     }
-    let outline = frame(tiny ? 76 : 100)
-    if !tiny {
+    let outline = mobile ? CGPath(rect:CGRect(x:0,y:0,width:1024,height:1024),transform:nil) : frame(tiny ? 76 : 100)
+    if !tiny && !mobile {
         g.saveGState()
         g.setShadow(offset:CGSize(width:0,height:-13*scale),blur:22*scale,color:color(0x041325,0.36))
         g.addPath(outline);g.setFillColor(color(0x071529));g.fillPath();g.restoreGState()
@@ -66,8 +66,10 @@ func icon(_ size:Int, _ file:String) throws {
         linear(P(x:340,y:80),P(x:586,y:920),[color(0x363748),color(0x20212e),color(0x12121b)])
         if !tiny {
             glow(157,108,608,0x89869f,0.18)
-            stroke(outline,color(0x080914,0.42),11)
-            stroke(frame(105),color(0xffffff,0.15),5)
+            if !mobile {
+                stroke(outline,color(0x080914,0.42),11)
+                stroke(frame(105),color(0xffffff,0.15),5)
+            }
         }
 
         // One continuous W. Its two rounded feet leave space for a terminal prompt.
@@ -93,9 +95,17 @@ func icon(_ size:Int, _ file:String) throws {
     }
     try bmp.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:file))
 }
-for n in [16,32,128,256,512] {
-    for k in [1,2] {
-        try icon(n*k,"\(folder)/icon_\(n)x\(n)\(k==2 ? "@2x":"").png")
+if mobile {
+    guard CommandLine.arguments.count == 3 else { fatalError("usage: --mobile <resources>") }
+    let destination = CommandLine.arguments[2]
+    try icon(180,"\(destination)/apple-touch-icon.png")
+    for size in [192,512] { try icon(size,"\(destination)/icon-\(size).png") }
+} else {
+    try fm.createDirectory(atPath:folder,withIntermediateDirectories:true)
+    for n in [16,32,128,256,512] {
+        for k in [1,2] {
+            try icon(n*k,"\(folder)/icon_\(n)x\(n)\(k==2 ? "@2x":"").png")
+        }
     }
+    try icon(384,"docs/icon.png")
 }
-try icon(384,"docs/icon.png")

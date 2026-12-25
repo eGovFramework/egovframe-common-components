@@ -77,7 +77,8 @@ struct SessionPermissions: View {
                 picker("default","기본 권한",report.defaultMode)
                 scope(report.defaultMode, title: "기본값 · " + Self.titles[report.defaultMode]!)
             }
-            if busy { WBLoading("권한 확인 중…") }
+            if busy && report == nil { WBLoading("권한 확인 중…") }
+            else if busy { WBInlineProgress("권한 갱신 중…") }
             if !issue.isEmpty {
                 WBRecovery(title: "세션 권한 확인 필요", detail: issue) {
                     Task { await load(["status"]) }

@@ -197,13 +197,13 @@ private struct ServiceSection: View {
             OperationsSheet(category:item.rawValue) { refresh() }
         }
         if backup {
-            Section("Home-Server · 읽기 전용") {
+            Section("원격 서비스 · 읽기 전용") {
                 HStack {
                     Text("전용 SSH 설정으로 예약 작업과 최근 Time Machine 완료 시각만 조회합니다.")
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Home-Server 조회…") {
-                        approval = Approval(id:"home",label:"조회",message:"Home-Server · agents\n기존 호스트 지문과 전용 SSH 키로 연결합니다. 작업 실행·설정 변경 없이 launchd 상태와 백업 시각을 조회합니다.",args:["home"])
+                    Button("원격 서비스 조회…") {
+                        approval = Approval(id:"home",label:"조회",message:"원격 서비스 · agents\n기존 호스트 지문과 전용 SSH 키로 연결합니다. 작업 실행·설정 변경 없이 launchd 상태와 백업 시각을 조회합니다.",args:["home"])
                     }.fixedSize()
                 }
                 rows(home)

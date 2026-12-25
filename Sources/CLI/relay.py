@@ -43,13 +43,13 @@ def store(path, value):
     os.replace(f.name, path)
 
 
-def settings():
+def settings(*, for_display=False):
     path = ROOT/'settings.json'
     if path.exists() or path.is_symlink():
-        return policy.validate(read(path))
+        return policy.validate(read(path), for_display=for_display)
     if DEFAULTS.exists():
         value = policy.validate(read(DEFAULTS))
-        require(not value['enabled'] and value['providers']==['local'], '공유 기본값은 로컬 전용·비활성 상태여야 합니다.')
+        require(not value['enabled'] and value['providers']==['local'], '공유 기본값은 원격 Qwen4 전용·비활성 상태여야 합니다.')
         return value
     return policy.defaults()
 
@@ -94,7 +94,7 @@ def scope_for(project, cfg, choices):
     require(root.is_absolute() and root.is_dir() and root.resolve()==root and root not in (w.HOME, Path('/'))
             and project in agent_hub.projects()[0] and portfolio.project_group(root)=='personal',
             '등록된 개인 프로젝트만 지원합니다. 경로와 프로젝트 분류를 확인하세요.')
-    require(choices['lead'], '예비량을 충족하는 허용 모델이 없습니다. 로그인과 로컬 연결을 확인하세요.')
+    require(choices['lead'], '예비량을 충족하는 허용 모델이 없습니다. 로그인과 원격 추론 서버 연결을 확인하세요.')
     allowed = {item['model']:item['id'] for group in choices.values() for item in group}
     info = root.stat()
     prefs = permissions.load()
@@ -372,9 +372,10 @@ def main(action,data):
     if action=='save':
         store(ROOT/'settings.json',policy.validate(data))
         return {'message':'저장했습니다. 실행 중인 관리형 세션은 설정 변경 시 다시 시작하세요.'}
-    cfg = settings()
+    dashboard = action in ('status','dashboard')
+    cfg = settings(for_display=dashboard)
     db = Journal(ROOT/'sessions.sqlite3')
-    if action in ('status','dashboard'):
+    if dashboard:
         import relay_usage
         try:
             personal()

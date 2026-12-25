@@ -1,5 +1,9 @@
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
+import relay
 import relay_policy as policy
 
 
@@ -42,6 +46,41 @@ class RelayPolicy(unittest.TestCase):
                 policy.validate(dict(self.settings, **changes))
         with self.assertRaises(ValueError):
             self.routes('unknown')
+
+    def test_catalog_entries_do_not_count_as_routable_providers(self):
+        for providers in (['nvidia'], ['antigravity'], ['nvidia', 'antigravity']):
+            with self.subTest(providers=providers):
+                with self.assertRaises(ValueError):
+                    self.routes(enabled=True, providers=providers)
+                with self.assertRaises(ValueError):
+                    self.routes(enabled=True, providers=['local', *providers], localHelp=False)
+                self.assertEqual(self.routes(providers=providers), [])
+                for mode, help_enabled in [('balanced', True), ('local', False)]:
+                    routes = self.routes(enabled=True, providers=[*providers, 'local'], mode=mode, localHelp=help_enabled)
+                    self.assertEqual([route['model'] for route in routes], [LOCAL])
+                routes = self.routes(enabled=True, providers=[*providers, 'codex'], localHelp=False)
+                self.assertEqual([route['model'] for route in routes], [ASTRA])
+
+    def test_legacy_catalog_only_policy_can_be_repaired_but_not_launched(self):
+        legacy = dict(self.settings, enabled=True, providers=['local', 'nvidia'], localHelp=False)
+        with tempfile.TemporaryDirectory() as root, patch.object(relay, 'ROOT', Path(root).resolve()):
+            path = relay.ROOT / 'settings.json'
+            relay.store(path, legacy)
+            with patch.object(relay, 'personal', side_effect=ValueError('권한 없음')):
+                for action in ('dashboard', 'status'):
+                    report = relay.main(action, {})
+                    self.assertEqual(report['settings'], legacy)
+                    self.assertFalse(any(report['routes'].values()))
+            for action in ('save', 'plan', 'launch', 'resume'):
+                with self.subTest(action=action), self.assertRaisesRegex(ValueError, '협업 가능한'):
+                    relay.main(action, legacy)
+            self.assertEqual(relay.read(path), legacy)
+            repaired = dict(legacy, localHelp=True)
+            relay.main('save', repaired)
+            self.assertEqual(relay.settings(), repaired)
+            relay.store(path, dict(legacy, reserve=-1))
+            with self.assertRaises(ValueError):
+                relay.main('dashboard', {})
 
     def test_preview_does_not_require_launch_consent_or_grant_cloud_access(self):
         routes = policy.select(policy.validate(policy.defaults()), self.snapshot, 'lead')

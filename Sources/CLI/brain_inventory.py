@@ -32,12 +32,12 @@ EVIDENCE={
 
 def evidence(states):
     if not isinstance(states,dict) or states.keys()!=EVIDENCE.keys():
-        raise ValueError('Brain 점검 항목 확인 필요')
+        raise ValueError('원격 SSH 점검 항목 확인 필요')
     rows={}
     for key,labels in EVIDENCE.items():
         state=states[key]
         if not isinstance(state,str) or (state!='unknown' and state not in labels):
-            raise ValueError('Brain 점검 상태 확인 필요')
+            raise ValueError('원격 SSH 점검 상태 확인 필요')
         rows[key]=(state,labels.get(state,'조회 불가'))
     lora=rows.pop('lora')
     state,detail=rows['qwen4']

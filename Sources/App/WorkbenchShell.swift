@@ -101,7 +101,7 @@ struct WorkbenchSidebar: View {
         }.buttonStyle(.plain).foregroundStyle(ink).help(project.path)
             .listRowSeparator(.hidden).selectionDisabled()
             .contextMenu {
-                Button(favorite ? "즐겨찾기 해제" : "즐겨찾기 추가") { portfolio.star(project.id) }
+                Button(favorite ? "즐겨찾기 해제" : "즐겨찾기 추가") { portfolio.star(project) }
                 Divider()
                 ForEach(ProjectSection.routes, id: \.self) { route in
                     Button(pages[route], systemImage: icons[route]) { open(route,project.path) }
@@ -199,19 +199,31 @@ struct WorkbenchPalette: View {
                     .onAppear { focused = true }
                     .onKeyPress(.upArrow) { model.moveCursor(-1); return .handled }
                     .onKeyPress(.downArrow) { model.moveCursor(1); return .handled }
+                    .onKeyPress(.pageUp) { model.moveCursor(-7); return .handled }
+                    .onKeyPress(.pageDown) { model.moveCursor(7); return .handled }
                     .onSubmit { if let target { model.navigate(target) } }
                 if !model.command.isEmpty {
                     Button("검색어 지우기",systemImage:"xmark.circle.fill") { model.command = ""; focused = true }
                         .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
                 }
+                Picker("검색 영역",selection:$model.searchScope) {
+                    Text("전체 영역").tag("")
+                    ForEach(MenuGroup.scopes,id:\.self) { Text($0).tag($0) }
+                }.labelsHidden().fixedSize().accessibilityLabel("검색 영역")
+                    .onChange(of:model.searchScope) { _,_ in focused = true }
                 Button("닫기") { model.palette = false }.keyboardShortcut(.cancelAction)
             }.padding(18)
             Divider()
             if hits.isEmpty {
-                ContentUnavailableView("일치하는 화면이 없습니다", systemImage: "magnifyingglass",
-                                       description: Text("도구 이름이나 ‘운영환경 백업’처럼 짧은 단어로 검색하세요."))
+                ContentUnavailableView {
+                    Label("일치하는 화면이 없습니다",systemImage:"magnifyingglass")
+                } description: {
+                    Text("도구 이름이나 ‘운영환경 백업’처럼 짧은 단어로 검색하세요.")
+                } actions: {
+                    Button("검색 초기화") { model.showPalette(); focused = true }
+                }
             } else {
-                Text(model.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "최근 화면 및 주요 작업" : "검색 결과 \(hits.count)개")
+                Text(model.searchScope.isEmpty && model.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "최근 화면 및 주요 작업" : "검색 결과 \(hits.count)개")
                     .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 10)
                 ScrollViewReader { proxy in
@@ -222,9 +234,15 @@ struct WorkbenchPalette: View {
                                     Button { model.navigate(route) } label: {
                                         HStack(spacing: 10) {
                                             WBIcon(icons[route], tint: MenuGroup.owner(of: route).tint, size: 28)
+                                            if let area = ToolArea.containing(route) {
+                                                Text(area.title).font(.callout.weight(.semibold))
+                                                    .foregroundStyle(.indigo).padding(.horizontal,7).padding(.vertical,3)
+                                                    .background(.indigo.opacity(0.1),in:Capsule()).fixedSize()
+                                            }
                                             Text(route == 15 ? "새 프로젝트" : pages[route]).fontWeight(.medium)
+                                                .lineLimit(1).truncationMode(.middle)
                                             Spacer()
-                                            Text(MenuGroup.context(route)).font(.callout).foregroundStyle(.secondary)
+                                            Text(MenuGroup.owner(of:route).title).font(.callout).foregroundStyle(.secondary)
                                             if route == target { Image(systemName:"return").accessibilityHidden(true) }
                                         }.contentShape(Rectangle())
                                     }.buttonStyle(.plain).accessibilityAddTraits(route == target ? .isSelected : [])
@@ -239,7 +257,7 @@ struct WorkbenchPalette: View {
             }
             Divider()
             HStack(spacing: 16) {
-                Text("↑↓ 선택"); Text("↩ 열기"); Text("Esc 닫기"); Spacer()
+                Text("↑↓ 선택"); Text("PgUp·PgDn 이동"); Text("↩ 열기"); Text("Esc 닫기"); Spacer()
                 Label("사이드바에 고정", systemImage: "pin")
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 18).padding(.vertical, 12)
         }.frame(width: 540, height: 450).background(Color(nsColor:.windowBackgroundColor))
