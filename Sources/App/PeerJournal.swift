@@ -29,7 +29,7 @@ struct PeerDelta: Codable, Equatable, Identifiable {
 struct PeerFrame: Codable {
     var version = 1
     enum Message: Codable {
-        case hello(PeerGrant, [UUID], [UUID:UUID], Bool)
+        case hello(PeerGrant, [UUID], [UUID:UUID], request: UUID?, reply: UUID?)
         case changes(UUID, [PeerDelta])
         case received(UUID)
         case manifest(UUID, Data)

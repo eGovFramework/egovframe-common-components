@@ -11,7 +11,7 @@ import Foundation
     private var timer: Task<Void,Never>?
     private var grants = [String:PeerGrant]()
     private var inflight = Set<String>()
-    private var requested = Set<String>()
+    private var requested = [String:UUID]()
     private var retries = [String:Date]()
     private var attempts = [String:Int]()
     private var lease: Int32 = -1
@@ -124,7 +124,7 @@ import Foundation
         expiry?.cancel(); timer?.cancel(); wire.stop()
         if lease >= 0 { close(lease); lease = -1 }
         online = false; discovering = false; port = nil; services = []; connected = []; pairing = [:]; awaiting = []
-        grants = [:]; inflight = []; requested = []; retries = [:]; attempts = [:]
+        grants = [:]; inflight = []; requested = [:]; retries = [:]; attempts = [:]
     }
     func connect(host: String, port: UInt16) { perform { try permitted(); try wire.connect(host:host,port:port) } }
     func connect(service: String) { perform { try permitted(); try wire.connect(service:service) } }
@@ -251,7 +251,7 @@ extension PeerSync {
         case .failed(let message): error = message
         case .disconnected(let id):
             connected.remove(id); pairing[id] = nil; awaiting.remove(id); grants[id] = nil; inflight.remove(id)
-            requested.remove(id)
+            requested[id] = nil
         case .connected(let id):
             do {
                 try permitted()
@@ -286,7 +286,7 @@ extension PeerSync {
         guard online,connected.contains(id),ledger.links[id]?.device.paused == false else { throw PeerWireError.unavailable }
         try wire.send(JSONEncoder().encode(PeerFrame(message:message)),to:id)
     }
-    private func hello(_ id: String,request: Bool) throws {
+    private func hello(_ id: String,request: Bool,reply: UUID? = nil) throws {
         guard let link = ledger.links[id],let data = store?.data else {throw PeerWireError.unavailable}
         let device = link.device
         let rows = device.direction.canSend ? try PeerMerge.export(data,scope:device.scope).filter {
@@ -294,8 +294,9 @@ extension PeerSync {
         } : []
         let scopes = rows.filter { $0.kind == .sprint }.map(\.id)
         let notes = Dictionary(uniqueKeysWithValues:rows.filter { $0.kind == .note }.map { ($0.id,$0.scope) })
-        try transmit(.hello(PeerGrant(device),scopes,notes,request),to:id)
-        if request { requested.insert(id) }
+        let token = request ? UUID() : nil
+        try transmit(.hello(PeerGrant(device),scopes,notes,request:token,reply:reply),to:id)
+        if let token { requested[id] = token }
     }
     func synchronize(_ id: String) {
         perform { try hello(id,request:true) }
@@ -313,7 +314,7 @@ extension PeerSync {
     private func receive(_ message: PeerFrame.Message,from id: String) throws {
         guard let device = ledger.links[id]?.device else {throw PeerWireError.approval}
         switch message {
-        case let .hello(grant,scopes,notes,request):
+        case let .hello(grant,scopes,notes,request,reply):
             guard scopes.count <= 256,notes.count <= 1024, grant.sprints.count <= 256, grant.notes.count <= 1024,
                   Set(scopes).count == scopes.count, Set(notes.values).isSubset(of:Set(scopes)) else {throw PeerWireError.size}
             grants[id] = grant
@@ -328,12 +329,16 @@ extension PeerSync {
                     journal.offers.append(PeerOffer(id:key,peer:id,sprint:parent,isNote:true))
                 }
             }
-            if request { try hello(id,request:false) }
+            if let request { try hello(id,request:false,reply:request) }
             if grant.metadata && device.metadata && device.direction.canSend {
                 let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0"
                 try transmit(.status(version,PeerStatus.Capability.allCases),to:id)
             }
-            if requested.remove(id) != nil || device.automatic { try flush(id) }
+            // A crossed request or a late response must not consume a newer manual sync.
+            if let reply, requested[id] == reply {
+                requested[id] = nil
+                try flush(id)
+            } else if device.automatic && requested[id] == nil { try flush(id) }
         case let .changes(batch,items):
             guard Set(device.scope.projects.values).isSubset(of:allowedProjects) else { throw SprintIssue("개인 프로젝트 연결을 확인하세요.") }
             try commit { journal,data in try journal.receive(batch,changes:items,from:id,data:&data) }
