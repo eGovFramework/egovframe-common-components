@@ -1,5 +1,50 @@
 import SwiftUI
 
+struct PeerScheduleRow: Identifiable {
+    struct ID: Hashable {
+        let peer: String
+        let block: UUID
+    }
+
+    let id: ID
+    let deviceName: String
+    let taskTitle: String
+    let sprintTitle: String
+    let start: Date
+    let end: Date
+    let status: String
+    let zone: String
+
+    static func rows(in data: SprintData) -> [Self] {
+        guard let links = data.peer?.links, links.values.contains(where: { !$0.mirrors.isEmpty }) else { return [] }
+        let tasks = Dictionary(data.tasks.lazy.map { ($0.id, (sprintID: $0.sprintID, title: $0.title)) },
+                               uniquingKeysWith: { first, _ in first })
+        let sprints = Dictionary(data.sprints.lazy.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        var rows = [Self]()
+        for (peer, link) in links {
+            let name = link.device.name
+            for (block, record) in link.mirrors where record.kind == .block {
+                let fields = record.fields
+                guard let start = try? PeerMerge.date(fields["start"]),
+                      let end = try? PeerMerge.date(fields["end"]), start < end,
+                      let status = fields["status"], let zone = fields["zone"] else { continue }
+                let task = (try? PeerMerge.uuid(fields["taskID"])).flatMap { tasks[$0] }
+                let title = task?.sprintID == record.scope ? task?.title : nil
+                rows.append(Self(id: ID(peer: peer, block: block), deviceName: name,
+                                 taskTitle: title ?? "작업을 찾을 수 없음",
+                                 sprintTitle: sprints[record.scope] ?? "스프린트를 찾을 수 없음",
+                                 start: start, end: end, status: status, zone: zone))
+            }
+        }
+        rows.sort {
+            if $0.start != $1.start { return $0.start < $1.start }
+            if $0.id.peer != $1.id.peer { return $0.id.peer < $1.id.peer }
+            return $0.id.block.uuidString < $1.id.block.uuidString
+        }
+        return rows
+    }
+}
+
 @MainActor struct PeerWorkspace: View {
     @ObservedObject var sync: PeerSync
     @ObservedObject var store: SprintStore
@@ -9,10 +54,11 @@ import SwiftUI
     @ViewState private var tab = 0
 
     var body: some View {
+        let count = store.data.peer?.links.values.reduce(0) { $0 + $1.mirrors.count } ?? 0
         VStack(spacing:10) {
             Picker("기기 관리",selection:$tab) {
                 Text("기기와 공유").tag(0)
-                Text("원격 일정 · \(sync.mirrors.count)").tag(1)
+                Text("원격 일정 · \(count)").tag(1)
                 Text("충돌 · \(sync.conflicts.count)").tag(2)
                 Text("구성 이전 · \(sync.inbox.count)").tag(3)
             }.labelsHidden().pickerStyle(.segmented).padding(.horizontal).padding(.top,12)
@@ -21,16 +67,16 @@ import SwiftUI
             }
             switch tab {
             case 1:
+                let schedule = PeerScheduleRow.rows(in: store.data)
                 List {
                     Section("받은 일정 · 이 Mac에서 알림이나 작업을 실행하지 않습니다") {
-                        if sync.mirrors.isEmpty { Text("공유 받은 일정이 없습니다.").foregroundStyle(.secondary) }
-                        ForEach(sync.mirrors) { row in
-                            if let start = try? PeerMerge.date(row.fields["start"]), let end = try? PeerMerge.date(row.fields["end"]) {
-                                VStack(alignment:.leading) {
-                                    Text(verbatim:row.fields["title"] ?? "원격 일정").font(.headline)
-                                    Text("\(start.formatted()) – \(end.formatted()) · \(row.fields["status"] ?? "")")
-                                    Text("이 Mac 기준 · 원본 \(row.fields["zone"] ?? "")").foregroundStyle(.secondary)
-                                }
+                        if schedule.isEmpty { Text("공유 받은 일정이 없습니다.").foregroundStyle(.secondary) }
+                        ForEach(schedule) { row in
+                            VStack(alignment:.leading) {
+                                Text(verbatim:row.taskTitle).font(.headline)
+                                Text(verbatim:"\(row.sprintTitle) · \(row.deviceName)")
+                                Text("\(row.start.formatted()) – \(row.end.formatted()) · \(row.status)")
+                                Text("이 Mac 기준 · 원본 \(row.zone)").foregroundStyle(.secondary)
                             }
                         }
                     }

@@ -144,47 +144,61 @@ final class PeerTransport {
             default: break
             }
         }
-        if discover { registrationEnd = .now() + registrationWindow }
-        if let end = registrationEnd, !loopbackOnly {
-            let name = "WorkBench-" + UUID().uuidString.prefix(8)
-            server.service = NWListener.Service(name: name, type: Self.serviceType)
-            let browser = NWBrowser(for: .bonjour(type: Self.serviceType, domain: "local."), using: .tcp)
-            self.browser = browser
-            let updateResults = onMain { [weak self, weak browser] (results: Set<NWBrowser.Result>) in
-                guard let self, let browser, browser === self.browser else { return }
-                self.services.removeAll(keepingCapacity: true)
-                for result in results {
-                    guard case .service(let other, _, _, _) = result.endpoint, other != name,
-                          other.hasPrefix("WorkBench-"), other.count == name.count,
-                          other.suffix(8).allSatisfy(\.isHexDigit) else { continue }
-                    self.services[other] = result.endpoint
-                }
-                self.onEvent?(.discovered(self.services.keys.sorted()))
-            }
-            browser.browseResultsChangedHandler = { results, _ in updateResults(results) }
-            browser.stateUpdateHandler = onMain { [weak self, weak browser] state in
-                guard let self, let browser, browser === self.browser else { return }
-                switch state {
-                case .failed, .waiting: self.onEvent?(.failed(PeerWireError.network.localizedDescription))
-                default: break
-                }
-            }
-            DispatchQueue.main.asyncAfter(deadline: end) { [weak self, weak server] in
-                guard let self, let server, self.listener === server else { return }
-                self.endDiscovery()
-                self.onEvent?(.discovered([]))
-            }
-            browser.start(queue: .main)
-        }
+        setDiscovery(discover)
         server.start(queue: .main)
+    }
+
+    func setDiscovery(_ discover: Bool) {
+        guard let server = listener else { return }
+        guard discover else {
+            guard registrationEnd != nil else { return }
+            endDiscovery()
+            for link in links where !link.connected { close(link) }
+            return
+        }
+
+        let end = DispatchTime.now() + registrationWindow
+        registrationEnd = end
+        DispatchQueue.main.asyncAfter(deadline: end) { [weak self, weak server] in
+            guard let self, let server, self.listener === server, self.registrationEnd == end else { return }
+            self.setDiscovery(false)
+        }
+
+        guard !loopbackOnly, browser == nil else { return }
+        let name = "WorkBench-" + UUID().uuidString.prefix(8)
+        server.service = NWListener.Service(name: name, type: Self.serviceType)
+        let browser = NWBrowser(for: .bonjour(type: Self.serviceType, domain: "local."), using: .tcp)
+        self.browser = browser
+        let updateResults = onMain { [weak self, weak browser] (results: Set<NWBrowser.Result>) in
+            guard let self, let browser, browser === self.browser else { return }
+            self.services.removeAll(keepingCapacity: true)
+            for result in results {
+                guard case .service(let other, _, _, _) = result.endpoint, other != name,
+                      other.hasPrefix("WorkBench-"), other.count == name.count,
+                      other.suffix(8).allSatisfy(\.isHexDigit) else { continue }
+                self.services[other] = result.endpoint
+            }
+            self.onEvent?(.discovered(self.services.keys.sorted()))
+        }
+        browser.browseResultsChangedHandler = { results, _ in updateResults(results) }
+        browser.stateUpdateHandler = onMain { [weak self, weak browser] state in
+            guard let self, let browser, browser === self.browser else { return }
+            switch state {
+            case .failed, .waiting: self.onEvent?(.failed(PeerWireError.network.localizedDescription))
+            default: break
+            }
+        }
+        browser.start(queue: .main)
     }
 
     private func endDiscovery() {
         registrationEnd = nil
+        guard let browser else { return }
         listener?.service = nil
-        browser?.cancel()
-        browser = nil
+        self.browser = nil
+        browser.cancel()
         services.removeAll()
+        onEvent?(.discovered([]))
     }
 
     func stop() {

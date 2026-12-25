@@ -100,6 +100,48 @@ struct PeerTransportTests {
         #expect(throws: PeerWireError.approval) { try a.wire.send(Data([1]), to: replacement.id) }
     }
 
+    @Test func liveDiscoveryKeepsSessionsAndCancelsPendingRegistration() async throws {
+        let a = try Endpoint(), b = try Endpoint(), c = try Endpoint(), pending = try Endpoint()
+        defer { a.wire.stop(); b.wire.stop(); c.wire.stop(); pending.wire.stop() }
+        let port = try await a.start(trusted: [b.id], discover: false)
+        try await b.start(trusted: [a.id], discover: false)
+        try b.wire.connect(host: "127.0.0.1", port: port)
+        try await a.requireConnected(to: b)
+        try await b.requireConnected(to: a)
+
+        a.wire.setDiscovery(true)
+        try a.wire.send(Data([1]), to: b.id)
+        guard case let .received(sender, bytes) = try await b.next() else { throw PeerWireError.network }
+        #expect(sender == a.id && bytes == Data([1]))
+
+        try await pending.start()
+        try pending.wire.connect(host: "127.0.0.1", port: port)
+        _ = try await a.code(for: pending)
+        _ = try await pending.code(for: a)
+        a.wire.approve(pending.id)
+        a.wire.setDiscovery(false)
+        try await a.requireDisconnected(from: pending)
+        try await pending.requireDisconnected(from: a)
+
+        a.wire.setDiscovery(true)
+        try await c.start()
+        try c.wire.connect(host: "127.0.0.1", port: port)
+        let local = try await a.code(for: c)
+        let remote = try await c.code(for: a)
+        #expect(local == remote)
+        a.wire.approve(c.id)
+        c.wire.approve(a.id)
+        try await a.requireConnected(to: c)
+        try await c.requireConnected(to: a)
+        a.wire.setDiscovery(false)
+
+        for peer in [b, c] {
+            try peer.wire.send(Data([2]), to: a.id)
+            guard case let .received(id, data) = try await a.next() else { throw PeerWireError.network }
+            #expect(id == peer.id && data == Data([2]))
+        }
+    }
+
     @Test func approvalExpiresEvenWhenOnePeerAgrees() async throws {
         let a = try Endpoint(timeout: 0.3), b = try Endpoint()
         defer { a.wire.stop(); b.wire.stop() }

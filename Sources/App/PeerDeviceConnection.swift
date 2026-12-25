@@ -37,9 +37,6 @@ import SwiftUI
                     WBNotice("상대의 WorkBench 화면에 표시된 수신 포트를 입력하세요. 새 기기는 양쪽 모두 ‘기기 찾기’가 켜져 있어야 합니다.")
                 }.textFieldStyle(.roundedBorder)
             }
-            if !sync.error.isEmpty {
-                WBNotice(sync.error, symbol: "exclamationmark.triangle", tint: .orange)
-            }
         } header: { WBSectionTitle("기기 연결", symbol: "network") }
         if !sync.pairing.isEmpty {
             Section {

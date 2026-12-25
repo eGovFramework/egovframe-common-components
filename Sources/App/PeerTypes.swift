@@ -47,6 +47,8 @@ struct PeerDevice: Codable, Equatable, Identifiable {
     var scope = PeerScope()
     var lastConnected: Date?
     var lastSync: Date?
+    // nil means no merge report (including releases that only acknowledge delivery).
+    var remoteConflicts: Int?
     var status: PeerStatus?
 }
 
@@ -93,6 +95,7 @@ struct PeerConflict: Codable, Equatable, Identifiable {
     var peer: String
     var base, local, remote: PeerRecord?
     var reason: String
+    var incomingChange: UUID?
     var date = Date()
 }
 

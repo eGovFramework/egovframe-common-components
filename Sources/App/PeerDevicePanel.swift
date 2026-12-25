@@ -209,7 +209,14 @@ import SwiftUI
         let synced = device.lastSync?.formatted(date: .abbreviated, time: .shortened) ?? "없음"
         let conflicts = sync.conflicts.filter { $0.peer == device.id }.count
         return VStack(alignment: .leading, spacing: 5) {
-            Text("마지막 연결 \(last) · 마지막 동기화 성공 \(synced)").font(.caption).foregroundStyle(.secondary)
+            Text("마지막 연결 \(last) · 마지막 송수신 \(synced)").font(.caption).foregroundStyle(.secondary)
+            if let count = device.remoteConflicts, count > 0 {
+                WBBadge("상대 기기에서 충돌 \(count)건 검토 중", symbol: "exclamationmark.triangle", tint: .orange)
+            } else if device.lastSync != nil && device.remoteConflicts == nil {
+                Text("상대 기기의 병합 결과 미확인").font(.caption).foregroundStyle(.secondary)
+            } else if device.lastSync != nil && connected && conflicts == 0 && sync.pending[device.id] == 0 {
+                Text("양쪽 충돌 없음").font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
                 if let count = sync.pending[device.id], count > 0 { WBBadge("대기 \(count)건", symbol: "clock") }
                 if conflicts > 0 { WBBadge("충돌 \(conflicts)건 · 검토 필요", symbol: "exclamationmark.triangle", tint: .orange) }

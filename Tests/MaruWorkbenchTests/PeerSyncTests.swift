@@ -49,6 +49,115 @@ import Testing
         #expect(store.data.sprints.isEmpty && store.data.tasks.isEmpty)
         #expect(store.data.peer?.links["origin"]?.device.paused == true)
         #expect(sync.pending["third"] == 0)
+        #expect(sync.pending["origin"] == 0)
+        var resumed = try #require(sync.peers.first { $0.id == "origin" })
+        resumed.paused = false
+        try sync.save(resumed)
+        #expect(sync.pending["origin"] == 0)
+        #expect(store.data.peer?.links["origin"]?.known[sprint.id]?.fields["title"] == sprint.title)
+    }
+
+    @Test func crossedChangesConvergeAndRestoreDoesNotEcho() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let (a,left) = try endpoint(root.appendingPathComponent("left"))
+        let (b,right) = try endpoint(root.appendingPathComponent("right"))
+        defer { a.stop(); b.stop() }
+        try await until(a,b) { a.port != nil && b.port != nil }
+        let x = a.localID, y = b.localID
+        let port = try #require(b.port)
+        a.connect(host:"127.0.0.1",port:port)
+        try await until(a,b) { a.pairing[y] != nil && b.pairing[x] != nil }
+        a.approve(y); b.approve(x)
+        try await until(a,b) { a.connected.contains(y) && b.connected.contains(x) }
+        b.start(discover:false); b.start(discover:true); b.start(discover:false)
+        #expect(b.port == port && b.connected.contains(x))
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let sprint = Sprint(title:"원본",goal:"확인",start:start,end:start.addingTimeInterval(7200))
+        let task = SprintTask(sprintID:sprint.id,project:"",title:"복원 기준")
+        try #require(left.update { $0.sprints = [sprint]; $0.tasks = [task] })
+        var receiver = try #require(a.peers.first)
+        receiver.scope.sprints.insert(sprint.id)
+        try a.save(receiver)
+        try await until(a,b) { b.offers.contains { $0.id == sprint.id } }
+        var sender = try #require(b.peers.first)
+        sender.scope = receiver.scope
+        try b.save(sender); a.synchronize(y)
+        try await until(a,b) { right.data.tasks.first?.title == task.title && a.pending[y] == 0 }
+
+        // Stage both outgoing batches before either endpoint can observe the other's edit.
+        for (store,id,title) in [(left,y,"왼쪽"),(right,x,"오른쪽")] {
+            try #require(store.update { $0.sprints[0].title = title })
+            let staged = store.update { data in
+                var link = try #require(data.peer?.links[id])
+                let grant = PeerGrant(link.device)
+                let prepared = try link.prepare(grant)
+                try #require(prepared != nil)
+                data.peer?.links[id] = link
+            }
+            try #require(staged)
+        }
+        a.synchronize(y); b.synchronize(x)
+        try await until(a,b) { a.conflicts.count == 1 && b.conflicts.count == 1 && a.pending[y] == 0 && b.pending[x] == 0 }
+        try #require(a.peers.first?.remoteConflicts == 1 && b.peers.first?.remoteConflicts == 1)
+        try b.resolve(try #require(b.conflicts.first),choice:.remote)
+        b.synchronize(x)
+        try await until(a,b) { a.conflicts.isEmpty && b.conflicts.isEmpty && b.pending[x] == 0 && b.peers.first?.remoteConflicts == 0 }
+        #expect(left.data.sprints == right.data.sprints)
+        #expect(left.data.sprints.first?.title == "왼쪽")
+
+        try #require(left.update { $0.tasks[0].title = "되돌릴 수정" })
+        a.synchronize(y)
+        try await until(a,b) { right.data.tasks.first?.title == "되돌릴 수정" && a.pending[y] == 0 }
+        b.restore(x)
+        try await until(a,b) { a.connected.isEmpty && b.connected.isEmpty }
+        #expect(right.data.tasks.first?.title == "복원 기준")
+        #expect(b.pending[x] == 0)
+        var resumed = try #require(b.peers.first)
+        resumed.paused = false
+        try b.save(resumed)
+        b.connect(host:"192.0.2.1",port:port)
+        #expect(!b.error.isEmpty)
+        a.connect(host:"127.0.0.1",port:port)
+        try await until(a,b) { a.connected.contains(y) && b.connected.contains(x) }
+        #expect(b.error.isEmpty)
+        b.synchronize(x)
+        try #require(right.update { $0.sprints[0].goal = "새 목표" })
+        b.synchronize(x)
+        try await until(a,b) { left.data.sprints.first?.goal == "새 목표" && b.pending[x] == 0 }
+        #expect(left.data.tasks.first?.title == "되돌릴 수정")
+        #expect(a.conflicts.isEmpty && b.conflicts.isEmpty)
+        try #require(right.update { $0.tasks[0].title = "복원 후 새 편집" })
+        b.synchronize(x)
+        try await until(a,b) { left.data.tasks.first?.title == "복원 후 새 편집" && b.pending[x] == 0 }
+    }
+
+    @Test func decisionCannotReplaceAnEditMadeDuringReview() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let sprint = Sprint(title:"기준",goal:"목표",start:start,end:start.addingTimeInterval(7200))
+        var data = SprintData(sprints:[sprint])
+        let scope = PeerScope(sprints:[sprint.id])
+        let original = try #require(try PeerMerge.export(data,scope:scope).first)
+        let id = "peer"
+        var ledger = PeerLedger()
+        var link = PeerLink(device:PeerDevice(id:id,scope:scope))
+        link.known[sprint.id] = original
+        data.sprints[0].title = "전송한 편집"
+        let sent = try #require(try PeerMerge.export(data,scope:scope).first)
+        link.capture([sent],excluding:[],existing:[sprint.id])
+        let batch = try link.prepare(PeerGrant(link.device))
+        let change = try #require(batch?.1.first)
+        ledger.links[id] = link
+        var incoming = original
+        incoming.fields["title"] = "상대 편집"
+        try ledger.receive(UUID(),changes:[PeerDelta(base:original,value:incoming)],from:id,data:&data)
+        try #require(ledger.conflicts.count == 1)
+        data.sprints[0].title = "검토 중 새 편집"
+        try ledger.capture(data)
+        try ledger.receive(UUID(),changes:[PeerDelta(base:sent,value:incoming,resolves:change.id)],from:id,data:&data)
+        #expect(data.sprints[0].title == "검토 중 새 편집")
+        #expect(ledger.conflicts.first?.local?.fields["title"] == "검토 중 새 편집")
+        #expect(ledger.conflicts.first?.remote == incoming)
     }
 
     @Test func restrictedProfileStopsBeforeListening() throws {
@@ -103,10 +212,14 @@ import Testing
         try #require(target.update { $0.sprints[0].title = "수신 측" })
         try #require(source.update { $0.sprints[0].title = "송신 측" })
         a.synchronize(y)
-        try await until(a,b) { !b.conflicts.isEmpty }
+        try await until(a,b) { !b.conflicts.isEmpty && a.peers.first?.remoteConflicts == 1 && a.pending[y] == 0 }
+        #expect(a.history.first?.message.contains("상대 충돌 검토 1건") == true)
         #expect(target.data.sprints.first?.title == "수신 측")
         try b.resolve(try #require(b.conflicts.first),choice:.remote)
         #expect(target.data.sprints.first?.title == "송신 측")
+        b.synchronize(x)
+        try await until(a,b) { a.peers.first?.remoteConflicts == 0 && b.pending[x] == 0 }
+        #expect(a.conflicts.isEmpty)
         let reopened = SprintStore(directory:root.appendingPathComponent("b/Library/Application Support/MARU WorkBench/sprints"))
         #expect(reopened.data == target.data)
         b.revoke(x)

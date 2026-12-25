@@ -23,6 +23,8 @@ struct PeerDelta: Codable, Equatable, Identifiable {
     var id = UUID()
     var base: PeerRecord?
     var value: PeerRecord?
+    // A decision answers one specific change, not all future conflicts on the same row.
+    var resolves: UUID?
     var key: UUID? { (value ?? base)?.id }
 }
 
@@ -36,6 +38,7 @@ struct PeerFrame: Codable {
         case status(String, [PeerStatus.Capability])
     }
     var message: Message
+    var reviewCount: Int?
 }
 
 struct PeerLink: Codable, Equatable {
@@ -50,6 +53,9 @@ struct PeerLink: Codable, Equatable {
     var tombstones: [UUID:Date] = [:]
     var backup: PeerBackup?
     var lastManifest: UUID?
+    var lastSent: [UUID:UUID]?
+    // Intermediate local values after undo are not edits to send back to the source.
+    var restored: [PeerDelta]?
 
     func permits(_ row: PeerRecord) -> Bool {
         row.kind == .device ? device.metadata : device.scope.sprints.contains(row.scope) &&
@@ -61,6 +67,12 @@ struct PeerLink: Codable, Equatable {
         known = known.filter { copy.permits($0.value) }
         mirrors = mirrors.filter { copy.permits($0.value) }
         if !device.metadata { device.profile = nil; device.status = nil }
+        restored = restored?.filter { delta in
+            guard let row = delta.value ?? delta.base else {return false}
+            return copy.permits(row)
+        }
+        lastSent = lastSent?.filter { key,_ in copy.known[key].map(copy.permits) == true }
+        device.remoteConflicts = nil
         queue = []; sending = []; batch = nil
     }
 
@@ -70,17 +82,25 @@ struct PeerLink: Codable, Equatable {
         var base = known
         for delta in sending { if let id = delta.key { base[id] = delta.value } }
         var changes = [PeerDelta]()
-        for row in rows where !blocked.contains(row.id) {
+        var excluded = blocked
+        // Keep an explicit decision even when “use remote” produces no field diff.
+        for decision in queue where decision.resolves != nil {
+            guard let key = decision.key, !blocked.contains(key),
+                  decision.value == nil ? !existing.contains(key) : rows.contains(where: { $0 == decision.value }) else { continue }
+            changes.append(decision)
+            excluded.insert(key)
+        }
+        for row in rows where !excluded.contains(row.id) {
             let prior = base.removeValue(forKey:row.id)
             if prior != row { changes.append(PeerDelta(base:prior,value:row)) }
         }
         // A filtered, moved or no-longer-authorized row is not a deletion.
         let removed = base.values.filter { $0.kind != .device && !existing.contains($0.id) &&
-            !blocked.contains($0.id) && permits($0) && mirrors[$0.id] == nil }
+            !excluded.contains($0.id) && permits($0) && mirrors[$0.id] == nil }
         for kind in [PeerRecord.Kind.block,.note,.task,.sprint] {
             for row in removed where row.kind == kind { changes.append(PeerDelta(base:row,value:nil)) }
         }
-        if changes.count != queue.count || !zip(changes,queue).allSatisfy({ $0.base == $1.base && $0.value == $1.value }) {
+        if changes.count != queue.count || !zip(changes,queue).allSatisfy({ $0.base == $1.base && $0.value == $1.value && $0.resolves == $1.resolves }) {
             queue = changes
         }
     }
@@ -103,6 +123,10 @@ struct PeerLink: Codable, Equatable {
         }
         guard !sending.isEmpty else { return nil }
         let ids = Set(sending.map(\.id)); queue.removeAll { ids.contains($0.id) }
+        if lastSent == nil { lastSent = [:] }
+        for delta in sending {
+            if let key = delta.key { lastSent?[key] = delta.id }
+        }
         let id = UUID(); batch = id
         return (id,sending)
     }
@@ -154,12 +178,22 @@ struct PeerLedger: Codable, Equatable {
                 rows.append(try local.record())
                 if let other = link.device.profile { rows.append(try other.record()) }
             }
-            let blocked = Set(conflicts.filter { $0.peer == id }.compactMap { ($0.remote ?? $0.local ?? $0.base)?.id })
+            var blocked = Set(conflicts.filter { $0.peer == id }.compactMap { ($0.remote ?? $0.local ?? $0.base)?.id })
+            if let restored = link.restored {
+                let unchanged = restored.filter { undo in
+                    guard let key = undo.key else { return false }
+                    return undo.value == nil ? !existing.contains(key) : rows.contains(where: { $0 == undo.value })
+                }
+                blocked.formUnion(unchanged.compactMap(\.key))
+                link.restored = unchanged.isEmpty ? nil : unchanged
+            }
             if !link.sending.isEmpty {
                 let allowed = Set(rows.map(\.id))
                 if link.sending.contains(where: { change in
                     guard let key = change.key else {return true}
-                    return blocked.contains(key) || (change.value != nil && !allowed.contains(key))
+                    // A crossed edit can create a conflict while the ACK is in transit.
+                    // Retain that batch so unrelated rows still advance exactly once.
+                    return change.value != nil && !allowed.contains(key)
                 }) {
                     link.sending.removeAll(); link.batch = nil
                 }
@@ -226,12 +260,23 @@ struct PeerLedger: Codable, Equatable {
             let here = try current(row,link:link,data:data)
             let pending = conflicts.firstIndex { $0.peer == id && ($0.remote ?? $0.local ?? $0.base)?.id == row.id }
             do {
-                guard pending == nil else { throw SprintIssue("검토 중에 상대 항목이 변경되었습니다.") }
-                guard delta.base == link.known[row.id] || link.sending.contains(where: { $0.key == row.id && $0.base == delta.base }) || here == delta.value else {
-                    throw SprintIssue("공통 버전이 다릅니다. 변경을 비교하세요.")
-                }
-                guard !(link.tombstones[row.id] != nil && here == nil && delta.value != nil) else { throw SprintIssue("삭제한 항목이 다시 수신됐습니다.") }
-                if here != delta.value {
+                if let pending {
+                    guard let token = delta.resolves, token == link.lastSent?[row.id],
+                          here == delta.base || here == delta.value else {
+                        throw SprintIssue("검토 중에 상대 항목이 변경되었습니다.")
+                    }
+                    // Never bypass local deletion, scheduling or draft safety checks.
+                    if here != delta.value {
+                        var staged = data
+                        try put(delta.value,previous:here,link:&link,data:&staged)
+                        data = staged
+                    }
+                    conflicts.remove(at:pending)
+                } else if here != delta.value {
+                    guard delta.base == link.known[row.id] || link.sending.contains(where: { $0.key == row.id && $0.base == delta.base }) else {
+                        throw SprintIssue("공통 버전이 다릅니다. 변경을 비교하세요.")
+                    }
+                    guard !(link.tombstones[row.id] != nil && here == nil && delta.value != nil) else { throw SprintIssue("삭제한 항목이 다시 수신됐습니다.") }
                     let merged = try PeerMerge.merge(base:delta.base,local:here,remote:delta.value)
                     if merged != here {
                         var staged = data
@@ -241,9 +286,11 @@ struct PeerLedger: Codable, Equatable {
                 }
             } catch {
                 if let pending { conflicts.remove(at:pending) }
-                conflicts.append(PeerConflict(peer:id,base:link.known[row.id],local:here,remote:delta.value,reason:error.localizedDescription))
+                conflicts.append(PeerConflict(peer:id,base:link.known[row.id],local:here,remote:delta.value,
+                                              reason:error.localizedDescription,incomingChange:delta.id))
             }
             link.known[row.id] = delta.value
+            link.restored?.removeAll { $0.key == row.id }
             if delta.value == nil { link.tombstones[row.id] = Date() }
         }
         let after = try PeerBackup.snapshot(data)
