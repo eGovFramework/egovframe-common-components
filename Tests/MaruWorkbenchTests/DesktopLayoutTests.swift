@@ -3,6 +3,24 @@ import Testing
 @testable import MaruWorkbench
 
 struct DesktopLayoutTests {
+    @Test func replacingFolderAtSamePathInvalidatesItsViewHistory() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let folder = root.appending(path: "내 폴더"), history = root.appending(path: "history")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let line = "10\tlist\t0\tname column\tnormal\tname column,1,true,300\t\(folder.path)/"
+        let original = try FolderViewState(line)
+        try original.save(in: history)
+        #expect(try FolderViewState.history(in: history, matching: original) == [original])
+        try FileManager.default.moveItem(at: folder, to: root.appending(path: "old"))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        #expect(try FolderViewState.history(in: history, matching: FolderViewState(line)).isEmpty)
+    }
+    @Test func selectedWidthsRespectSparseFinderColumnIndices() throws {
+        let live = try FolderViewState.Options.Layout("name column,1,true,300;kind column,4,true,140")
+        let saved = try FolderViewState.Options.Layout("name column,1,true,200;kind column,4,false,110")
+        #expect(try live.restoring(saved, selected: ["kind column"]) == "name column,1,true,300;kind column,4,false,110")
+    }
     @Test func guidlessAppRequiresStableLocationAndRejectsAmbiguousRestore() throws {
         func app(_ path: String) throws -> DesktopLayout.Tile {
             try DesktopLayout.Tile(["tile-type": "file-tile", "tile-data": [

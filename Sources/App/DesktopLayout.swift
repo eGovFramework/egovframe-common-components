@@ -231,6 +231,7 @@ struct DesktopLayoutPanel: View {
                         }
                     }
                     tiles(live, folders: false); tiles(live, folders: true)
+                    FolderViewSection(directory: directory.appending(path: "Folders"))
                 }.formStyle(.grouped)
             }
         }.padding().frame(width: 620, height: 650).onAppear(perform: load)

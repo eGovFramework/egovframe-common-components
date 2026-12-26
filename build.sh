@@ -51,6 +51,7 @@ mkdir -p "$c"/{Resources,Helpers,MacOS}
 cp Resources/Info.plist "$c/"
 # Sources/CLI의 구조가 번들의 Contents/Resources 구조가 된다.
 cp -R Sources/CLI/. "$c/Resources/"
+cp Resources/FolderView.applescript "$c/Resources/"
 find "$c/Resources" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} +
 cp Resources/AppIcon.icns "$c/Resources/MaruMoon.icns"
 swift scripts/icon.swift --mobile "$c/Resources"
