@@ -83,7 +83,7 @@ class NamesAndShares(unittest.TestCase):
             self.assertEqual(inverse['path'], str(path))
 
     def test_scope_detects_exposure_without_disclosing_sensitive_values(self):
-        share = dict(name='private', path='/Users/test/private', shared=True, sealed=True, guest=False, readOnly=True,
+        share = dict(name='private', path='/srv/test/private', shared=True, sealed=True, guest=False, readOnly=True,
                      acl=dict(mode=0o700, rules=[]))
         before = set(desk.scope({'private': share}, {}))
         for change in [dict(guest=True), dict(readOnly=False), dict(sealed=False), dict(acl=dict(mode=0o755, rules=[])),
