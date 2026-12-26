@@ -7,6 +7,7 @@ struct KnowledgePanel: View {
     let navigate: (Int) -> Void
     @ObservedObject private var library = KnowledgeStore.shared
     @ViewState private var basket = false
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Section {
@@ -21,6 +22,7 @@ struct KnowledgePanel: View {
                     Label("연결 \(library.connected.count) / \(library.sources.count)", systemImage: "externaldrive")
                 }
                 Spacer()
+                Button("북마크", systemImage: "book") { openWindow(id: "bookmarks") }
                 ModelAccessButton()
                 if library.enabled {
                     if !library.busy.isEmpty && section != 3 {

@@ -3,6 +3,25 @@ import Testing
 @testable import MaruWorkbench
 
 struct ProjectFlowTests {
+    @Test @MainActor func reopenOnlyInventoryProjectsAndRespectNewNavigation() throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let path = "/example/private"
+        Model(defaults: defaults).navigate(ProjectSection.tests, path: path)
+        let resumed = Model(defaults: defaults)
+        resumed.resumeProject(["/other", path])
+        #expect(resumed.tab == ProjectSection.tests)
+        #expect(resumed.projectPath == path)
+        let removed = Model(defaults: defaults)
+        removed.resumeProject(["/other"])
+        #expect(removed.projectPath == nil)
+        resumed.navigate(0, path: path)
+        let redirected = Model(defaults: defaults)
+        redirected.navigate(7)
+        redirected.resumeProject([path])
+        #expect(redirected.tab == 7)
+    }
     @Test @MainActor func runningProjectSurvivesNavigationAndRejectsDuplicateApproval() async throws {
         let model = Model(), runs = ProjectRuns()
         let path = "/example/a"

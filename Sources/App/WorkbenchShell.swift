@@ -3,13 +3,13 @@ import SwiftUI
 extension MenuGroup {
     var tint: Color {
         switch id {
-        case 18: return .indigo
+        case 18: return .accentColor
         case WorkPage.expert.rawValue: return .green
         case WorkPage.knowledgeSearch.rawValue: return .teal
         case 8: return .orange
         case 2: return .blue
         case WorkPage.management.rawValue: return .secondary
-        default: return .purple
+        default: return .secondary
         }
     }
 
@@ -190,12 +190,12 @@ struct WorkbenchSidebar: View {
                 }.help("화면과 작업 검색 (⌘K)").accessibilityLabel("화면과 작업 검색")
                 Button { model.navigate(WorkPage.sprint.rawValue) } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: WorkPage.sprint.icon).frame(width: 18).foregroundStyle(.indigo)
+                        Image(systemName: WorkPage.sprint.icon).frame(width: 18).foregroundStyle(.tint)
                         Text(WorkPage.sprint.title)
                         Spacer(minLength: 0)
                         WBKeyCap(keys: "⇧⌘S").foregroundStyle(secondaryInk)
                     }.padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
-                        .background(Color.indigo.opacity(selected == WorkPage.sprint.rawValue ? 0.17 : 0), in: RoundedRectangle(cornerRadius: 9))
+                        .background(Color.accentColor.opacity(selected == WorkPage.sprint.rawValue ? 0.17 : 0), in: RoundedRectangle(cornerRadius: 6))
                 }.help("오늘의 일정과 메모 (⇧⌘S)").accessibilityLabel(WorkPage.sprint.title)
                     .accessibilityAddTraits(selected == WorkPage.sprint.rawValue ? .isSelected : [])
             }.buttonStyle(.plain).foregroundStyle(ink).padding(.horizontal, 12).padding(.bottom, 6)
@@ -233,6 +233,10 @@ struct WorkbenchSidebar: View {
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).help("시스템 보호 설정 · " + model.summary)
                     .accessibilityLabel("시스템 보호 설정").accessibilityValue(model.summary)
+                Button { model.navigate(WorkPage.setup.rawValue) } label: {
+                    Label("초기 설정 마법사", systemImage: "slider.horizontal.3")
+                        .labelStyle(.iconOnly).frame(width: 28, height: 28).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("초기 설정 다시 열기")
                 SettingsLink {
                     Label("설정…",systemImage:"gearshape").labelStyle(.iconOnly)
                         .frame(width: 28, height: 28).contentShape(Rectangle())

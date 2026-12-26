@@ -144,6 +144,17 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
     private var current:Destination {
         Destination(route:tab ?? 18,path:projectPath,repository:repository,remote:remoteLLM)
     }
+    func resumeProject(_ paths: [String]) {
+        guard let defaults, tab == 18, previous.isEmpty, upcoming.isEmpty,
+              let identity = defaults.string(forKey: "resumeProjectID") else { return }
+        let route = defaults.integer(forKey: "resumeProjectRoute")
+        guard ProjectSection.contains(route),
+              let path = paths.first(where: { ExpertTarget.digest($0) == identity }) else {
+            defaults.removeObject(forKey: "resumeProjectID")
+            return
+        }
+        navigate(route, path: path)
+    }
     private func present(_ target:Destination) {
         palette = false
         projectPath = target.path
@@ -158,6 +169,12 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
             defaults?.set(true,forKey:"resumeAgent")
         } else if let tab, MenuGroup.agent.routes.contains(tab) {
             defaults?.set(false,forKey:"resumeAgent")
+        }
+        if let defaults, let path = target.path, ProjectSection.contains(target.route) {
+            defaults.set(ExpertTarget.digest(path), forKey: "resumeProjectID")
+            defaults.set(target.route, forKey: "resumeProjectRoute")
+        } else {
+            defaults?.removeObject(forKey: "resumeProjectID")
         }
         tab = target.route
     }
@@ -527,7 +544,9 @@ struct Board:View {
         RemoteBrowser(initialHost:m.remoteHost,accounts:{jump(6)},openProject:{openProject(0,$0)})
     case WorkPage.management.rawValue:
         ManagementOverview(ops:ops,store:sprint,office:office,navigate:jump).environmentObject(m)
-    case WorkPage.setup.rawValue: essentials
+    case WorkPage.setup.rawValue:
+        GettingStarted(ops: ops, navigate: jump, install: installSelection)
+        essentials
     case WorkPage.app.rawValue: AppMaintenance(ops:ops,model:m)
     case 61,62: RelayPanel(route:selected,project:m.projectPath,navigate:jump)
     case WorkPage.spaces.rawValue: HerdrPanel(initialPath:m.projectPath,navigate:openProject)
@@ -720,7 +739,7 @@ struct Board:View {
         }
     }
     .frame(minWidth:810,minHeight:540)
-    .tint(.indigo)
+    .tint(.accentColor)
     .onAppear {
         NSApp.applicationIconImage = Self.artwork
         KnowledgeStore.shared.start()
@@ -733,6 +752,7 @@ struct Board:View {
         NSApp.activate(ignoringOtherApps:true)
     }.onChange(of:portfolio.snapshot?.projects) { _,projects in
         PeerSync.shared.setProjects(projects ?? [])
+        if let projects { m.resumeProject(projects.map(\.path)) }
     }.onChange(of:locations.error){_,error in
         if selected == 18 && !error.isEmpty {portfolio.refresh()}
     }.onChange(of:locations.current?.root){old,new in
@@ -758,8 +778,18 @@ struct Board:View {
         catch { exit(2) }
     }
     SprintReminderHost.installDelegate()
+    let model = Model(defaults: .standard)
+    let defaults = UserDefaults.standard
+    let previous = defaults.persistentDomain(forName: "local.maru.workbench") ?? [:]
+    let used = previous.keys.contains { !$0.hasPrefix("NS") && !$0.hasPrefix("Apple") } ||
+        FileManager.default.fileExists(atPath: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/MARU WorkBench/sprints/workspace.sqlite3").path)
+    if SetupChoices.firstLaunch(defaults: defaults, hasHistory: used) {
+        model.navigate(WorkPage.setup.rawValue)
+    }
+    _m = StateObject(wrappedValue: model)
  }
- @StateObject var m=Model(defaults:.standard)
+ @StateObject var m: Model
  @StateObject var locations=Locations()
  @Environment(\.openWindow) var open
  private var presenting:Bool { m.creating || m.palette }
@@ -788,6 +818,8 @@ struct Board:View {
                     .keyboardShortcut("s",modifiers:[.command,.shift]).disabled(presenting)
             }
         }
+    Window("북마크", id: "bookmarks") { BookmarkWorkspace() }
+        .defaultSize(width: 1000, height: 680)
     Settings {ProjectSettings(locations:locations)}
     MenuBarExtra("MARU WorkBench",systemImage:"terminal"){
         Text(m.summary)
