@@ -27,6 +27,9 @@ private struct ForgePreview: Decodable {
 
 private struct ForgeReceipt: Decodable { let message: String }
 private struct ForgeWiki: Decodable { let version, content, title: String }
+private struct ForgeTemplate: Decodable, Identifiable {
+    let id, path, body, advisory: String
+}
 
 struct ForgeComposer: View {
     let submission: ForgeSubmission
@@ -38,6 +41,8 @@ struct ForgeComposer: View {
     @ViewState private var warning = ""
     @ViewState private var approve = false
     @ViewState private var form = "버그"
+    @ViewState private var forms = [ForgeTemplate]()
+    @ViewState private var formID = ""
     @ViewState private var base: ForgeWiki?
     @ViewState private var latest: ForgeWiki?
 
@@ -66,6 +71,12 @@ struct ForgeComposer: View {
                         Text(verbatim: preview.before)
                         Text(verbatim: preview.method + " " + preview.route).fontWeight(.medium)
                         Text(verbatim: preview.preview).font(.body.monospaced())
+                        if operation == "issue" || operation == "draft" {
+                            let missing = PublishChecklist.unresolved(in: query.body)
+                            if !missing.isEmpty {
+                                WBNotice("미작성 가능성이 있는 본문 행: " + missing.prefix(10).map(String.init).joined(separator: ", ") + (missing.count > 10 ? " 외 \(missing.count - 10)개" : ""), tint: .orange)
+                            }
+                        }
                     }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 WBNotice("5분 동안 한 번만 승인할 수 있습니다. 응답이 없으면 공식 화면에서 먼저 확인하세요.")
@@ -91,6 +102,11 @@ struct ForgeComposer: View {
             if submission.intent == "기능 제안" { form = "기능" }
             if submission.intent == "문서 수정" { form = "문서" }
             if operation == "wiki" { loadWiki() }
+        }
+        .onChange(of: ForgeDraftBinding(query)) {
+            query.reviewed = false
+            query.ticket = ""
+            preview = nil
         }
     }
 
@@ -130,10 +146,26 @@ struct ForgeComposer: View {
                     let suffix = submission.info.github ? "/issues/new/choose" : "/-/issues/new"
                     if let url = URL(string: submission.info.url + suffix) { Link("공식 양식", destination: url) }
                 }
-                Text("중복 이슈를 먼저 검색하세요. 저장소 전용 양식과 비공개 보안 신고는 공식 경로를 이용하세요.")
+                Text("중복 이슈를 먼저 검색하세요. 구조화된 양식과 보안 신고는 공식 경로를 이용하세요.")
             }
             if operation != "comment" { TextField(operation == "release" ? "기존 태그" : "제목", text: $query.title) }
-            if !template.isEmpty { Button("본문에 양식 추가") { query.body += template } }
+            if !template.isEmpty {
+                HStack {
+                    Button("기본 양식 추가") { query.body += template }
+                    Button("워크트리 양식 조회") { loadForms() }
+                    if !forms.isEmpty {
+                        Picker("로컬 양식", selection: $formID) {
+                            ForEach(forms) { Text(verbatim: $0.path).tag($0.id) }
+                        }.labelsHidden()
+                    }
+                }
+                if let chosen = forms.first(where: { $0.id == formID }) {
+                    HStack {
+                        Text(chosen.advisory).foregroundStyle(.secondary)
+                        if !chosen.body.isEmpty { Button("본문에 추가") { loadForms(adding: chosen.id) } }
+                    }
+                }
+            }
             TextEditor(text: $query.body).font(.body.monospaced()).border(.secondary.opacity(0.4))
             Toggle("Fixes 등 이슈 자동 종료 문구 허용", isOn: $query.close)
         }
@@ -147,6 +179,26 @@ struct ForgeComposer: View {
         }
     }
 
+    private func loadForms(adding id: String? = nil) {
+        busy = true; warning = ""
+        var lookup = submission.request
+        lookup.treeKey = submission.info.tree.key
+        lookup.treeSHA = submission.info.tree.sha
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                forms = try await lookup.call("templates", project: submission.project)
+                formID = forms.first?.id ?? ""
+                if let id {
+                    guard let selected = forms.first(where: { $0.id == id }) else {
+                        warning = "양식이 변경되었습니다. 새 판본을 확인하세요."; return
+                    }
+                    formID = id
+                    query.body += (query.body.isEmpty ? "" : "\n\n") + selected.body
+                } else if forms.isEmpty { warning = "이 워크트리에 읽을 수 있는 양식이 없습니다." }
+            } catch { forms = []; warning = error.localizedDescription }
+        }
+    }
     private func loadWiki() {
         busy = true; warning = ""
         Task { @MainActor in

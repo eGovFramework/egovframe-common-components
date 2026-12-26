@@ -175,6 +175,18 @@ class ForgeTests(unittest.TestCase):
             project_tasks.command(['forge-publish', str(self.repo)])
         self.post.assert_not_called()
 
+    def test_local_forms_require_same_worktree_but_no_credentials(self):
+        template = self.repo/'.gitlab/issue_templates/bug.md'
+        template.parent.mkdir(parents=True)
+        template.write_text('현상과 기대 결과')
+        req = dict(self.req, treeKey='tree', treeSHA='a'*40, operation='issue')
+        forms = forge.command(self.repo, 'forge-templates', req)
+        self.assertEqual([form['body'] for form in forms], ['현상과 기대 결과'])
+        with self.assertRaises(ValueError):
+            forge.command(self.repo, 'forge-templates', dict(req, treeSHA='c'*40))
+        self.account.assert_not_called()
+        self.post.assert_not_called()
+        self.read.assert_not_called()
     def test_github_rejects_unrelated_fork_and_filters_pr_issue_rows(self):
         self.config.write_text('[remote "origin"]\n url = https://github.com/me/demo.git\n')
         self.req['remote'] = forge.remotes(self.repo)[0]['id']

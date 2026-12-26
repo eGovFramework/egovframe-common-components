@@ -58,6 +58,7 @@ struct ForgeRequest: Encodable {
     var page = 1, number = 0
     var operation = "", title = "", body = "", ticket = "", slug = ""
     var reviewed = false, close = false
+    var treeSHA = "", treeKey = ""
 
     mutating func select(_ item: ForgeItem) {
         object = item.id; version = item.version; number = item.number

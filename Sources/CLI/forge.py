@@ -4,6 +4,7 @@ import http.client
 import json
 import re
 import subprocess
+from pathlib import Path
 from urllib.parse import quote
 
 import git_accounts
@@ -313,6 +314,13 @@ def command(folder, action, req):
     require(isinstance(req, dict), '원격 요청을 확인하세요.')
     if action == 'forge-local':
         return dict(remotes=remotes(folder))
+    if action == 'forge-templates':
+        from forge_templates import templates
+        remote = next((r for r in remotes(folder) if r['id'] == req.get('remote')), None)
+        require(remote and req.get('operation') in ('issue','draft'), '원격 저장소와 양식 종류를 확인하세요.')
+        tree = local(folder, req.get('path'))
+        require(tree['sha'] == req.get('treeSHA') and tree['key'] == req.get('treeKey'), '워크트리 판본을 다시 확인하세요.')
+        return templates(Path(tree['path']), remote['host'] == 'github.com', req['operation'] == 'draft')
     require(action in ('forge-read','forge-preview','forge-publish','forge-wiki'), '원격 작업을 확인하세요.')
     try:
         forge = Forge(folder, req)
