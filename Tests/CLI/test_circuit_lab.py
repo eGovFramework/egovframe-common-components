@@ -52,6 +52,57 @@ class CircuitTests(unittest.TestCase):
         self.assertTrue(any('holes' in v for v in issues))
         self.assertTrue(any('J1.1' in v and 'VCC' in v for v in issues))
 
+    def test_missing_symbol_in_existing_library(self):
+        (self.root / 'sym-lib-table').write_text('(sym_lib_table (lib (name "A")(type "KiCad")(uri "${KIPRJMOD}/A.kicad_sym")))')
+        (self.root / 'A.kicad_sym').write_text('(kicad_symbol_lib (symbol "R"))')
+        self.pcb.with_suffix('.kicad_sch').write_text('(kicad_sch (symbol (lib_id "A:R")) (symbol (lib_id "A:C")))')
+        self.assertEqual(lab.libraries(self.root, lab.inventory(self.root)[0])[1], ['누락 심볼: A:C'])
+
+    def test_resume_conditions_and_reject_different_original(self):
+        pcb = self.copy()
+        spec = {'pinmap': 'J1.1=GND'}
+        lab.perform('save', dict(self.q, spec=spec))
+        pcb.write_text(PCB + '\n')
+        resumed = lab.perform('resume', self.q)
+        self.assertEqual(resumed['spec'], spec)
+        self.assertNotEqual(resumed['current'], self.q['current'])
+        self.pcb.write_text(PCB + '\n')
+        with self.assertRaisesRegex(lab.Stop, '원본 판본'):
+            lab.perform('resume', self.q)
+
+    def test_assembly_positions_grouped_quantities_and_exclusions(self):
+        board = lab.parse('''(kicad_pcb
+            (footprint "X" (property "Reference" "R1") (at 20 25) (layer "F.Cu"))
+            (footprint "X" (property "Reference" "R2") (at 10 15) (layer "B.Cu"))
+            (footprint "X" (property "Reference" "R3") (attr dnp)))''')
+        pos = self.root / 'positions.csv'
+        bom = self.root / 'bom.csv'
+        rows = 'Ref,PosX,PosY,Side\nR1,20,-25,top\nR2,10,-15,bottom\n'
+        pos.write_text(rows)
+        bom.write_text('Refs,Qty\n"R1, R2",2\n')
+        report = lab.assembly(board, self.root)
+        self.assertIn('BOM 제외: R3', report)
+        self.assertIn('앞면 1 · 뒷면 1', report)
+        for change in (rows.replace('-25', '25'), rows.replace('bottom', 'top'), rows.replace('R2', 'R1')):
+            pos.write_text(change)
+            with self.assertRaises(lab.Stop):
+                lab.assembly(board, self.root)
+        pos.write_text(rows)
+        for change in ('"R1, R2",1', 'R1,1\nR1,1', '"R1, R2, R3",3'):
+            bom.write_text('Refs,Qty\n' + change)
+            with self.assertRaises(lab.Stop):
+                lab.assembly(board, self.root)
+
+    def test_approval_bound_to_opening_and_all_review_evidence(self):
+        draft = dict(opened=dict(id='session'), files={'gerber/front.gbr': 'verified'})
+        q = dict(confirmed=True, opening='session', checks=list(lab.REVIEW_ITEMS), evidence='양면 실장 수량 대조')
+        for invalid in (dict(opening='prior'), dict(checks=q['checks'][1:]), dict(evidence=' '), dict(confirmed=False)):
+            with self.assertRaises(lab.Stop):
+                lab.review_gerbers(draft, {**q, **invalid})
+        approved = lab.review_gerbers(draft, q)
+        self.assertFalse(approved['external_transfer'])
+        self.assertEqual(approved['evidence'], q['evidence'])
+
     def test_lock_and_conflicts_block_edits(self):
         lock = self.root / '~기판.kicad_pcb.lck'
         lock.touch()

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import capabilities
 import capabilities_mcp as mcp
+import local_ai
 
 
 def tool(name):
@@ -70,6 +71,7 @@ class DiscoveryTests(unittest.TestCase):
         self.config = self.root / 'mcp.json'
         self.configure({'url': self.url})
         for method in (patch.object(capabilities.w, 'repo', side_effect=ValueError),
+                       patch.object(local_ai, 'require_online', return_value=None),
                        patch.object(capabilities.graph_clients, 'clients', return_value=[('OMP', self.config)])):
             method.start()
             self.addCleanup(method.stop)
@@ -107,6 +109,32 @@ class DiscoveryTests(unittest.TestCase):
             self.assert_notice(args, '읽기 권한')
         file.unlink()
         self.assert_notice(args, '스킬이 변경')
+
+    def test_offline_and_config_race_discard_the_result(self):
+        item, = capabilities.catalog(['--clients'])['items']
+        args = ['--discover', item['identity'], '--clients']
+        with patch.object(local_ai, 'require_online', side_effect=ValueError('never-emit')):
+            self.assert_notice(args, '오프라인')
+        self.assertEqual(self.http.seen, [])
+
+        def changed(_):
+            self.configure({'url': self.url, 'disabled': True})
+            return dict(status='complete', tools=[tool('private')])
+        with patch.object(mcp, 'discover', side_effect=changed):
+            self.assert_notice(args, '폐기')
+
+    def test_reveal_is_bound_to_the_original_file_without_opening_it(self):
+        item, = capabilities.catalog(['--clients'])['items']
+        args = ['--reveal', item['identity'], '--clients']
+        with patch.object(capabilities.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            self.assertEqual(capabilities.catalog(args), {'revealed': True})
+            self.assertEqual(run.call_args.args[0], ['/usr/bin/open', '-R', str(self.config)])
+            self.config.unlink()
+            self.config.symlink_to(self.root / 'another')
+            self.assert_notice(args, '원본 위치')
+            self.assertEqual(run.call_count, 1)
+        self.assertEqual(self.http.seen, [])
 
     def test_connection_errors_are_distinct_and_redacted(self):
         for kind, reason in [(TimeoutError, '시간 초과'), (PermissionError, '접근 권한'),

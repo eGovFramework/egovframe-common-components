@@ -16,6 +16,7 @@ struct OperationsBoard: View {
     @ViewState private var status = ""
     @ViewState private var source = "KISA"
     @ViewState private var filter = ""
+    @ViewState private var scope = ""
     @ViewState private var title = ""
     @ViewState private var link = ""
     @ViewState private var stamp = ""
@@ -41,7 +42,10 @@ struct OperationsBoard: View {
             .onAppear { reload() }
             .onWorkbenchRefresh { reload() }
             .sheet(item: $selected) { item in
-                NoticeEditor(item: item, sprint: sprint) { run("review", $0) }
+                NoticeEditor(item: item, sprint: sprint) { fields in
+                    _ = try await OperationsEvent.request("review", fields)
+                    reload()
+                }
             }
     }
 
@@ -57,7 +61,7 @@ struct OperationsBoard: View {
     private func run(_ action: String, _ fields: [String:Any] = [:]) {
         guard !busy else { return }
         busy = true; error = ""; status = ""
-        let fields = fields.merging(["role":role,"source":source,"term":search,"filter":filter]) { old,_ in old }
+        let fields = fields.merging(["role":role,"source":source,"term":search,"filter":filter,"scope":scope]) { old,_ in old }
         Task {
             defer { busy = false }
             do {
@@ -107,6 +111,11 @@ struct OperationsBoard: View {
                 Text("모든 출처").tag("")
                 ForEach(result?.sources ?? []) { Text($0.id).tag($0.id) }
             }.onChange(of:filter) { _,_ in reload() }
+            Picker("패치함",selection:$scope) {
+                Text("전체").tag("")
+                ForEach(["내 기기 관련","긴급 검토","패치 대기","정정됨","검증 완료"],id:\.self) { Text($0) }
+            }.onChange(of:scope) { _,_ in reload() }
+            Text("긴급 검토는 수집한 KEV의 CVE 번호와 일치하고 현 판본에서 직접 영향을 확인한 미검증 항목입니다.").font(.caption)
         }.disabled(busy)
         SBOMPanel()
     }
@@ -128,6 +137,9 @@ struct OperationsBoard: View {
             ForEach(result?.assets ?? []) { row in
                 HStack { itemLabel(row); Spacer(); Button("등록 해제") { run("remove",["id":row.id]) } }
             }
+        }.disabled(busy)
+        IncidentMonitorSettings(heartbeat: result?.heartbeat, deferred: result?.deferred ?? 0) {
+            run("retry")
         }.disabled(busy)
         ChannelSettings()
     }
@@ -189,13 +201,33 @@ enum OperationTask {
     }
 }
 
-private struct NoticeEditor: View {
+struct NoticeEditor: View {
     let item: OperationItem
     @ObservedObject var sprint: SprintStore
-    let save: ([String:Any])->Void
+    let save: ([String:Any]) async throws -> Void
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var note = ""
-    @ViewState private var verdict = "근거 부족"
+    @ViewState private var patch: OperationItem.Patch
+    @ViewState private var saving = false
+
+    init(item: OperationItem, sprint: SprintStore, save: @escaping ([String:Any]) async throws -> Void) {
+        self.item = item
+        self.sprint = sprint
+        self.save = save
+        _patch = ViewState(initialValue: item.patch ?? OperationItem.Patch())
+    }
+    @ViewState private var buildChecked = false
+    @ViewState private var restartChecked = false
+    @ViewState private var serviceChecked = false
+    @ViewState private var regressionChecked = false
+    private var complete: Bool {
+        let product = !patch.product.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let version = !patch.version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard product == version, !patch.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              product || (patch.response == "미정" && !["영향 확인","영향 없음"].contains(patch.verdict)) else { return false }
+        return patch.response != "검증 완료" || (["영향 확인","영향 없음"].contains(patch.verdict) &&
+            buildChecked && restartChecked && serviceChecked && regressionChecked &&
+            !patch.proof.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
     @ViewState private var history:[OperationItem] = []
     @ViewState private var message = ""
     var body: some View {
@@ -225,8 +257,21 @@ private struct NoticeEditor: View {
                 }}
             }
             Section("사용자 판정 · 기사만으로 확정하지 마세요") {
-                Picker("판정",selection:$verdict) { ForEach(["근거 부족","영향 확인","영향 없음","판정 충돌","재검증 필요","검증 완료"],id:\.self) { Text($0) } }
-                TextField("공급사 근거·확인한 판본·조치 결과",text:$note,axis:.vertical).lineLimit(3...6)
+                TextField("로컬 제품·기기 별칭",text:$patch.product)
+                TextField("관측한 판본·빌드",text:$patch.version)
+                Picker("영향",selection:$patch.verdict) { ForEach(["검토 후보","근거 부족","영향 확인","영향 없음","판정 충돌"],id:\.self) { Text($0) } }
+                TextField("공급사 근거·적용 조건",text:$patch.note,axis:.vertical).lineLimit(2...5)
+                Picker("대응",selection:$patch.response) {
+                    ForEach(["미정","패치 미제공","완화 가능","패치 가능","적용 대기","재검증 필요","검증 완료"],id:\.self) { Text($0) }
+                }
+                if patch.response == "검증 완료" {
+                    Toggle("설치 빌드 재조회",isOn:$buildChecked)
+                    Toggle("재시작 필요 여부 확인",isOn:$restartChecked)
+                    Toggle("서비스 상태 확인",isOn:$serviceChecked)
+                    Toggle("기능 회귀 확인",isOn:$regressionChecked)
+                    TextField("직접 확인한 결과와 근거",text:$patch.proof,axis:.vertical).lineLimit(2...5)
+                }
+                Text("영향·대응은 직접 기록합니다. 패치 설치나 외부 전송은 하지 않습니다.").font(.caption)
                 Button("스프린트 수신함에 등록") {
                     do { try OperationTask.add(item,store:sprint,group:"notice"); message="등록했습니다." }
                     catch { message=error.localizedDescription }
@@ -234,9 +279,24 @@ private struct NoticeEditor: View {
                 Text(message)
             }
             HStack { Button("닫기") { dismiss() }; Spacer(); Button("판정 저장") {
-                save(["id":item.id,"revision":item.revision ?? "","note":note,"verdict":verdict]); dismiss()
-            }.disabled(note.isEmpty).keyboardShortcut(.defaultAction) }
-        }.formStyle(.grouped).frame(width:580,height:490).task {
+                saving = true
+                Task {
+                    defer { saving = false }
+                    do {
+                        try await save(["id":item.id,"revision":item.revision ?? "","note":patch.note,"verdict":patch.verdict,
+                              "product":patch.product,"version":patch.version,"response":patch.response,"proof":patch.proof,
+                              "buildChecked":buildChecked,"restartChecked":restartChecked,"serviceChecked":serviceChecked,
+                              "regressionChecked":regressionChecked])
+                        dismiss()
+                    } catch { message = error.localizedDescription }
+                }
+            }.disabled(!complete).keyboardShortcut(.defaultAction) }
+        }.formStyle(.grouped).disabled(saving).interactiveDismissDisabled(saving)
+        .frame(minWidth:540,idealWidth:610,minHeight:460,idealHeight:640)
+        .onChange(of: [patch.product,patch.version]) {
+            buildChecked=false; restartChecked=false; serviceChecked=false; regressionChecked=false
+            if patch.response == "검증 완료" { patch.response="재검증 필요"; patch.proof="" }
+        }.task {
             do { history=try await OperationsEvent.request("history",["id":item.id]).rows }
             catch { message=error.localizedDescription }
         }

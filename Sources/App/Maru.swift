@@ -791,6 +791,7 @@ struct Board:View {
 }
 @main struct Maru:App {
  init() {
+    if CommandLine.arguments.dropFirst().first == "--incident-check" { IncidentMonitor.runAgent() }
     PerformanceMonitor.shared.start()
     if CommandLine.arguments.dropFirst().first == "--weekly-scan" {
         do { _ = try query("av", ["weekly"]); exit(0) }

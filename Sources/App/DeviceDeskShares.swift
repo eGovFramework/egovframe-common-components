@@ -29,7 +29,9 @@ struct DeskShares: View {
     @ViewState private var selected = ""
     @ViewState private var path = ""
     @ViewState private var info: DeskFolderAccess?
-    @ViewState private var key = ""
+    @ViewState private var name = ""
+    @ViewState private var shared = true
+    @ViewState private var sealed = true
     @ViewState private var readOnly = true
     @ViewState private var guest = false
     @ViewState private var group = false
@@ -42,19 +44,50 @@ struct DeskShares: View {
     @ViewState private var preview = ""
     @ViewState private var confirming = false
     @ViewState private var feature = "smb"
-    @ViewState private var details = ""
+    @ViewState private var returningFromSettings = false
     private var folder: DeskFolder? { mac.folders[selected] }
     private var allowed: Bool { mac.services["smb"] != "조직 정책으로 관리" }
     private var source: String { folder?.path ?? path }
     private var access: DeskFolderAccess? { folder == nil ? info : folder?.acl }
     private var blocked: Bool { !recovery || access == nil || !allowed }
+    private var changed: Bool {
+        guard let folder else { return true }
+        return folder.name != name || folder.shared != shared || folder.guest != guest ||
+            folder.readOnly != readOnly || folder.sealed != sealed
+    }
+    private var needsApproval: Bool {
+        let exposing = shared && folder?.shared != true
+        let existingRights = access.map { $0.mode & 0o077 != 0 || $0.rules.contains { $0.contains(" allow ") } } ?? false
+        return (exposing && existingRights) || (guest && (exposing || folder?.guest != true)) ||
+            (!readOnly && (exposing || folder?.readOnly != false)) || (!sealed && (exposing || folder?.sealed != false))
+    }
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("SMB 공유 이름", text: $name)
+            if folder != nil { Toggle("SMB 공유 활성화 · 꺼도 설정과 파일은 유지", isOn: $shared) }
+            Toggle("읽기 전용", isOn: $readOnly)
+            Toggle("게스트 접근 허용", isOn: $guest)
+            Toggle("SMB 암호화 필수", isOn: $sealed)
+            if needsApproval && !expand {
+                Text("접근 범위 확대 또는 암호화 해제는 위에서 별도 승인하세요.").foregroundStyle(.orange)
+            }
+            Text("새 공유는 본인 전용 폴더와 SMB 암호화가 기본입니다. 공유를 해제해도 파일과 파일시스템 권한은 유지합니다.").font(.caption)
+            HStack {
+                Button(folder == nil ? "추가 검토…" : "공유 변경 검토…") { review(folder == nil ? "add" : "edit") }
+                    .disabled(blocked || name.isEmpty || !changed || (needsApproval && !expand))
+                if folder != nil {
+                    Button("공유 해제…", role: .destructive) { review("remove") }.disabled(blocked)
+                }
+            }
+        }
+    }
     var body: some View {
         DeskSection(title: "공유 서비스 · 시스템 설정에서 승인") {
             Text("서비스 등록은 현재 사용 또는 외부 접속 성공을 의미하지 않습니다. 돌아오면 상태를 다시 읽습니다.").font(.caption)
             ForEach(SharingFeature.all) { item in
                 if mac.services[item.id] != "미지원" {
                     HStack {
-                        Button { feature = item.id; details = "" } label: {
+                        Button { feature = item.id; model.serviceDetail = "" } label: {
                             Label(item.title, systemImage: feature == item.id ? "checkmark.circle.fill" : "circle")
                         }.buttonStyle(.plain)
                         Spacer()
@@ -67,24 +100,30 @@ struct DeskShares: View {
                 Text(item.guidance).font(.callout)
                 if item.protected && !recovery { Text("현장 복구 확인 후 설정을 열 수 있습니다.").foregroundStyle(.orange) }
                 HStack {
-                    Button("세부 상태 확인") {
-                        let code = item.id
-                        model.perform(["action": "service", "key": code]) { response in
-                            if code == feature { details = response.detail ?? "" }
-                        }
-                    }
+                    Button("세부 상태 확인") { model.perform(["action": "service", "key": item.id]) }
                     Button("\(item.title) 설정 열기…") {
                         let url = URL(string: "x-apple.systempreferences:com.apple.Sharing-Settings.extension")!
-                        if !NSWorkspace.shared.open(url) { model.notice = "시스템 설정 → 일반 → 공유에서 확인하세요." }
+                        if NSWorkspace.shared.open(url) {
+                            returningFromSettings = true
+                            model.serviceDetail = ""
+                            recovery = false; expand = false
+                        } else { model.notice = "시스템 설정 → 일반 → 공유에서 확인하세요." }
                     }.disabled((item.protected && !recovery) || mac.services[item.id] == "조직 정책으로 관리")
                 }
-                if !details.isEmpty { Text(details).font(.caption).textSelection(.enabled) }
+                if !model.serviceDetail.isEmpty { Text(model.serviceDetail).font(.caption).textSelection(.enabled) }
             }
         }
-        DeskSection(title: "SMB 폴더 · 앱에서 변경 가능") {
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard returningFromSettings else { return }
+            returningFromSettings = false
+            model.inspectAfterRefresh(feature)
+        }
+        DeskSection(title: allowed ? "SMB 폴더 · 앱에서 변경 가능" : "SMB 폴더 · 조직 정책으로 관리") {
             Picker("공유", selection: $selected) {
                 Text("새 폴더 추가").tag("")
-                ForEach(mac.folders.keys.sorted(), id: \.self) { id in Text(id).tag(id) }
+                ForEach(mac.folders.keys.sorted(), id: \.self) { id in
+                    Text(mac.folders[id]?.name == id ? id : "\(mac.folders[id]?.name ?? id) · 등록명 \(id)").tag(id)
+                }
             }
             .onChange(of: selected) { _, _ in reset() }
             .onChange(of: mac.folders) { _, _ in
@@ -93,12 +132,13 @@ struct DeskShares: View {
             }
             if let folder {
                 Text(folder.summary).bold()
-                Text("smb://\(mac.names["LocalHostName"] ?? "").local/\(folder.name)").textSelection(.enabled)
-            } else {
-                HStack {
-                    Button("폴더 선택…") { choose() }
-                    TextField("공유 이름", text: $key)
+                if folder.shared {
+                    let component = folder.name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? folder.name
+                    Text("smb://\(mac.names["LocalHostName"] ?? "").local/\(component)").textSelection(.enabled)
                 }
+                Text("공유 이름 변경은 SMB 주소에만 적용됩니다. 폴더 경로와 등록명은 유지합니다.").font(.caption)
+            } else {
+                Button("폴더 선택…") { choose() }
             }
             if !source.isEmpty {
                 Text(source).textSelection(.enabled)
@@ -109,16 +149,7 @@ struct DeskShares: View {
                     }
                 } else { Text("외장 볼륨·Vault 연결 또는 ACL 확인 불가 · 변경 차단").foregroundStyle(.orange) }
             }
-            Toggle("읽기 전용", isOn: $readOnly)
-            Toggle("게스트 접근 허용", isOn: $guest)
-            Text("새 공유는 본인 전용 폴더와 SMB 암호화가 기본입니다. 공유 해제 시 파일과 파일시스템 권한은 삭제하지 않습니다.").font(.caption)
-            HStack {
-                Button(folder == nil ? "추가 검토…" : "공유 범위 변경 검토…") { review(folder == nil ? "add" : "edit") }
-                    .disabled(blocked || (folder == nil && key.isEmpty) || ((!readOnly || guest) && !expand))
-                if folder != nil {
-                    Button("공유 해제…", role: .destructive) { review("remove") }.disabled(blocked)
-                }
-            }
+            controls.disabled(!allowed)
             if folder != nil { permissions }
         }
         .confirmationDialog(operation, isPresented: $confirming) {
@@ -158,27 +189,29 @@ struct DeskShares: View {
         panel.canChooseDirectories = true; panel.canChooseFiles = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         model.perform(["action": "inspect", "path": url.path]) { response in
-            path = response.path ?? ""; info = response.info; key = url.lastPathComponent
+            path = response.path ?? ""; info = response.info; name = url.lastPathComponent
         }
     }
     private func reset() {
-        key = ""; path = ""; info = nil; readOnly = folder?.readOnly ?? true; guest = folder?.guest ?? false
+        name = folder?.name ?? ""; shared = folder?.shared ?? true; sealed = folder?.sealed ?? true
+        path = ""; info = nil; readOnly = folder?.readOnly ?? true; guest = folder?.guest ?? false
         account = ""; accountWrite = false; allow = ""; deny = ""
     }
     private func review(_ mode: String) {
         guard let access else { return }
         let acl = mode == "grant" || mode == "revoke"
-        let label = folder == nil ? key : selected
+        let label = folder == nil ? name : selected
         var req: [String: Any] = ["action": "folder", "mode": mode, "key": label, "path": source, "info": access,
-                                  "readOnly": acl ? !accountWrite : readOnly, "guest": guest, "sealed": folder?.sealed ?? true,
+                                  "name": name, "shared": shared, "readOnly": acl ? !accountWrite : readOnly, "guest": guest, "sealed": sealed,
                                   "localRecovery": recovery, "expand": expand, "account": account, "group": group]
         if let folder { req["prior"] = folder }
         proposal = req
         operation = ["remove": "공유 해제", "grant": "폴더 권한 추가", "revoke": "폴더 권한 회수", "add": "SMB 공유 추가"][mode] ?? "SMB 설정 변경"
-        let policy = (readOnly ? "읽기 전용" : "쓰기 허용") + (guest ? " · 게스트 허용" : " · 게스트 차단")
+        let policy = name + " · " + DeskFolder(name: name, path: source, guest: guest, readOnly: readOnly, shared: shared, sealed: sealed, acl: access).summary
         let rights = (group ? "그룹 " : "사용자 ") + account + (accountWrite ? " 읽기·쓰기" : " 읽기")
         let next = acl ? rights : (mode == "remove" ? "공유 해제 · 파일 유지" : policy)
-        preview = "이 Mac · \(label)\n\(source)\n\(folder?.summary ?? "공유 안 함") → \(next)\n기존 연결에 영향을 줄 수 있습니다."
+        let current = folder.map { $0.name + " · " + $0.summary } ?? "공유 안 함"
+        preview = "이 Mac · \(label)\n\(source)\n\(current) → \(next)\n기존 연결에 영향을 줄 수 있습니다."
         confirming = true
     }
 }

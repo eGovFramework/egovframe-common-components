@@ -3,13 +3,16 @@
 import base64
 import collections
 import datetime
+import hashlib
 import html
+import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -76,7 +79,9 @@ def compile_book(book, cover):
         require(ref['allowed'] and ref['source'].strip(), '재출판 허가와 출처 필요: '+key)
         require(ref['text'].strip(), '설명 또는 대체 텍스트 필요: '+key)
         refs[key] = ref
-    # Assign labels by first occurrence, never by the order of the resource list.
+    # Labels follow reading order. A figure/table/code link must go to its
+    # standalone placement, even when an earlier chapter cites it first.
+    placements = {}
     for c, chapter in enumerate(chapters, 1):
         require(chapter['title'].strip() and chapter['sections'], '장 제목과 절이 필요합니다.')
         for s, section in enumerate(chapter['sections'], 1):
@@ -90,6 +95,11 @@ def compile_book(book, cover):
                 image = TOKEN.fullmatch(body.strip())
                 require(image and refs.get(image[2], {}).get('kind') == '그림' and len(chapter['title']) <= 14 and len(section['title']) <= 14 and len(refs[image[2]]['text']) <= 32,
                         '고정형: 각 절에 그림 참조 하나, 장·절 제목 각 14자, 설명 32자 이하가 필요합니다.')
+            for line in body.splitlines():
+                placement = TOKEN.fullmatch(line.strip())
+                if placement and refs.get(placement[2], {}).get('kind') in ('그림', '표', '코드'):
+                    require(not fixed or placement[2] not in placements, '고정형 각 절에 서로 다른 그림 키를 사용하세요.')
+                    placements.setdefault(placement[2], targets[key])
             for match in TOKEN.finditer(body):
                 k = match[2]
                 if k in refs and k not in labels:
@@ -98,6 +108,8 @@ def compile_book(book, cover):
                     numbers[kind] += 1
                     labels[k] = f'{kind} {numbers[kind]}'
                     targets[k] = ('notes.xhtml' if kind in ('각주', '출처', '용어') else targets[key]) + f'#r{len(labels)}'
+    for k, page_name in placements.items():
+        targets[k] = page_name + '#' + targets[k].split('#')[1]
     used = set()
     for c, chapter in enumerate(chapters, 1):
         heading = f"{c}장 {chapter['title']}"
@@ -198,22 +210,83 @@ def compile_book(book, cover):
     return files, blocks
 
 
-def check(path):
+def validation(report, status):
+    checker = report['checker']
+    counts = [checker[name] for name in ('nFatal', 'nError', 'nWarning')]
+    require(checker['filename'] == 'book.epub' and checker['checkerVersion'] and
+            all(type(n) is int and n >= 0 for n in counts), 'EPUBCheck 판정 자료를 확인할 수 없습니다.')
+    fatal, errors, warnings = counts
+    summary = f"EPUBCheck {checker['checkerVersion']} · 치명 {fatal} · 오류 {errors} · 경고 {warnings}"
+    details = [json.dumps(entry, ensure_ascii=False) for entry in report['messages']]
+    return status == 0 and not fatal and not errors, bool(warnings), '\n'.join([summary, *details])
+
+
+def digest(path):
+    compiled = hashlib.sha256()
+    with path.open('rb') as f:
+        for block in iter(lambda: f.read(262144), b''):
+            compiled.update(block)
+    return compiled.hexdigest()
+
+
+# GitHub release asset https://api.github.com/repos/w3c/epubcheck/releases/tags/v5.4.0
+# Pin the whole distribution, not only the launcher: Java also loads lib/*.jar.
+EPUBCHECK_ZIP = '33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c'
+
+
+def official_validator(archive, temp):
+    require(archive.is_file() and not archive.is_symlink(), '공식 EPUBCheck 배포 ZIP을 선택하세요.')
+    with archive.open('rb') as f:
+        payload = f.read(33093170 + 1)
+    require(hashlib.sha256(payload).hexdigest() == EPUBCHECK_ZIP,
+            'W3C EPUBCheck 5.4.0 원본 ZIP과 SHA-256이 다릅니다. 실행하지 않았습니다.')
+    with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
+        bundle.extractall(temp)
+    jar = next(temp.rglob('epubcheck.jar'))
+    java = next((Path(root) / 'java' for root in ('/opt/homebrew/opt/openjdk/bin', '/usr/local/opt/openjdk/bin')
+                 if os.access(Path(root) / 'java', os.X_OK)), None)
+    if not java:
+        home = subprocess.run(['/usr/libexec/java_home', '-F'], capture_output=True, text=True, timeout=5)
+        require(home.returncode == 0 and home.stdout.strip(), '설치된 Java를 찾지 못했습니다. 자동으로 설치하지 않습니다.')
+        java = Path(home.stdout.strip()) / 'bin/java'
+    return [java, '-jar', jar]
+
+
+def check(path, archive=None):
     exe = next((Path(root)/'epubcheck' for root in ('/opt/homebrew/bin','/usr/local/bin','/usr/bin') if os.access(Path(root)/'epubcheck', os.X_OK)), None)
-    if not exe:
+    if not exe and not archive:
         return False, False, 'EPUBCheck 미설치 · 구조만 검사했습니다. 배포할 수 없습니다.'
     try:
-        result = subprocess.run([str(exe), str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                timeout=45, env=dict(os.environ, LANG='en_US.UTF-8', LC_ALL='en_US.UTF-8'))
-    except (OSError, subprocess.TimeoutExpired):
-        return False, False, 'EPUBCheck 실행 실패 또는 시간 초과'
-    report = result.stdout.decode('utf-8', 'replace')
-    return result.returncode == 0, bool(re.search(r'warning\s*\(|[1-9]\d*\s+warnings?\b|경고\s*\(', report, re.I)), report[:8000]
+        with tempfile.TemporaryDirectory() as temp:
+            report = Path(temp) / 'validation.json'
+            command = official_validator(archive, Path(temp)) if archive else [exe]
+            env = {'PATH': '/usr/bin:/bin', 'HOME': temp, 'LANG': 'en_US.UTF-8'} if archive else None
+            result = subprocess.run([*command, '--json', report, path.resolve()], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45, cwd=temp, env=env)
+            return validation(json.loads(report.read_text(encoding='utf-8')), result.returncode)
+    except ProofError as exc:
+        return False, False, str(exc)
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        return False, False, 'EPUBCheck 실행 실패·시간 초과 또는 JSON 검사 결과 누락 · 설치와 Java 환경을 확인하세요.'
+
+
+def inspect(path, expected=None, archive=None):
+    require(path.name == 'book.epub' and not path.is_symlink() and path.is_file(), '일반 EPUB 교정쇄를 선택하세요.')
+    current = digest(path)
+    require(expected is None or expected == current, '교정쇄가 변경되었습니다. 다시 제작하세요.')
+    passed, warning, report = check(path, archive)
+    require(not path.is_symlink() and digest(path) == current, '검사 도중 EPUB이 변경되었습니다. 다시 제작하세요.')
+    return dict(passed=passed, warning=warning, report=report, digest=current)
 
 
 def main():
     try:
         request = json.load(sys.stdin)
+        if sys.argv[1] == '--recheck':
+            archive = Path(request['archive']) if request.get('archive') else None
+            result = inspect(Path(request['path']), request['digest'], archive)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
         files, blocks = compile_book(request['book'], request['cover'])
         path = Path(sys.argv[1])/'book.epub'
         with zipfile.ZipFile(path, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
@@ -221,8 +294,7 @@ def main():
             archive.writestr('META-INF/container.xml', CONTAINER)
             for name, data in files.items():
                 archive.writestr('EPUB/'+name, data)
-        passed, warning, report = check(path)
-        print(json.dumps(dict(blocks=blocks, passed=passed, warning=warning, report=report), ensure_ascii=False))
+        print(json.dumps(dict(blocks=blocks, **inspect(path)), ensure_ascii=False))
     except ProofError as exc:
         print(str(exc), file=sys.stderr)
         return 1

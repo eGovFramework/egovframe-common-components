@@ -281,7 +281,7 @@ private struct LLMNavigation: View {
             Label("에이전트",systemImage:"person.2").tag(true)
         }.labelsHidden().pickerStyle(.segmented).accessibilityLabel(model.llmPage.title + " 관리 화면")
         Button("도구와 스킬", systemImage: "puzzlepiece.extension") { capabilities = true }
-            .sheet(isPresented: $capabilities) { CapabilityPanel(project: model.projectPath) }
+            .sheet(isPresented: $capabilities) { CapabilityPanel(project: model.projectPath, remoteModel: model.remoteLLM) }
     }
 }
 

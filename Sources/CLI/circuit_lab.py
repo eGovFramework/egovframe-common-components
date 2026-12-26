@@ -1,5 +1,6 @@
 """Local KiCad workflow. Only the private working copy is editable."""
 import csv
+import datetime
 import difflib
 import hashlib
 import json
@@ -19,6 +20,12 @@ SUPPORT = APP / 'SharedSupport'
 CLI = next((p for p in (APP / 'MacOS/kicad-cli', Path('/opt/homebrew/bin/kicad-cli'),
                        Path('/usr/local/bin/kicad-cli')) if os.access(p, os.X_OK)), None)
 VIEWER = APP / 'Applications/gerbview.app'
+REVIEW_ITEMS = {
+    'layers': 'GerbView 앞뒷면·동박층·외곽과 드릴 위치',
+    'origin': 'mm 단위·절대 원점·좌표 Y축 방향',
+    'parts': 'BOM·실장 좌표 수량과 제외 부품',
+    'assembly': '앞뒤 조립도·실크·극성·커넥터 방향',
+}
 COMMANDS = {'ERC': 'sch erc', 'DRC': 'pcb drc', '회로도': 'sch export pdf',
             'BOM': 'sch export bom', '넷리스트': 'sch export netlist', '조립도': 'pcb export pdf',
             'Gerber': 'pcb export gerbers', '드릴': 'pcb export drill', '좌표': 'pcb export pos',
@@ -199,7 +206,7 @@ def libraries(root, files):
                 key = (name, lib.value('name'))
                 if key not in tables:
                     tables[key] = resolve_resource(lib.value('uri'), root)
-    fingerprints = {}
+    fingerprints, symbols = {}, {}
     for table, identifier in sorted(used):
         lib, sep, part = identifier.partition(':')
         if not sep:
@@ -215,6 +222,10 @@ def libraries(root, files):
             continue
         if path not in fingerprints:
             fingerprints[path] = digest(path)
+            if table == TABLES[0]:
+                symbols[path] = {symbol[1] for symbol in parse(path.read_text()).children('symbol')}
+        if table == TABLES[0] and part not in symbols[path]:
+            errors.append('누락 심볼: ' + identifier)
         details.append(identifier + ' · SHA-256 ' + fingerprints[path])
     return details, sorted(set(errors))
 
@@ -414,7 +425,8 @@ def inspect(base, source, board_name, out, spec, features):
         lines.append('%s · %s건 · 무시 규칙 %s' % (key, sum(map(len, groups)), ', '.join(ignored)))
     export(base, '회로도', sch, out / 'schematic.pdf')
     export(base, '넷리스트', sch, out / 'net.xml', '--format', 'kicadxml')
-    export(base, 'BOM', sch, out / 'bom.csv', '--exclude-dnp')
+    export(base, 'BOM', sch, out / 'bom.csv', '--exclude-dnp', '--fields', 'Reference,Value,Footprint,QUANTITY,DNP',
+           '--labels', 'Refs,Value,Footprint,Qty,DNP', '--ref-delimiter', ',', '--ref-range-delimiter', '')
     board = parse(pcb.read_text())
     lines.append('PCB 형식 ' + board.value('version') + ' · 작성 판본 ' + board.value('generator_version', '미상'))
     lines += rules(board, json.loads(project.read_text()), pair_lines(spec.get('limits', '')), issues)
@@ -430,6 +442,40 @@ def inspect(base, source, board_name, out, spec, features):
     return issues, warnings, lines
 
 
+def assembly(board, out):
+    parts = placements(board)
+    require(all(len(v) == 1 for v in parts.values()), '좌표 대조 실패 · PCB 중복 참조')
+    population = {key: fp for key, (fp,) in parts.items() if 'dnp' not in fp.child('attr')}
+    expected = {key for key, fp in population.items() if 'exclude_from_pos_files' not in fp.child('attr')}
+    counts = {'top': 0, 'bottom': 0}
+    refs, bom = set(), set()
+    with (out / 'positions.csv').open(encoding='utf-8-sig', newline='') as f:
+        for row in csv.DictReader(f):
+            ref, side = row['Ref'], row['Side']
+            require(ref in expected and ref not in refs, '실장 좌표 중복 또는 대상이 아닌 부품: ' + ref)
+            fp = population[ref]
+            require(side in counts and fp.value('layer') == {'top': 'F.Cu', 'bottom': 'B.Cu'}[side],
+                    '실장 면 불일치: ' + ref)
+            x, y = map(float, position(fp)[1:3])
+            require(abs(float(row['PosX']) - x) <= 0.00001 and abs(float(row['PosY']) + y) <= 0.00001,
+                    '실장 좌표 단위·절대 원점 불일치: ' + ref)
+            counts[side] += 1
+            refs.add(ref)
+    require(expected == refs, '실장 좌표 누락: ' + ', '.join(sorted(expected - refs)))
+    with (out / 'bom.csv').open(encoding='utf-8-sig', newline='') as f:
+        for row in csv.DictReader(f):
+            entries = [s.strip() for s in row['Refs'].split(',')]
+            require(all(entries) and len(set(entries)) == len(entries) == int(row['Qty']) and bom.isdisjoint(entries),
+                    'BOM 중복 참조 또는 수량 불일치: ' + row['Refs'])
+            bom.update(entries)
+    required = {key for key, fp in population.items() if 'exclude_from_bom' not in fp.child('attr')}
+    require(required == bom.intersection(parts), 'PCB와 BOM 실장 대상 불일치: ' + ', '.join(sorted(required ^ (bom & parts.keys()))))
+    return ['앞면 %(top)d · 뒷면 %(bottom)d' % counts, 'BOM 수량 %d' % len(bom),
+            '좌표 제외: ' + (', '.join(sorted(parts.keys() - refs)) or '없음'),
+            'BOM 제외: ' + (', '.join(sorted(parts.keys() - bom)) or '없음'),
+            'BOM/좌표 차이 · 별도 부품과 제외 사유 확인: ' + (', '.join(sorted(refs ^ bom)) or '없음')]
+
+
 def package(base, pcb, out):
     gerber = out / 'gerber'
     gerber.mkdir()
@@ -439,8 +485,13 @@ def package(base, pcb, out):
     for side in ('F', 'B'):
         export(base, '조립도', pcb, out / ('assembly-' + side + '.pdf'), '--layers',
                side + '.Fab,' + side + '.SilkS,Edge.Cuts', '--mode-single')
-    files = list(gerber.glob('*.gbr'))
-    require(files and any(gerber.glob('*.drl')), 'Gerber 또는 드릴 누락')
+    files, drills = sorted(gerber.glob('*.gbr')), sorted(gerber.glob('*.drl'))
+    require(files and drills, 'Gerber 또는 드릴 누락')
+    for drill in drills:
+        with drill.open('rb') as f:
+            header = f.read(4096)
+            f.seek(max(0, drill.stat().st_size - 64))
+            require(b'METRIC' in header and f.read().strip().endswith(b'M30'), '드릴 단위·종료 확인 실패')
     functions = []
     for file in files:
         with file.open('rb') as f:
@@ -452,19 +503,11 @@ def package(base, pcb, out):
     for prefix in (b'Copper,L1,Top', b'Profile'):
         require(any(s.startswith(prefix) for s in functions), '앞면 또는 외곽 Gerber 누락')
     require(any(s.startswith(b'Copper,') and b',Bot' in s for s in functions), '뒷면 Gerber 누락')
-    with (out / 'positions.csv').open() as f:
-        positions = list(csv.DictReader(f))
-    with (out / 'bom.csv').open() as f:
-        rows = list(csv.DictReader(f))
-    refs = {r['Ref'] for r in positions}
-    bom = {r['Refs'] for r in rows}
-    all_parts = set(placements(parse(pcb.read_text())))
-    counts = {side: sum(row['Side'] == side for row in positions) for side in ('top', 'bottom')}
-    require(sum(counts.values()) == len(positions) == len(refs), '좌표 면·참조 확인 실패')
-    return ['Gerber %d층 재읽기 · mm · 절대 원점 · 좌표 Y축 반전' % len(files),
-            '앞면 %(top)d · 뒷면 %(bottom)d' % counts, 'BOM 수량 %d' % sum(int(row['Qty']) for row in rows),
-            '좌표 제외: ' + ', '.join(sorted(all_parts - refs)), 'BOM 제외: ' + ', '.join(sorted(all_parts - bom)),
-            'BOM/좌표 대조 필요: ' + ', '.join(sorted(refs ^ bom))]
+    board = parse(pcb.read_text())
+    copper = sum(layer[1].endswith('.Cu') for layer in board.child('layers')[1:])
+    require(sum(s.startswith(b'Copper,') for s in functions) == copper, '동박층 Gerber 수량 불일치')
+    return ['Gerber %d개 · 동박 %d층 · 드릴 %d개 · mm · 절대 원점 · 좌표 Y축 반전' % (len(files), copper, len(drills)),
+            *assembly(board, out)]
 
 
 def hashes(folder):
@@ -522,6 +565,17 @@ def verify(root, expected, allow_busy=False):
     return files
 
 
+def review_gerbers(draft, q):
+    require(draft.get('opened') and q.get('opening') == draft['opened']['id'], '이 후보의 Gerber와 드릴을 다시 열고 검토하세요 (재열기 필요).')
+    require(q.get('confirmed') is True and set(q.get('checks', [])) == REVIEW_ITEMS.keys(),
+            'GerbView 표시와 제조 검토 항목을 모두 대조하고 승인하세요.')
+    evidence = q.get('evidence', '').strip()
+    require(evidence, '실제로 확인한 면·원점·수량과 제외 사유 등 검토 근거를 기록하세요.')
+    return dict(approved=True, gerber_reviewed=True, opened=draft['opened'], checklist=REVIEW_ITEMS,
+                evidence=evidence, approved_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                files=draft['files'], external_transfer=False)
+
+
 def perform(action, q):
     root = Path(q['root']).resolve(strict=True)
     require(root.is_dir(), '프로젝트 폴더를 선택하세요.')
@@ -542,7 +596,7 @@ def perform(action, q):
     editing = work / 'edit'
     metadata = work / 'state.json'
     if is_copy:
-        require(metadata.is_file() and not editing.is_symlink(), '작업 사본이 없습니다.')
+        require(metadata.is_file() and not metadata.is_symlink() and editing.is_dir() and not editing.is_symlink(), '작업 사본이 없습니다.')
         state = json.loads(metadata.read_text())
         require(state['root'] == str(root) and state['board'] == board, '다른 프로젝트의 사본입니다.')
         if action == 'discard':
@@ -562,7 +616,10 @@ def perform(action, q):
     selected, locks, links = inventory(editing) if is_copy else (files, busy, external)
     require(not links and (not locks or action == 'check'), '사본 편집기를 닫고 외부 링크를 제거하세요.')
     current = revision(selected)
-    if action in ('move', 'undo', 'draft', 'approve', 'reopen', 'model'):
+    if action == 'resume':
+        return dict(token=token, current=current, folder=str(editing), spec=state.get('spec', {}),
+                    info=['저장된 사본과 조건을 불러왔습니다. 제조본은 다시 대조하고 승인하세요.'])
+    if action in ('move', 'undo', 'draft', 'approve', 'reopen', 'model', 'save'):
         require(q.get('current') == current, '사본 판본 변경 · 대조를 다시 실행하세요.')
     details, errors = libraries(source, selected)
     require(not any(e.startswith('외부') for e in errors), '외부 경로 또는 누락 시트 차단: ' + ', '.join(errors))
@@ -572,13 +629,19 @@ def perform(action, q):
         try:
             copy_design(root, files, editing)
             verify(root, current)
-            save(metadata, dict(root=str(root), revision=current, board=board, moves={}))
+            save(metadata, dict(root=str(root), revision=current, board=board, moves={}, spec=spec))
         except (OSError, ValueError):
             shutil.rmtree(work)
             raise
         return dict(token=work.name[-32:], folder=str(editing), current=current, info=['사본 생성 · KiCad에서 사본만 편집하세요.'])
     require(board in selected, '사본의 PCB 이름이 변경되었습니다.')
     pcb = source / board
+    if action == 'save':
+        state.update(spec=spec)
+        state.pop('draft', None)
+        state.pop('review', None)
+        save(metadata, state)
+        return dict(info=['설계 조건과 검토 근거를 임시 사본에 저장했습니다. 다시 대조하세요.'])
     if action in ('move', 'undo'):
         ref = q['ref'].strip()
         if action == 'undo':
@@ -606,15 +669,21 @@ def perform(action, q):
                 and q.get('draft') == draft.get('id'), '검사 판본·조건이 다릅니다. 제조 후보를 다시 생성하세요.')
         folder = work / draft['id']
         require(not folder.is_symlink() and hashes(folder) == draft['files'], '제조 후보 파일 변경 감지')
+        require(not errors and state.get('clear'), '필수 오류를 해결한 다음 다시 검사하세요.')
         if action == 'reopen':
-            require(VIEWER.exists(), 'GerbView를 찾지 못했습니다.')
-            result = subprocess.run(['/usr/bin/open', '-a', VIEWER, *sorted((folder / 'gerber').glob('*.gbr'))],
+            draft.pop('opened', None)
+            save(metadata, state)
+            require(VIEWER.is_dir(), 'GerbView를 찾지 못했습니다.')
+            names = sorted(k for k in draft['files'] if k.startswith('gerber/') and k.endswith(('.gbr', '.drl')))
+            result = subprocess.run(['/usr/bin/open', '-n', '-a', VIEWER, *(folder / name for name in names)],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
             require(not result.returncode, 'GerbView 열기 실패')
-            draft['opened'] = True
+            require(hashes(folder) == draft['files'], '열기 중 제조 후보 파일 변경 감지')
+            draft['opened'] = dict(id=uuid.uuid4().hex, files=names, requested_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
             save(metadata, state)
-            return dict(info=['GerbView에서 앞뒷면과 원점·외곽을 확인하세요.'])
-        require(draft.get('opened') and q.get('confirmed') is True and not errors, 'Gerber 재열기와 필수 검토 승인 필요')
+            return dict(opening=draft['opened']['id'], checklist=REVIEW_ITEMS, files=names,
+                        info=['GerbView에 열기를 요청했습니다. 화면에 모든 층과 드릴이 표시되는지 직접 확인하세요.'])
+        approval = review_gerbers(draft, q)
         dest = Path(q['destination']).resolve(strict=True)
         require(dest.is_dir() and not dest.is_relative_to(root) and not dest.is_relative_to(work), '원본·사본 밖의 새 저장 위치를 선택하세요.')
         target = dest / ('KiCad-' + draft['id'])
@@ -625,9 +694,10 @@ def perform(action, q):
             require(hashes(staged) == draft['files'], '복사 중 제조 파일 변경')
             verify(root, state['revision'])
             verify(editing, current)
-            save(staged / 'approval.json', dict(approved=True, gerber_reviewed=True, files=draft['files'],
-                                               external_transfer=False))
+            save(staged / 'approval.json', approval)
             staged.rename(target)
+        state.pop('draft')
+        save(metadata, state)
         return dict(folder=str(target), info=['제조본 확정 · 발주 또는 전송 권한은 포함되지 않습니다.'])
     require(action in ('check', 'review', 'draft', 'model'), '지원하지 않는 작업')
     if not is_copy:
@@ -653,8 +723,7 @@ def perform(action, q):
                 _, _, old = inspect(base, original, board, folder / 'original', spec, features)
                 changes = list(difflib.unified_diff(old, info, '원본', '사본', lineterm='')) + compare(folder / 'original', folder)
                 info = ['변경 파일: ' + ', '.join(sorted(k for k in set(files) | set(selected) if files.get(k) != selected.get(k))), *changes, *info]
-                state['review'] = review_key
-                state['clear'] = not issues
+                state.update(review=review_key, clear=not issues, spec=spec)
             if action == 'draft':
                 require(not issues, '필수 오류를 해결하고 설계 검토를 승인하세요.')
                 info = package(base, snap / board, folder)

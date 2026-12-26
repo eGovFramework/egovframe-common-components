@@ -22,25 +22,19 @@ struct DeviceDeskMobile: View {
     @ViewState private var code = ""
     @ViewState private var pairingOwner = false
     @ViewState private var knownNetwork = false
-    @ViewState private var mirroring: NSRunningApplication?
+    @ViewState private var lastPhone: DeskPhone?
     @ViewState private var mirrorOwner = false
     @ViewState private var mirrorInput = false
-    @ViewState private var closed = false
-    @ViewState private var launching = false
     private var devices: [DeskPhone] { model.mobile?.rows ?? [] }
     private var selected: DeskPhone? { devices.first { $0.id == selection } }
-    private var locked: Bool { model.busy || !model.session.isEmpty || mirroring != nil || launching }
+    private var locked: Bool { model.busy || !model.session.isEmpty }
     private var groups: [String] { Set(devices.map(\.device)).sorted() }
     private var mirrorURL: URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.ScreenContinuity") }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if mirroring != nil {
-                    HStack {
-                        Text("iPhone 미러링 · 입력 대상은 Apple에서 관리합니다.")
-                        Spacer()
-                        Button("미러링 종료", role: .destructive) { stopMirror() }
-                    }
+                if let lastPhone, !locked, selection.isEmpty {
+                    recovery(lastPhone)
                 }
                 listing.disabled(locked)
                 if let phone = selected {
@@ -56,27 +50,43 @@ struct DeviceDeskMobile: View {
             }.padding(.bottom)
         }
         .onChange(of: selection) { _, _ in reset() }
-        .onChange(of: model.session) { _, token in if token.isEmpty { reset(); selection = "" } }
-        .onChange(of: devices.map(\.id)) { _, ids in if !ids.contains(selection) { selection = "" } }
-        .onAppear { closed = false }
-        .onDisappear { closed = true; code = ""; stopMirror() }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { note in
-            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-               app.processIdentifier == mirroring?.processIdentifier { mirroring = nil; mirrorInput = false; mirrorOwner = false }
+        .onChange(of: model.session) { _, token in
+            if token.isEmpty { clearApprovals() }
+        }
+        .onChange(of: model.inventoryRevision) { _, _ in clearApprovals() }
+        .onChange(of: owner) { _, allowed in if !allowed { reset() } }
+        .onChange(of: network) { _, allowed in if !allowed { reset() } }
+        .onDisappear { clearApprovals(); lastPhone = nil }
+    }
+    private func recovery(_ previous: DeskPhone) -> some View {
+        let matches = devices.filter { $0.device == previous.device && $0.ready }
+        return DeskSection(title: "세션 종료 · " + previous.label) {
+            Text("입력과 녹화를 다시 시작하지 않습니다. 같은 기기라도 경로와 권한을 다시 선택하세요.")
+            if matches.isEmpty {
+                Text("케이블과 기기 승인을 확인하거나 무선 디버깅 화면의 새 연결 주소로 연결하세요.")
+            }
+            HStack {
+                ForEach(matches) { phone in
+                    Button(phone.route + " 다시 선택") { selection = phone.id; lastPhone = nil }
+                }
+                Button("연결 다시 확인") { model.refresh() }
+                Button("닫기") { lastPhone = nil }
+            }
         }
     }
     private var listing: some View {
         DeskSection(title: "연결 기기 · 경로 하나를 선택하세요") {
             if let inventory = model.mobile {
-                if groups.isEmpty { Text("표시할 기기가 없습니다. 케이블·신뢰·무선 디버깅 상태를 확인하세요.") }
+                ForEach(inventory.warnings, id: \.self) { warning in Text(warning).foregroundStyle(.orange) }
+                if groups.isEmpty && inventory.warnings.isEmpty { Text("표시할 기기가 없습니다. 케이블·신뢰·무선 디버깅 상태를 확인하세요.") }
                 ForEach(groups, id: \.self) { device in
                     let rows = devices.filter { $0.device == device }
                     VStack(alignment: .leading, spacing: 6) {
                         Text("\(rows.first?.title ?? "") · \(device.prefix(6))").bold()
                         ForEach(rows) { phone in
                             HStack {
-                                Button { selection = phone.id } label: {
-                                    Label(phone.route, systemImage: selection == phone.id ? "checkmark.circle.fill" : "circle")
+                                Button { selection = phone.id; lastPhone = nil } label: {
+                                    Label(phone.route + " · " + String(phone.id.prefix(6)), systemImage: selection == phone.id ? "checkmark.circle.fill" : "circle")
                                 }.buttonStyle(.plain)
                                 Text(phone.status).foregroundStyle(.secondary)
                                 Spacer()
@@ -92,7 +102,10 @@ struct DeviceDeskMobile: View {
         }
     }
     private func capability(_ phone: DeskPhone, _ list: DeskMobile) -> String {
-        if !phone.android { return phone.route == "USB" ? "QuickTime 보기 전용 · 입력 불가" : "입력은 Apple 미러링에서 별도 승인" }
+        if !phone.android {
+            if phone.route == "USB" { return "QuickTime 보기 전용 · 입력 불가" }
+            return phone.route == "Wi-Fi" ? "입력은 Apple 미러링에서 별도 승인" : "지원 불가"
+        }
         if !phone.ready || !list.scrcpy { return "화면 지원 불가" }
         return selection == phone.id && manufacturer && input && owner && (phone.route == "USB" || network) ? "제어 가능" : "보기 전용"
     }
@@ -107,6 +120,11 @@ struct DeviceDeskMobile: View {
                 }.disabled(!owner || (phone.route != "USB" && !network))
             } else {
                 Text(phone.android ? "기기에서 USB 디버깅과 이 컴퓨터를 승인하세요. 자동 검색된 무선 기기는 아래 연결 주소로 직접 연결하세요." : "Finder에서 신뢰를 승인하세요. 개발 앱은 Xcode 개발자 모드와 별도 연결 승인이 필요합니다.")
+            }
+            if phone.disconnectable {
+                Button("선택한 무선 연결 해제", role: .destructive) {
+                    model.perform(request("disconnect", phone)) { _ in selection = ""; model.refresh() }
+                }.disabled(!owner || !network)
             }
         }
     }
@@ -126,9 +144,6 @@ struct DeviceDeskMobile: View {
         HStack {
             Button(input ? "이 기기 제어 시작" : "보기 전용 시작") { start(phone) }
                 .disabled(model.mobile?.scrcpy != true)
-            if phone.route != "USB" {
-                Button("무선 연결 해제") { model.perform(request("disconnect", phone)) { _ in selection = ""; model.refresh() } }
-            }
         }
         HStack {
             Toggle("선택 파일 1개 전송 승인", isOn: $transfer)
@@ -180,7 +195,11 @@ struct DeviceDeskMobile: View {
             HStack {
                 Toggle("본인 iPhone 확인", isOn: $mirrorOwner)
                 Toggle("Apple 미러링 입력 승인", isOn: $mirrorInput)
-                Button("iPhone 미러링 열기") { openMirror() }
+                Button("iPhone 미러링 열기") {
+                    guard let mirrorURL else { return }
+                    lastPhone = nil
+                    model.startMirror(at: mirrorURL)
+                }
                     .disabled(!mirrorOwner || !mirrorInput || mirrorURL == nil || !selection.isEmpty)
                 Link("지원 조건", destination: URL(string: "https://support.apple.com/ko-kr/120421")!)
             }
@@ -221,7 +240,8 @@ struct DeviceDeskMobile: View {
             guard panel.runModal() == .OK, let file = panel.url else { return }
             payload["file"] = file.path
         }
-        model.start(payload, label: phone.label + (input ? " · 입력" : " · 보기 전용") + (record ? " · 녹화" : ""))
+        lastPhone = phone
+        model.start(payload, label: phone.label + (input && manufacturer ? " · 입력" : " · 보기 전용") + (record ? " · 녹화" : ""))
     }
     private func pickFile(_ phone: DeskPhone, apk: Bool) {
         let panel = NSOpenPanel(); panel.allowsMultipleSelection = false
@@ -242,21 +262,9 @@ struct DeviceDeskMobile: View {
         }
         NSWorkspace.shared.open(url)
     }
-    private func openMirror() {
-        guard let url = mirrorURL else { return }
-        guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.ScreenContinuity").isEmpty else {
-            model.notice = "이미 실행 중입니다. 기존 Apple 미러링을 먼저 종료하세요."; return
-        }
-        launching = true
-        Task { @MainActor in
-            defer { launching = false }
-            do {
-                let app = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
-                if closed { app.terminate() } else { mirroring = app }
-            } catch { model.notice = "Apple 미러링을 실행하지 못했습니다. 지원 조건을 확인하세요." }
-        }
-    }
-    private func stopMirror() {
-        if let app = mirroring, !app.isTerminated && !app.terminate() { model.notice = "미러링 앱에서 직접 종료해 주세요." }
+    private func clearApprovals() {
+        selection = ""; reset()
+        pairingOwner = false; knownNetwork = false; code = ""
+        mirrorOwner = false; mirrorInput = false
     }
 }

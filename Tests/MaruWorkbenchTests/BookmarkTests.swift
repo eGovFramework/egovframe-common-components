@@ -110,6 +110,214 @@ struct BookmarkTests {
         #expect(next.profiles[0].entries.contains { $0.title == "Keep" })
     }
 
+    private func browserSnapshot() -> BookmarkSnapshot {
+        BookmarkSnapshot(profile: "first", store: "account:one", root: "selected", ancestors: ["root", "bar"], folder: "개발", rows: [
+            .init(id: "docs", order: 0, title: "문서"),
+            .init(id: "link", parent: "docs", order: 0, title: "Guide", address: "https://example.org/Guide"),
+            .init(id: "empty", order: 1, title: "자료")
+        ], sequence: 1)
+    }
+
+    private func connected(_ snapshot: BookmarkSnapshot) throws -> BookmarkProfile {
+        BookmarkProfile(browser: "Firefox", name: "Test", scope: snapshot.folder, writable: true, entries: try snapshot.imported(), source: snapshot)
+    }
+
+    @Test func accountAndSubtreeIsolationAcrossRegistrations() throws {
+        let original = browserSnapshot()
+        var library = BookmarkLibrary()
+        let a = try connected(original)
+        try library.put(a)
+        var alias = original
+        alias.profile = "second"
+        alias.root = "another"
+        alias.store = "  ACCOUNT:One "
+        let duplicate = try connected(alias)
+        #expect(throws: BookmarkIssue.self) { try library.put(duplicate) }
+        var nested = original
+        nested.root = "docs"
+        nested.ancestors.append(original.root)
+        nested.rows = [.init(id: "link", order: 0, title: "Guide", address: "https://example.org/Guide")]
+        let child = try connected(nested)
+        #expect(throws: BookmarkIssue.self) { try library.put(child) }
+        var revoked = original
+        revoked.sequence = 2
+        revoked.rows = []
+        #expect(throws: BookmarkIssue.self) { try BookmarkReview(library, refreshing: a, from: revoked) }
+        var moved = original
+        moved.sequence = 2
+        moved.ancestors[1] = "managed"
+        #expect(throws: BookmarkIssue.self) { try BookmarkReview(library, refreshing: a, from: moved) }
+        #expect(library.profiles.map(\.id) == [a.id])
+    }
+
+    @Test func interruptedBrowserWriteResumesOnlyUnappliedChanges() throws {
+        let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let disk = BookmarkDisk(directory: dir)
+        let original = browserSnapshot()
+        var a = try connected(original)
+        let added = BookmarkEntry(order: 2, title: "New", address: "https://example.org/new", tags: "local")
+        a.entries.append(added)
+        a.entries[1].title = "Offline"
+        let exported = try original.patch(a)
+        a.pendingPatch = exported.operation
+        var library = BookmarkLibrary()
+        try library.put(a)
+        _ = try disk.save(library, replacing: BookmarkLibrary())
+        library = try disk.load()
+        let pending = library.profiles[0]
+        #expect(pending.pendingPatch == exported.operation)
+        #expect(throws: BookmarkIssue.self) { try original.patch(pending) }
+        #expect(throws: BookmarkIssue.self) { try BookmarkReview(library, refreshing: pending, from: original) }
+
+        var actual = original
+        actual.sequence = 3
+        actual.operation = UUID()
+        #expect(throws: BookmarkIssue.self) { try BookmarkReview(library, refreshing: pending, from: actual) }
+        actual.operation = exported.operation
+        actual.rows.append(.init(id: "created", order: 2, title: added.title, address: added.address, createdFrom: added.id))
+        let resume = try BookmarkReview(library, refreshing: pending, from: actual)
+        #expect(resume.changes.map(\.choice) == [.left])
+        try resume.apply(to: &library, allowDeletion: false)
+        let resumed = library.profiles[0]
+        #expect(resumed.pendingPatch == nil)
+        #expect(resumed.entries.first { $0.origin == "created" }?.tags == "local")
+        let remaining = try actual.patch(resumed)
+        #expect(remaining.delta.changed == 1)
+        #expect(remaining.delta.deleted == 0)
+        #expect(remaining.desired.map(\.id) == ["docs", "link", "empty", "created"])
+        actual.sequence = 5
+        actual.rows[1].title = "Offline"
+        let done = try BookmarkReview(library, refreshing: resumed, from: actual)
+        #expect(done.changes.isEmpty)
+        try done.apply(to: &library, allowDeletion: false)
+        let noChange = try actual.patch(library.profiles[0])
+        #expect(noChange.delta.changed == 0)
+        #expect(noChange.delta.deleted == 0)
+    }
+
+    @Test func missingCreateReceiptRequiresPairingBeforeRetry() throws {
+        let original = browserSnapshot()
+        var a = try connected(original)
+        let addition = BookmarkEntry(order: 2, title: "New", address: "https://example.org", note: "local note")
+        a.entries.append(addition)
+        a.pendingPatch = try original.patch(a).operation
+        var library = BookmarkLibrary()
+        try library.put(a)
+        var actual = original
+        actual.sequence = 3
+        actual.rows.append(.init(id: "discovered", order: 2, title: "Renamed", address: "https://example.org/"))
+        var review = try BookmarkReview(library, refreshing: library.profiles[0], from: actual)
+        #expect(review.changes.map(\.choice) == [.skip, .skip])
+        let browser = try #require(review.changes.first { $0.left == nil })
+        review.pair(addition.id, with: browser.id)
+        let index = try #require(review.changes.firstIndex { $0.id == addition.id })
+        review.changes[index].choice = .right
+        try review.apply(to: &library, allowDeletion: false)
+        let resumed = library.profiles[0]
+        #expect(resumed.entries.first { $0.origin == "discovered" }?.note == "local note")
+        let retry = try actual.patch(resumed)
+        #expect(retry.delta.changed == 0)
+        #expect(retry.delta.deleted == 0)
+    }
+
+    @Test func keepBothAfterConcurrentDeleteAndRename() throws {
+        let a = try fixture(), b = try fixture()
+        var library = BookmarkLibrary(profiles: [a, b])
+        let baseline = try BookmarkReview(library, link: BookmarkLink(left: a.id, right: b.id, bilateral: true))
+        try baseline.apply(to: &library, allowDeletion: false)
+        library.profiles[0].entries.removeLast()
+        library.profiles[1].entries[4].title = "New name"
+        var conflict = try BookmarkReview(library, link: library.links[0])
+        let index = try #require(conflict.changes.firstIndex { $0.left == nil })
+        conflict.changes[index].choice = .both
+        try conflict.apply(to: &library, allowDeletion: false)
+        for profile in library.profiles {
+            let titles = profile.entries.filter { $0.address == "https://example.org/other" }.map(\.title)
+            #expect(titles.sorted() == ["New name", "Other"])
+        }
+        let again = try BookmarkReview(library, link: library.links[0])
+        #expect(again.changes.isEmpty)
+    }
+
+    @Test func browserReconciliationProtectsLocalEditsAfterDeletion() throws {
+        let original = browserSnapshot()
+        var a = try connected(original)
+        var library = BookmarkLibrary()
+        a.entries[1].title = "오프라인 이름"
+        try library.put(a)
+        var moved = original
+        moved.sequence = 2
+        var row = moved.rows.remove(at: 1)
+        row.parent = "empty"
+        moved.rows.append(row)
+        let merge = try BookmarkReview(library, refreshing: library.profiles[0], from: moved)
+        #expect(merge.changes.map(\.choice) == [.merge])
+        try merge.apply(to: &library, allowDeletion: false)
+        let merged = library.profiles[0]
+        #expect(merged.entries.first { $0.origin == "link" }?.parent == a.entries[2].id)
+        #expect(merged.entries.first { $0.origin == "link" }?.title == "오프라인 이름")
+        var deleted = moved
+        deleted.sequence = 3
+        deleted.rows.removeLast()
+        var conflict = try BookmarkReview(library, refreshing: merged, from: deleted)
+        #expect(conflict.changes.map(\.choice) == [.skip])
+        #expect(throws: BookmarkIssue.self) { try conflict.apply(to: &library, allowDeletion: false) }
+        #expect(library.profiles[0] == merged)
+        conflict.changes[0].choice = .left
+        try conflict.apply(to: &library, allowDeletion: false)
+        let recreate = try deleted.patch(library.profiles[0])
+        #expect(recreate.desired.last?.id == "new:\(a.entries[1].id.uuidString)")
+        #expect(recreate.desired.last?.parent == "empty")
+    }
+
+    @Test func bilateralAddReorderAndRenameConverge() throws {
+        let source = browserSnapshot()
+        var other = source
+        other.profile = "second"
+        other.store = "account:two"
+        var library = BookmarkLibrary()
+        try library.put(connected(source))
+        try library.put(connected(other))
+        let a = library.profiles[0], b = library.profiles[1]
+        let link = BookmarkLink(left: a.id, right: b.id, bilateral: true)
+        let baseline = try BookmarkReview(library, link: link)
+        try baseline.apply(to: &library, allowDeletion: false)
+        var edit = BookmarkEdit(profile: library.profiles[1], ids: [b.entries[2].id], parent: nil)
+        edit.index = 1
+        edit.move = true
+        try library.put(edit.result())
+        library.profiles[0].entries[1].title = "Renamed"
+        library.profiles[0].entries.append(BookmarkEntry(order: 2, title: "One", address: "https://example.org/one"))
+        library.profiles[1].entries.append(BookmarkEntry(order: 2, title: "Two", address: "https://example.org/two"))
+        let changes = try BookmarkReview(library, link: library.links[0])
+        try changes.apply(to: &library, allowDeletion: false)
+        for profile in library.profiles {
+            #expect(profile.ordered().map(\.title) == ["자료", "문서", "Renamed", "One", "Two"])
+            #expect(profile.ordered().map(\.order) == [0, 1, 0, 2, 3])
+        }
+        let next = try BookmarkReview(library, link: library.links[0])
+        #expect(next.changes.isEmpty)
+    }
+
+    @Test func rollbackRemovesOnlyTheJustRestoredCopy() throws {
+        let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let disk = BookmarkDisk(directory: dir)
+        let original = try fixture()
+        var edited = original
+        edited.entries.remove(at: 1)
+        edited.entries.append(.init(order: 2, title: "Later", address: "https://example.org/later"))
+        let before = try disk.save(BookmarkLibrary(profiles: [edited]), replacing: BookmarkLibrary())
+        var restore = before
+        try restore.restore(original, item: original.entries[0].id)
+        let after = try disk.save(restore, replacing: before)
+        #expect(after.profiles[0].entries.contains(original.entries[1]))
+        let undone = try disk.undoRestore(after)
+        #expect(undone.profiles == before.profiles)
+        #expect(throws: BookmarkIssue.self) { try disk.undoRestore(after) }
+    }
+
     @Test func extensionIdentityAndPolicy() throws {
         let row = BookmarkSnapshot.Row(id: "42", order: 0, title: "Example", address: "https://example.org")
         var snapshot = BookmarkSnapshot(profile: "test", store: "account:test", root: "folder", ancestors: ["root"], folder: "Folder", rows: [row])

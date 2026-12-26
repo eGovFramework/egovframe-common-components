@@ -44,12 +44,40 @@ class EvidenceTests(unittest.TestCase):
             op.dispatch(self.db,'add',data)
             if title=='수정 전':
                 prior=row
-                op.dispatch(self.db,'review',dict(row,verdict='영향 없음',note='버전 대조'))
+                op.dispatch(self.db,'review',dict(row,verdict='영향 없음',note='버전 대조',product='시험',version='2',response='미정',proof=''))
         self.assertEqual('정정 · 재검토',row['status'])
         self.assertEqual(2,len(op.dispatch(self.db,'history',row)['rows']))
         with self.assertRaises(ValueError):
             op.dispatch(self.db,'review',dict(prior,verdict='검증 완료',note='구판'))
         self.assertEqual(1,len(feeds.listing(self.db,{'term':'cve-2025-0001'})))
+
+    def test_patch_requires_matching_kev_and_current_verification(self):
+        data=dict(source='KISA',title='안내 CVE-2025-0001',url='https://boho.or.kr/kr/?nttId=33')
+        row=op.dispatch(self.db,'add',data)['rows'][0]
+        review=dict(row,verdict='영향 확인',product='배포본',version='2.0',note='대조',response='적용 대기',proof='')
+        op.dispatch(self.db,'review',review)
+        def group(scope):
+            return feeds.listing(self.db,dict(scope=scope))
+        self.assertEqual('2.0',group('패치 대기')[0]['patch']['version'])
+        for ref in ('CVE-2025-00010','CVE-2025-0001'):
+            op.dispatch(self.db,'add',dict(source='KEV',title=ref,url='https://cisa.gov/kev/'+ref))
+            self.assertEqual(int(ref==data['title'].split()[1]),len(group('긴급 검토')))
+        op.dispatch(self.db,'review',review)
+        self.assertEqual([(True,1)],[(event['warning'],event['count']) for event in op.events(self.db)])
+        self.assertNotIn('배포본',op.events(self.db)[0]['title'])
+        verified=dict(review,response='검증 완료',proof='재시작 후 재검사',buildChecked=True,
+                      restartChecked=True,serviceChecked=True,regressionChecked=True)
+        with self.assertRaises(ValueError):
+            op.dispatch(self.db,'review',dict(verified,serviceChecked=False))
+        op.dispatch(self.db,'review',verified)
+        self.assertFalse(op.events(self.db)[0]['warning'])
+        self.assertFalse(group('긴급 검토'))
+        self.assertEqual('재시작 후 재검사',group('검증 완료')[0]['patch']['proof'])
+        op.dispatch(self.db,'add',dict(data,title='정정 CVE-2025-0001'))
+        self.assertFalse(group('검증 완료'))
+        self.assertEqual('재검증 필요',group('정정됨')[0]['patch']['response'])
+        with self.assertRaises(ValueError):
+            op.dispatch(self.db,'review',verified)
 
     def test_evidence_tracks_corrections_but_preserves_personal_edits(self):
         with patch.object(op,'ROOT',self.root):
@@ -113,6 +141,53 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(2,op.events(self.db,True)[0]['count'])
         op.dispatch(self.db,'ack',op.events(self.db)[0])
         self.assertFalse(op.events(self.db,True))
+
+    def test_background_collects_registered_log_without_feed_fetch(self):
+        path=self.root/'audit.jsonl'
+        path.write_bytes(b'')
+        op.dispatch(self.db,'register',dict(path=str(path),kind='audit',interval=60))
+        op.put(self.db,'watch.NVD','1')
+        path.write_text('{"event":"audit stopped","account":"private-value"}\n')
+        with patch.object(feeds,'fetch',side_effect=AssertionError('network')):
+            result=op.dispatch(self.db,'tick',dict(background=True,routes=['ntfy']))
+        self.assertEqual([True],[item['warning'] for item in result['deliveries']['ntfy']])
+        self.assertNotIn('private-value',json.dumps(result))
+        self.assertIn('백그라운드',op.monitoring_status(self.db))
+        op.put(self.db,'logCheck','1')
+        self.assertIn('수집 지연',op.monitoring_status(self.db))
+
+    def test_failed_path_retries_without_echo_or_resending_local(self):
+        routes=['local','ntfy']
+        op.emit(self.db,'service','error','오류')
+        op.emit(self.db,'ntfy','inbound','수신')
+        with patch.object(op.time,'time',return_value=1000) as clock:
+            batch=op.claim_deliveries(self.db,routes)
+            self.assertEqual(['service.error'],[x['id'] for x in batch['ntfy']])
+            op.dispatch(self.db,'delivered',dict(routes=routes,route='local',
+                        counts={x['id']:x['count'] for x in batch['local']}))
+            self.assertEqual({},op.claim_deliveries(self.db,routes))
+            for now in (1060,1360):
+                clock.return_value=now
+                self.assertEqual(['ntfy'],list(op.claim_deliveries(self.db,routes)))
+            clock.return_value=1660
+            self.assertFalse(op.claim_deliveries(self.db,routes))
+            self.assertEqual(1,op.dispatch(self.db,'events',{})['deferred'])
+            op.dispatch(self.db,'retry',{})
+            self.assertEqual(['ntfy'],list(op.claim_deliveries(self.db,routes)))
+            op.dispatch(self.db,'delivered',dict(route='ntfy',routes=routes,counts={'service.error':1}))
+            self.assertEqual([],op.events(self.db,True))
+
+    def test_old_receipt_cannot_suppress_escalation_or_reopened_event(self):
+        request=dict(routes=['local'],route='local',counts={'log.a':1})
+        op.emit(self.db,'log','a','무활동',False)
+        op.claim_deliveries(self.db,['local'])
+        op.emit(self.db,'log','a','중단',True)
+        op.dispatch(self.db,'delivered',request)
+        newer=op.claim_deliveries(self.db,['local'])['local'][0]
+        self.assertEqual(2,newer['count'])
+        op.dispatch(self.db,'ack',newer)
+        op.emit(self.db,'log','a','다시 중단',True)
+        self.assertEqual(3,op.claim_deliveries(self.db,['local'])['local'][0]['count'])
 
     def test_country_rules(self):
         base=dict(address='::ffff:8.8.8.8',deny='8.8.8.0/24',permit='',countries='KR',blocked='')

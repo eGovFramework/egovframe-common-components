@@ -1,6 +1,7 @@
 import SwiftUI
 import UserNotifications
 import Security
+import LocalAuthentication
 import CryptoKit
 
 struct RenewalWorkspace: View {
@@ -26,6 +27,10 @@ struct OperationItem: Decodable, Identifiable {
     let warning: Bool
     let url, revision: String?
     let count: Int?
+    struct Patch: Decodable {
+        var verdict = "근거 부족", product = "", version = "", response = "미정", note = "", proof = ""
+    }
+    var patch: Patch?
 }
 
 struct OperationResult: Decodable {
@@ -37,6 +42,9 @@ struct OperationResult: Decodable {
     let message: String
     let assets: [OperationItem]?
     let sources: [Publisher]?
+    let deliveries: [String:[OperationItem]]?
+    let heartbeat: String?
+    let deferred: Int?
 }
 
 enum OperationsEvent {
@@ -59,7 +67,8 @@ enum OperationsEvent {
     @MainActor static func runScheduled(_ sprint: SprintStore) async {
         async let monitoring: Void = monitor()
         async let storage: Void = scheduleStorage(sprint)
-        _ = await (monitoring, storage)
+        async let sharing: Void = DeviceDeskModel.monitorSharing()
+        _ = await (monitoring, storage, sharing)
     }
 
     @MainActor private static func scheduleStorage(_ sprint: SprintStore) async {
@@ -89,10 +98,7 @@ enum OperationsEvent {
         defer { channel.running = false; channel.stopSubscription() }
         while !Task.isCancelled {
             do {
-                let result = try await request("tick")
-                if !result.rows.isEmpty {
-                    try await channel.deliver(result.rows)
-                }
+                try await IncidentMonitor.collect(background: false)
             } catch let error as NtfyTransport.Failure { channel.status = error.localizedDescription }
             catch { channel.status = "수집 또는 통지 보류 · 연결과 권한을 확인하세요." }
             do { try await Task.sleep(for: .seconds(60)) } catch { return }
@@ -170,14 +176,19 @@ private final class NoNtfyRedirects: NSObject, URLSessionTaskDelegate {
         defaults.set(address, forKey: "incidentTopic")
         defaults.set(mode, forKey: "incidentMode")
         defaults.set(local, forKey: "incidentLocal")
-        status = "알림 설정 저장됨 · 앱 실행 중에만 자동 조회"
+        status = "알림 설정 저장됨 · 실시간 구독은 앱 실행 중에만 동작합니다."
         restartSubscription()
     }
 
-    private func transport(read: Bool) throws -> NtfyTransport {
+    private func transport(read: Bool, background: Bool = false) throws -> NtfyTransport {
         var value: CFTypeRef?
-        let match: [String:Any] = [kSecClass as String:kSecClassGenericPassword,kSecAttrAccount as String:NSUserName(),
+        var match: [String:Any] = [kSecClass as String:kSecClassGenericPassword,kSecAttrAccount as String:NSUserName(),
                                    kSecAttrService as String:service(address),kSecReturnData as String:true]
+        if background {
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            match[kSecUseAuthenticationContext as String] = context
+        }
         guard SecItemCopyMatching(match as CFDictionary,&value)==errSecSuccess, let data=value as? Data,
               let access=try? JSONDecoder().decode(Access.self,from:data),
               let token=read ? access.subscribe : access.publish else {
@@ -186,9 +197,9 @@ private final class NoNtfyRedirects: NSObject, URLSessionTaskDelegate {
         return NtfyTransport(session:session,url:try Self.endpoint(address),token:token)
     }
 
-    private func publish(_ message:String, urgent:Bool) async throws {
+    private func publish(_ message:String, urgent:Bool, background:Bool = false) async throws {
         guard publishing == nil else { throw SprintIssue("발행 중입니다.") }
-        let writer=try transport(read:false)
+        let writer=try transport(read:false, background:background)
         let task=Task { try await writer.publish(message,urgent:urgent) }
         publishing=task
         defer { publishing=nil }
@@ -209,22 +220,31 @@ private final class NoNtfyRedirects: NSObject, URLSessionTaskDelegate {
         status = "서버 접수 · 휴대폰의 실제 알림 수신을 확인하세요."
     }
 
-    func deliver(_ rows: [OperationItem]) async throws {
-        guard local || mode == "발행" || mode == "양방향" else { return }
-        let incoming = rows.filter { !$0.id.hasPrefix("ntfy.") }
-        let message = "WorkBench 사건 \(incoming.count)건 · 긴급 \(incoming.filter(\.warning).count)건"
-        if local {
-            let item = UNMutableNotificationContent()
-            item.title = "WorkBench 사건함"
-            item.body = "새 알림 \(rows.count)건 · 긴급 \(rows.filter(\.warning).count)건"
-            item.sound = .default
-            try await UNUserNotificationCenter.current().add(.init(identifier: "operations."+rows[0].id, content: item, trigger: nil))
+    func deliver(_ batches: [String:[OperationItem]], routes: [String], background: Bool) async throws {
+        var failure: Error?
+        for route in routes {
+            guard let rows = batches[route], !rows.isEmpty else { continue }
+            do {
+                let message = "WorkBench 사건 \(rows.count)건 · 긴급 \(rows.filter(\.warning).count)건"
+                if route == "local", local {
+                    let center = UNUserNotificationCenter.current()
+                    let settings = await center.notificationSettings()
+                    guard [.authorized, .provisional].contains(settings.authorizationStatus) else {
+                        throw SprintIssue("시스템 설정에서 알림 권한을 확인하세요.")
+                    }
+                    let item = UNMutableNotificationContent()
+                    item.title = "WorkBench 사건함"
+                    item.body = message
+                    item.sound = .default
+                    try await center.add(.init(identifier: "operations."+rows[0].id, content: item, trigger: nil))
+                } else if route == "ntfy", mode == "발행" || mode == "양방향" {
+                    try await publish(message, urgent: rows.contains(where:\.warning), background: background)
+                } else { continue }
+                let counts = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.count ?? 0) })
+                _ = try await OperationsEvent.request("delivered", ["route":route, "routes":routes, "counts":counts])
+            } catch { failure = error }
         }
-        if !incoming.isEmpty && (mode == "발행" || mode == "양방향") {
-            try await publish(message,urgent:incoming.contains(where:\.warning))
-        }
-        let counts = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.count ?? 0) })
-        _ = try await OperationsEvent.request("delivered", ["counts":counts])
+        if let failure { throw failure }
     }
 
     func stopSubscription() {

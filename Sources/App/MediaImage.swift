@@ -57,6 +57,66 @@ struct MediaImage {
         return result
     }
 
+    enum Crop: String, CaseIterable {
+        case full = "전체", square = "중앙 1:1", landscape = "중앙 16:9", portrait = "중앙 4:5"
+
+        func apply(_ image: CGImage) throws -> CGImage {
+            let ratio: Double
+            switch self {
+            case .full: return image
+            case .square: ratio = 1
+            case .landscape: ratio = 16.0 / 9
+            case .portrait: ratio = 4.0 / 5
+            }
+            let width = max(1, min(image.width, Int(Double(image.height) * ratio)))
+            let height = max(1, min(image.height, Int(Double(image.width) / ratio)))
+            guard let result = image.cropping(to: CGRect(x: (image.width - width) / 2, y: (image.height - height) / 2,
+                                                      width: width, height: height)) else { throw ArtifactError("자를 영역을 확인하세요.") }
+            return result
+        }
+    }
+
+    enum Light: String, CaseIterable {
+        case flat = "평면", left = "구체 · 왼쪽 광원", right = "구체 · 오른쪽 광원"
+    }
+
+    // A fixed diffuse test scene for comparing supplied colour maps. No project shaders or GPU plug-ins.
+    static func scene(_ map: CGImage, light: Light) throws -> CGImage {
+        guard light != .flat else { return map }
+        let size = 512
+        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        func context() -> CGContext? {
+            CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info)
+        }
+        guard let texture = context(), let scene = context(), let input = texture.data, let output = scene.data else {
+            throw ArtifactError("구체 미리보기를 준비할 수 없습니다.")
+        }
+        let bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        texture.draw(map, in: bounds)
+        scene.clear(bounds)
+        let texels = input.assumingMemoryBound(to: UInt8.self), pixels = output.assumingMemoryBound(to: UInt8.self)
+        let direction = light == .left ? -0.8 : 0.8
+        for row in 0..<size {
+            try Task.checkCancellation()
+            let y = (Double(row) + 0.5) * 2 / Double(size) - 1
+            let v = Int((asin(y) / .pi + 0.5) * Double(size))
+            for column in 0..<size {
+                let x = (Double(column) + 0.5) * 2 / Double(size) - 1
+                let depth = 1 - x * x - y * y
+                guard depth > 0 else { continue }
+                let z = sqrt(depth)
+                let u = Int((atan2(x, z) / .pi + 0.5) * Double(size))
+                let gain = 0.16 + 0.84 * min(1, max(0, x * direction + z * 0.6))
+                let i = (v * size + u) * 4, j = (row * size + column) * 4
+                for c in 0..<3 { pixels[j + c] = UInt8(Double(texels[i + c]) * gain) }
+                pixels[j + 3] = texels[i + 3]
+            }
+        }
+        guard let result = scene.makeImage() else { throw ArtifactError("구체 조명 표시 실패") }
+        return result
+    }
+
     static func jpeg(_ image: CGImage) throws -> ArtifactFile {
         let scratch = try ArtifactScratch()
         let url = scratch.directory.appendingPathComponent("preview.jpg")
@@ -74,6 +134,8 @@ struct MediaImageView: View {
     @Environment(\.displayScale) private var scale
     @ViewState private var channel = MediaImage.Channel.all
     @ViewState private var exposure = 0.0
+    @ViewState private var crop = MediaImage.Crop.full
+    @ViewState private var light = MediaImage.Light.flat
     @ViewState private var zoom = 0
     @ViewState private var dark = false
     @ViewState private var filtered: CGImage?
@@ -88,6 +150,14 @@ struct MediaImageView: View {
                 Picker("확대", selection: $zoom) {
                     Text("맞춤").tag(0); Text("1:1").tag(1); Text("4×").tag(4)
                 }.labelsHidden().fixedSize()
+            }
+            HStack {
+                Picker("자르기", selection: $crop) {
+                    ForEach(MediaImage.Crop.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.labelsHidden()
+                Picker("색상 맵 조명", selection: $light) {
+                    ForEach(MediaImage.Light.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.labelsHidden().help("색상 맵을 구체에 비추는 비교용 장면입니다. 원본 재질 그래프는 실행하지 않습니다.")
             }
             Group {
                 if let filtered {
@@ -118,10 +188,12 @@ struct MediaImageView: View {
                 }
             }.font(.caption)
         }.controlSize(.small)
-        .task(id: "\(channel.rawValue):\(exposure)") {
+        .task(id: "\(channel.rawValue):\(exposure):\(crop.rawValue):\(light.rawValue)") {
             filtered = nil; error = ""
             do {
-                let result = try await Task.detached { [image, channel, exposure] in try image.render(channel, exposure: exposure) }.value
+                let result = try await Task.detached { [image, channel, exposure, crop, light] in
+                    try MediaImage.scene(crop.apply(image.render(channel, exposure: exposure)), light: light)
+                }.value
                 try Task.checkCancellation()
                 filtered = result
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }

@@ -28,6 +28,32 @@ struct CapabilityReviewTests {
         }
     }
 
+    @Test func differenceKeepsUnmatchedAndAmbiguousNames() {
+        let diff = CapabilityDifference(expected: ["ctx_index", "ctx_search"],
+                                        observed: ["mcp__context_mode_ctx_search", "mcp__context_mode_ctx_purge"],
+                                        server: "context-mode")
+        #expect(diff.missing == ["ctx_index"])
+        #expect(diff.added == ["mcp__context_mode_ctx_purge"])
+        let ambiguous = CapabilityDifference(expected: ["codegraph_explore", "explore"],
+                                             observed: ["mcp__codegraph_explore"], server: "codegraph")
+        #expect(ambiguous.missing == ["codegraph_explore", "explore"])
+        #expect(ambiguous.added == ["mcp__codegraph_explore"])
+        let other = CapabilityDifference(expected: ["mcp__qmd_query"], observed: [])
+        #expect(other.missing == ["mcp__qmd_query"])
+    }
+
+    @Test func partialIsNotAComparisonBaselineAndWithdrawalDropsSessionEvidence() {
+        var history = CapabilityHistory()
+        history.observations[.omp] = CapabilityObservation("name: qmd\nstatus: connected\ntools: mcp__qmd_get", server: "qmd")
+        history.record(result("complete", ["get"]))
+        #expect(history.completeNames == ["get"])
+        history.record(result("partial", []))
+        #expect(history.completeNames == nil)
+        #expect(history.observations[.omp]?.names == ["mcp__qmd_get"])
+        history.record(result("restricted", []))
+        #expect(history.observations.isEmpty)
+    }
+
     @Test func statusSnapshotBindsOnlyToSelectedServer() {
         let status = "name: qmd\norigin: config\ntransport: stdio\nstatus: connected\nruntime: idle\ntools: mcp__qmd_query, mcp__qmd_get\nresources: 0"
         #expect(CapabilityObservation(status, server: "qmd")?.names == ["mcp__qmd_query", "mcp__qmd_get"])

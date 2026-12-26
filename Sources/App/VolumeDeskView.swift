@@ -22,6 +22,8 @@ private struct DeskVolume: Decodable, Identifiable {
     let canWrite: Bool?
     let free: Int64
     let detail, alias, lastBackup, lastRestore, share, direction, device, purpose: String?
+    let checkpoint: String?
+    let verified, paused: Bool?
     var caption: String { name + " · " + String(identity.prefix(10)) }
     var location: String { (alias.map { $0 + ":" } ?? "") + path }
 }
@@ -30,6 +32,7 @@ private struct DeskJob: Decodable, Identifiable {
     let id, action, state, sprint, started, message: String
     let size, done, speed: Int64
     let due: Double
+    let pausable, retryable: Bool?
 }
 
 private struct VolumeDeskResponse: Decodable {
@@ -39,9 +42,10 @@ private struct VolumeDeskResponse: Decodable {
     var message, token, pin, group: String?
     var size: Int64?
     var blocked: Bool?
+    var form: DeskForm?
 }
 
-private struct DeskForm: Encodable, Equatable {
+private struct DeskForm: Codable, Equatable {
     var source = "", target = "", action = "copy", purpose = ""
     var include = "", exclude = "", suffix = "", version = "", rate = ""
     var snapshot = "", item = "", keep = "7", keyCopy = false
@@ -72,7 +76,7 @@ private enum DeskPage: String, CaseIterable {
     }
 }
 
-private let deskActions = ["copy":"로컬 복사", "rsync":"rsync", "scp":"SCP", "rclone":"rclone", "backup":"백업", "restore":"복원 시험", "apply":"원위치 복원", "check":"전체 검사", "forget":"보존 정리", "init":"초기화", "share":"폴더 공유"]
+private let deskActions = ["copy":"로컬 복사", "rsync":"rsync", "scp":"SCP", "rclone":"rclone", "backup":"백업", "restore":"복원 시험", "apply":"원위치 복원", "check":"전체 검사", "forget":"보존 정리", "init":"초기화", "share":"폴더 공유", "resolve":"충돌본 복구"]
 private let deskKinds = ["local":"로컬", "external":"외장 디스크", "smb":"SMB", "cloud":"클라우드", "sshfs":"SSHFS"]
 private func deskBytes(_ count: Int64) -> String { ByteCountFormatter.string(fromByteCount: count, countStyle: .file) }
 
@@ -99,10 +103,36 @@ struct VolumeDeskView: View {
     private var target: DeskVolume? { volumes.first { $0.id == form.target } }
     private var active: [DeskJob] { jobs.filter { ["대기", "진행"].contains($0.state) } }
 
+    private func select(_ section: DeskPage, restoring fields: DeskForm? = nil) {
+        page = section
+        form = fields ?? DeskForm(action: section.action)
+        preview = nil; choices = []; schedule = false
+    }
+
+    private var actionSelection: Binding<String> {
+        Binding(get: { form.action }, set: { action in
+            var fields = DeskForm(source: form.source, action: action)
+            if fields.needsTarget { fields.target = form.target }
+            select(page, restoring: fields)
+        })
+    }
+
+    private var sourceSelection: Binding<String> {
+        Binding(get: { form.source }, set: { id in
+            if page == .sync {
+                let shared = volumes.first { $0.id == id }?.share != nil
+                form = DeskForm(source: id, action: shared ? "resolve" : "share")
+            } else {
+                form.source = id; form.snapshot = ""; form.item = ""
+            }
+            choices = []
+        })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Picker("영역", selection: $page) {
+                Picker("영역", selection: Binding(get: { page }, set: { select($0) })) {
                     ForEach(DeskPage.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.labelsHidden().pickerStyle(.segmented)
                 if busy { ProgressView().controlSize(.small) }
@@ -125,20 +155,11 @@ struct VolumeDeskView: View {
             }.disabled(busy)
         }
         .padding(16)
-        .onChange(of: page) { _, newPage in
-            form = DeskForm(action: newPage.action)
-            preview = nil; choices = []; schedule = false
-        }
         .onChange(of: form) { _, _ in preview = nil }
-        .onChange(of: form.source) { _, _ in choices = []; form.snapshot = ""; form.item = "" }
-        .onChange(of: form.action) { _, action in
-            form = DeskForm(source: form.source, target: form.target, action: action)
-            choices = []; schedule = false
-        }
         .alert(item: $decision) { d in
             Alert(title: Text(d.title), message: Text(d.detail), primaryButton: .default(Text("승인"), action: d.apply), secondaryButton: .cancel(Text("취소")))
         }
-        .task {
+        .task(id: runner) {
             while !Task.isCancelled {
                 await load()
                 do { try await Task.sleep(for: .seconds(runner || !active.isEmpty ? 2 : 20)) } catch { break }
@@ -150,7 +171,7 @@ struct VolumeDeskView: View {
         HStack {
             Text("등록 \(volumes.count) · 진행 및 대기 \(active.count)").font(.headline)
             Spacer()
-            Button("저장소 추가") { page = .add }.buttonStyle(.borderedProminent)
+            Button("저장소 추가") { select(.add) }.buttonStyle(.borderedProminent)
         }
         if volumes.isEmpty {
             ContentUnavailableView("등록된 저장소가 없습니다", systemImage: "externaldrive", description: Text("기존 폴더와 Finder 공유를 읽기 전용으로 연결하세요."))
@@ -178,7 +199,8 @@ struct VolumeDeskView: View {
                             Button("안전하게 해제") { confirmVolume(v, "unmount", "읽기 전용 마운트 해제") }
                             Button("해제된 연결 철회") { confirmVolume(v, "revoke", "분리된 연결과 인용 권한 철회") }
                         } else if v.share != nil {
-                            Button("공유 중지") { confirmVolume(v, "unshare", "Syncthing 공유 해제 · 파일 유지") }
+                            syncControls(v)
+                            Button("충돌 양본 비교") { select(.sync, restoring: DeskForm(source: v.id, action: "resolve")) }
                         } else {
                             Button(v.writable ? "쓰기 철회" : "쓰기 허용") { confirmVolume(v, "write", v.writable ? "쓰기 권한 철회" : "이 위치에 승인한 작업만 쓰기 허용") }
                             Button("등록 철회") { confirmVolume(v, "revoke", "연결과 인용 권한 철회 · 원본 유지") }
@@ -230,14 +252,14 @@ struct VolumeDeskView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
                 if page != .sync {
-                    Picker("작업", selection: $form.action) {
+                    Picker("작업", selection: actionSelection) {
                         ForEach(page == .backup ? ["backup", "init", "restore", "apply", "check", "forget"] : ["copy", "scp", "rsync", "rclone"], id: \.self) {
                             Text(deskActions[$0] ?? $0).tag($0)
                         }
                     }.pickerStyle(.segmented)
                 }
                 HStack {
-                    picker(["restore", "check", "init", "forget"].contains(form.action) ? "Restic 저장소" : "원본", selection: $form.source)
+                    picker(["restore", "check", "init", "forget"].contains(form.action) ? "Restic 저장소" : "원본", selection: sourceSelection)
                     if form.needsTarget {
                         Image(systemName: "arrow.right")
                         picker(form.action == "backup" ? "Restic 저장소" : "대상", selection: $form.target)
@@ -275,8 +297,12 @@ struct VolumeDeskView: View {
                         Text("앱 실행 중 한 번만 실행합니다. 시간표와 연결한 예약은 변경·취소·시간 초과 시 중지합니다.").font(.caption)
                     }
                 }
-                Button("양쪽 판본 확인 및 미리보기") { request("preview", form) { preview = $0 } }
-                    .disabled(source == nil || (form.needsTarget && target == nil) || runner)
+                Button("양쪽 판본 확인 및 미리보기") {
+                    let requested = form
+                    request("preview", requested) { if form == requested { preview = $0 } }
+                }
+                .disabled(source == nil || (form.needsTarget && target == nil) || runner ||
+                          (form.action == "resolve" && (source?.paused != true || form.item.isEmpty)))
             }.padding(8)
         }
         if let preview { review(preview) }
@@ -300,15 +326,42 @@ struct VolumeDeskView: View {
         }
         if form.action == "scp" { Text("단건 파일만 지원 · SSHFS 원본은 고정 호스트 키로 직접 내려받습니다.") }
         HStack {
-            TextField("포함 패턴 · 예: *.md", text: $form.include)
-            TextField("제외 패턴 · 예: tmp/*", text: $form.exclude)
-            if form.action != "copy" { TextField("제한 KiB/s · 기본 무제한", text: $form.rate) }
+            Button("원본 파일 조회") {
+                let id = form.source
+                request("browse", ["id": id]) { result in
+                    guard page == .transfer, form.source == id else { return }
+                    choices = result.changes ?? []
+                    if !choices.contains(form.item) { form.item = "" }
+                }
+            }.disabled(source == nil)
+            if !choices.isEmpty {
+                Picker("단일 파일", selection: $form.item) {
+                    Text("전체 또는 패턴").tag("")
+                    ForEach(choices, id: \.self) { Text($0).tag($0) }
+                }.onChange(of: form.item) { _, item in
+                    if !item.isEmpty { form.include = ""; form.exclude = "" }
+                }
+            }
+        }
+        if source?.kind == "cloud" || target?.kind == "cloud" {
+            Text("원격 목록 조회와 내용 재읽기에 제공자의 API·전송 요금이 발생할 수 있습니다.").foregroundStyle(.secondary)
         }
         HStack {
-            TextField("충돌 시 보존 이름 접미사", text: $form.suffix)
-            Toggle("기존 파일 별도 보존 후 덮어쓰기", isOn: $form.overwrite).disabled(!form.suffix.isEmpty)
+            TextField("포함 패턴 · 예: *.md", text: $form.include).disabled(!form.item.isEmpty)
+            TextField("제외 패턴 · 예: tmp/*", text: $form.exclude).disabled(!form.item.isEmpty)
+            if form.action != "copy" { TextField("제한 KiB/s · 기본 무제한", text: $form.rate) }
         }
+        conflictOptions
         Text("대상에만 있는 파일은 삭제하지 않습니다. 클라우드는 덮어쓰지 않습니다. 보관은 외부 공개·발주 승인이 아닙니다.").foregroundStyle(.secondary)
+    }
+
+    private var conflictOptions: some View {
+        HStack {
+            TextField("충돌 시 보존 이름 접미사", text: $form.suffix)
+                .onChange(of: form.suffix) { _, suffix in if !suffix.isEmpty { form.overwrite = false } }
+            Toggle("기존 파일 별도 보존 후 덮어쓰기", isOn: $form.overwrite)
+                .disabled(!form.suffix.isEmpty || target?.kind == "cloud")
+        }
     }
 
     @ViewBuilder private var backupPanel: some View {
@@ -347,17 +400,50 @@ struct VolumeDeskView: View {
         }
     }
 
-    @ViewBuilder private var syncPanel: some View {
-        Text("실행 중인 Syncthing의 로컬 기본 GUI와 대기·등록된 상대 기기만 사용합니다. Git·DB·기존 동기화 경로는 허용하지 않습니다.")
-        TextField("상대 기기 전체 ID", text: $form.device)
-        HStack {
-            TextField("공유 폴더 ID", text: $form.share)
-            Picker("방향", selection: $form.direction) {
-                Text("송신 전용").tag("sendonly"); Text("수신 전용").tag("receiveonly"); Text("양방향").tag("sendreceive")
-            }
+    @ViewBuilder private func syncControls(_ v: DeskVolume) -> some View {
+        if v.paused == true {
+            Button("동기화 재개") { confirmVolume(v, "resume-sync", "승인한 기기와 동기화 및 삭제 전파 재개") }
+        } else {
+            Button("동기화 일시 중지") { volumeAction(v, "pause-sync") }
         }
-        TextField("현재 원본의 Restic 백업 ID · 작업 이력에서 복사", text: $form.recovery)
-        Toggle("선택한 기기와 전체 폴더의 삭제 전파 승인 · 충돌 양본 및 이전 버전 보존", isOn: $form.propagate)
+        Button("공유 중지") { confirmVolume(v, "unshare", "Syncthing 공유 해제 · 파일 유지") }
+    }
+
+    @ViewBuilder private var syncPanel: some View {
+        if let source, let share = source.share {
+            Text("\(share) · \(source.direction ?? "") · \(source.device ?? "")").textSelection(.enabled)
+            HStack {
+                syncControls(source)
+                Button("충돌 파일 조회") {
+                    request("conflicts", ["id": source.id]) { result in
+                        choices = result.changes ?? []
+                        form.item = ""
+                    }
+                }
+            }
+            Text("동기화를 일시 중지한 뒤 충돌본을 고르세요. 현재 파일과 비교하고 사본 이름 또는 교체를 선택합니다. 두 파일은 모두 보존합니다.")
+            Picker("충돌본", selection: $form.item) {
+                Text("선택").tag("")
+                ForEach(choices, id: \.self) { Text($0).tag($0) }
+            }
+            conflictOptions
+        } else {
+            Text("실행 중인 Syncthing의 로컬 기본 GUI와 대기·등록된 상대 기기만 사용합니다. Git·DB·기존 동기화 경로는 허용하지 않습니다.")
+            TextField("상대 기기 전체 ID", text: $form.device)
+            HStack {
+                TextField("공유 폴더 ID", text: $form.share)
+                Picker("방향", selection: $form.direction) {
+                    Text("송신 전용").tag("sendonly"); Text("수신 전용").tag("receiveonly"); Text("양방향").tag("sendreceive")
+                }
+            }
+            if let source, let checkpoint = source.checkpoint, source.verified == true {
+                Button("전체 복원 검증한 백업 사용 · \(checkpoint.prefix(12))") { form.recovery = checkpoint }
+            } else {
+                Text("백업·복원에서 현재 폴더를 백업한 뒤 해당 시점을 다른 위치에 전체 복원해 검증하세요.")
+            }
+            TextField("현재 원본의 Restic 백업 ID", text: $form.recovery)
+            Toggle("선택한 기기와 전체 폴더의 삭제 전파 승인 · 충돌 양본 및 이전 버전 보존", isOn: $form.propagate)
+        }
     }
 
     private func review(_ plan: VolumeDeskResponse) -> some View {
@@ -385,6 +471,12 @@ struct VolumeDeskView: View {
                             Spacer()
                             Text(job.started)
                             if job.state == "대기" { Button("취소") { request("cancel", ["id":job.id]) { _ in } } }
+                            if job.state == "진행" && job.pausable == true {
+                                Button("일시 중지") { request("pause", ["id":job.id]) { _ in } }
+                            }
+                            if job.state == "일시 중지" && job.retryable == true {
+                                Button("재개 계획 검토") { retry(job) }.disabled(runner)
+                            }
                         }
                         if job.due > 0 { Text("예약 \(job.sprint) · \(Date(timeIntervalSince1970: job.due).formatted())") }
                         if job.state == "진행" { ProgressView(value: Double(job.done), total: Double(max(job.size, 1))) }
@@ -422,13 +514,27 @@ struct VolumeDeskView: View {
         }
     }
 
+    private func retry(_ job: DeskJob) {
+        request("retry", ["id": job.id]) { result in
+            guard let fields = result.form else { return }
+            let section: DeskPage = fields.transfer ? .transfer : (["share", "resolve"].contains(fields.action) ? .sync : .backup)
+            select(section, restoring: fields)
+            if (fields.action == "resolve" || fields.transfer) && !fields.item.isEmpty { choices = [fields.item] }
+        }
+    }
+
     private func confirmVolume(_ v: DeskVolume, _ action: String, _ title: String) {
-        decision = DeskDecision(title: title, detail: v.caption + "\n" + v.location) { volumeAction(v, action) }
+        var detail = [v.caption, v.location, v.share, v.direction, v.device].compactMap { $0 }.joined(separator: "\n")
+        if action == "resume-sync" { detail += "\n복구 시점 " + (v.checkpoint ?? "미확인") }
+        decision = DeskDecision(title: title, detail: detail) { volumeAction(v, action) }
     }
 
     private func volumeAction(_ v: DeskVolume, _ action: String) {
-        struct Change: Encodable { let id: String; let allow: Bool }
-        request(action, Change(id: v.id, allow: !v.writable)) { _ in }
+        struct Change: Encodable { let id: String; let allow: Bool; let recovery: String?; let approved: Bool }
+        request(action, Change(id: v.id, allow: !v.writable, recovery: v.checkpoint, approved: action == "resume-sync")) { _ in
+            preview = nil
+            if action == "unshare", page == .sync { select(.sync) }
+        }
     }
 
     private func register(_ fields: DeskRegistration) {
@@ -437,7 +543,7 @@ struct VolumeDeskView: View {
                 decision = DeskDecision(title: "SSHFS 연결", detail: result.message ?? "") {
                     var approved = fields; approved.pin = pin; register(approved)
                 }
-            } else { registration = DeskRegistration(); page = .dashboard }
+            } else { registration = DeskRegistration(); select(.dashboard) }
         }
     }
 
@@ -454,7 +560,7 @@ struct VolumeDeskView: View {
         let paths = (source?.caption ?? "") + (form.needsTarget ? " → " + (target?.caption ?? "") : "")
         let detail = paths + "\n" + (plan.message ?? "") + (schedule ? "\n" + date.formatted() : "")
         decision = DeskDecision(title: (deskActions[form.action] ?? "작업") + " 승인", detail: detail) {
-            preview = nil; page = .jobs
+            select(.jobs)
             request("approve", fields, executing: true) { result in
                 if let group = result.group { UserDefaults.standard.set(group, forKey: "modelLibrary.lastGroup") }
             }

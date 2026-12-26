@@ -3,12 +3,19 @@ import re
 
 VERSION = r'(?:temurin-|zulu-|v)?[0-9]{1,5}(?:\.[0-9]{1,5}){0,3}(?:\+[0-9.]+)?'
 ATOM = re.compile(r'(>=|<=|==|!=|~=|>|<|=|~|\^)?\s*('+VERSION+r')(\.[xX*])?')
+NODE_NUM = r'v?([0-9]{1,5}(?:\.[0-9]{1,5}){0,2})'
+NODE_HYPHEN = re.compile(NODE_NUM+r'\s+-\s+'+NODE_NUM)
 ZERO = (0,0,0,0)
 END = (100000,0,0,0)
 
 
 def _parts(value):
     return tuple(map(int,re.findall('[0-9]+',value.split('+')[0])))
+
+
+def _padded(value):
+    """True when any numeric component has a leading zero (e.g. 018, 3.011)."""
+    return re.search(r'(?:^|[^0-9])0[0-9]', re.sub(r'^[A-Za-z-]+','',value.split('+')[0])) is not None
 
 
 def _next(value, width):
@@ -29,17 +36,42 @@ def ranges(text, ecosystem=''):
         if not group:
             return None
         intervals = [(ZERO,END)]
+        if ecosystem=='node':
+            hyphen = NODE_HYPHEN.fullmatch(group)
+            if hyphen:
+                if _padded(hyphen.group(1)) or _padded(hyphen.group(2)):
+                    return None
+                first = tuple(map(int,hyphen.group(1).split('.')))
+                last = tuple(map(int,hyphen.group(2).split('.')))
+                low = first+(0,)*(4-len(first))
+                top = last+(0,)*(4-len(last))
+                high = _next(top,len(last)) if len(last)<3 else _next(top,4)
+                result.extend([(low,high)] if low<high else [])
+                continue
         while group:
             match = ATOM.match(group)
             if not match:
                 return None
             op,version,wild = match.groups()
+            if ecosystem in ('node','python') and ('+' in version or not version[0].isdigit() and version[0]!='v'):
+                return None
+            if ecosystem in ('node','python') and _padded(version):
+                return None
+            if ecosystem=='python':
+                if wild and wild[1]!='*':
+                    return None
+                # A pin file may hold a bare version ("3.11"); it is only valid as the whole expression.
+                if op is None and (wild or not version[0].isdigit() or match.end()!=len(group)
+                                   or group!=text.strip()):
+                    return None
             parts = _parts(version)
             width = len(parts)
             low = parts+(0,)*(4-width)
             high = _next(low,width)
             exact = _next(low,4)
             if wild and op not in (None,'==','!=','='):
+                return None
+            if ecosystem=='node' and wild and width>=3:
                 return None
             if ecosystem=='python' and op in ('^','~','='):
                 return None
@@ -64,7 +96,8 @@ def ranges(text, ecosystem=''):
             tail = group[match.end():]
             if not tail:
                 break
-            separator = re.match(r'\s*,\s*|\s+',tail)
+            pattern = {'python':r'\s*,\s*','node':r'\s+'}.get(ecosystem,r'\s*,\s*|\s+')
+            separator = re.match(pattern,tail)
             if not separator or separator.end()==len(tail):
                 return None
             group = tail[separator.end():]
@@ -83,11 +116,12 @@ def compare(current, expressions, ecosystem):
     unknown = False
     vendor = ''
     for expression in expressions:
-        if ecosystem=='java' and re.fullmatch(VERSION,expression) and '-' in expression:
-            required = expression.partition('-')[0]
-            if vendor and required!=vendor:
+        if ecosystem=='java':
+            named = set(re.findall(r'\b(temurin|zulu)-[0-9]',expression))
+            if len(named)>1 or (named and vendor and vendor not in named):
                 return 'conflict'
-            vendor = required
+            if named:
+                vendor = next(iter(named))
         allowed = ranges(expression,ecosystem)
         if allowed is None:
             unknown = True
@@ -96,6 +130,12 @@ def compare(current, expressions, ecosystem):
         if not possible:
             return 'conflict'
     if not re.fullmatch(VERSION,current):
+        return 'unknown'
+    if ecosystem!='java' and re.match(r'(?:temurin|zulu)-',current):
+        return 'unknown'
+    if ecosystem in ('node','python') and _padded(current):
+        return 'unknown'
+    if ecosystem=='node' and len(_parts(current))>3:
         return 'unknown'
     if vendor:
         if '-' not in current:

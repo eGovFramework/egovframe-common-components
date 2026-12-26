@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import re
 import signal
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -20,6 +21,22 @@ class _Notice(ValueError):
 
 class _Deadline(Exception):
     """Unlike TimeoutError, not caught by best-effort filesystem scans."""
+
+
+def declared_tools(settings):
+    # Literal metadata only. An allowlist is a policy, not a declaration of available tools.
+    tools = settings.get('tools')
+    if isinstance(tools, dict):
+        tools = list(tools)
+    if not isinstance(tools, list) or len(tools) > mcp.MAX_TOOLS:
+        return None
+    names = []
+    for entry in tools:
+        name = entry.get('name') if isinstance(entry, dict) else entry
+        if not isinstance(name, str) or not mcp.NAME.fullmatch(name) or not mcp.display(name):
+            return None
+        names.append(name)
+    return sorted(names) if len(names) == len(set(names)) else None
 
 
 def server(scope, source, path, name, settings, client=False):
@@ -42,7 +59,11 @@ def server(scope, source, path, name, settings, client=False):
     url = mcp.endpoint(settings) if client else None
     info = path.stat()
     identity = mcp.revision([scope, str(path), name, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, url])
+    default = settings.get('defaultMode', settings.get('default_mode'))
+    version = settings.get('version')
     return dict(scope=scope, source=source, kind='MCP', name=name, state=state, modes=modes,
+                declaredTools=declared_tools(settings), defaultMode=default if default in modes else None,
+                version=version if isinstance(version, str) and re.fullmatch(r'v?\d+(?:\.\d+){0,3}', version) else None,
                 transport=transport, endpoint=url, identity=identity, reason='승인 필요' if url else reason)
 
 
@@ -116,7 +137,10 @@ def client_inventory(selected=None):
                 for name, settings in servers.items():
                     if not NAME.fullmatch(name) or not isinstance(settings, dict):
                         raise ValueError('format')
-                    items.append(server(scope, file.name, file, name, settings, client=True))
+                    item = server(scope, file.name, file, name, settings, client=True)
+                    items.append(item)
+                    if selected is not None:
+                        selected[item['identity']] = file
             except FileNotFoundError:
                 continue
             except OSError:
@@ -150,7 +174,10 @@ def inventory(roots, selected=None):
                     if not NAME.fullmatch(name) or not isinstance(entry, dict):
                         issues.append(scope + ' · ' + rel + ' · 선언 확인 필요')
                         continue
-                    items.append(server(scope, rel, file, name, entry))
+                    item = server(scope, rel, file, name, entry)
+                    items.append(item)
+                    if selected is not None:
+                        selected[item['identity']] = file
             except FileNotFoundError:
                 pass
             except OSError:
@@ -163,9 +190,13 @@ def inventory(roots, selected=None):
 
 
 def catalog(args):
-    action = args[0] if args and args[0] in ('--discover', '--skill') else None
-    selected = {} if action == '--skill' else None
-    if action:
+    actions = ('--discover', '--skill', '--reveal', '--changes', '--apply')
+    action = args[0] if args and args[0] in actions else None
+    selected = {} if action in ('--skill', '--reveal') else None
+    identity = None
+    if action == '--changes':
+        args = args[1:]
+    elif action:
         if len(args) < 2 or not re.fullmatch('[a-f0-9]{64}', args[1]):
             raise _Notice('항목 ID가 올바르지 않습니다. 목록에서 다시 선택하세요.')
         identity = args[1]
@@ -173,11 +204,12 @@ def catalog(args):
     include_clients = args[:1] == ['--clients']
     if include_clients:
         args = args[1:]
-    if action == '--discover' and not include_clients:
+    if action in ('--discover', '--changes', '--apply') and not include_clients:
         raise _Notice('에이전트 설정 읽기 승인이 필요합니다. --clients 옵션으로 목록을 다시 확인하세요.')
     if len(args) > 1:
         raise _Notice('프로젝트 경로를 하나만 지정하세요.')
     roots, missing = [], []
+    folder = None
     if args:
         folder = Path(args[0])
         group = portfolio.project_group(folder)
@@ -185,6 +217,14 @@ def catalog(args):
                 and any(p == folder for _, p in portfolio.candidates([group]))):
             raise _Notice('프로젝트 경로나 접근 범위가 변경되었습니다. 프로젝트를 다시 선택하세요.')
         roots.append(('선택한 프로젝트', folder))
+    if action in ('--changes', '--apply'):
+        import capabilities_changes
+        try:
+            return capabilities_changes.manage(folder, set(graph_clients.clients()), identity)
+        except capabilities_changes.ChangeError as error:
+            raise _Notice(str(error)) from None
+        except (OSError, RuntimeError, ValueError):
+            raise _Notice('사용자 설정과 백업의 판본·권한을 확인하세요. 연결을 다시 조회하세요.') from None
     for name in ('chezmoi-dotfiles', 'agent-workbench', 'maru-workbench'):
         try:
             root = w.repo(name)
@@ -200,8 +240,16 @@ def catalog(args):
         items, issues = client_inventory(selected)
         result['items'].extend(items)
         result['issues'].extend(issues)
-    if action == '--skill':
+    if action == '--reveal':
         if identity not in selected:
+            raise _Notice('원본 위치가 변경되었습니다. 목록을 다시 확인하세요.')
+        # Reveal in Finder; never let the file type choose an application or interpreter.
+        if subprocess.run(['/usr/bin/open', '-R', str(selected[identity])], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            raise _Notice('Finder에서 원본 위치를 표시할 수 없습니다.')
+        return dict(revealed=True)
+    if action == '--skill':
+        if identity not in selected or selected[identity].name != 'SKILL.md':
             raise _Notice('스킬이 변경되었거나 SKILL.md를 찾을 수 없습니다. 읽기 권한과 목록을 다시 확인하세요.')
         try:
             return skills.details(selected[identity])
@@ -220,7 +268,15 @@ def catalog(args):
             raise _Notice('스킬은 MCP 목록을 조회할 수 없습니다. MCP 서버를 선택하세요.')
         if not item['endpoint']:
             raise _Notice(item['reason'])
-        return mcp.discover(item['endpoint'])
+        import local_ai
+        try:
+            local_ai.require_online(direct=True)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+            raise _Notice('기기 오프라인 모드 또는 개발환경 프로필 제한으로 연결할 수 없습니다.') from None
+        response = mcp.discover(item['endpoint'])
+        if not any(row['identity'] == identity for row in client_inventory()[0]):
+            raise _Notice('조회 중 MCP 설정이 변경되어 결과를 폐기했습니다. 목록을 다시 확인하세요.')
+        return response
     return result
 
 

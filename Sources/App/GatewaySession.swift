@@ -4,8 +4,15 @@ actor GatewayBilling {
     static let shared = GatewayBilling()
     private var active = Set<CloudGateway>()
 
+    struct Receipt {
+        let reply: CloudGateway.Reply
+        let before: Decimal
+        let after: Decimal?
+    }
+
     func submit(provider: CloudGateway, key: Data, model: String, prompt: String, reserve: Int,
-                throughOMP: Bool, anthropic: Bool) async throws -> CloudGateway.Reply {
+                throughOMP: Bool, anthropic: Bool, toolProbe: Bool) async throws -> Receipt {
+        guard !throughOMP || !toolProbe else { throw CloudGateway.Failure("도구 왕복은 앱에서만 시험할 수 있습니다.") }
         guard active.insert(provider).inserted else { throw CloudGateway.Failure("같은 제공자에서 승인된 응답을 기다리고 있습니다.") }
         defer { active.remove(provider) }
         let session = throughOMP ? try GatewaySession() : nil
@@ -15,13 +22,28 @@ actor GatewayBilling {
         let refreshed = try await provider.balance(provider.request(.balance, key: key))
         guard refreshed.available > Decimal(reserve) else { throw CloudGateway.Failure("사용 가능 잔액이 예비량 이하입니다.") }
         try Task.checkCancellation()
-        let data = try await provider.request(anthropic ? .anthropicTest : .test, key: key, model: model, prompt: prompt)
+        let endpoint: CloudGateway.Resource = anthropic ? .anthropicTest : .test
+        var phase = GatewayToolProbe.Phase.text
+        if toolProbe {
+            let first = try await provider.request(endpoint, key: key, model: model, prompt: prompt, phase: .request)
+            let id = try GatewayToolProbe.callID(first, anthropic: anthropic)
+            try Task.checkCancellation()
+            let balance = try await provider.balance(provider.request(.balance, key: key))
+            guard balance.available > Decimal(reserve) else {
+                throw CloudGateway.Failure("첫 응답 후 잔액이 예비량 이하입니다. 도구 결과를 전송하지 않았습니다.")
+            }
+            phase = .result(id)
+        }
+        try Task.checkCancellation()
+        let data = try await provider.request(endpoint, key: key, model: model, prompt: prompt, phase: phase)
+        if toolProbe { try GatewayToolProbe.requireFinalText(data, anthropic: anthropic) }
         let reply = try CloudGateway.decodeReply(data, anthropic: anthropic)
         guard let text = reply.choices.first?.message.content, !text.isEmpty, text.utf8.count <= 65536 else {
             throw CloudGateway.Failure("확인 가능한 텍스트 응답이 없습니다. 사용량을 먼저 확인하세요.")
         }
         if let session { try await session.deliver(text) }
-        return reply
+        let after = try? await provider.balance(provider.request(.balance, key: key))
+        return Receipt(reply: reply, before: refreshed.available, after: after?.available)
     }
 }
 

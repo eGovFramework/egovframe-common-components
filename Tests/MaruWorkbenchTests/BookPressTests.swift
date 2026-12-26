@@ -25,6 +25,22 @@ struct BookPressTests {
         #expect(throws: BookIssue.self) { try BookPrinter(book) }
     }
 
+    @Test func changedReferenceOnlyInvalidatesApprovedChaptersUsingIt() {
+        var book = draft()
+        book.invalidateChapters(referencing: ["rain"])
+        #expect(book.chapters[0].stage == "검토 중")
+        #expect(book.chapters[1].stage == "저자 승인")
+    }
+
+    @Test func rejectionRequiresFreshReaderAndRightsReview() {
+        var review = BookReview(channel: "Apple Books", privateCheck: true, contract: true, apple: true, reader: true)
+        review.appleEvidence = "Apple Books 검토"
+        review.record("반려")
+        #expect(!review.apple && !review.reader && !review.privateCheck && !review.contract)
+        #expect(review.appleEvidence.isEmpty)
+        #expect(!review.next.contains("제출"))
+    }
+
     @Test func koreanPrintBoxesAndSpine() throws {
         let root = try BookProof.directory(FileManager.default.temporaryDirectory, "BookTest")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -51,6 +67,9 @@ struct BookPressTests {
         var review = BookReview(channel: "Apple Books", privateCheck: true, contract: true, reviewed: true, merged: true, apple: true, reader: true, accessibility: true)
         #expect(throws: BookIssue.self) { try review.validate(proof) }
         review.warningReason = "경고 항목을 별도 확인함"
+        review.appleEvidence = "Apple Books · 한글 확대 확인"
+        #expect(throws: BookIssue.self) { try review.validate(proof) }
+        review.readerEvidence = "독립 리더 · 목차와 각주 왕복 확인"
         #expect(throws: BookIssue.self) { try review.package(proof, at: root) }
         review.stage = "승인"
         try Data("교체된 파일".utf8).write(to: root.appendingPathComponent("book.epub"))
@@ -62,6 +81,8 @@ struct BookPressTests {
         review.evidence = "실제 서점 확인 2027-01-02"
         let published = try review.advancing(to: "배포", proof: proof)
         #expect(published.edition == proof.book.edition)
+        #expect(published.evidence.contains(review.appleEvidence))
+        #expect(published.evidence.contains(review.readerEvidence))
         let restored = try JSONDecoder().decode(BookEvent.self, from: JSONEncoder().encode(published))
         #expect(throws: BookIssue.self) { try restored.followUp("판매 중지", evidence: " ") }
         #expect(try restored.followUp("판매 중지", evidence: "서점 확인").digest == published.digest)

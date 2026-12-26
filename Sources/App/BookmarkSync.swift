@@ -49,13 +49,16 @@ struct BookmarkChange: Identifiable {
     var choice = BookmarkChoice.skip
     var reason = "충돌"
     var bilateral: Bool
+    var readOnlyRefresh = false
+    var previouslyRemoved = false
     var options: [BookmarkChoice] {
+        if readOnlyRefresh { return [.skip, right == nil ? .erase : .right] }
         var choices: [BookmarkChoice] = [.skip]
         if merged != nil { choices.append(.merge) }
         if left != nil { choices.append(.left) }
         if bilateral && right != nil { choices.append(.right) }
-        if bilateral && left != nil && right != nil { choices.append(.both) }
-        if left == nil || (bilateral && right == nil) { choices.append(.erase) }
+        if bilateral && (left ?? base) != nil && (right ?? base) != nil && (left ?? base) != (right ?? base) { choices.append(.both) }
+        if left == nil || (bilateral && (right == nil || previouslyRemoved)) { choices.append(.erase) }
         return choices
     }
 }
@@ -67,6 +70,7 @@ struct BookmarkReview: Identifiable {
     let a: BookmarkProfile
     let b: BookmarkProfile
     let revision: UUID
+    let refreshing: Bool
     var previousPaths: [UUID: String] {
         var paths: [UUID: String] = [:]
         for (id, value) in link.base {
@@ -88,26 +92,60 @@ struct BookmarkReview: Identifiable {
         guard let a = library.profiles.first(where: { $0.id == link.left }),
               let b = library.profiles.first(where: { $0.id == link.right }),
               !link.paused, a.id != b.id, !a.once, !b.once, a.work == b.work,
+              a.pendingPatch == nil, b.pendingPatch == nil,
               b.writable, !link.bilateral || a.writable,
               !a.entries.isEmpty, !b.entries.isEmpty,
               !library.links.contains(where: { $0.id != link.id &&
                   ([$0.left, $0.right].contains(a.id) || [$0.left, $0.right].contains(b.id)) }) else {
             throw BookmarkIssue("연결·쓰기 동의·개인/업무 구분을 확인하세요. 빈 응답 또는 이미 연결한 범위는 반영하지 않습니다.")
         }
-        if let first = a.source, let second = b.source,
-           first.store == second.store || (first.profile == second.profile &&
-                (first.ancestors.contains(second.root) || second.ancestors.contains(first.root))) {
-            throw BookmarkIssue("브라우저 자체 동기화 영역 또는 겹치는 폴더는 다시 연결하지 않습니다.")
+        try library.checkScope(a); try library.checkScope(b)
+        if let first = a.source, let second = b.source, first.storeKey == second.storeKey {
+            throw BookmarkIssue("브라우저 자체 동기화 영역은 다시 연결하지 않습니다.")
         }
-        self.a = a; self.b = b; self.revision = library.revision; self.link = link
+        self.init(a: a, b: b, link: link, revision: library.revision, refreshing: false)
+    }
+
+    // A new export is the observed side, not a replacement for unsent edits.
+    // Reuse the same three-way comparison, but never persist this temporary link.
+    init(_ library: BookmarkLibrary, refreshing profile: BookmarkProfile, from snapshot: BookmarkSnapshot) throws {
+        guard let previous = profile.source,
+              previous.sequence.map({ (snapshot.sequence ?? -1) > $0 }) ?? true else {
+            throw BookmarkIssue("이미 읽은 파일 또는 구판입니다. 확장에서 현재 폴더를 다시 저장하세요.")
+        }
+        if let operation = snapshot.operation, let pending = profile.pendingPatch, operation != pending {
+            throw BookmarkIssue("다른 작업의 결과입니다. 확장에서 현재 폴더를 다시 저장하세요.")
+        }
+        try library.checkScope(profile)
+        var browser = profile
+        browser.id = UUID()
+        browser.entries = try snapshot.imported(over: profile)
+        browser.scope = snapshot.folder
+        browser.source = snapshot
+        var comparison = BookmarkLink(left: profile.id, right: browser.id, bilateral: true)
+        comparison.matched = profile.captured
+        for item in try previous.imported(over: profile) {
+            comparison.base[item.id] = BookmarkValue(item)
+            comparison.rightIDs[item.id] = item.id
+        }
+        for item in browser.entries { comparison.rightIDs[item.id] = item.id }
+        comparison.removed = Set(profile.originIDs.values).subtracting(comparison.base.keys).subtracting(profile.entries.map(\.id))
+        self.init(a: profile, b: browser, link: comparison, revision: library.revision, refreshing: true)
+    }
+
+    private init(a: BookmarkProfile, b: BookmarkProfile, link: BookmarkLink, revision: UUID, refreshing: Bool) {
+        self.a = a; self.b = b; self.revision = revision; self.link = link; self.refreshing = refreshing
         let left = Dictionary(uniqueKeysWithValues: a.entries.map { ($0.id, BookmarkValue($0)) })
         var reverse = Dictionary(uniqueKeysWithValues: link.rightIDs.map { ($0.value, $0.key) })
         var available: [Match: [UUID]] = [:]
-        for item in a.ordered().reversed() where link.rightIDs[item.id] == nil {
-            available[Match(parent: item.parent, title: item.title, url: item.address), default: []].append(item.id)
+        let leftOrder = a.ordered(), rightOrder = b.ordered()
+        if !refreshing && link.matched == nil && link.base.isEmpty && link.rightIDs.isEmpty {
+            for item in leftOrder.reversed() {
+                available[Match(parent: item.parent, title: item.title, url: item.address), default: []].append(item.id)
+            }
         }
         var right: [UUID: BookmarkValue] = [:]
-        for item in b.ordered() {
+        for item in rightOrder {
             var value = BookmarkValue(item)
             value.parent = item.parent.flatMap { reverse[$0] }
             let key = Match(parent: value.parent, title: item.title, url: item.address)
@@ -116,10 +154,21 @@ struct BookmarkReview: Identifiable {
             self.link.rightIDs[id] = item.id
             right[id] = value
         }
+        // A write may have stopped after create() but before the browser could
+        // record the new ID. Never default to creating both unbound copies.
+        var uncertainKinds = Set<Bool>()
+        if refreshing && a.pendingPatch != nil {
+            for item in a.entries where item.origin == nil && right[item.id] == nil {
+                uncertainKinds.insert(item.folder)
+            }
+            uncertainKinds.formIntersection(b.entries.lazy.filter {
+                left[$0.id] == nil && link.base[$0.id] == nil
+            }.map(\.folder))
+        }
         let duplicates = Set(left.values.compactMap(\.address)).intersection(right.values.compactMap(\.address))
         let hidden = Set((a.entries + b.entries).filter(\.sensitive).compactMap(\.address))
         var seen = Set<UUID>()
-        let order = a.ordered().map(\.id) + b.ordered().compactMap { reverse[$0.id] } + Array(link.base.keys)
+        let order = leftOrder.map(\.id) + rightOrder.compactMap { reverse[$0.id] } + Array(link.base.keys)
         for id in order where seen.insert(id).inserted {
             let l = left[id], r = right[id], old = link.base[id]
             if l == r && !(l != nil && link.removed.contains(id)) {
@@ -127,8 +176,12 @@ struct BookmarkReview: Identifiable {
                 if l == nil && old != nil { self.link.removed.insert(id) }
                 continue
             }
-            var change = BookmarkChange(id: id, base: old, left: l, right: r, bilateral: link.bilateral)
-            if link.removed.contains(id) { change.reason = "삭제 이력 · 재확인" }
+            var change = BookmarkChange(id: id, base: old, left: l, right: r, bilateral: link.bilateral,
+                                        readOnlyRefresh: refreshing && !a.writable, previouslyRemoved: link.removed.contains(id))
+            if change.previouslyRemoved { change.reason = "삭제 이력 · 재확인" }
+            else if old == nil && (l == nil || r == nil) && uncertainKinds.contains((l ?? r)?.address == nil) {
+                change.reason = "중단된 추가 · 같은 원본인지 확인"
+            }
             else if [l?.address, r?.address].compactMap({ $0 }).contains(where: hidden.contains) { change.reason = "민감 주소 · 직접 선택" }
             else if old == nil && (l?.address ?? r?.address).map(duplicates.contains) == true { change.reason = "같은 주소 · 별도 항목" }
             else if old != nil && (l == nil || r == nil) { change.reason = "삭제 / 수정 확인" }
@@ -137,15 +190,19 @@ struct BookmarkReview: Identifiable {
             else if link.bilateral, let old, let l, let r, let merged = BookmarkValue.merge(old, l, r) {
                 change.merged = merged; change.choice = .merge; change.reason = "독립 변경"
             } else if !link.bilateral { change.reason = "대상에만 있는 변경" }
+            if !change.options.contains(change.choice) { change.choice = .skip }
             changes.append(change)
         }
     }
 
     func candidates(for change: BookmarkChange) -> [BookmarkChange] {
-        guard change.base == nil, change.right == nil, let address = change.left?.address,
+        let recovering = refreshing && a.pendingPatch != nil
+        guard change.base == nil, change.right == nil, let left = change.left,
+              (recovering || left.address != nil), !change.readOnlyRefresh,
               !link.removed.contains(change.id), link.rightIDs[change.id] == nil else { return [] }
-        return changes.filter {
-            $0.base == nil && $0.left == nil && $0.right?.address == address && !link.removed.contains($0.id)
+        return changes.filter { other in
+            guard other.base == nil, other.left == nil, let right = other.right, !link.removed.contains(other.id) else { return false }
+            return recovering ? (left.address == nil) == (right.address == nil) : left.address == right.address
         }
     }
 
@@ -157,13 +214,24 @@ struct BookmarkReview: Identifiable {
         let original = link.rightIDs.removeValue(forKey: second)
         link.rightIDs[first] = original
         changes[index].right = other.right
+        if other.right?.address == nil {
+            for i in changes.indices where changes[i].right?.parent == second {
+                changes[i].right?.parent = first
+                if changes[i].merged?.parent == second { changes[i].merged?.parent = first }
+            }
+        }
         changes[index].choice = .skip
         changes[index].reason = "원본 합치기 · 유지할 쪽 선택"
         changes.removeAll { $0.id == second }
     }
 
     func apply(to library: inout BookmarkLibrary, allowDeletion: Bool) throws {
-        guard library.revision == revision else { throw BookmarkIssue("비교 이후 자료가 바뀌었습니다. 다시 비교하세요.") }
+        guard library.revision == revision, library.profiles.first(where: { $0.id == a.id }) == a,
+              refreshing || library.profiles.first(where: { $0.id == b.id }) == b else {
+            throw BookmarkIssue("비교 이후 자료가 바뀌었습니다. 다시 비교하세요.")
+        }
+        let partial = changes.contains { $0.choice == .skip }
+        if refreshing && partial { throw BookmarkIssue("새 파일의 변경을 모두 검토하거나 이번 비교를 건너뛰세요.") }
         var updated = link, left = Dictionary(uniqueKeysWithValues: a.entries.map { ($0.id, $0) })
         var right = Dictionary(uniqueKeysWithValues: b.entries.map { ($0.id, $0) })
         func rightID(_ id: UUID) -> UUID {
@@ -181,6 +249,7 @@ struct BookmarkReview: Identifiable {
             right[target] = editing(right[target], target, value.parent.map(rightID))
             updated.base[id] = value; updated.removed.remove(id)
         }
+        var copies: [UUID] = []
         for change in changes where change.choice != .skip {
             guard change.options.contains(change.choice) else { throw BookmarkIssue("적용 방향을 확인하세요.") }
             let id = change.id
@@ -195,9 +264,15 @@ struct BookmarkReview: Identifiable {
             case .right: if let value = change.right { write(id, value) }
             case .merge: if let value = change.merged { write(id, value) }
             case .both:
-                if let l = change.left, let r = change.right {
+                if let l = change.left ?? change.base, let r = change.right ?? change.base {
                     let copy = UUID()
-                    if let original = updated.rightIDs.removeValue(forKey: id) { updated.rightIDs[copy] = original }
+                    // Keep a folder's identity and children together. Descendant
+                    // moves are separate review rows, not implicit side effects.
+                    if l.address != nil, let original = updated.rightIDs.removeValue(forKey: id) {
+                        updated.rightIDs[copy] = original
+                    }
+                    if change.left == nil { copies.append(id) }
+                    copies.append(copy)
                     write(id, l); write(copy, r)
                 }
             }
@@ -210,11 +285,33 @@ struct BookmarkReview: Identifiable {
         let reverse = Dictionary(uniqueKeysWithValues: updated.rightIDs.map { ($0.value, $0.key) })
         logical += b.ordered().compactMap { reverse[$0.id] }.filter { !present.contains($0) }
         let known = Set(logical)
-        logical += left.keys.filter { !known.contains($0) }
+        logical += copies.filter { !known.contains($0) }
         first.entries = logical.compactMap { left[$0] }
         second.entries = logical.compactMap { updated.rightIDs[$0].flatMap { right[$0] } }
         try first.validate(); try second.validate()
-        if !changes.contains(where: { $0.choice == .skip }) { updated.matched = Date() }
+        if !partial {
+            first.normalizeOrder(); second.normalizeOrder()
+            for item in first.entries { updated.base[item.id] = BookmarkValue(item) }
+            updated.matched = Date()
+        }
+        if refreshing {
+            var incoming: [UUID: String] = [:]
+            for item in b.entries {
+                if let origin = item.origin, let logicalID = reverse[item.id] {
+                    first.originIDs[origin] = logicalID
+                    incoming[logicalID] = origin
+                }
+            }
+            for i in first.entries.indices {
+                // Locally retained deletions have to be recreated, not updated
+                // using IDs the browser no longer owns.
+                first.entries[i].origin = incoming[first.entries[i].id]
+            }
+            first.scope = b.scope; first.source = b.source; first.captured = Date()
+            first.pendingPatch = nil
+            try library.put(first)
+            return
+        }
         if updated.bilateral { try library.put(first) }
         try library.put(second)
         library.links.removeAll { $0.id == updated.id }; library.links.append(updated)

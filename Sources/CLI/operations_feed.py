@@ -31,6 +31,13 @@ def database():
         CREATE TABLE IF NOT EXISTS logs(id TEXT PRIMARY KEY,path TEXT,kind TEXT,identity TEXT,pos INTEGER,
             stamp INTEGER,seen INTEGER,received INTEGER,errors INTEGER,interval INTEGER);
         CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY, observed TEXT, data TEXT);
+        CREATE TABLE IF NOT EXISTS delivery(
+            event TEXT,route TEXT,attempts INTEGER,due INTEGER,accepted INTEGER,PRIMARY KEY(event,route));
+        CREATE TRIGGER IF NOT EXISTS forget_delivery AFTER DELETE ON events
+            BEGIN DELETE FROM delivery WHERE event=old.id; END;
+        CREATE TRIGGER IF NOT EXISTS reset_delivery AFTER UPDATE ON events
+            WHEN new.ack=1 OR new.urgent>old.urgent OR new.sent=1
+            BEGIN DELETE FROM delivery WHERE event=new.id; END;
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);''')
     notices.schema(db)
     return db
@@ -60,13 +67,61 @@ def record(source,key,title,urgent=True):
         emit(db,source,key,title,urgent)
 
 
-def events(db,unsent=False):
+def events(db,unsent=False,route=None):
     sql='SELECT id,title,updated,total,urgent,ack FROM events '
+    args=()
     if unsent:
         sql+='WHERE sent=0 AND ack=0 '
+    if route:
+        if route=='ntfy':
+            sql+="AND id NOT LIKE 'ntfy.%' "
+        sql+='''AND NOT EXISTS (SELECT 1 FROM delivery WHERE event=id AND route=?
+                 AND (accepted=1 OR attempts>=3 OR due>?)) '''
+        args=(route,int(time.time()))
     return [dict(id=i,title=t,detail=f'{time.strftime("%m-%d %H:%M",time.localtime(u))} · 누적 {n}회',
                  status='확인함' if ack else '긴급' if urgent else '일반',warning=bool(urgent and not ack),count=n)
-            for i,t,u,n,urgent,ack in db.execute(sql+'ORDER BY ack,urgent DESC,updated DESC LIMIT 100')]
+            for i,t,u,n,urgent,ack in db.execute(sql+'ORDER BY ack,urgent DESC,updated DESC LIMIT 100',args)]
+
+
+def claim_deliveries(db,routes):
+    # Reserve before handing a batch to another process. A crashed sender cannot
+    # cause an immediate replay; an accepted channel never waits for the other.
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
+    now=int(time.time())
+    batches={}
+    for route in routes:
+        if route not in ('local','ntfy'):
+            raise ValueError('알림 경로를 확인하세요.')
+        rows=events(db,True,route)
+        if not rows:
+            continue
+        db.executemany('''INSERT INTO delivery VALUES(?,?,1,?,0)
+            ON CONFLICT(event,route) DO UPDATE SET attempts=attempts+1,due=?''',
+            ((row['id'],route,now+60,now+300) for row in rows))
+        batches[route]=rows
+    return batches
+
+
+def accept_delivery(db,request):
+    route=request['route']
+    if route not in ('local','ntfy') or route not in request['routes']:
+        raise ValueError('알림 경로를 확인하세요.')
+    for key,count in request['counts'].items():
+        changed=db.execute('''UPDATE delivery SET accepted=1 WHERE event=? AND route=?
+            AND EXISTS (SELECT 1 FROM events WHERE id=? AND total=? AND ack=0)''',
+            (key,route,key,count)).rowcount
+        if changed and not db.execute('SELECT 1 FROM delivery WHERE event=? AND accepted=0',(key,)).fetchone():
+            db.execute('UPDATE events SET sent=1 WHERE id=? AND total=?',(key,count))
+
+
+def monitoring_status(db):
+    last=int(setting(db,'logCheck','0'))
+    if not last:
+        return '수집기 확인 기록 없음'
+    elapsed=time.time()-last
+    state='수집 지연 · 예약과 권한 확인 필요' if elapsed>120 or elapsed<0 else '최근 확인'
+    return f'{state} · {time.strftime("%m-%d %H:%M:%S",time.localtime(last))} · {setting(db,"logWorker")}'
 
 
 def read_snapshot(db,role):
@@ -92,10 +147,73 @@ def read_snapshot(db,role):
     return data
 
 
+LOG_CHUNK=1024*1024
+LOG_CHUNKS=4
+LOG_FINGERPRINT=64
+
+
+def log_cursor(db,key):
+    # Persistent per-log state kept in settings: discard-until-newline flag, discarded
+    # record count, keyed hash of the bytes before the cursor, and unread backlog.
+    cur=dict(discard=False,dropped=0,fp='',backlog=0)
+    try:
+        saved=json.loads(setting(db,'cursor.'+key,'') or '{}')
+        if isinstance(saved,dict):
+            for name,value in cur.items():
+                if isinstance(saved.get(name),type(value)):
+                    cur[name]=saved[name]
+    except ValueError:
+        pass
+    return cur
+
+
+def cursor_fingerprint(fd,key,pos):
+    # Hash only (never store) the min(pos,LOG_FINGERPRINT) bytes that end exactly at the cursor.
+    length=min(pos,LOG_FINGERPRINT)
+    if length<=0:
+        return ''
+    data=os.pread(fd,length,pos-length)
+    if len(data)!=length:
+        return ''
+    return hashlib.sha256(key.encode()+b'\0'+data).hexdigest()
+
+
+def scan_log(kind,data):
+    good=bad=0
+    signal=False
+    for line in data.splitlines():
+        if not line.strip():
+            continue
+        # Retain counters and fixed event types, never log text or account identifiers.
+        text=line.decode('utf-8','replace')
+        if kind=='syslog':
+            valid=re.match(r'^(?:<\d{1,3}>|[A-Z][a-z]{2}\s+\d+\s+\d\d:|\d{4}-\d\d-\d\d[T ])',text)
+        elif kind=='activity':
+            valid=re.search(r'(?:CPU|%idle|%user|\d\d:\d\d:\d\d|Average:)',text)
+        else:
+            try:
+                obj=json.loads(text)
+                valid=isinstance(obj,dict) and any(k in obj for k in ('event','eventID','eventMessage','message'))
+            except (ValueError,RecursionError):
+                # Absurdly deep nesting is one malformed record, never a reason to stall the log.
+                valid=False
+        if not valid:
+            bad+=1
+            continue
+        good+=1
+        if kind!='activity' and re.search('audit (?:disabled|stopped)|privilege granted|administrator added|감사 중단',text,re.I):
+            signal=True
+    return good,bad,signal
+
+
 def inspect_log(db,entry):
     key,path,kind,identity,pos,stamp,seen,received,errors,interval=entry
     now=int(time.time())
     status='수집 중'
+    recent=0
+    oversize=False
+    notes=[]  # emitted only after the read fully succeeded, so a failed run leaves no trace
+    original=(identity,pos,seen,received,errors)
     try:
         with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as stream:
             info=os.fstat(stream.fileno())
@@ -108,56 +226,77 @@ def inspect_log(db,entry):
                     emit(db,'rotation',key,'로그 원본 변경 · 재등록 필요')
                     put(db,'changed.'+key,current)
                 return
-            if not identity or info.st_size<pos:
+            fd=stream.fileno()
+            cur=log_cursor(db,key)
+            # Same inode, but the bytes just before our cursor are no longer the ones
+            # we consumed: copytruncate followed by growth past the old size.
+            rewritten=bool(identity and pos>0 and cur['fp'] and
+                           (info.st_size<pos or cursor_fingerprint(fd,key,pos)!=cur['fp']))
+            if not identity or info.st_size<pos or rewritten:
                 if identity:
-                    emit(db,'rotation',key,'로그 순환 · 이전 파일의 마지막 구간 확인 필요',False)
+                    notes.append(('rotation',key,'로그 순환 · 이전 파일의 마지막 구간 확인 필요',False))
                 pos=0
-            stream.seek(pos)
-            lines=stream.read(1024*1024)
-            end=lines.rfind(b'\n')+1
-            if not end and len(lines)==1024*1024:
+                cur['discard']=False
+            fresh=0
+            for _ in range(LOG_CHUNKS):
+                chunk=os.pread(fd,LOG_CHUNK,pos)
+                if not chunk:
+                    break
+                if cur['discard']:
+                    # Remainder of an oversized record: never parsed, skipped up to its newline.
+                    cut=chunk.find(b'\n')
+                    if cut<0:
+                        pos+=len(chunk)
+                    else:
+                        pos+=cut+1
+                        cur['discard']=False
+                    continue
+                end=chunk.rfind(b'\n')+1
+                if not end:
+                    if len(chunk)<LOG_CHUNK:
+                        break
+                    cur['discard']=True
+                    cur['dropped']+=1
+                    oversize=True
+                    pos+=len(chunk)
+                    continue
+                good,bad,signal=scan_log(kind,chunk[:end])
+                if good:
+                    seen=now
+                    received+=good
+                    fresh+=good
+                errors+=bad
+                recent+=bad
+                if signal:
+                    notes.append(('audit',key,'감사 또는 관리자 권한 변경 신호 · 확인 필요'))
+                pos+=end
+            if oversize or cur['discard']:
                 status='레코드 크기 제한 초과'
-            recent=0
-            for line in lines[:end].splitlines():
-                if not line.strip():
-                    continue
-                # Retain counters and fixed event types, never log text or account identifiers.
-                text=line.decode('utf-8','replace')
-                if kind=='syslog':
-                    valid=re.match(r'^(?:<\d{1,3}>|[A-Z][a-z]{2}\s+\d+\s+\d\d:|\d{4}-\d\d-\d\d[T ])',text)
-                elif kind=='activity':
-                    valid=re.search(r'(?:CPU|%idle|%user|\d\d:\d\d:\d\d|Average:)',text)
-                else:
-                    try:
-                        obj=json.loads(text)
-                        valid=isinstance(obj,dict) and any(k in obj for k in ('event','eventID','eventMessage','message'))
-                    except ValueError:
-                        valid=False
-                if not valid:
-                    errors+=1
-                    recent+=1
-                    continue
-                seen=now
-                received+=1
-                if kind!='activity' and re.search('audit (?:disabled|stopped)|privilege granted|administrator added|감사 중단',text,re.I):
-                    emit(db,'audit',key,'감사 또는 관리자 권한 변경 신호 · 확인 필요')
-            if recent:
+            elif recent:
                 status='형식 오류'
-            elif not end and now-(seen or stamp)>2*interval:
+            elif not fresh and now-(seen or stamp)>2*interval:
                 status='무활동 · 원천 확인 필요'
-            if not seen and not end and status=='수집 중':
+            if not seen and not fresh and status=='수집 중':
                 status='레코드 대기'
-            pos+=end
             identity=current
+            cur['fp']=cursor_fingerprint(fd,key,pos)
+            cur['backlog']=max(0,os.fstat(fd).st_size-pos)
+            put(db,'cursor.'+key,json.dumps(cur))
+            put(db,'checked.'+key,str(now))
     except OSError:
+        # Cursor, counters and discard flag all stay at their last consistent values.
         status='접근 제한·연결 끊김'
+        identity,pos,seen,received,errors=original
+        notes=[]
+    for note in notes:
+        emit(db,*note)
     db.execute('UPDATE logs SET identity=?,pos=?,seen=?,received=?,errors=? WHERE id=?',
                (identity,pos,seen,received,errors,key))
     prior=setting(db,'status.'+key)
     if prior!=status:
         if status not in ('수집 중','레코드 대기'):
             emit(db,'collector',key,'로그 수집 · '+status,status!='무활동 · 원천 확인 필요')
-        elif prior:
+        elif prior and prior not in ('수집 중','레코드 대기'):
             emit(db,'collector',key,'로그 수집 재개',False)
         put(db,'status.'+key,status)
 
@@ -180,8 +319,13 @@ def logs(db):
     for key,path,kind,identity,pos,stamp,seen,n,e,interval in db.execute('SELECT * FROM logs'):
         state=setting(db,'status.'+key,'대기')
         last=time.strftime('%m-%d %H:%M',time.localtime(seen)) if seen else '없음'
+        cur=log_cursor(db,key)
+        checked=int(setting(db,'checked.'+key,'0') or 0)
+        check=time.strftime('%m-%d %H:%M:%S',time.localtime(checked)) if checked else '없음'
         rows.append(dict(id=key,title=kind+' · '+Path(path).name,status=state,
-                         detail=f'확인 {n} · 형식 오류 {e} · 마지막 수신 {last} · {pos} B · 예상 주기 {interval}초',warning=state!='수집 중'))
+                         detail=(f'확인 {n} · 형식 오류 {e} · 폐기 {cur["dropped"]} · 마지막 수신 {last} · 수집기 확인 {check}'
+                                 f' · 커서 {pos} B · 적체 {cur["backlog"]} B · 예상 주기 {interval}초'),
+                         cursor=pos,backlog=cur['backlog'],discarded=cur['dropped'],warning=state!='수집 중'))
     return rows
 
 
@@ -254,6 +398,29 @@ def evidence(db, key):
     put(db,'evidence.'+key,digest)
 
 
+def alert_patches(db):
+    # Only local impact explicitly recorded against the current revision can
+    # turn a public KEV match into an urgent incident. Never send asset details.
+    active=set()
+    for key,revision,product,version in db.execute('''
+        SELECT n.id,n.revision,p.product,p.version FROM reviews r
+        JOIN notices n ON n.id=r.id AND n.revision=r.revision
+        JOIN patches p ON p.id=n.id
+        WHERE r.verdict='영향 확인' AND p.response!='검증 완료'
+        AND EXISTS(SELECT 1 FROM notice_refs a JOIN notice_refs b USING(ref)
+                   JOIN notices k ON k.id=b.id WHERE a.id=n.id AND k.source='KEV')'''):
+        marker='urgentPatch.'+key
+        active.add(marker)
+        fingerprint=hashlib.sha256(json.dumps([revision,product,version]).encode()).hexdigest()
+        if setting(db,marker)!=fingerprint:
+            emit(db,'patch',key,'KEV 등재 · 영향 확인된 패치의 대응 상태를 검토하세요.')
+            put(db,marker,fingerprint)
+    for marker, in db.execute("SELECT key FROM settings WHERE key GLOB 'urgentPatch.*'").fetchall():
+        if marker not in active:
+            db.execute('DELETE FROM settings WHERE key=?',(marker,))
+            emit(db,'patch',marker.split('.')[1],'긴급 검토 조건 변경 · 최신 판정과 원문을 확인하세요.',False)
+
+
 def refresh_evidence(db):
     for key, in db.execute("SELECT id FROM notices JOIN settings ON settings.key='evidence.'||notices.id WHERE settings.value!=''"):
         try:
@@ -296,10 +463,9 @@ def dispatch(db,action,r):
                 raise ValueError('직접 등록 전용입니다.')
             put(db,'watch.'+r['source'],'1' if r['enabled'] else '0')
         if action=='review':
-            row=db.execute('SELECT revision FROM notices WHERE id=?',(r['id'],)).fetchone()
-            if not row or row[0]!=r['revision'] or r['verdict'] not in ('근거 부족','영향 확인','영향 없음','판정 충돌','재검증 필요','검증 완료') or not r['note'].strip():
-                raise ValueError('판본과 판단 근거를 확인하세요.')
-            db.execute('INSERT OR REPLACE INTO reviews VALUES(?,?,?,?)',(r['id'],row[0],r['verdict'],r['note'][:500]))
+            notices.review(db,r)
+        if action in ('sync','add','review'):
+            alert_patches(db)
         out['rows']=notices.listing(db,r)
         out['sources']=[dict(id=s,automatic=bool(v[0]),watch=setting(db,'watch.'+s)=='1',
                               result=(db.execute('SELECT CASE WHEN error!=\'\' THEN error ELSE datetime(success,\'unixepoch\',\'localtime\') END FROM feeds WHERE source=?',(s,)).fetchone() or ['미수집'])[0]) for s,v in notices.SOURCES.items()]
@@ -314,11 +480,15 @@ def dispatch(db,action,r):
     elif action=='ack':
         db.execute('UPDATE events SET ack=1 WHERE id=? AND total=?',(r['id'],r['count']))
     elif action=='delivered':
-        for i,n in r['counts'].items():
-            db.execute('UPDATE events SET sent=1 WHERE id=? AND total=?',(i,n))
+        accept_delivery(db,r)
+        return out
+    elif action=='retry':
+        db.execute('DELETE FROM delivery WHERE accepted=0 AND attempts>=3')
+        out['message']='다음 수집 때 켜진 경로만 다시 시도합니다.'
     elif action=='remove':
         db.execute('DELETE FROM logs WHERE id=?',(r['id'],))
-        db.execute('DELETE FROM settings WHERE key IN (?,?)',('status.'+r['id'],'changed.'+r['id']))
+        db.execute('DELETE FROM settings WHERE key IN (?,?,?,?)',
+                   ('status.'+r['id'],'changed.'+r['id'],'cursor.'+r['id'],'checked.'+r['id']))
     elif action=='register':
         register_log(db,r)
     elif action not in ('events','tick'):
@@ -328,8 +498,11 @@ def dispatch(db,action,r):
             db.execute('BEGIN IMMEDIATE')
         for entry in db.execute('SELECT * FROM logs').fetchall():
             inspect_log(db,entry)
-        db.commit()
         if action=='tick':
+            put(db,'logCheck',str(int(time.time())))
+            put(db,'logWorker','백그라운드' if r.get('background') else '앱')
+        db.commit()
+        if action=='tick' and not r.get('background'):
             for source in notices.SOURCES:
                 if setting(db,'watch.'+source)=='1':
                     due=db.execute('SELECT due FROM feeds WHERE source=?',(source,)).fetchone()
@@ -337,10 +510,16 @@ def dispatch(db,action,r):
                         try:
                             notices.sync(db,source)
                             refresh_evidence(db)
+                            alert_patches(db)
                         except ValueError:
                             emit(db,'feed',hashlib.sha256(source.encode()).hexdigest()[:16],'공개 보안공지 수집 지연',False)
                         break
-    return dict(rows=events(db,action=='tick'),assets=logs(db),message=out['message'])
+    if action=='tick' and 'routes' in r:
+        out['deliveries']=claim_deliveries(db,r['routes'])
+        return out
+    deferred=db.execute('SELECT count(DISTINCT event) FROM delivery WHERE attempts>=3 AND accepted=0').fetchone()[0]
+    return dict(rows=events(db,action=='tick'),assets=logs(db),message=out['message'],
+                deferred=deferred,heartbeat=monitoring_status(db))
 
 
 if __name__=='__main__':

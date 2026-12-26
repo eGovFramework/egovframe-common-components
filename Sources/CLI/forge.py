@@ -75,6 +75,10 @@ def oid(value):
     return value
 
 
+def run_version(item, sha):
+    return digest([item['id'], sha, item.get('conclusion') or item['status'], sha+' · '+(item.get('updated_at') or ''), item.get('run_attempt')])
+
+
 class Forge:
     def __init__(self, folder, request):
         self.folder = folder
@@ -158,10 +162,37 @@ class Forge:
             state = 'merged'
         detail = ' · '.join(filter(None, [row.get('updated_at'), ', '.join(labels), ', '.join(people), head,
                                            row.get('mergeable_state') or row.get('detailed_merge_status')]))
+        direction = None
+        if not issue:
+            if self.gh:
+                head_repo = row['head'].get('repo') or {}
+                base = row.get('base') or {}
+                direction = [head_repo.get('id'), row['head'].get('ref'), (base.get('repo') or {}).get('id'), base.get('ref')]
+                origin = head_repo.get('full_name') or '원격 미확인'
+            else:
+                direction = [row.get(k) for k in ('source_project_id', 'source_branch', 'target_project_id', 'target_branch')]
+                origin = '프로젝트 '+str(direction[0] or '미확인')
+            if direction[1] and direction[3]:
+                detail += f' · {origin}:{direction[1]} → {self.target["name"]}:{direction[3]}'
+            if row.get('mergeable') is False or row.get('has_conflicts'):
+                detail += ' · 충돌 확인 필요'
+        if row.get('confidential'):
+            detail += ' · 비공개 이슈'
         return dict(id=f'forge:{self.scope}:{kind}:{number(row["id"])}', number=n, title=f'{tag}{n} '+row['title'],
                     state=state, detail=detail, sha=head, url=self.url+('' if self.gh else '/-')+'/'+route,
                     version=digest([row['id'], row.get('updated_at'), row['state'], row['title'], head, labels, people,
-                                    row.get('body' if self.gh else 'description')]))
+                                    row.get('body' if self.gh else 'description'), direction, row.get('draft'),
+                                    row.get('confidential'), row.get('merged_at'), (row.get('user' if self.gh else 'author') or {}).get('id')]))
+
+    def selected(self, kind, *, resume=False):
+        req = self.request
+        require(kind in ('issues', 'requests'), '이슈 또는 변경 요청을 선택하세요.')
+        require(req['object'].startswith(f'forge:{self.scope}:{kind}:'), '계정·원격 저장소 또는 객체 종류가 다릅니다.')
+        current = self.get(self.object_path(kind, req['number']))
+        row = self.object(kind, current)
+        require(row['number'] == req['number'] and row['id'] == req['object'] and 'pull_request' not in current and
+                (resume or row['version'] == req['version']), '이슈 또는 변경 요청이 갱신됐습니다. 목록에서 다시 선택하세요.')
+        return current, row
 
     def wiki(self, slug):
         require(not self.gh and self.info['revision'] == self.request['revision'], 'Wiki 대상을 다시 확인하세요.')
@@ -181,22 +212,40 @@ class Forge:
         note = ''
         web = self.url + ('/' if gh else '/-/')
         if kind in ('issues', 'requests'):
+            if req.get('object'):
+                _, item = self.selected(kind, resume=True)
+                return dict(rows=[item], more=False, web=item['url'], note='연결한 작업의 현재 원격 판본 · 로컬 기록은 승인할 때만 갱신됩니다.')
             suffix = '/issues' if kind == 'issues' else '/pulls' if gh else '/merge_requests'
             params.update(dict(state='all', sort='updated', direction='desc') if gh else dict(order_by='updated_at', sort='desc', scope='all'))
             data, more = self.api.get(self.root+suffix, params)
             rows = [self.object(kind, row) for row in data if 'pull_request' not in row]
             return dict(rows=rows, more=more, web=web+suffix[1:], note='목록 기준 · 다음 페이지에 다른 결과가 있을 수 있습니다.')
-        if kind in ('reviews', 'checks'):
+        if kind == 'projectFields':
+            import forge_board
+            return forge_board.fields(self)
+        import forge_review
+        if kind in ('issueDetail', 'requestDetail'):
+            parent = 'issues' if kind == 'issueDetail' else 'requests'
+            current, row = self.selected(parent)
+            return forge_review.conversation(self, parent, current, row, params)
+        if kind == 'jobs':
+            return forge_review.jobs(self, params)
+        if kind in ('reviews', 'threads', 'checks', 'statuses'):
             n = number(req['number'])
-            change = self.object('requests', self.get(self.object_path('requests', n)))
-            require(change['id'] == req['object'] and change['version'] == req['version'], '변경 요청이 갱신됐습니다. 목록에서 다시 선택하세요.')
+            _, change = self.selected('requests')
             sha = oid(change['sha'])
             web = change['url']
             note = 'HEAD '+sha+' · 필수 검사 전체와 병합 권한은 공식 화면에서 별도 확인하세요.'
-            if kind == 'checks' and self.base and self.base['contexts']:
+            if kind in ('checks', 'statuses') and self.base and self.base['contexts']:
                 note += ' · 기본 브랜치 공개 필수 검사: '+', '.join(self.base['contexts'])
+            if kind == 'threads' or (kind == 'reviews' and not gh):
+                return forge_review.discussions(self, change)
             if kind == 'reviews':
-                suffix = f'/pulls/{n}/reviews' if gh else f'/merge_requests/{n}/discussions'
+                suffix = f'/pulls/{n}/reviews'
+            elif kind == 'statuses':
+                require(gh, 'GitLab 파이프라인에서 확인하세요.')
+                suffix = '/commits/'+sha+'/statuses'
+                note += ' · 상태 이력은 같은 이름의 과거 결과를 포함합니다.'
             else:
                 suffix = '/commits/'+sha+'/check-runs' if gh else f'/merge_requests/{n}/pipelines'
         elif kind == 'pipelines':
@@ -232,7 +281,7 @@ class Forge:
                     rows.append(dict(id=project['id'], number=number(project['number']), title=project['title'],
                                      detail=' · '.join(field['name'] for field in project['fields']['nodes'] if field),
                                      state='종료' if project['closed'] else '진행', url=link, version=digest(project)))
-                note = 'Projects v2 · 필드 편집은 공식 화면에서 충돌을 확인하세요.'
+                note = 'Projects v2 · 이슈 조회에서 연결된 프로젝트의 단일 선택 필드를 비교·변경할 수 있습니다.'
                 if projects['pageInfo']['hasNextPage']:
                     note += ' · 처음 50개만 표시'
                 return dict(rows=rows, more=False, web=web, note=note)
@@ -263,6 +312,7 @@ class Forge:
             version = ''
             link = web
             downloads = []
+            content = None
             if kind == 'rules':
                 title = item['path']
                 if item['type'] != 'blob' or not re.search(r'(^|/)(CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|LICENSE|CODEOWNERS|CHANGELOG|DCO|CLA|issue_template|pull_request_template|merge_request_template|development)(?:s)?(?:[./]|$)', title, re.I):
@@ -270,26 +320,27 @@ class Forge:
                 link = self.url+('/blob/' if gh else '/-/blob/')+sha+'/'+quote(title)
                 detail = item.get('sha') or item['id']
             elif kind == 'reviews':
-                if gh:
-                    title = (item.get('user') or {}).get('login') or title
-                    detail = ' · '.join(filter(None, [item.get('submitted_at'), item.get('commit_id'), '이전 커밋' if item.get('commit_id') != sha else '현재 HEAD']))
-                    link += '#pullrequestreview-'+str(number(item['id']))
-                else:
-                    notes = item['notes']
-                    state = '미해결' if any(n.get('resolvable') and not n.get('resolved') for n in notes) else '논의'
-                    detail = ', '.join(n['author']['username'] for n in notes[:5])
-                    title = f'스레드 · {len(notes)}건'
-                    if notes:
-                        link += '#note_'+str(number(notes[0]['id']))
+                title = (item.get('user') or {}).get('login') or title
+                detail = ' · '.join(filter(None, [item.get('submitted_at'), item.get('commit_id'), '이전 커밋' if item.get('commit_id') != sha else '현재 HEAD']))
+                content = item.get('body') or ''
+                link += '#pullrequestreview-'+str(number(item['id']))
+            elif kind == 'statuses':
+                title = item['context']
+                detail = ' · '.join(filter(None, [detail, item.get('description')]))
+                link += '/checks'
             elif kind in ('checks','pipelines'):
                 head = oid(item['head_sha' if gh else 'sha'])
                 if kind == 'checks' and head != sha:
                     continue
                 title = f'#{number(item["id"])} '+title
                 detail = head+' · '+detail
-                version = digest([item['id'], head, state, detail, item.get('run_attempt')])
+                version = run_version(item, head)
                 if kind == 'pipelines':
                     link = web+('/runs/' if gh else '/')+str(item['id'])
+                elif gh:
+                    link = self.url+'/runs/'+str(item['id'])
+                else:
+                    link = self.url+'/-/pipelines/'+str(item['id'])
             elif kind == 'boards':
                 detail = ' → '.join((col.get('label') or {}).get('name', '') for col in item.get('lists', []))
                 link += '/'+str(number(item['id']))
@@ -306,7 +357,7 @@ class Forge:
                 detail = ' · '.join(a['name']+' '+(a.get('digest') or '체크섬 미확인') for a in (assets if gh else assets.get('links', []))[:20])
                 link += '/'+('tag/' if gh else '')+quote(item['tag_name'], safe='')
             rows.append(dict(id=digest([kind, item.get('id'), title, detail]), number=item.get('id') if kind == 'pipelines' else 0,
-                             title=title, detail=detail, state=state, url=link, version=version, assets=downloads))
+                             title=title, detail=detail, state=state, url=link, version=version, assets=downloads, content=content))
         return dict(rows=rows, more=more, web=web, note=note)
 
 

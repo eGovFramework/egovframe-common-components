@@ -28,6 +28,62 @@ class AgencyTests(unittest.TestCase):
                     for name, content in parts.items():
                         self.assertEqual(output.read(name).decode(), content)
 
+    def test_hwpx_named_clickhere_preserves_merged_cells_repeated_rows_and_other_pages(self):
+        section = 'Contents/section0.xml'
+        row = ('<hp:tr><hp:tc><hp:cellSpan rowSpan="1" colSpan="2"/>'
+               '<hp:fieldBegin id="ID" type="CLICKHERE" name="사업명"/>'
+               '<hp:t>여기에 입력</hp:t><hp:fieldEnd beginIDRef="ID"/></hp:tc></hp:tr>')
+        template = ('<hp:sec xmlns:hp="urn:hp"><hp:tbl>' + row.replace('ID"', '1"') +
+                    row.replace('ID"', '2"') + '</hp:tbl></hp:sec>')
+        second = '<p><t>고정</t><t>{{수신}}</t></p>'
+        styles = '<styles font="지정 글꼴"/>'
+        data = self.package(section, template, {'Contents/section1.xml': second, 'Contents/header.xml': styles})
+        form = render(data, 'hwpx')
+        self.assertEqual(form['names'], ['사업명', '수신'])
+        self.assertIn('표 1 · 2행 1열 (1×2)', form['slots'][1]['location'])
+        self.assertEqual(form['slots'][0]['original'], '여기에 입력')
+        result = render(data, 'hwpx', {'사업명': '연구 & 개발', '수신': '기관'})
+        self.assertEqual(result['slots'], form['slots'])
+        self.assertEqual(result['checked'], 3)
+        with zipfile.ZipFile(io.BytesIO(b64decode(result['data']))) as output:
+            self.assertEqual(output.read(section).decode(), template.replace('여기에 입력', '연구 &amp; 개발'))
+            self.assertEqual(output.read('Contents/section1.xml').decode(), second.replace('{{수신}}', '기관'))
+            self.assertEqual(output.read('Contents/header.xml').decode(), styles)
+
+    def test_docx_named_control_preserves_unmapped_runs_and_rejects_ambiguous_or_locked_fields(self):
+        path = 'word/document.xml'
+        body = ('<w:document xmlns:w="urn:w"><w:t>고정</w:t><w:sdt>'
+                '<w:sdtPr><w:tag w:val="제목"/><w:text/></w:sdtPr>'
+                '<w:sdtContent><w:r><w:t/></w:r></w:sdtContent></w:sdt></w:document>')
+        result = render(self.package(path, body), 'docx', {'제목': '<새 제목>'})
+        with zipfile.ZipFile(io.BytesIO(b64decode(result['data']))) as output:
+            self.assertEqual(output.read(path).decode(), body.replace('<w:t/>', '<w:t>&lt;새 제목&gt;</w:t>'))
+        for bad in (body.replace('<w:text/>', '<w:text/><w:lock w:val="contentLocked"/>'),
+                    body.replace('<w:t/>', '<w:t/><w:t/>'), body.replace('<w:text/>', '<w:date/>'),
+                    body.replace('<w:t/>', '<w:t>{{다른 필드}}</w:t>')):
+            with self.assertRaises(ValueError):
+                render(self.package(path, bad), 'docx')
+
+    def test_mismatched_clickhere_and_protected_cell_block_edits(self):
+        path = 'Contents/section0.xml'
+        for bad in ('<tc protect="1"><t>{{제목}}</t></tc>',
+                    '<tc><fieldBegin id="1" type="CLICKHERE" name="제목"/><t>입력</t><fieldEnd beginIDRef="2"/></tc>',
+                    '<tc><fieldBegin id="1" type="CLICKHERE" name="제목"/><t>입력</t></tc>',
+                    '<tr><tc><fieldBegin id="1" type="CLICKHERE" name="제목"/></tc>'
+                    '<tc><t>고정</t><fieldEnd beginIDRef="1"/></tc></tr>',
+                    '<t>{{제목}}&#123;&#123;추가}}</t>'):
+            with self.assertRaises(ValueError):
+                render(self.package(path, bad), 'hwpx', {'제목': '변경'})
+
+    def test_xlsx_inline_address_and_literal_text(self):
+        sheet = '<worksheet><c r="B4" t="inlineStr"><is><t>수신: {{기관}}</t></is></c></worksheet>'
+        path = 'xl/worksheets/sheet1.xml'
+        data = self.package(path, sheet, {'xl/workbook.xml': '<workbook/>'})
+        result = render(data, 'xlsx', {'기관': '연구 & 개발'})
+        self.assertIn('셀 B4', result['slots'][0]['location'])
+        with zipfile.ZipFile(io.BytesIO(b64decode(result['data']))) as output:
+            self.assertEqual(output.read(path).decode(), sheet.replace('{{기관}}', '연구 &amp; 개발'))
+
     def test_hwpx_preview_before_body_keeps_field_order_and_plain_text(self):
         preview = 'Preview/PrvText.txt'
         body = 'Contents/section0.xml'
@@ -72,6 +128,39 @@ class AgencyTests(unittest.TestCase):
         rows = impact(raw, lookup, 'before', 'after')
         self.assertEqual([row['kind'] for row in rows], ['사용자 매뉴얼', '운용지침'])
         self.assertEqual(rows[0]['sections'], ['사용'])
-        self.assertEqual(rows[0]['procedures'], ['환경을 선택하세요.'])
+        self.assertEqual(rows[0]['parts'][0]['procedures'], ['환경을 선택하세요.'])
         self.assertNotIn('before', str(rows))
         self.assertNotIn('after', str(rows))
+
+    def test_repeated_heading_in_another_chapter_does_not_hide_a_changed_procedure(self):
+        raw = b':100644 100644 abc def M\0manual.md\0'
+
+        def lookup(*args):
+            step = '새 화면 확인' if args[-1].startswith('after:') else '이전 화면 확인'
+            return f'# 관리자\n## 시작\n1. {step}\n# 일반 사용자\n## 시작\n1. 계속 선택\n'.encode()
+
+        row = impact(raw, lookup, 'before', 'after')[0]
+        self.assertEqual(row['sections'], ['관리자 › 시작'])
+        self.assertEqual(row['parts'][0]['procedures'], ['새 화면 확인'])
+
+    def test_changed_headings_keep_independent_evidence_and_never_import_fenced_steps(self):
+        raw = b':100644 100644 abc def M\0README.md\0'
+        versions = {
+            'base': '# 설치\n1. 다운로드 확인\n# 시작\n1. 화면 실행\n# 폐지\n1. 설치\n',
+            'a': '# 설치\n1. 파일 확인\n# 시작\n1. 설치 화면 실행\n```\n# 코드\n1. 비공개 명령 실행\n```\n',
+            'b': '# 설치\n1. 파일 확인\n# 시작\n1. 설정 화면 실행\n',
+        }
+
+        def parts(target):
+            def read(*args):
+                return versions[args[-1].split(':')[0]].encode()
+            return {p['heading']: p for p in impact(raw, read, 'base', target)[0]['parts']}
+
+        first, second = parts('a'), parts('b')
+        self.assertEqual(first['설치'], second['설치'])
+        self.assertEqual(first['설치']['procedures'], ['파일 확인'])
+        self.assertNotIn('코드', first)
+        self.assertNotIn('비공개', str(first))
+        self.assertNotEqual(first['시작']['fingerprint'], second['시작']['fingerprint'])
+        self.assertEqual(second['시작']['procedures'], ['설정 화면 실행'])
+        self.assertTrue(second['폐지']['removed'])

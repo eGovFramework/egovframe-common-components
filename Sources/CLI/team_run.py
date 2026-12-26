@@ -25,6 +25,7 @@ from team_run_hermes import hermes
 
 ROOT = Path.home() / 'Library/Application Support/MARU WorkBench/team'
 ACTIVE = ('claimed', 'running')
+PENDING = ACTIVE + ('waiting', 'daily')
 TYPES = {'diagnose': '진단', 'docs': '문서 정정', 'test': '테스트 추가'}
 SCHEDULES = {'benchmark': '일일 벤치마크', 'briefing': '일일 브리핑', 'queue': 'OMP 대기열'}
 LEASE = 30
@@ -156,26 +157,86 @@ def register(state, request):
     return run
 
 
-def reconcile(state, rows):
-    result = {}
-    require(isinstance(rows, list) and all(row['kind'] in SCHEDULES for row in rows), '지원하는 예약 유형을 확인하세요.')
-    for key in SCHEDULES:
-        matches = [r for r in rows if r['kind'] == key]
-        active = [r for r in matches if r['active'] is True]
-        require(all(type(r['active']) is bool and re.fullmatch(r'[\w.-]{1,100}', r['id']) and type(r['last']) is int and 0 <= r['last'] <= now() for r in matches), 'Hermes 예약 형식 오류')
-        previous = state['schedules'].get(key, {})
-        row = (active or matches or [dict(id=key, last=0)])[0]
-        owner = 'legacy' if active else 'observe'
-        if not active and len(matches) <= 1 and row['id'] == previous.get('id') and previous.get('owner') == 'team':
-            owner = 'team'
-        result[key] = dict(id=row['id'], last=max(row['last'], previous.get('last', 0)), owner=owner,
-                           conflict=len(matches) > 1, active=bool(active))
-    state['schedules'] = result
-    if result['queue']['owner'] != 'team':
+def relinquish(state, kind, reason):
+    slot = state['schedules'][kind]
+    if slot['owner'] != 'team':
+        return
+    # Stop allocating first. Keep the old cursor and the precise outstanding
+    # generations even if a subsequent Hermes poll reports a different ID.
+    pending = []
+    until = now()
+    if kind == 'queue':
         for run in state['runs']:
             if run['approved']:
-                revoke(state, run, '기존 실행자 우선 · 재승인 필요')
-    event(state, 'Hermes 예약 대조 완료')
+                until = max(until, max(t['leaseUntil'] for t in run['tasks']))
+                revoke(state, run, reason)
+            if run['mode'] == 'auto':
+                pending.extend(dict(runID=run['runID'], taskID=t['taskID'], generation=t['generation'], status=t['status'])
+                               for t in run['tasks'] if t['status'] not in ('done', 'cancelled', 'waiting'))
+    elif kind == 'benchmark':
+        until = max(until, state.get('probing', 0))
+    slot.update(owner='observe', revision=uuid.uuid4().hex)
+    state.setdefault('returns', {})[kind] = dict(id=slot['id'], last=slot['last'], until=until,
+                                                pending=pending, revision=slot['revision'], reviewed=False)
+    event(state, SCHEDULES[kind] + ' · ' + reason)
+
+
+def reconcile(state, rows):
+    result = {}
+    require(isinstance(rows, list) and all(isinstance(r, dict) and r.get('kind') in SCHEDULES and
+            type(r.get('active')) is bool and isinstance(r.get('id'), str) and re.fullmatch(r'[\w.-]{1,100}', r['id'])
+            and type(r.get('last')) is int and 0 <= r['last'] <= now() for r in rows), 'Hermes 예약 형식 오류')
+    ids = set()
+    duplicates = set()
+    for row in rows:
+        if row['id'] in ids:
+            duplicates.add(row['id'])
+        ids.add(row['id'])
+    for key in SCHEDULES:
+        matches = [r for r in rows if r['kind'] == key]
+        active = [r for r in matches if r['active']]
+        previous = state['schedules'].get(key, {})
+        row = (active or matches or [dict(id=key, last=0)])[0]
+        conflict = len(matches) > 1 or row['id'] in duplicates or (not matches and key in ids)
+        owner = 'legacy' if active else 'observe'
+        if previous.get('owner') == 'team':
+            if (not active and not conflict and row['id'] == previous['id']
+                    and row['last'] == previous.get('legacyLast', row['last'])
+                    and bool(matches) == previous.get('listed', bool(matches))):
+                owner = 'team'
+            else:
+                relinquish(state, key, '기존 실행자 우선 · 재대조 필요')
+        last = max([previous.get('last', 0)] + [r['last'] for r in matches])
+        slot = dict(id=row['id'], last=last, legacyLast=row['last'], owner=owner,
+                    conflict=conflict, active=bool(active), listed=bool(matches))
+        unchanged = all(previous.get(k) == v for k, v in slot.items())
+        slot['revision'] = previous['revision'] if unchanged and 'revision' in previous else uuid.uuid4().hex
+        result[key] = slot
+    if result != state['schedules']:
+        event(state, 'Hermes 예약 대조 완료')
+    state.update(schedules=result, unverified=False, checked=now(), observation=uuid.uuid4().hex)
+
+
+def read_hermes(force=False):
+    with transaction() as state:
+        if not force and not state.get('hermesLive'):
+            return
+        previous = state.get('observation')
+    try:
+        rows = hermes()
+        with transaction() as state:
+            if previous == state.get('observation'):
+                reconcile(state, rows)
+                state['hermesLive'] = True
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, OverflowError, AttributeError):
+        with transaction() as state:
+            if previous == state.get('observation'):
+                for key in state['schedules']:
+                    relinquish(state, key, 'Hermes 조회 실패 · 실행권 회수')
+                state.update(hermesLive=False, unverified=True, observation=uuid.uuid4().hex)
+                event(state, 'Hermes 조회 실패 · 예약 사본 또는 설치 판본 확인 필요')
+        notify()
+        raise ValueError('Hermes 조회 실패 · 배정을 중단했습니다. 설치 판본과 예약 사본을 다시 대조하세요.') from None
 
 
 def revoke(state, run, reason):
@@ -186,12 +247,33 @@ def revoke(state, run, reason):
             event(state, reason, task, run['alerts'])
 
 
-def valid(state, run):
+def authorized(state, run):
     return (run['approved'] and run['mode'] == 'auto' and not state['stopped'] and run['device'] == machine()
-            and run['start'] <= now() < run['expires'] and state['schedules'].get('queue', {}).get('owner') == 'team')
+            and now() < run['expires'] and state['schedules'].get('queue', {}).get('owner') == 'team')
+
+
+def valid(state, run):
+    return authorized(state, run) and run['start'] <= now()
+
+
+def assignable(run, task):
+    return task['status'] in ('waiting', 'hold') and task['attempt'] <= run['retry']
+
+
+def pending(state):
+    return any(authorized(state, r) and any(t['status'] in PENDING for t in r['tasks']) for r in state['runs'])
+
+
+def check_project(state, run):
+    require(not any(r is not run and r['project'] == run['project'] and authorized(state, r)
+                    and any(t['status'] in PENDING for t in r['tasks']) for r in state['runs']),
+            '같은 프로젝트의 실행 중인 묶음이 있습니다.')
 
 
 def recover(state):
+    for slot in state['schedules'].values():
+        if 'revision' not in slot:
+            slot['revision'] = uuid.uuid4().hex
     for run in state['runs']:
         day = time.strftime('%Y-%m-%d')
         if run['day'] != day:
@@ -232,7 +314,7 @@ def claim(state, capacity):
     ceiling = min([capacity, 8] + [run['slots'] for run, _ in live])
     if state.get('conflictUntil', 0) > now():
         ceiling = min(ceiling, 4)
-    if len(live) >= ceiling or state.get('cooldown', 0) > now():
+    if len(live) >= ceiling or state.get('cooldown', 0) > now() or state.get('probing', 0) > now():
         return None
     for run in reversed(state['runs']):
         if not valid(state, run):
@@ -243,6 +325,10 @@ def claim(state, capacity):
             continue
         for task in run['tasks']:
             if task['status'] != 'waiting':
+                continue
+            if not assignable(run, task):
+                task['status'] = 'hold'
+                event(state, '재시도 소진 · 새 계약 필요', task, run['alerts'])
                 continue
             if any(r['project'] == run['project'] and t['path'].casefold() == task['path'].casefold() for r, t in live):
                 state['conflicts'] += 1
@@ -265,7 +351,8 @@ def claim(state, capacity):
                         owner=uuid.uuid4().hex, leaseUntil=now()+LEASE, artifactDigest='', tree='', check='', reviewer='', session='')
             run['spent'] += run['rate']
             task['cost'] += run['rate']
-            state['schedules']['queue']['last'] = now()
+            queue = state['schedules']['queue']
+            queue['last'] = max(queue['last'], now())
             event(state, '마루 선점 · 호출 상한 예약', task)
             return run, task
     return None
@@ -377,13 +464,32 @@ def execute(run, task):
             shutil.rmtree(folder / 'rpc', ignore_errors=True)
 
 
+def briefing(run):
+    tasks = run['tasks']
+    next_start = 0
+    if run['approved']:
+        if any(t['status'] == 'waiting' for t in tasks):
+            next_start = max(run['start'], now())
+        elif any(t['status'] == 'daily' for t in tasks):
+            local = time.localtime()
+            next_start = int(time.mktime((local.tm_year, local.tm_mon, local.tm_mday+1, 0, 0, 0, 0, 0, -1)))
+        if next_start >= run['expires']:
+            next_start = 0
+    return dict(sprint=run['sprint'], runID=run['runID'], remaining=run['budget']-run['spent'],
+                done=sum(t['status']=='done' for t in tasks),
+                failed=sum(t['status']=='failed' for t in tasks),
+                decisions=sum(t['status'] in ('hold','limit','review') or (t['status']=='waiting' and not run['approved'])
+                              for t in tasks), next=next_start)
+
+
 def scheduled(state):
     # A calendar day is claimed in the same transaction as the handover cursor.
     # A crash leaves an explicit pending record, never a second invocation.
-    if state['stopped'] or time.localtime().tm_hour < 7:
+    local = time.localtime(now())
+    if state['stopped'] or local.tm_hour < 7:
         return False
     benchmark = False
-    today = time.strftime('%Y-%m-%d')
+    today = time.strftime('%Y-%m-%d', local)
     for key in ('briefing', 'benchmark'):
         slot = state['schedules'].get(key)
         if not slot or slot['owner'] != 'team' or time.strftime('%Y-%m-%d',time.localtime(slot['last'])) >= today:
@@ -391,15 +497,11 @@ def scheduled(state):
         if key == 'benchmark':
             if state.get('probing', 0) > now() or any(t['status'] in ACTIVE for r in state['runs'] for t in r['tasks']):
                 continue
-            benchmark = True
+            benchmark = begin_probe(state)
             event(state, '일일 무과금 RPC 시험 선점')
         else:
-            state['briefing'] = [dict(sprint=r['sprint'], runID=r['runID'], remaining=r['budget']-r['spent'],
-                                      done=sum(t['status']=='done' for t in r['tasks']),
-                                      failed=sum(t['status']=='failed' for t in r['tasks']),
-                                      decisions=sum(t['status'] in ('hold','limit','daily','review') for t in r['tasks']),
-                                      next=r['start'] if r['approved'] and any(t['status']=='waiting' for t in r['tasks']) else 0)
-                                 for r in state['runs']]
+            state['briefing'] = [briefing(r) for r in state['runs']]
+            state['briefingAt'] = now()
             event(state, '하루 아침 보고 생성')
         slot['last'] = now()
     return benchmark
@@ -408,52 +510,44 @@ def scheduled(state):
 def serve():
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (ROOT/'coordinator.lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return
+        # Status tests the same lock while holding the ledger transaction.
+        # Never mistake its brief shared read for a second coordinator.
+        with transaction():
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+        first = True
         with ThreadPoolExecutor(max_workers=8) as pool:
             while True:
                 with transaction() as state:
-                    refresh = state.get('hermesLive') and state.get('checked', 0)+60 <= now()
+                    elapsed = now() - state.get('checked', 0)
+                    refresh = state.get('hermesLive') and (first or elapsed < 0 or elapsed >= 60)
+                    first = False
                 if refresh:
                     try:
-                        rows = hermes()
-                        with transaction() as state:
-                            if state.get('hermesLive'):
-                                reconcile(state, rows)
-                                state['checked'] = now()
-                    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, OverflowError):
-                        with transaction() as state:
-                            if state.get('hermesLive'):
-                                for run in state['runs']:
-                                    if run['approved']:
-                                        revoke(state, run, 'Hermes 재확인 실패 · 보류')
-                                for slot in state['schedules'].values():
-                                    slot['owner'] = 'observe'
-                                state['hermesLive'] = False
-                                event(state, 'Hermes 조회 실패 · 실행권 회수')
+                        read_hermes()
+                    except ValueError:
+                        # The failed read has already revoked the schedule grants.
+                        continue
                 with transaction() as state:
                     recover(state)
                     state['heartbeat'] = now()
                     benchmark = scheduled(state)
-                    pending = any(r['approved'] and any(t['status'] in ACTIVE + ('waiting','daily') for t in r['tasks']) for r in state['runs'])
+                    has_work = pending(state)
                     due = any(valid(state, r) and any(t['status'] == 'waiting' for t in r['tasks']) for r in state['runs'])
                 if benchmark:
                     try:
-                        result = probe(2)
-                        with transaction() as state:
-                            state.setdefault('probes', {})['2'] = result
-                            event(state, '일일 무과금 RPC 시험 완료')
+                        run_probe(2, benchmark, daily=True)
                     except (OSError, ValueError, subprocess.SubprocessError):
                         with transaction() as state:
                             event(state, '일일 RPC 시험 실패')
                 notify()
-                if not pending:
+                if not has_work:
                     # Release the runner lock before another approval can commit.
                     # Otherwise its new runner can exit while this one is stopping.
                     with transaction() as state:
-                        if not any(r['approved'] and any(t['status'] in ACTIVE + ('waiting','daily') for t in r['tasks']) for r in state['runs']):
+                        if not pending(state):
                             fcntl.flock(lock, fcntl.LOCK_UN)
                             return
                     continue
@@ -477,22 +571,51 @@ def start():
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def probe(slots):
+def begin_probe(state):
+    token = uuid.uuid4().hex
+    state.update(probing=now()+180, probeToken=token, probeCancelled=False)
+    return token
+
+
+def run_probe(slots, token, daily=False):
+    def check(state):
+        require(not state['stopped'] and not state.get('probeCancelled') and state.get('probeToken') == token and state['probing'] > now() and
+                (not daily or state['schedules']['benchmark']['owner'] == 'team'), '시험 중지 · 실행권 회수')
+    def tick():
+        with transaction() as state:
+            check(state)
+    try:
+        result = probe(slots, tick)
+        with transaction() as state:
+            check(state)
+            state.setdefault('probes', {})[str(slots)] = result
+            event(state, '일일 무과금 RPC 시험 완료' if daily else '무과금 RPC 개별 취소·세션 연속성 통과')
+    finally:
+        with transaction() as state:
+            if state.get('probeToken') == token:
+                state.pop('probing', None)
+                state.pop('probeToken', None)
+                state.pop('probeCancelled', None)
+
+
+def probe(slots, tick=None):
     require(slots in (2, 4, 6, 8), '시험 규모 확인 필요')
     began = time.monotonic()
     workers = []
     with tempfile.TemporaryDirectory(prefix='maru-rpc-') as tmp:
         try:
             for i in range(slots):
+                if tick:
+                    tick()
                 workers.append(Worker(Path(tmp)/str(i)).__enter__())
-            sessions = [w.ready() for w in workers]
+            sessions = [w.ready(tick) for w in workers]
             require(len(set(sessions)) == slots, '세션 중복')
             workers[0].send('abort')
-            workers[0].wait('abort')
+            workers[0].wait('abort', tick=tick)
             workers[0].close()
             for worker, session in zip(workers[1:], sessions[1:]):
                 worker.send('get_session_stats')
-                stats = worker.wait('get_session_stats')
+                stats = worker.wait('get_session_stats', tick=tick)
                 require(stats['sessionId'] == session and stats['userMessages'] == 0, '세션 연속성 실패')
         finally:
             for worker in workers:
@@ -528,48 +651,68 @@ def control(state, action, body):
     require(body.get('actor') == 'user', '봇은 승인·배정 정책을 변경할 수 없습니다.')
     if action == 'register':
         register(state, body)
-    elif action in ('reconcile', 'hermes'):
+    elif action == 'reconcile':
         reconcile(state, body['rows'])
-        state.update(hermesLive=action=='hermes', checked=now())
+        state['hermesLive'] = False
+    elif action == 'reviewreturn':
+        receipt = state['returns'][body['kind']]
+        require(not receipt['reviewed'] and receipt['revision'] == body['revision'] and now() >= receipt['until'],
+                '기존 작업자의 임대 만료 후 미완료 내역을 대조하세요.')
+        receipt['reviewed'] = True
+        event(state, SCHEDULES[body['kind']] + ' · 반납 내역 대조 완료')
     elif action == 'handover':
-        row = state['schedules'][body['kind']]
-        require(row['id'] == body['id'] and row['last'] == body['last'], '예약 대조를 다시 하세요.')
+        key = body['kind']
+        row = state['schedules'][key]
+        require(row['id'] == body['id'] and row['last'] == body['last'] and row.get('revision') == body.get('revision'),
+                '예약 대조를 다시 하세요.')
         if body['owner'] == 'team':
-            if body['kind'] != 'queue':
+            require(not state['stopped'] and not state.get('unverified') and row['owner'] == 'observe' and
+                    state.get('returns', {}).get(key, {}).get('reviewed', True), '정지 해제·반납 대조와 예약 확인이 필요합니다.')
+            if key != 'queue':
                 require((Path.home()/'Library/LaunchAgents/local.maru.workbench.team.plist').is_file(), '자동 복구 등록 후 예약을 인계하세요.')
             require(not row['active'] and not row['conflict'] and body['stopped'] is True, '기존 배정 중단 확인 필요')
+            row.update(owner='team', revision=uuid.uuid4().hex)
+            event(state, SCHEDULES[key] + ' · WorkBench 인계')
         else:
-            require(body['owner'] == 'observe', '기존 시스템은 읽기 전용입니다.')
-            if body['kind'] == 'queue':
-                for run in state['runs']:
-                    revoke(state, run, '실행권 반납 · 미완료 대조 필요')
-        row['owner'] = body['owner']
-        event(state, '예약 담당 전환')
+            require(body['owner'] == 'observe' and row['owner'] == 'team', '기존 시스템은 읽기 전용입니다.')
+            relinquish(state, key, '실행권 반납 · 미완료 대조 필요')
     elif action == 'stop':
         state['stopped'] = True
+        for key in state['schedules']:
+            relinquish(state, key, '비상 정지 · 실행권 회수')
         for run in state['runs']:
-            revoke(state, run, '비상 정지 · 실행권 회수')
+            if run['approved']:
+                revoke(state, run, '비상 정지 · 실행권 회수')
+            else:
+                # Also fence confirmations opened before the stop on draft runs.
+                run['revision'] = uuid.uuid4().hex
+        if state.get('probeToken'):
+            state['probeCancelled'] = True
         event(state, '전체 정지 · 미완료 작업 대조 필요', urgent=any(r['alerts'] for r in state['runs']))
     elif action == 'resume':
         state['stopped'] = False
         event(state, '정지 해제 · 묶음별 재승인 필요')
-    elif action in ('approve', 'pause', 'cancel', 'retry', 'accept', 'reject'):
+    elif action in ('approve', 'pause', 'cancel', 'retry', 'accept', 'reject', 'wake'):
         run, task = find(state, body['runID'], body.get('taskID'))
         require(body['revision'] == run['revision'], '폐기된 승인입니다. 새로 고침하세요.')
-        if action == 'pause':
+        if action == 'wake':
+            require(authorized(state, run) and any(t['status'] in PENDING for t in run['tasks'])
+                    and head(run['project']) == run['baseSHA'], '유효한 미완료 승인과 기준 커밋을 확인하세요.')
+            event(state, '지정 실행기 복구 요청 · 기존 예약과 임대 유지')
+        elif action == 'pause':
             revoke(state, run, '이번 실행 중지')
         elif action == 'approve':
             require(run['mode'] == 'auto' and run['device'] == machine() and not state['stopped']
                     and run['expires'] > now() and not run['approved'] and body['baseSHA'] == run['baseSHA'] == head(run['project']),
                     '승인 범위·기준·만료를 확인하세요.')
             require(state['schedules'].get('queue', {}).get('owner') == 'team', '먼저 OMP 대기열의 기존 실행 중단을 대조하세요.')
-            require(not any(r['approved'] and r['project'] == run['project'] and any(t['status'] in ACTIVE+('waiting','daily') for t in r['tasks'])
-                            for r in state['runs']), '같은 프로젝트의 실행 중인 묶음이 있습니다.')
-            require(any(t['status'] in ('waiting', 'hold') for t in run['tasks']), '배정 가능한 작업이 없습니다.')
+            check_project(state, run)
+            require(any(assignable(run, t) for t in run['tasks']), '배정 가능한 작업이 없습니다. 새 계약을 작성하세요.')
             run.update(approved=True, revision=uuid.uuid4().hex)
             for item in run['tasks']:
-                if item['status'] == 'hold':
+                if item['status'] == 'hold' and assignable(run, item):
                     item['status'] = 'waiting'
+                    event(state, '재승인 · 마루 배정 대기', item)
             event(state, '범위 승인 · 마루 배정 허용')
         else:
             require(task and task['generation'] == body['generation'], '이전 세대 작업입니다.')
@@ -580,6 +723,8 @@ def control(state, action, body):
                 event(state, '개별 중지 · 결과 격리', task)
             elif action == 'retry':
                 require(task['status'] in ('cancelled', 'failed', 'hold') and task['attempt'] <= run['retry'], '허용된 재시도 횟수 초과')
+                require(authorized(state, run) and head(run['project']) == run['baseSHA'], '계약 승인·기준·만료를 확인하세요.')
+                check_project(state, run)
                 task.update(status='waiting', generation=task['generation']+1)
                 event(state, '새 세대로 재배정 요청', task)
             else:
@@ -591,6 +736,18 @@ def control(state, action, body):
                 event(state, '사용자 검토 완료' if action == 'accept' else '담당자 수정 요청', task)
     else:
         raise ValueError('지원하지 않는 작업입니다.')
+
+
+def runner_active():
+    path = ROOT / 'coordinator.lock'
+    if not path.exists():
+        return False
+    with path.open('r') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
 
 
 def snapshot(state, since):
@@ -608,6 +765,7 @@ def snapshot(state, since):
                             accepted=sum(t['status']=='done' for t in tasks), unauthorized=None, duplicates=None, merges=None,
                             conflicts=run['conflicts'], cancelled=run['cancelled']))
     result['samples'] = json.dumps(samples, ensure_ascii=False)
+    result.update(runnerActive=runner_active(), currentBriefing=[briefing(r) for r in state['runs']])
     result.update(device=machine(), installed=bool(executable()), persistent=(Path.home()/'Library/LaunchAgents/local.maru.workbench.team.plist').is_file(),
                   events=state['events'][-100:] if not since else [e for e in state['events'] if e['seq'] > since][:100])
     return result
@@ -633,35 +791,38 @@ def dispatch(action, body):
         require(result.returncode == 0, '지정한 실행기 연결 실패 · 다른 기기로 이전하지 않습니다.')
         return json.loads(result.stdout)
     if action == 'hermes':
-        require(body['actor'] == 'user', '사용자 확인 필요')
-        body['rows'] = hermes()
-    if action in ('probe', 'persist', 'compare'):
+        require(body.get('actor') == 'user', '사용자 확인 필요')
+        read_hermes(force=True)
+    elif action in ('probe', 'persist', 'compare'):
         require(body.get('actor') == 'user', '사용자 요청만 허용합니다.')
         if action == 'probe':
             with transaction() as state:
-                require(not state['stopped'] and state.get('probing', 0) <= now() and
-                        not any(r['approved'] and any(t['status'] in ACTIVE + ('waiting','daily') for t in r['tasks']) for r in state['runs']),
+                recover(state)
+                require(not state['stopped'] and state.get('probing', 0) <= now() and not pending(state),
                         '배정 또는 긴급 정지 중에는 시험을 시작할 수 없습니다.')
-                state['probing'] = now()+180
-            try:
-                result = probe(body['slots'])
-                with transaction() as state:
-                    state.setdefault('probes', {})[str(body['slots'])] = result
-                    event(state, '무과금 RPC 개별 취소·세션 연속성 통과')
-            finally:
-                with transaction() as state:
-                    state.pop('probing', None)
+                token = begin_probe(state)
+            run_probe(body['slots'], token)
         elif action == 'compare':
             from team_run_agensh import evaluate
             result = evaluate(body['samples'])
             with transaction() as state:
                 state['comparison'] = result
         else:
+            require(type(body['enable']) is bool, '자동 복구 설정을 확인하세요.')
+            if not body['enable']:
+                with transaction() as state:
+                    recover(state)
+                    require(not pending(state) and state.get('probing', 0) <= now() and
+                            not any(slot['owner']=='team' for key, slot in state['schedules'].items() if key != 'queue'),
+                            '실행을 중지하고 일일 예약을 반납한 뒤 자동 복구를 끄세요.')
             launch_agent(body['enable'])
     else:
+        if action in ('approve', 'wake', 'retry') or (action == 'handover' and body.get('owner') == 'team'):
+            require(body.get('actor') == 'user', '사용자 확인 필요')
+            read_hermes()
         with transaction() as state:
             control(state, action, body)
-    if action in ('approve', 'retry'):
+    if action in ('approve', 'retry', 'wake'):
         start()
     if action != 'status':
         notify()

@@ -14,7 +14,9 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import select
 import shutil
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -43,6 +45,8 @@ CORRUPT = '저장소 검사 또는 내용 대조 실패 · 원본 보존, 정리
 CLOUD_ERROR = '클라우드 인증 만료·접근 제한 또는 연결 오류 · 보호된 rclone 설정을 확인하세요.'
 MOUNT_ERROR = 'SSH 호스트 키·접속 또는 macFUSE 호환성 오류 · 기존 SMB나 SFTP를 이용하세요.'
 SYNC_ERROR = 'Syncthing 연결 실패 · 로컬 기본 GUI와 승인된 기기 연결 상태를 확인하세요.'
+PAUSED = '사용자가 일시 중지했습니다. 양쪽 판본을 다시 확인하고 재개하세요.'
+TRANSFERS = ('copy','rsync','scp','rclone','apply','resolve')
 
 
 class DeskError(ValueError):
@@ -141,6 +145,60 @@ def command(args, error=OFFLINE, timeout=30, env=None):
             raise DeskError(SPACE)
         raise DeskError(error)
     return result.stdout
+
+
+def transfer_command(args, error, progress, stage=None, env=None):
+    """Observe tool-native byte counts, or the size of the private SCP/rsync staging file."""
+    count = 0
+    summary = None
+    pending = b''
+    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          start_new_session=True, env=env or {'HOME':str(HOME),'PATH':TOOLS,'LANG':'en_US.UTF-8'}) as proc:
+        try:
+            while True:
+                readable,_,_ = select.select([proc.stdout],[],[],0.4)
+                if readable:
+                    block = os.read(proc.stdout.fileno(),65536)
+                    if not block:
+                        break
+                    if any(word in block.lower() for word in (b'quota',b'no space',b'insufficient storage')):
+                        error = SPACE
+                    lines = (pending+block).split(b'\n')
+                    pending = lines.pop()
+                    if len(pending)>1024*1024:
+                        pending = b''
+                    for line in lines:
+                        if not line.startswith(b'{'):
+                            continue
+                        try:
+                            status = json.loads(line)
+                        except ValueError:
+                            continue
+                        if status.get('message_type')=='summary':
+                            summary = status
+                        elif status.get('message_type')=='status':
+                            count = status.get('bytes_done',0)
+                        elif 'stats' in status:
+                            count = status['stats'].get('bytes',0)
+                if stage:
+                    for file in stage.parent.iterdir():
+                        if file.name==stage.name or file.name.startswith('.'+stage.name+'.'):
+                            with contextlib.suppress(FileNotFoundError):
+                                count = max(count,file.lstat().st_size)
+                progress(count)
+            require(proc.wait()==0,error)
+        finally:
+            if proc.poll() is None:
+                # rsync commits its partial-dir basis on SIGINT. Stop only this job's process group.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid,signal.SIGINT)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(proc.pid,signal.SIGKILL)
+                    proc.wait()
+    return summary
 
 
 def stream_hash(args, error, env=None):
@@ -261,16 +319,35 @@ def assert_available(path, db=None):
             continue
         check(v)
         require(requested.resolve(strict=True) == requested and os.access(requested,os.R_OK), OFFLINE)
-        for binding in rows(db,'vault'):
-            if binding['target'] == v['id'] and overlaps(requested,root/binding['name']):
-                source = fetch(db,'volume',binding['source'])
-                check(source)
-                require(local_file(root/binding['name'])['hash'] == binding['hash'], CHANGED)
-                if source['kind'] == 'cloud':
-                    require(stream_hash(rargs(source,'cat',remote(source,binding['sourceName'])), CLOUD_ERROR) == binding['hash'], CHANGED)
-                else:
-                    original = Path(source['path']) / binding['sourceName']
-                    require(original.resolve(strict=True) == original and local_file(original)['hash'] == binding['hash'], CHANGED)
+        check_vault(db,v,requested)
+
+
+def check_vault(db, volume, requested, destination=None):
+    active = db.execute("""SELECT 1 FROM desk a JOIN desk j ON a.id=j.id
+        WHERE a.kind='approval' AND j.kind='job' AND json_extract(j.body,'$.state')='진행'
+        AND json_extract(a.body,'$.options.purpose')='vault'
+        AND json_extract(a.body,'$.options.target')=? LIMIT 1""",(volume['id'],)).fetchone()
+    require(not active,'Vault 전송 검증이 끝난 뒤 다시 이용하세요.')
+    bindings = db.execute("SELECT body FROM desk WHERE kind='vault' AND json_extract(body,'$.target')=?",(volume['id'],))
+    for row in bindings:
+        binding = json.loads(row[0])
+        if not overlaps(requested,Path(volume['path'])/binding['name']):
+            continue
+        checksum = binding['hash']
+        require(local_file(child(volume,binding['name']))['hash']==checksum,CHANGED)
+        # A copy of a cache remains bound to the original, not just the nearest local folder.
+        seen = {volume['id']}
+        while binding:
+            source = fetch(db,'volume',binding['source'])
+            check(source)
+            require(source['id'] not in seen and source['id']!=destination and binding['hash']==checksum,CHANGED)
+            seen.add(source['id'])
+            name = binding['sourceName']
+            if source['kind']=='cloud':
+                require(stream_hash(rargs(source,'cat',remote(source,name)),CLOUD_ERROR)==checksum,CHANGED)
+                break
+            require(local_file(child(source,name))['hash']==checksum,CHANGED)
+            binding = fetch(db,'vault',digest([source['id'],name]))
 
 
 def local_file(file):
@@ -285,6 +362,8 @@ def local_file(file):
 
 
 def selected(name, options):
+    if options.get('item'):
+        return name==options['item']
     return (not options.get('include') or fnmatch.fnmatchcase(name, options['include'])) and not (
             options.get('exclude') and fnmatch.fnmatchcase(name, options['exclude']))
 
@@ -328,9 +407,22 @@ def protected(path):
                HOME/'Dropbox',HOME/'OneDrive',HOME/'Google Drive',ROOT,HOME/'.ssh',HOME/'.config/rclone'))
 
 
-def check_syncable(v, names):
-    require(not protected(v['path']), '공식 클라이언트 관리 경로와 중복 동기화할 수 없습니다.')
+def check_managed(path, previous=False):
+    root = Path(path)
+    folders = root.parents if previous else (root,*root.parents)
+    require(not protected(path) and not any(os.path.lexists(folder/'.stfolder') for folder in folders),
+            '공식 클라이언트·기존 동기화·보호 경로와 중복됩니다.')
+
+
+def check_syncable(v, names, sharing=False):
+    previous = sharing and v.get('unshared')
+    check_managed(v['path'],previous)
+    root = Path(v['path'])
+    require(not any(os.path.lexists(folder/'.git') for folder in (root,*root.parents)),
+            '활성 Git 작업 트리 대신 별도 입력 사본을 이용하세요.')
     for name, directory in names.values():
+        if previous and directory and name=='.stfolder':
+            continue
         require(Path(name).name not in ('.git','.stfolder') and not name.lower().endswith(('.sqlite','.sqlite3','.db','-wal','-shm','-journal')),
                 '활성 Git·DB·기존 동기화 경로입니다. Git 또는 일관된 백업 사본을 이용하세요.')
         if not directory:
@@ -402,7 +494,8 @@ def register(db, body):
             if item.get('revoked'):
                 continue
             if kind == 'cloud' or item['kind'] == 'cloud':
-                duplicate = item['identity'] == v['identity'] and overlaps(v['path'],item['path'])
+                duplicate = item['identity'] == v['identity'] and (
+                    not v['path'] or not item['path'] or overlaps(v['path'],item['path']))
             else:
                 duplicate = item['identity'] == v['identity'] or overlaps(item['path'],v['path'])
             require(not duplicate, '등록된 원본 또는 중첩 경로입니다.')
@@ -416,15 +509,18 @@ def restic_env():
     return {'HOME':str(HOME),'PATH':TOOLS,'RESTIC_PASSWORD':password.decode()}
 
 
-def restic(repo, *args, timeout=None):
+def restic(repo, *args, timeout=None, progress=None):
     check(repo)
     require(repo['kind'] in ('external','local','smb'), BAD)
     flags = [] if repo['writable'] else ['--no-lock']
-    return command([tool('restic'),'-r',repo['path'],'--no-cache',*flags,*args],CORRUPT,timeout,restic_env())
+    argv = [tool('restic'),'-r',repo['path'],'--no-cache',*flags,*args]
+    if progress:
+        return transfer_command(argv,CORRUPT,progress,env=restic_env())
+    return command(argv,CORRUPT,timeout,restic_env())
 
 
 def snapshots(repo):
-    return sorted(json.loads(restic(repo,'snapshots','--json')),key=lambda s:s['time'], reverse=True)
+    return sorted(json.loads(restic(repo,'snapshots','--json')),key=lambda s:restic_time(s['time']), reverse=True)
 
 
 def snapshot_tree(repo, key, item=''):
@@ -437,7 +533,7 @@ def snapshot_tree(repo, key, item=''):
     nodes = {}
     for line in restic(repo,'ls','--json',key).splitlines():
         entry = json.loads(line)
-        if entry.get('struct_type') != 'node':
+        if entry.get('message_type',entry.get('struct_type')) != 'node':
             continue
         path = Path(entry['path'])
         if path == root or path in root.parents:
@@ -515,7 +611,7 @@ def sync_plan(v, options):
     return dict(known=known,own=own,config=digest(config))
 
 
-def share(v, options, state):
+def share(db, v, options, state):
     require(state == sync_plan(v,options), CHANGED)
     device = options['device']
     if not state['known']:
@@ -526,17 +622,125 @@ def share(v, options, state):
     body.update(id=options['share'],label=v['name'],path=v['path'],type=options['direction'],
                 devices=[{'deviceID':d} for d in (state['own'], device)],maxConflicts=-1,
                 versioning={'type':'staggered','params':{'maxAge':'31536000','cleanInterval':'3600'}},
-                paused=False,ignoreDelete=False)
+                paused=True,ignoreDelete=False)
     syncthing('config/folders',body)
+    v.update(share=options['share'],device=device,direction=options['direction'],paused=True,
+             recovery=options['recovery'],owner=state['own'])
+    # Keep a handle to the paused folder if verification or activation fails.
+    save(db,'volume',v['id'],v)
+    set_sync_paused(db,v,False,options['recovery'])
 
 
-def sync_status(v):
+def sync_folder(v, strict=True):
+    require(v.get('share'))
     folder = syncthing('config/folders/'+v['share'])
-    require(Path(folder['path']).resolve() == Path(v['path']) and folder['type'] == v['direction'] and
-            v['device'] in [d['deviceID'] for d in folder['devices']], CHANGED)
+    require(folder['id']==v['share'] and Path(folder['path']).expanduser()==Path(v['path']), CHANGED)
+    if strict:
+        own = syncthing('system/status')['myID']
+        require(own==v.get('owner',own) and folder['type']==v['direction'] and
+                {d['deviceID'] for d in folder['devices']}-{own}=={v['device']} and
+                folder.get('maxConflicts')==-1 and folder.get('versioning',{}).get('type')=='staggered' and
+                not folder.get('ignoreDelete'), CHANGED)
+    return folder
+
+
+def set_sync_paused(db, v, paused, recovery):
+    folder = sync_folder(v,strict=not paused)
+    if not paused:
+        check(v,True)
+        checkpoint = fetch(db,'checkpoint',v['id'])
+        require(checkpoint and checkpoint['id']==recovery, '검증한 복원 시점이 바뀌었습니다. 새로고침 후 다시 승인하세요.')
+        verified_checkpoint(db,checkpoint)
+        v['recovery'] = recovery
+    if folder['paused']!=paused:
+        syncthing('config/folders/'+v['share'],{'paused':paused},method='PATCH')
+        require(sync_folder(v,strict=not paused)['paused']==paused, SYNC_ERROR)
+    v['paused'] = paused
+    save(db,'volume',v['id'],v)
+
+
+def verified_checkpoint(db, checkpoint):
+    repo = fetch(db,'volume',checkpoint['repo'])
+    require(repo and repo.get('tested')==checkpoint['id'],
+            '삭제 전파 전에 해당 백업을 새 위치에 전체 복원하고 검증하세요.')
+    require(any(s['id']==checkpoint['id'] for s in snapshots(repo)),CORRUPT)
+
+
+def sync_observation(v):
+    check(v)
+    if sync_folder(v)['paused']:
+        return dict(message='동기화 일시 중지 · 충돌 양본 비교 가능',paused=True)
     status = syncthing('db/status?folder='+v['share'])
     connection = syncthing('system/connections')['connections'].get(v['device'],{})
-    return ('연결됨' if connection.get('connected') else '재연결 대기') + ' · ' + status['state'] + f" · 남은 파일 {status['needFiles']}"
+    online = bool(connection.get('connected'))
+    message = ('연결됨' if online else '재연결 대기') + ' · ' + status['state'] + f" · 남은 파일 {status['needFiles']}"
+    return dict(message=message,paused=False,online=online,sequence=status.get('sequence'))
+
+
+def file_names(v, conflicts=False):
+    _,names = inventory(v,{'exclude':'*'})
+    return sorted(name for name,directory in names.values() if not directory and (not conflicts or conflict_original(name)))
+
+
+def monitor_share(db, v):
+    key = v['id']
+    previous = fetch(db,'sync',key,{})
+    try:
+        current = sync_observation(v)
+        if not current['paused']:
+            if current['sequence'] is not None and current['sequence']==previous.get('sequence'):
+                current['conflicts'] = previous.get('conflicts','')
+            else:
+                names = file_names(v,conflicts=True)
+                current['conflicts'] = digest(names) if names else ''
+                if names and current['conflicts']!=previous.get('conflicts'):
+                    event(digest([key,names]),'동기화 충돌 · 양본 비교 및 선택 필요')
+    except (ValueError,OSError,KeyError,TypeError,http.client.HTTPException,ET.ParseError,subprocess.SubprocessError) as error:
+        current = dict(message=error_message(error),online=False)
+    if current.get('online') is False and previous.get('online') is not False:
+        event(key,'동기화 연결 해제 또는 권한 변경 · 기기와 공유 범위 확인')
+    if current!=previous:
+        save(db,'sync',key,current)
+    return current['message']
+
+
+def conflict_original(name):
+    path = Path(relative(name))
+    match = re.fullmatch(r'(.+)\.sync-conflict-\d{8}-\d{6}-[a-zA-Z0-9]{7}(\.[^.]*)?',path.name)
+    if not match or any(p in ('.stfolder','.stversions','.git') for p in path.parts):
+        return None
+    return relative(str(path.with_name(match[1]+(match[2] or ''))))
+
+
+def conflict_plan(v, o):
+    check(v,True)
+    require(not (o['purpose'] or o['target'] or o['include'] or o['exclude'] or o['rate']))
+    require(sync_folder(v)['paused'], '동기화를 일시 중지한 뒤 선택하세요.')
+    name = o['item']
+    original = conflict_original(name)
+    require(original, '비교할 Syncthing 충돌 파일을 선택하세요.')
+    meta = local_file(child(v,name))
+    current = child(v,original)
+    old = local_file(current) if os.path.lexists(current) else None
+    dest = original
+    changes = []
+    for label, file, info in (('현재',original,old),('충돌본',name,meta)):
+        if info:
+            stamp = datetime.datetime.fromtimestamp(info['mtime']/1e9).isoformat(timespec='seconds')
+            changes.append(f"{label} · {file} · {info['size']} B · {stamp} · SHA-256 {info['hash']}")
+        else:
+            changes.append(label+' · '+file+' · 없음')
+    if o['suffix']:
+        require(not o['overwrite'])
+        dest = str(Path(original).with_name(current.stem+'-'+o['suffix']+current.suffix))
+        require(not any(fold(entry.name)==fold(Path(dest).name) for entry in current.parent.iterdir()), '다른 보존 이름을 입력하세요.')
+        old = None
+    blocked = bool(old and not o['overwrite'])
+    changes.append(('충돌 · 접미사 또는 덮어쓰기 승인 필요' if blocked else '기존 파일 별도 보존 후 교체' if old else '사본 추가')+' · '+dest)
+    require(shutil.disk_usage(v['path']).free>=meta['size'],SPACE)
+    return dict(source=v['identity'],target=v['identity'],revision=digest(changes),changes=changes,
+                detail='선택한 충돌본을 복사합니다. 양본은 보존되며 동기화 재개는 별도 승인입니다.',
+                size=meta['size'],options=o,blocked=blocked,entries=[dict(name=name,dest=dest,meta=meta,old=old)])
 
 
 def rsync_info():
@@ -544,7 +748,11 @@ def rsync_info():
     version = command([binary,'--version']).decode().splitlines()[0]
     # Mounted paths use the same local binary at both ends. Never assume GNU flags on openrsync.
     help_text = subprocess.run([binary,'--help'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=10).stdout
-    return version, all(flag in help_text for flag in (b'--partial-dir', b'--no-whole-file'))
+    # GNU rsync lists --whole-file but usually omits the negated option from --help.
+    supported = b'--partial-dir' in help_text and subprocess.run(
+        [binary,'--partial-dir=.partial','--no-whole-file','--version'],
+        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10).returncode == 0
+    return version, supported
 
 
 def options_for(body):
@@ -559,7 +767,7 @@ def options_for(body):
     options['overwrite'] = body.get('overwrite') is True
     options['keyCopy'] = body.get('keyCopy') is True
     options['propagate'] = body.get('propagate') is True
-    require(options['action'] in ('copy','scp','rsync','rclone','backup','init','restore','apply','forget','check','share'))
+    require(options['action'] in (*TRANSFERS,'backup','init','restore','forget','check','share'))
     require(options['purpose'] in ('','vault','omp','model','source','release'))
     if options['suffix']:
         require(re.fullmatch(r'[\w -]{1,64}',options['suffix']))
@@ -575,22 +783,30 @@ def restore_source(db, src, dst):
 def compute(db, o):
     action = o['action']
     src = fetch(db,'volume',o['source'])
+    if action=='resolve':
+        return conflict_plan(src,o)
     dst = fetch(db,'volume',o['target']) if action not in ('share','check','forget','init') else None
     check(src, action in ('share','forget','init'))
     require(not src.get('share') or action == 'backup', '실시간 동기화를 먼저 중지하세요.')
     if dst:
         check(dst,True)
         require(src['id'] != dst['id'] and src['identity'] != dst['identity'] and not dst.get('share'), BAD)
+        require(action=='backup' or not dst.get('repository'), '백업 전용 저장소에는 Restic으로만 쓸 수 있습니다.')
         if src['kind'] != 'cloud' and dst['kind'] != 'cloud':
             require(not overlaps(src['path'],dst['path']),BAD)
     else:
         require(action in ('share','check','forget','init'))
+    if action in ('copy','scp','rsync','rclone') and o['item']:
+        relative(o['item'])
+        require(not o['include'] and not o['exclude'], '단일 파일과 포함·제외 패턴은 함께 사용할 수 없습니다.')
     if action=='apply':
-        require(not (o['include'] or o['exclude'] or o['purpose'] or o['suffix']))
+        require(not (o['include'] or o['exclude'] or o['purpose'] or o['suffix'] or o['item']))
         src = restore_source(db,src,dst)
         check(src)
     cloud = [v for v in (src,dst) if v and v['kind'] == 'cloud']
     require((action == 'rclone') == bool(cloud) and len(cloud) <= 1, '클라우드 한 곳과 로컬 폴더를 rclone으로 연결하세요.')
+    if cloud:
+        check_managed((src if dst['kind']=='cloud' else dst)['path'])
     plan = dict(source=src['identity'],target=dst['identity'] if dst else '',changes=[],size=0,detail='',options=o)
     if action in ('init','check','forget'):
         require(src['kind'] in ('local','external','smb'))
@@ -607,6 +823,8 @@ def compute(db, o):
                         '최신 전체 복원 시험과 별도 복구 키 확인이 필요합니다.')
                 plan['remove'] = retention(src,o['keep'])
                 require(plan['remove'] and src['tested'] not in plan['remove'], '정리할 이전 시점이 없습니다.')
+                require(not any(v.get('recovery') in plan['remove'] for v in rows(db,'volume')),
+                        '동기화 복구에 사용 중인 시점입니다. 보존 개수를 늘리세요.')
                 plan['changes'] = ['삭제 · '+x for x in plan['remove']]
                 plan['detail'] += f" · 그룹별 최근 {o['keep']}개 보존 · 데이터 블록 정리 제외"
         return plan
@@ -626,6 +844,8 @@ def compute(db, o):
         plan['detail'] = '새 위치 · '+plan['folder']+' · 실제 내용·권한·시각 검증'
         plan['revision'] = digest(nodes)
     else:
+        if src['kind']!='cloud' and action!='apply':
+            check_vault(db,src,Path(src['path']),dst['id'] if o['purpose']=='vault' else None)
         files, names = inventory(src, o if action not in ('backup','share') else None)
         require(files, '빈 원본 또는 일치하는 파일이 없습니다. 연결과 범위를 확인하세요.')
         plan['revision'] = digest([files,names])
@@ -641,12 +861,12 @@ def compute(db, o):
             plan['changes'] = ['백업 · '+name for name in sorted(files)]
         elif action == 'share':
             require(o['propagate'] and not o['include'] and not o['exclude'], '전체 공유와 삭제 전파는 별도 승인이 필요합니다.')
-            check_syncable(src,names)
+            require(not src.get('repository'),'백업 전용 저장소를 동기화할 수 없습니다.')
+            check_syncable(src,names,sharing=True)
             snapshot = fetch(db,'checkpoint',src['id'])
             require(snapshot and snapshot['revision'] == plan['revision'] and snapshot['id'] == o['recovery'],
                     '현재 판본을 Restic으로 먼저 백업하고 복구 시점 ID를 입력하세요.')
-            repo = fetch(db,'volume',snapshot['repo'])
-            require(any(s['id'] == snapshot['id'] for s in snapshots(repo)),CORRUPT)
+            verified_checkpoint(db,snapshot)
             plan['sync'] = sync_plan(src,o)
             plan['detail'] = f"{o['device']} · {o['direction']} · {o['share']} · 삭제 전파 · 충돌 양본 보존"
             plan['changes'] = ['공유 · '+name for name in sorted(files)]
@@ -660,7 +880,6 @@ def compute(db, o):
             else:
                 plan['detail'] = 'SHA-256 실제 재읽기 · 중단 파일은 처음부터 재전송'
             if cloud:
-                require(not protected((src if dst['kind']=='cloud' else dst)['path']), '공식 클라이언트·보호 경로와 중복됩니다.')
                 plan['detail'] += ' · '+cloud_stat(cloud[0])[1]
             if o['purpose'] in ('omp','model','vault'):
                 require(dst['kind']=='local','검증된 로컬 사본만 사용할 수 있습니다.')
@@ -670,6 +889,10 @@ def compute(db, o):
             if o['purpose'] == 'model':
                 require(o['version'] and len(files)==1 and next(iter(files)).lower().endswith('.gguf'), '모델 판본과 GGUF 한 개를 선택하세요.')
             target, target_names = inventory(dst)
+            if cloud:
+                local_names = names if dst['kind']=='cloud' else target_names
+                require(not any(Path(n).name=='.stfolder' for n,_ in local_names.values()),
+                        '기존 동기화 하위 폴더가 있습니다. 분리된 전송 경로를 선택하세요.')
             plan['other'] = digest([target,target_names])
             plan['size'] = 0
             plan['entries'] = []
@@ -694,6 +917,11 @@ def compute(db, o):
                     p = Path(name)
                     dest = str(p.with_name(p.stem+'-'+o['suffix']+p.suffix))
                     old = target.get(dest)
+                    if old and old['hash']==meta['hash']:
+                        plan['changes'].append('동일 · '+dest)
+                        if o['purpose']=='vault':
+                            plan['entries'].append(dict(name=name,dest=dest,meta=meta,old=old,identical=True))
+                        continue
                     require(not old,'다른 보존 이름을 입력하세요.')
                 for part in [Path(dest), *Path(dest).parents]:
                     if part == Path('.'):
@@ -746,6 +974,10 @@ def child(v, name, make=False):
     return path
 
 
+def rclone_transfer(v, args, progress):
+    transfer_command(rargs(v,*args,'--use-json-log','--stats=1s','--stats-log-level=NOTICE'),CLOUD_ERROR,progress)
+
+
 def stage_file(src, entry, stage, plan, progress):
     o = plan['options']
     name = entry['name']
@@ -754,7 +986,7 @@ def stage_file(src, entry, stage, plan, progress):
         args = ['copyto',remote(src,name),str(stage),'--immutable']
         if rate:
             args += ['--bwlimit',str(rate)+'k']
-        command(rargs(src,*args),CLOUD_ERROR,None)
+        rclone_transfer(src,args,progress)
     else:
         source = child(src,name)
         if o['action'] == 'scp':
@@ -764,14 +996,14 @@ def stage_file(src, entry, stage, plan, progress):
             source_arg = str(source)
             if src['kind']=='sshfs':
                 source_arg = src['host']+':'+src['remotePath'].rstrip('/')+'/'+name
-            command([*args,source_arg,str(stage)], MOUNT_ERROR,None)
+            transfer_command([*args,source_arg,str(stage)],MOUNT_ERROR,progress,stage)
         elif o['action'] == 'rsync':
             args = [tool('rsync'),'-pt']
             if rate:
                 args += ['--bwlimit='+str(rate)]
             if plan['resume']:
-                args += ['--partial-dir=.partial','--no-whole-file']
-            command([*args,str(source),str(stage)],'rsync 전송 중단 · 옵션·공간과 연결을 확인하세요.',None)
+                args += ['--partial-dir=.partial','--no-whole-file','--checksum']
+            transfer_command([*args,str(source),str(stage)],'rsync 전송 중단 · 옵션·공간과 연결을 확인하세요.',progress,stage)
         else:
             with os.fdopen(os.open(source,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as reader, stage.open('xb') as writer:
                 require(stat.S_ISREG(os.fstat(reader.fileno()).st_mode), CHANGED)
@@ -798,19 +1030,29 @@ def activate_model(target, checksum, version):
     return group
 
 
-def transfer(db, src, dst, plan, job):
-    o = plan['options']
+def progress_tracker(db, job):
     start = time.monotonic()
-    completed = 0
     updated = 0
-    def progress(part):
+    def progress(count, force=False):
         nonlocal updated
         elapsed = time.monotonic()-start
-        if elapsed - updated >= 0.5:
+        if force or elapsed - updated >= 0.4:
             updated = elapsed
-            job.update(done=completed+part,speed=int((completed+part)/elapsed))
+            require(not fetch(db,'pause',job['id']),PAUSED)
+            done = min(count,job['size'])
+            job.update(done=done,speed=int(done/max(elapsed,0.001)))
             save(db,'job',job['id'],job)
+    return progress
+
+
+def transfer(db, src, dst, plan, job):
+    o = plan['options']
+    completed = 0
+    update = progress_tracker(db,job)
+    def progress(part):
+        update(completed+part)
     for entry in plan['entries']:
+        require(not fetch(db,'pause',job['id']),PAUSED)
         check(src)
         check(dst,True)
         checksum = entry['meta']['hash']
@@ -821,7 +1063,7 @@ def transfer(db, src, dst, plan, job):
             args = ['copyto',str(source),remote(dst,name),'--immutable','--ignore-existing']
             if o['rate']:
                 args += ['--bwlimit',str(o['rate'])+'k']
-            command(rargs(dst,*args), CLOUD_ERROR,None)
+            rclone_transfer(dst,args,progress)
             require(stream_hash(rargs(dst,'cat',remote(dst,name)), CLOUD_ERROR)==checksum, CORRUPT)
         else:
             target = child(dst,name,True)
@@ -842,14 +1084,20 @@ def transfer(db, src, dst, plan, job):
                 folder = stack.enter_context(tempfile.TemporaryDirectory(dir=target.parent,prefix='.maru-'))
                 stage = Path(folder)/'data'
                 if plan.get('resume'):
-                    shutil.copy2(partial,stage)
-                    require(local_file(stage)['hash']==checksum,CORRUPT)
+                    if partial.stat().st_dev==target.parent.stat().st_dev:
+                        exclusive_move(partial,stage)
+                    else:
+                        shutil.copy2(partial,stage)
+                        require(local_file(stage)['hash']==checksum,CORRUPT)
                     shutil.rmtree(cache)
                 else:
                     stage_file(src,entry,stage,plan,progress)
                 check(src)
                 check(dst,True)
                 require(target==child(dst,name),CHANGED)
+                require(not fetch(db,'pause',job['id']),PAUSED)
+                if o['action']=='resolve':
+                    require(sync_folder(src)['paused'],CHANGED)
                 old = entry['old']
                 if old:
                     require(local_file(target)==old,CHANGED)
@@ -869,8 +1117,7 @@ def transfer(db, src, dst, plan, job):
             if o['purpose']=='model':
                 job['group'] = activate_model(target,checksum,o['version'])
         completed += entry['meta']['size']
-        job.update(done=completed,speed=int(completed/max(time.monotonic()-start,0.001)))
-        save(db,'job',job['id'],job)
+        update(completed,force=True)
     if o['purpose'] in ('source','release'):
         dst['purpose'] = o['purpose']
         save(db,'volume',dst['id'],dst)
@@ -887,8 +1134,8 @@ def execute(db, plan, job):
         save(db,'volume',src['id'],src)
         return '암호화 저장소 초기화 완료'
     if action == 'backup':
-        result = restic(dst,'backup','--json','--one-file-system',src['path'])
-        summary = json.loads(result.splitlines()[-1])
+        summary = restic(dst,'backup','--json','--one-file-system',src['path'],progress=progress_tracker(db,job))
+        require(summary and summary.get('snapshot_id'),CORRUPT)
         prefix = summary['snapshot_id']
         require(re.fullmatch('[a-f0-9]{8,64}',prefix),CORRUPT)
         keys = [s['id'] for s in snapshots(dst) if s['id'].startswith(prefix) and s['paths']==[src['path']]]
@@ -922,12 +1169,13 @@ def execute(db, plan, job):
         save(db,'volume',src['id'],src)
         return '저장소 전체 읽기 검사 완료'
     if action == 'share':
-        share(src,o,plan['sync'])
-        src.update(share=o['share'],device=o['device'],direction=o['direction'])
-        save(db,'volume',src['id'],src)
+        share(db,src,o,plan['sync'])
         return '승인한 기기·폴더 공유 완료 · 충돌 양본 보존'
     if action=='apply':
         src = restore_source(db,src,dst)
+    if action=='resolve':
+        transfer(db,src,src,plan,job)
+        return '충돌본 복사 및 SHA-256 검증 완료 · 양본 보존 · 동기화 일시 중지 유지'
     transfer(db,src,dst,plan,job)
     return '전송 및 SHA-256 재읽기 검증 완료 · 원본 보존'
 
@@ -952,6 +1200,20 @@ def error_message(exc):
     return BAD
 
 
+def finish_job(db, job):
+    key = job['id']
+    # Keep the user's selections for a fresh preview, never an executable authorization.
+    with db:
+        if job['state']=='일시 중지':
+            approval = fetch(db,'approval',key)
+            if approval:
+                job['retryable'] = True
+                db.execute("INSERT OR REPLACE INTO desk VALUES('retry',?,?)",(key,json.dumps(approval['options'])))
+        job.update(finished=now(),speed=0)
+        db.execute("UPDATE desk SET body=? WHERE kind='job' AND id=?",(json.dumps(job),key))
+        db.execute("DELETE FROM desk WHERE kind IN ('approval','pause') AND id=?",(key,))
+
+
 def run_job(db, key):
     with locked('job:'+key):
         job = fetch(db,'job',key)
@@ -959,20 +1221,24 @@ def run_job(db, key):
         approval = fetch(db,'approval',key)
         require(approval)
         o = approval['options']
-        job.update(state='진행',started=now())
+        job.update(state='진행',started=now(),pausable=o['action'] in (*TRANSFERS,'backup'))
         save(db,'job',key,job)
         try:
-            with locked(o['source'],o['target'] or o['source']):
+            keys = [o['source'],o['target'] or o['source']]
+            if o['action']=='share':
+                checkpoint = fetch(db,'checkpoint',o['source'])
+                if checkpoint:
+                    keys.append(checkpoint['repo'])
+            with locked(*keys):
                 plan = compute(db,o)
                 require(digest(plan)==approval['token'] and not plan.get('blocked'), CHANGED)
+                require(not fetch(db,'pause',key),PAUSED)
                 message = execute(db,plan,job)
                 job.update(state='완료',done=job['size'],message=message)
-        except (ValueError,OSError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError,http.client.HTTPException,ET.ParseError,configparser.Error) as error:
+        except (ValueError,OSError,KeyError,TypeError,IndexError,AttributeError,OverflowError,sqlite3.Error,subprocess.SubprocessError,http.client.HTTPException,ET.ParseError,configparser.Error) as error:
             job.update(state='일시 중지',message=error_message(error))
-        job.update(finished=now())
-        save(db,'job',key,job)
-        remove(db,'approval',key)
-        if job['state'] != '완료':
+        finish_job(db,job)
+        if job['state'] != '완료' and job['message']!=PAUSED:
             reason = job['message']
             title = '저장소 작업 중단 · 판본과 복구 상태 확인'
             if reason == SPACE:
@@ -982,7 +1248,7 @@ def run_job(db, key):
             elif job['action'] in ('restore','backup'):
                 title = '복원 검증 실패 · 정리 보류' if job['action']=='restore' else '암호화 백업 실패'
             event(key,title)
-        elif job['action'] in ('restore','backup'):
+        elif job['state']=='완료' and job['action'] in ('restore','backup'):
             event(key,'복원 검증 완료' if job['action']=='restore' else '암호화 백업 완료',False)
         return dict(message=job['message'],group=job.get('group'))
 
@@ -1001,7 +1267,7 @@ def approve(db, body):
         preview = fetch(db,'preview',token)
         require(preview and preview['options']==o and preview['expires']>=time.time() and not preview['blocked'], CHANGED)
         schedule = digest(sprint) if due else digest([o['source'],o['target'],o['action']])
-        require(not any((job['schedule']==schedule and due) or
+        require(not any((job['schedule']==schedule and due and job['state'] in ('대기','진행','완료')) or
                         (job['state'] in ('대기','진행') and job['token']==token) for job in rows(db,'job')),
                 '같은 예약 또는 실행이 이미 있습니다.')
         job = dict(id=key,token=token,schedule=schedule,action=o['action'],state='대기',due=due,
@@ -1016,6 +1282,16 @@ def approve(db, body):
 
 
 def tick(db, blocks=None):
+    for volume in rows(db,'volume'):
+        if volume.get('share') and not volume.get('revoked'):
+            try:
+                with locked(volume['id']):
+                    current = fetch(db,'volume',volume['id'])
+                    if current.get('share') and not current.get('revoked'):
+                        monitor_share(db,current)
+            except DeskError as error:
+                if str(error)!=LOCKED:
+                    raise
     for job in reversed(rows(db,'job')):
         if job['state']=='진행':
             try:
@@ -1023,8 +1299,7 @@ def tick(db, blocks=None):
                     current = fetch(db,'job',job['id'])
                     if current['state']=='진행':
                         current.update(state='일시 중지',message='실행 중단 · 양쪽 판본을 다시 미리 보고 승인하세요.')
-                        save(db,'job',job['id'],current)
-                        remove(db,'approval',job['id'])
+                        finish_job(db,current)
                         event(job['id'],'저장소 작업 중단 · 재승인 필요')
             except ValueError as error:
                 if str(error)!=LOCKED:
@@ -1035,8 +1310,7 @@ def tick(db, blocks=None):
                     current=fetch(db,'job',job['id'])
                     if current['state']=='대기':
                         current.update(state='일시 중지',message='스프린트 예약 변경 또는 만료 · 새 예약을 승인하세요.')
-                        save(db,'job',job['id'],current)
-                        remove(db,'approval',job['id'])
+                        finish_job(db,current)
                         event(job['id'],'스프린트 예약 변경 · 저장소 작업 중단')
                 continue
             return run_job(db,job['id'])
@@ -1049,6 +1323,14 @@ def dashboard(db):
         if v.get('revoked'):
             continue
         item = dict(v)
+        if v.get('share'):
+            observed = fetch(db,'sync',v['id'],{})
+            item.update(detail=observed.get('message',v.get('detail','')),paused=observed.get('paused',v.get('paused',False)))
+        checkpoint = fetch(db,'checkpoint',v['id'])
+        if checkpoint:
+            repo = fetch(db,'volume',checkpoint['repo'])
+            if repo and not repo.get('revoked'):
+                item.update(checkpoint=checkpoint['id'],verified=repo.get('tested')==checkpoint['id'])
         try:
             check(v)
             item['state'] = '연결됨'
@@ -1088,20 +1370,66 @@ def dispatch(db, action, body):
     if action=='tick':
         return tick(db,body.get('blocks'))
     key = body['id']
+    if action=='pause':
+        with db:
+            result = db.execute("""INSERT OR REPLACE INTO desk
+                SELECT 'pause',id,'true' FROM desk WHERE kind='job' AND id=?
+                AND json_extract(body,'$.state')='진행' AND json_extract(body,'$.pausable')""",(key,))
+            require(result.rowcount==1,'중지할 수 있는 진행 작업이 없습니다.')
+        return dict(message='중지를 요청했습니다. 진행 중인 검증이나 파일 반영 후 멈춥니다.')
+    if action=='retry':
+        job = fetch(db,'job',key)
+        options = fetch(db,'retry',key)
+        require(job and job['state']=='일시 중지' and options)
+        form = dict(options,rate=str(options['rate'] or ''),keep=str(options['keep']),overwrite=False,
+                    keyCopy=False,propagate=False,approved=False,queued=False,token='',sprint='',due=0)
+        return dict(form=form,message='이전 선택을 불러왔습니다. 양쪽 판본과 변경 목록을 다시 검토하고 승인하세요.')
     if action=='cancel':
         with locked('job:'+key):
             job = fetch(db,'job',key)
             require(job and job['state']=='대기')
             job.update(state='취소')
-            save(db,'job',key,job)
-            remove(db,'approval',key)
+            finish_job(db,job)
             return dict(message='예약 취소 완료')
     with locked(key):
         v = fetch(db,'volume',key)
         require(v and not v.get('revoked'))
+        if action=='browse':
+            check(v)
+            names = file_names(v)
+            return dict(changes=names,message=f'원본 파일 {len(names)}개 · 단일 파일 또는 전체 범위를 선택하세요.')
+        if action in ('pause-sync','resume-sync'):
+            if action=='resume-sync':
+                checkpoint = fetch(db,'checkpoint',key)
+                require(checkpoint and body.get('approved') is True,'복구 시점과 삭제 전파 재개 승인이 필요합니다.')
+                with locked(checkpoint['repo']):
+                    set_sync_paused(db,v,False,body.get('recovery'))
+            else:
+                set_sync_paused(db,v,True,None)
+            remove(db,'sync',key)
+            return dict(message='동기화 일시 중지 · 파일 유지' if v['paused'] else '동기화 재개 · 승인한 기기 연결 대기')
+        if action=='conflicts':
+            check(v)
+            sync_folder(v)
+            conflicts = file_names(v,conflicts=True)
+            return dict(changes=conflicts,message=f'충돌 파일 {len(conflicts)}개 · 삭제 없이 비교합니다.')
         if action=='revoke':
             require(not v.get('share') and (v['kind']!='sshfs' or not Path(v['path']).is_mount()),'공유 또는 마운트를 먼저 해제하세요.')
             v.update(revoked=True,writable=False)
+        elif action=='unshare':
+            sync_folder(v)
+            syncthing('config/folders/'+v['share'],method='DELETE')
+            v['unshared'] = True
+            remove(db,'sync',key)
+            for key_name in ('share','direction','device','owner','paused','recovery'):
+                v.pop(key_name,None)
+        elif action=='unmount':
+            require(v['kind']=='sshfs' and local_identity(Path(v['path']),'sshfs')[0]==v['identity'],CHANGED)
+            command(['/sbin/umount',v['path']],MOUNT_ERROR)
+            v.update(revoked=True)
+        elif action=='write' and body.get('allow') is False:
+            require(not v.get('share'))
+            v['writable'] = False
         else:
             check(v)
             if action=='write':
@@ -1112,23 +1440,13 @@ def dispatch(db, action, body):
                 if v['kind']=='cloud':
                     v['free'],v['detail'] = cloud_stat(v)
                 elif v.get('share'):
-                    return dict(message=sync_status(v))
+                    return dict(message=monitor_share(db,v))
                 else:
                     return dict(message='원본 ID·접근 확인 완료')
             elif action=='open':
                 require(v['kind']!='cloud')
                 command(['/usr/bin/open',v['path']])
                 return dict(message='Finder에서 열었습니다.')
-            elif action=='unmount':
-                require(v['kind']=='sshfs')
-                command(['/sbin/umount',v['path']],MOUNT_ERROR)
-                v.update(revoked=True)
-            elif action=='unshare':
-                require(v.get('share'))
-                sync_status(v)
-                syncthing('config/folders/'+v['share'],method='DELETE')
-                for key_name in ('share','direction','device'):
-                    del v[key_name]
             elif action=='snapshots':
                 return dict(changes=[s['time']+' · '+s['id'] for s in snapshots(v)],message='복원 시점을 선택하세요.')
             elif action=='files':

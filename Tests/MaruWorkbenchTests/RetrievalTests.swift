@@ -77,15 +77,14 @@ struct RetrievalTests {
     }
 
     @Test func groundedSentencesAndExpertHolds() throws {
-        func item(_ text: String) -> KnowledgeEvidence {
-            let hit = KnowledgeHit(sourceID: UUID(), documentID: UUID(), relative: "자료", revision: "r", location: "1행", text: text, offset: 0)
-            return KnowledgeEvidence(hit: hit, sourceName: "기준", policy: .local)
-        }
+        let item = evidence
         let a = item("시행일: 2026-01-01\n백업 주기는 24시간입니다."), b = item("백업 주기는 12시간입니다.")
         let local = SprintModelTarget(id: "maru-local/demo", label: "demo", location: "이 Mac", approval: "local")
         let request = try KnowledgeEvidenceQuestion([a, b], question: "백업 주기는?", target: local, project: "")
         let result = try request.answer(#"{"answer":"백업 주기는 24시간입니다.\n백업 주기는 12시간입니다.","citations":[1,2]}"#)
         #expect(request.sentences(result).map(\.citations) == [[1], [2]])
+        let noisy = KnowledgeEvidenceQuestion.Answer(answer: result.answer, citations: [Int.min, 1, 1, 2, 3])
+        #expect(request.sentences(noisy).map(\.citations) == [[1], [2]])
         #expect(throws: KnowledgeIssue.self) { try request.answer(#"{"answer":"백업 주기는 24시간입니다.","citations":[2]}"#) }
         #expect(throws: KnowledgeIssue.self) { try request.answer(#"{"answer":"4시간입니다.","citations":[1]}"#) }
         #expect(RetrievalReview(a).effective == "2026-01-01")
@@ -95,5 +94,58 @@ struct RetrievalTests {
         #expect(RetrievalReview.decision([advisory], question: "패치")?.contains("보류") == true)
         #expect(RetrievalReview.decision([advisory, item("설치 판본 1.9")], question: "패치")?.contains("범위 안") == true)
         #expect(RetrievalReview.decision([advisory, item("설치 판본 1.10")], question: "패치")?.contains("범위 밖") == true)
+    }
+
+    private func evidence(_ text: String) -> KnowledgeEvidence {
+        let hit = KnowledgeHit(sourceID: UUID(), documentID: UUID(), relative: "자료", revision: "r", location: "1행", text: text, offset: 0)
+        return KnowledgeEvidence(hit: hit, sourceName: "기준", policy: .local)
+    }
+
+    @Test func impossibleAndConflictingEffectiveDatesHold() {
+        let impossible = RetrievalReview(evidence("시행일: 2026-02-30"))
+        #expect(impossible.effective == nil)
+        #expect(impossible.summary.contains("달력에 없는"))
+        #expect(RetrievalReview.decision([evidence("시행일: 2027-02-29")], question: "주기")?.contains("달력") == true)
+        #expect(RetrievalReview.decision([evidence("시행일: 2026-13-01")], question: "주기")?.contains("달력") == true)
+        // 2028 is a leap year, 2100 is not.
+        #expect(RetrievalReview(evidence("시행일: 2028-02-29")).effective == "2028-02-29")
+        #expect(RetrievalReview(evidence("시행일: 2100-02-29")).effective == nil)
+        let twice = evidence("시행일: 2026-01-01\n적용일: 2026-03-01")
+        #expect(RetrievalReview(twice).summary.contains("시행일 상충"))
+        #expect(RetrievalReview.decision([twice], question: "주기")?.contains("서로 다른 시행일") == true)
+        // The same date written two ways is not a conflict.
+        let same = evidence("시행일: 2026-01-01\n적용일: 2026년 1월 1일")
+        #expect(RetrievalReview.decision([same], question: "주기") == nil)
+        // Different documents may carry different dates unless the question is about the date.
+        let early = evidence("시행일: 2026-01-01"), late = evidence("시행일: 2026-06-01")
+        #expect(RetrievalReview.decision([early, late], question: "주기") == nil)
+        #expect(RetrievalReview.decision([early, late], question: "시행일은 언제인가?")?.contains("시행일이 다릅니다") == true)
+    }
+
+    @Test func equivalentQuantitiesAreNotConflictsAndDatesAreNotQuantities() {
+        #expect(RetrievalReview.decision([evidence("백업 60분마다"), evidence("백업 1시간마다")], question: "주기") == nil)
+        #expect(RetrievalReview.decision([evidence("보관 1.5시간"), evidence("보관 90분")], question: "주기") == nil)
+        #expect(RetrievalReview.decision([evidence("보관 7일"), evidence("보관 1주")], question: "주기") == nil)
+        #expect(RetrievalReview.decision([evidence("보관 12개월"), evidence("보관 1년")], question: "주기") == nil)
+        // Order and repetition do not matter.
+        #expect(RetrievalReview.decision([evidence("24시간, 12시간, 24시간"), evidence("12시간 그리고 24시간")], question: "주기") == nil)
+        #expect(RetrievalReview(evidence("24시간, 1일, 24시간")).quantities == ["24시간"])
+        // Year/month/day numbers of a date are not quantities.
+        #expect(RetrievalReview(evidence("시행일: 2026년 1월 1일 백업 24시간")).quantities == ["24시간"])
+        #expect(RetrievalReview(evidence("2026-01-01부터 12월 5일까지 24시간")).quantities == ["24시간"])
+        #expect(RetrievalReview.decision([evidence("시행일: 2026-01-01 백업 24시간"), evidence("2026년 3월 2일 백업 24시간")], question: "주기") == nil)
+        // Genuinely different values, and units that are not exactly equal, still hold.
+        #expect(RetrievalReview.decision([evidence("백업 24시간"), evidence("백업 12시간")], question: "주기")?.contains("상충") == true)
+        #expect(RetrievalReview.decision([evidence("보관 1년"), evidence("보관 365일")], question: "주기")?.contains("상충") == true)
+        #expect(RetrievalReview.decision([evidence("용량 1GB"), evidence("용량 1024MB")], question: "주기")?.contains("상충") == true)
+    }
+
+    @Test func patchComparisonHoldsForDifferentNamedProducts() {
+        let advisory = evidence("제품: Alpha\n영향 1.2 이상 1.10 미만")
+        #expect(RetrievalReview.decision([advisory, evidence("제품: Beta\n설치 판본 1.9")], question: "패치")?.contains("서로 다른 제품") == true)
+        #expect(RetrievalReview.decision([advisory, evidence("제품: alpha\n설치 판본 1.9")], question: "패치")?.contains("범위 안") == true)
+        #expect(RetrievalReview.decision([advisory, evidence("제품: ALPHA  설치 판본 1.10")], question: "패치")?.contains("범위 밖") == true)
+        // Only one side naming a product keeps the existing numeric check with its manual-confirmation note.
+        #expect(RetrievalReview.decision([advisory, evidence("설치 판본 1.9")], question: "패치")?.contains("제품·빌드 일치") == true)
     }
 }

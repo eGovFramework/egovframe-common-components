@@ -27,7 +27,10 @@ struct AgencyDocuments: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var archive = AgencyArchive()
     @ViewState private var draft = AgencyDraft()
-    @ViewState private var review: AgencyRelease?
+    @ViewState private var review: (release: AgencyRelease, folder: URL)?
+    @ViewState private var replacement: AgencyForm?
+    @ViewState private var renaming: AgencyFile?
+    @ViewState private var attachmentName = ""
     @ViewState private var releaseID: UUID?
     @ViewState private var inspected = false
     @ViewState private var clean = false
@@ -160,6 +163,10 @@ struct AgencyDocuments: View {
                     }.padding(6)
                 }
             }
+            let pending = draft.sections.lazy.filter { $0.proposal != nil }.count
+            if pending > 0 {
+                WBNotice("새 제안 \(pending)건 · 현재 본문을 유지하고 있습니다. 단락별로 비교하고 선택한 뒤 검토를 마치세요.", tint: .orange)
+            }
             ForEach($draft.sections) { $section in
                 AgencyParagraph(section: $section)
             }
@@ -168,17 +175,39 @@ struct AgencyDocuments: View {
 
     @ViewBuilder private var forms: some View {
         if draft.kind == .letter {
-            Text("기관이 배포한 빈 서식만 등록하세요. TXT·MD·HWPX·DOCX·XLSX의 한 텍스트 영역에 놓인 {{필드명}}만 편집합니다. 다른 형식·잠금·서명·복잡한 개체는 원본에서 외부 검토하세요.").font(.callout)
+            Text("기관이 배포한 빈 서식만 등록하세요. TXT·MD·HWPX·DOCX·XLSX의 {{필드명}}, HWPX 이름 있는 누름틀과 DOCX 일반 텍스트 컨트롤 중 단일 글자 영역만 편집합니다. 잠금·서명·복잡한 개체는 원본에서 외부 검토하세요.").font(.callout)
             Button("사용이 허가된 빈 서식 등록…") {
                 guard let url = choose() else { return }
                 work {
                     let file = try store.ingest(url)
                     let result = try await AgencyTool.render(store.bytes(file), ext: file.ext)
-                    let mapping = Dictionary(uniqueKeysWithValues: result.names.map { ($0, draft.fields[$0] == nil ? "" : $0) })
-                    draft.form = AgencyForm(original: file, fields: result.names, mapping: mapping)
-                    draft.values = [:]
+                    if let current = draft.form, current.original.hash == file.hash, current.fields == result.names {
+                        if current.slots != result.slots {
+                            draft.form?.slots = result.slots
+                            draft.form?.confirmed = false
+                        }
+                        message = "같은 원본입니다. 기존 연결과 입력값을 유지했습니다."
+                        return
+                    }
+                    let fields = draft.fields
+                    let mapping = Dictionary(uniqueKeysWithValues: result.names.map { ($0, fields[$0] == nil ? "" : $0) })
+                    var form = AgencyForm(original: file, fields: result.names, mapping: mapping, slots: result.slots)
+                    if let saved = archive.reusableForm(for: draft.recipient, matching: form) {
+                        form.mapping = saved.mapping
+                        form.confirmed = true
+                    }
+                    if draft.form != nil { replacement = form }
+                    else { register(form) }
                 }
             }.disabled(draft.recipient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .confirmationDialog("서식을 교체할까요?", isPresented: Binding(
+                get: { replacement != nil }, set: { if !$0 { replacement = nil } }
+            ), presenting: replacement) { form in
+                Button("새 서식으로 교체", role: .destructive) { register(form) }
+                Button("취소", role: .cancel) {}
+            } message: { form in
+                Text("\(form.original.name) · \(form.original.hash)\n기존 서식의 직접 입력값과 지침은 초기화됩니다. 수신처·본문·붙임과 확정한 제출본은 유지합니다.")
+            }
             if let form = Binding($draft.form) {
                 AgencyMapping(form: form, draft: $draft)
                 Button("읽기 전용 원본 사본 저장…") { copyFile(form.wrappedValue.original) }
@@ -191,8 +220,22 @@ struct AgencyDocuments: View {
             HStack {
                 fileLabel(file)
                 Spacer()
+                Button("위로", systemImage: "arrow.up") { draft.moveAttachment(file, by: -1) }
+                    .labelStyle(.iconOnly).disabled(file == draft.attachments.first)
+                Button("아래로", systemImage: "arrow.down") { draft.moveAttachment(file, by: 1) }
+                    .labelStyle(.iconOnly).disabled(file == draft.attachments.last)
+                Button("이름 변경") { attachmentName = file.name; renaming = file }
                 Button("제외") { draft.attachments.removeAll { $0.id == file.id }; draft.attachmentVersion = "" }
             }
+        }
+        .alert("붙임 이름 변경", isPresented: Binding(
+            get: { renaming != nil }, set: { if !$0 { renaming = nil } }
+        ), presenting: renaming) { file in
+            TextField("붙임 파일명", text: $attachmentName)
+            Button("변경") { perform { try draft.renameAttachment(file, to: attachmentName) } }
+            Button("취소", role: .cancel) {}
+        } message: { _ in
+            Text("원본 파일은 유지합니다. 공문의 붙임 목록과 내보낼 파일명이 함께 바뀝니다.")
         }
         Button("붙임 선택…") {
             guard let url = choose() else { return }
@@ -206,6 +249,19 @@ struct AgencyDocuments: View {
         if !draft.attachments.isEmpty { TextField("모든 붙임에서 대조한 판본 (본문과 일치해야 함)", text: $draft.attachmentVersion) }
     }
 
+    private func register(_ form: AgencyForm) {
+        draft.form = form
+        draft.values = [:]
+        message = form.confirmed ? "같은 수신처와 원본에서 승인한 연결만 가져왔습니다." : "원본의 편집 영역과 연결을 확인하세요."
+    }
+
+    private func checkEvidence() async throws {
+        if let previous = draft.evidence {
+            let current = try await AgencyTool.changes(project: project.url, draft: draft)
+            guard current == previous else { throw AgencyError("기준·대상 판본이 변경됐습니다. 변경 근거를 다시 수집하세요.") }
+        }
+    }
+
     private var checklist: some View {
         Group {
             Text("\(draft.title) · \(draft.version)").font(.headline)
@@ -217,26 +273,29 @@ struct AgencyDocuments: View {
                 guard let folder = choose(folder: true) else { return }
                 work {
                     try save()
-                    if let previous = draft.evidence {
-                        let current = try await AgencyTool.changes(project: project.url, draft: draft)
-                        guard current == previous else { throw AgencyError("기준·대상 판본이 변경됐습니다. 변경 근거를 다시 수집하세요.") }
-                    }
+                    try await checkEvidence()
                     let candidate = try await store.preview(draft)
                     let result = try store.export(candidate, into: folder, review: true)
-                    review = candidate
+                    review = (candidate, result)
                     inspected = false; clean = false
                     NSWorkspace.shared.activateFileViewerSelecting([result])
                     message = "검토본만 저장했습니다. 실제 대상 뷰어에서 원본과 비교하세요."
                 }
             }
-            if let review, review.draft == draft {
+            if let folder = review?.folder, let review = review?.release, review.draft == draft {
+                if let form = draft.form, let count = review.checkedParts {
+                    Text("입력 영역 \(form.slots?.count ?? 0)곳 · 결과 구성 파일 \(count)개 대조 완료. 쪽 배치와 잘림은 뷰어 확인이 필요합니다.")
+                    AgencyFormComparison(form: form, values: draft.mapped)
+                    Button("대조할 원본 사본 저장…") { copyFile(form.original) }
+                }
                 ForEach(review.files) { file in fileLabel(file) }
-                Toggle("대상 뷰어에서 원본과 입력값·잠금·표·글꼴·인쇄 잘림을 대조했고 적용 지침에 충돌이 없습니다.", isOn: $inspected)
+                Toggle("대상 뷰어에서 입력값·잠금·표·글꼴을 원본과 대조했습니다. 쪽 잘림과 지침 충돌이 없습니다.", isOn: $inspected)
                 Toggle("수신처·붙임 순서·부수·버전·끝 표시와 숨김 정보·개인정보·메타데이터를 확인했습니다.", isOn: $clean)
                 Button("이 파일 그대로 제출본 확정") {
-                    perform {
+                    work {
                         try save()
-                        for file in review.files { _ = try store.bytes(file) }
+                        try await checkEvidence()
+                        try store.verifyReview(review, at: folder)
                         var next = archive
                         next.releases.append(review)
                         next.drafts.removeAll { $0.id == draft.id }
@@ -374,16 +433,21 @@ private struct AgencyParagraph: View {
         GroupBox {
             VStack(alignment: .leading) {
                 Text(section.id).font(.headline).textSelection(.enabled)
-                if section.proposal != nil || !section.generated.isEmpty {
+                if section.proposal != nil {
+                    Text("직전 생성본").font(.caption.bold())
+                    Text(section.generated.isEmpty ? "없음" : section.generated).textSelection(.enabled)
+                    Text("현재 본문 · 직접 수정 가능").font(.caption.bold())
+                } else if !section.generated.isEmpty {
                     DisclosureGroup("직전 생성본") { Text(section.generated).textSelection(.enabled) }
                 }
-                TextEditor(text: Binding(get: { section.text }, set: { section.text = $0; section.reviewed = false }))
+                TextEditor(text: $section.text)
                     .font(.body).frame(minHeight: 100).accessibilityLabel(section.id)
                 if let proposal = section.proposal {
-                    Text(proposal.isEmpty ? "새 판본에서 제외된 단락입니다." : proposal).textSelection(.enabled)
+                    Text("새 제안").font(.caption.bold())
+                    Text(proposal.isEmpty ? "이번 비교에서 제외된 단락입니다. 본문에서 삭제할지 선택하세요." : proposal).textSelection(.enabled)
                     HStack {
                         Button("내 수정 유지") { section.resolve(useProposal: false) }
-                        Button("새 제안 적용") { section.resolve(useProposal: true) }
+                        Button(proposal.isEmpty ? "본문에서 삭제" : "새 제안 적용") { section.resolve(useProposal: true) }
                     }
                 } else { Toggle("이 단락 검토 완료", isOn: $section.reviewed) }
             }.padding(6)
@@ -404,17 +468,47 @@ private struct AgencyMapping: View {
                 TextField("허용 확장자 (쉼표 구분)", text: $form.extensions)
                 Stepper("최대 \(form.maxMB) MB", value: $form.maxMB, in: 1...100)
             }
+            if form.slots == nil {
+                WBNotice("편집 영역을 확인하려면 같은 원본을 다시 등록하세요. 기존 입력값은 유지됩니다.", tint: .orange)
+            }
+            let fields = draft.fields
+            let keys = fields.keys.sorted()
             ForEach(form.fields, id: \.self) { field in
                 HStack {
-                    Text("{{\(field)}}").textSelection(.enabled)
+                    Text(field).textSelection(.enabled)
                     Picker("연결", selection: Binding(get: { form.mapping[field] ?? "" }, set: { form.mapping[field] = $0 })) {
                         Text("직접 입력").tag("")
-                        ForEach(draft.fields.keys.sorted(), id: \.self) { Text($0) }
+                        ForEach(keys, id: \.self) { Text($0) }
                     }.fixedSize()
-                    if let key = form.mapping[field], !key.isEmpty { Text(draft.fields[key] ?? "").textSelection(.enabled) }
-                    else { TextField("필수", text: Binding(get: { draft.values[field] ?? "" }, set: { draft.values[field] = $0 })) }
+                    if let key = form.mapping[field], !key.isEmpty { Text(fields[key] ?? "").textSelection(.enabled) }
+                    else { TextField("필수", text: Binding(get: { draft.values[field] ?? "" }, set: { draft.values[field] = $0 }), axis: .vertical) }
                 }
             }
+            if form.slots != nil {
+                AgencyFormComparison(form: form, values: draft.mapped)
+                Toggle("원본 판본과 각 편집 영역의 연결을 확인했습니다.", isOn: $form.confirmed)
+            }
+        }
+    }
+}
+
+private struct AgencyFormComparison: View {
+    let form: AgencyForm
+    let values: [String: String]
+
+    var body: some View {
+        DisclosureGroup("원본 영역과 입력값 대조") {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(form.fields, id: \.self) { field in
+                    Text(field).bold()
+                    let slots = (form.slots ?? []).filter { $0.name == field }
+                    ForEach(slots.indices, id: \.self) { index in
+                        let slot = slots[index]
+                        Text("\(slot.location) · \(slot.original.isEmpty ? "빈 영역" : slot.original)").font(.caption)
+                    }
+                    Text("입력 → \(values[field] ?? "")")
+                }
+            }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

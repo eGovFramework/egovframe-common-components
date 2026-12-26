@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 private struct CircuitResult: Decodable {
-    var version, revision, current, token, draft, folder: String?
+    var version, revision, current, token, draft, folder, opening: String?
+    var checklist, spec: [String: String]?
     var boards, features, files, info, issues, warnings, busy: [String]?
 }
 
@@ -19,8 +20,10 @@ struct CircuitLabView: View {
     @ViewState private var x = ""
     @ViewState private var y = ""
     @ViewState private var approved = false
-    @ViewState private var opened = false
-    @ViewState private var checked = false
+    @AppStorage("circuitLab.recentCopy") private var recentCopy = ""
+    @ViewState private var viewer = CircuitResult()
+    @ViewState private var checks = Set<String>()
+    @ViewState private var evidence = ""
     @ViewState private var working = false
     @ViewState private var message = ""
     @ViewState private var pending = ""
@@ -107,11 +110,15 @@ struct CircuitLabView: View {
                     if let boards = scan.boards, !boards.isEmpty {
                         Picker("대상 PCB", selection: $board) {
                             ForEach(boards, id: \.self) { Text($0).tag($0) }
-                        }.disabled(editing).onChange(of: board) { _, _ in output = CircuitResult() }
+                        }.disabled(editing).onChange(of: board) { _, _ in output = CircuitResult(); spec = [:] }
                         HStack {
                             Button("저장본 ERC·DRC 검사") { run("check") }.disabled(editing || !canInspect)
                             Button("편집 사본 만들기") { run("copy") }.disabled(editing || scan.busy?.isEmpty != true)
                             Button("열린 PCB 배치 대조 (IPC)") { run("ipc") }
+                        }
+                        if !editing && !recentCopy.isEmpty {
+                            Button("최근 사본 이어서 편집") { run("resume") }
+                            Text("이전과 같은 폴더와 PCB를 선택하세요. 저장한 조건만 복구하며 검토 승인은 다시 받습니다.").font(.caption)
                         }
                     } else { Text(".kicad_pcb 파일을 찾지 못했습니다.") }
                 }
@@ -137,13 +144,15 @@ struct CircuitLabView: View {
                     GridRow {
                         Text(name)
                         HStack {
-                            TextField("측정 근거 또는 시험 기록 경로", text: binding(name)).textFieldStyle(.roundedBorder)
+                            TextField("측정 근거 또는 시험 기록 경로", text: Binding(
+                                get: { spec[name] ?? "" },
+                                set: { spec[name] = $0; spec[name + " 판정"] = "미확인" }
+                            )).textFieldStyle(.roundedBorder)
                             Picker(name, selection: binding(name + " 판정", defaultValue: "미확인")) {
                                 ForEach(["미확인", "통과", "실패"], id: \.self) { Text($0).tag($0) }
                             }
                             .labelsHidden().frame(width: 110)
                             .disabled(spec[name, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .onChange(of: spec[name]) { _, _ in spec[name + " 판정"] = "미확인" }
                         }
                     }
                 }
@@ -178,6 +187,7 @@ struct CircuitLabView: View {
                         Button("사본 폐기", role: .destructive) { pending = "discard" }
                     }
                 }
+                Button("사본에 설계 조건·근거 저장") { run("save") }
                 Text("KiCad에서 저장하고 창을 닫은 후 대조하세요. 부품 위치는 절대 좌표(mm)입니다.").font(.callout)
                 HStack {
                     TextField("참조 (R1)", text: $reference)
@@ -222,10 +232,27 @@ struct CircuitLabView: View {
                     .disabled(review.issues?.isEmpty != true)
                 Button("제조 후보 생성…") { pending = "draft" }.disabled(!canDraft)
                 if draft.draft != nil {
-                    if let folder = draft.folder { Button("후보 폴더") { open(folder) } }
-                    Button("GerbView로 다시 열기") { run("reopen") }
-                    Toggle("앞뒷면·단위·절대 원점·제외 부품·수량 및 조립도를 대조했습니다", isOn: $checked).disabled(!opened)
-                    Button("제조본 확정…") { pending = "approve" }.disabled(!checked || !opened || !canDraft)
+                    if let folder = draft.folder {
+                        HStack {
+                            Button("후보 폴더") { open(folder) }
+                            Button("앞면 조립도") { open(folder + "/assembly-F.pdf") }
+                            Button("뒷면 조립도") { open(folder + "/assembly-B.pdf") }
+                            Button("GerbView로 다시 열기") { run("reopen") }
+                        }
+                    }
+                    if let checklist = viewer.checklist, viewer.opening != nil {
+                        lines(draft.info ?? [])
+                        DisclosureGroup("GerbView에 요청한 파일 \(viewer.files?.count ?? 0)개") { lines(viewer.files ?? []) }
+                        ForEach(checklist.keys.sorted(), id: \.self) { key in
+                            Toggle(checklist[key] ?? key, isOn: Binding(get: { checks.contains(key) }, set: { selected in
+                                if selected { checks.insert(key) } else { checks.remove(key) }
+                            }))
+                        }
+                        TextField("실제 검토 근거 · 수량, 제외 사유 등 (제조본에 포함)", text: $evidence, axis: .vertical)
+                            .textFieldStyle(.roundedBorder)
+                        Button("제조본 확정…") { pending = "approve" }
+                            .disabled(checks != Set(checklist.keys) || evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canDraft)
+                    }
                 }
                 if !finalFolder.isEmpty {
                     Text(finalFolder).textSelection(.enabled)
@@ -257,18 +284,26 @@ struct CircuitLabView: View {
         if !NSWorkspace.shared.open(URL(fileURLWithPath: path)) { message = "파일 또는 연결된 앱을 찾을 수 없습니다." }
     }
 
+    private func clearViewer() {
+        viewer = CircuitResult()
+        checks.removeAll()
+        evidence = ""
+    }
+
     private func invalidate() {
         approved = false
-        opened = false
-        checked = false
+        clearViewer()
         draft = CircuitResult()
         review = CircuitResult()
         finalFolder = ""
     }
 
     private func run(_ action: String, destination: String = "") {
+        if action == "reopen" { clearViewer() }
+        if action == "review" { invalidate() }
         let request: [String: Any] = ["root": root, "board": board, "revision": scan.revision ?? "",
-                                      "token": copy.token ?? "", "current": copy.current ?? "", "spec": spec,
+                                      "token": action == "resume" ? recentCopy : (copy.token ?? ""), "current": copy.current ?? "", "spec": spec,
+                                      "opening": viewer.opening ?? "", "checks": checks.sorted(), "evidence": evidence,
                                       "ref": reference, "x": x, "y": y, "confirmed": ["move", "draft", "approve"].contains(action),
                                       "draft": draft.draft ?? "", "destination": destination]
         guard let data = try? JSONSerialization.data(withJSONObject: request) else { return }
@@ -288,13 +323,16 @@ struct CircuitLabView: View {
                     scan = result
                     board = result.boards?.first ?? ""
                     output = CircuitResult()
-                case "copy": copy = result
-                case "discard": copy = CircuitResult(); invalidate()
-                case "move", "undo": invalidate()
-                case "review": invalidate(); review = result
-                case "draft": draft = result; opened = false; checked = false
-                case "reopen": opened = true; output = draft
-                case "approve": finalFolder = result.folder ?? ""; draft = CircuitResult()
+                case "copy", "resume":
+                    copy = result
+                    recentCopy = result.token ?? ""
+                    if let saved = result.spec { spec = saved }
+                case "discard": copy = CircuitResult(); recentCopy = ""; invalidate()
+                case "save", "move", "undo": invalidate()
+                case "review": review = result
+                case "draft": draft = result; clearViewer()
+                case "reopen": viewer = result
+                case "approve": finalFolder = result.folder ?? ""; draft = CircuitResult(); clearViewer()
                 default: break
                 }
             } catch { message = error.localizedDescription }

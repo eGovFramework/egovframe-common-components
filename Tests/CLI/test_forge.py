@@ -160,6 +160,229 @@ class ForgeTests(unittest.TestCase):
         change['sha'] = 'd'*40
         with self.assertRaisesRegex(ValueError, '변경 요청'): self.run_command('read')
 
+    def gitlab_discussion(self):
+        change = dict(self.issue, sha='c'*40)
+        note = dict(id=80, author=dict(username='dev'), body='이 줄을 고쳐주세요', resolvable=True, resolved=False,
+                    position=dict(new_path='file.py', new_line=9, head_sha=change['sha']))
+        thread = dict(id='abcd', individual_note=False, notes=[note])
+        def response(path, params=None):
+            if path == self.prefix+'/merge_requests/12':
+                return change, False
+            if path == self.prefix+'/merge_requests/12/discussions':
+                return [thread], False
+            if path == self.prefix+'/merge_requests/12/discussions/abcd':
+                return thread, False
+            return self.get(path, params)
+        self.read.side_effect = response
+        self.req['section'] = 'requests'
+        self.prepare('reply')
+        self.req['section'] = 'reviews'
+        item = self.run_command('read')['rows'][0]
+        self.assertEqual(item['state'], '미해결')
+        self.assertIn('이 줄을 고쳐주세요', item['content'])
+        self.assertTrue(item['reply'] and item['resolve'])
+        self.req.update(thread=item['id'], threadVersion=item['version'])
+        return change, thread
+
+    def test_gitlab_reply_binds_discussion_body_and_detects_lost_post(self):
+        change, thread = self.gitlab_discussion()
+        self.preview()
+        with patch.dict(thread['notes'][0], body='다른 요청'), self.assertRaisesRegex(ValueError, '스레드'):
+            self.run_command('publish')
+        with patch.dict(change, sha='f'*40), self.assertRaisesRegex(ValueError, '변경 요청'):
+            self.run_command('publish')
+        self.post.assert_not_called()
+        self.post.side_effect = OSError()
+        with self.assertRaisesRegex(ValueError, '발행 확인 필요'):
+            self.run_command('publish')
+        self.assertEqual(self.post.call_args.args[2:], (self.prefix[1:]+'/merge_requests/12/discussions/abcd/notes',
+                                                        'POST', dict(body='수정')))
+        thread['notes'].append(dict(id=81, body='수정', author=dict(id=self.actor, username='alice')))
+        self.req['threadVersion'] = self.run_command('read')['rows'][0]['version']
+        with self.assertRaisesRegex(ValueError, '게시물 #81'):
+            self.preview()
+        self.post.assert_called_once()
+
+    def test_resolution_is_independent_and_blocks_outdated_threads(self):
+        _, thread = self.gitlab_discussion()
+        self.req['operation'] = 'resolve'
+        self.preview()
+        with patch.dict(thread['notes'][0]['position'], head_sha='b'*40):
+            row = self.run_command('read')['rows'][0]
+            self.assertFalse(row['reply'] or row['resolve'])
+            with self.assertRaisesRegex(ValueError, '스레드'):
+                self.run_command('publish')
+        self.post.assert_not_called()
+        self.run_command('publish')
+        self.assertEqual(self.post.call_args.args[2:], (self.prefix[1:]+'/merge_requests/12/discussions/abcd',
+                                                        'PUT', dict(resolved=True)))
+
+    def test_github_reply_uses_review_root_not_issue_comments(self):
+        self.config.write_text('[remote "origin"]\n url = https://github.com/org/demo.git\n')
+        self.req.update(remote=forge.remotes(self.repo)[0]['id'], section='requests')
+        repo = dict(id=40, full_name='org/demo', default_branch='next', visibility='public', permissions={'pull':True})
+        pr = dict(id=123, number=4, head=dict(sha='f'*40), state='open', title='fix')
+        paths = {'/user':dict(login='alice', id=12), '/repos/org/demo':repo,
+                 '/repos/org/demo/branches/next':dict(name='next', commit=dict(sha=self.base)),
+                 '/repos/org/demo/pulls':[pr], '/repos/org/demo/pulls/4':pr}
+        self.read.side_effect = lambda path, params=None: (paths[path], False)
+        self.prepare('reply')
+        self.req.update(section='threads')
+        node = dict(id='thread123', path='docs.md', isResolved=False, isOutdated=False, viewerCanResolve=False,
+                    comments=dict(totalCount=1, nodes=[dict(fullDatabaseId='4294967298', body='검토', author=dict(login='dev'))]))
+        connection = dict(pageInfo=dict(hasNextPage=True, endCursor='next'), nodes=[node])
+        change = dict(fullDatabaseId='123', headRefOid='f'*40, reviewThreads=connection)
+        response = dict(data=dict(repository=dict(databaseId=40, pullRequest=change)))
+        self.post.side_effect = lambda host, token, route, method, payload: response if route == 'graphql' else dict(id=992)
+        result = self.run_command('read')
+        self.assertEqual(result['cursor'], 'next')
+        item = result['rows'][0]
+        self.assertFalse(item['resolve'])
+        self.req.update(thread=item['id'], threadVersion=item['version'])
+        self.preview()
+        with patch.dict(change, fullDatabaseId='99'), self.assertRaisesRegex(ValueError, '리뷰 대상'):
+            self.run_command('publish')
+        self.run_command('publish')
+        self.assertEqual(self.post.call_args.args[2:], ('repos/org/demo/pulls/4/comments/4294967298/replies', 'POST', dict(body='수정')))
+
+    def test_projects_field_changes_bind_issue_board_options_and_permissions(self):
+        self.config.write_text('[remote "origin"]\n url = https://github.com/org/demo.git\n')
+        self.req.update(remote=forge.remotes(self.repo)[0]['id'])
+        repo = dict(id=40, full_name='org/demo', default_branch='next', visibility='public', permissions={'pull':True})
+        issue = dict(self.issue, number=12)
+        paths = {'/user':dict(login='alice', id=12), '/repos/org/demo':repo,
+                 '/repos/org/demo/branches/next':dict(name='next', commit=dict(sha=self.base)),
+                 '/repos/org/demo/issues':[issue], '/repos/org/demo/issues/12':issue}
+        self.read.side_effect = lambda path, params=None: (paths[path], False)
+        self.prepare('field')
+        self.req.update(section='projectFields')
+        page = dict(hasNextPage=False)
+        board = dict(id='p1', title='Sprint', url='https://github.com/orgs/org/projects/2', closed=False, viewerCanUpdate=True)
+        field = dict(id='status', name='상태', options=[dict(id='todo', name='대기'), dict(id='active', name='진행')])
+        value = dict(field=field, name='대기', optionId='todo')
+        item = dict(project=board, id='item', updatedAt='1', isArchived=False, fieldValues=dict(nodes=[value], pageInfo=page))
+        projects = dict(nodes=[board], pageInfo=page)
+        current = dict(fullDatabaseId='34', projectItems=dict(nodes=[item], pageInfo=page))
+        result = dict(data=dict(repository=dict(databaseId=40, projectsV2=projects, issue=current)))
+        writes = []
+        def dispatch(host, token, route, method, payload):
+            if payload['query'].startswith('query'):
+                return result
+            writes.append(payload['variables']['input'])
+            return dict(data=dict(updateProjectV2ItemFieldValue=dict(projectV2Item=dict(id='item'))))
+        self.post.side_effect = dispatch
+        row = self.run_command('read')['rows'][0]
+        self.assertEqual(row['options'], [dict(id='active', name='진행')])
+        self.req.update(field=row['id'], fieldVersion=row['version'], body='active')
+        self.preview()
+        for obj, change in ((board, dict(viewerCanUpdate=False)), (item, dict(updatedAt='2')),
+                            (projects, dict(nodes=[])), (current, dict(fullDatabaseId='35')),
+                            (field['options'][1], dict(name='완료'))):
+            with patch.dict(obj, **change), self.assertRaises(ValueError):
+                self.run_command('publish')
+        self.assertFalse(writes)
+        self.run_command('publish')
+        self.assertEqual(writes, [dict(projectId='p1', itemId='item', fieldId='status', value=dict(singleSelectOptionId='active'))])
+
+    def test_detail_edits_are_author_only_and_preserve_whitespace(self):
+        self.issue.update(author=dict(id=self.actor, username='alice'), description='원래 내용')
+        self.prepare('edit')
+        self.read.side_effect = lambda path, params=None: ([dict(id=76, body='의견')], False) if path.endswith('/notes') else self.get(path, params)
+        self.req.update(section='issueDetail', body='  들여쓰기')
+        result = self.run_command('read')
+        self.assertTrue(result['parent']['editable'])
+        self.assertEqual(result['parent']['content'], '원래 내용')
+        self.assertEqual(result['rows'][0]['content'], '의견')
+        self.req['section'] = 'issues'
+        self.preview()
+        with patch.dict(self.issue, description='다른 편집'), self.assertRaises(ValueError):
+            self.run_command('publish')
+        with patch.dict(self.issue, author=dict(id=222)):
+            outsider = self.run_command('read')['rows'][0]
+            with patch.dict(self.req, version=outsider['version']), self.assertRaisesRegex(ValueError, '본인'):
+                self.preview()
+        self.post.assert_not_called()
+        self.run_command('publish')
+        self.assertEqual(self.post.call_args.args[2:], (self.prefix[1:]+'/issues/12', 'PUT', dict(title='문서', description='  들여쓰기')))
+
+    def test_reviewer_keeps_existing_members_and_rechecks_identity(self):
+        change = dict(self.issue, sha='a'*40, author=dict(id=42), reviewers=[dict(id=55, username='other')])
+        candidate = dict(id=87, username='dev', state='active')
+        def response(path, params=None):
+            if path == self.prefix+'/merge_requests/12':
+                return change, False
+            if path == self.prefix+'/users':
+                return [candidate], False
+            return self.get(path, params)
+        self.read.side_effect = response
+        self.req.update(section='requests', operation='reviewer', number=12, reviewed=True, body='dev',
+                        object='forge:gitlab.example.org:20:4:requests:34')
+        result = self.run_command('read')
+        self.req.update(version=result['rows'][0]['version'], revision=result['info']['revision'])
+        self.preview()
+        for uid in (42, 80):
+            with patch.dict(candidate, id=uid), self.assertRaises(ValueError):
+                self.run_command('publish')
+        with patch.dict(change, reviewers=[dict(id=66)]), self.assertRaises(ValueError):
+            self.run_command('publish')
+        self.post.assert_not_called()
+        self.run_command('publish')
+        self.assertEqual(self.post.call_args.args[2:], (self.prefix[1:]+'/merge_requests/12', 'PUT', dict(reviewer_ids=[55,87])))
+
+    def test_issue_state_change_requires_current_state_and_separate_approval(self):
+        self.prepare('closeIssue')
+        self.preview()
+        with patch.dict(self.req, operation='reopenIssue'), self.assertRaises(ValueError):
+            self.run_command('publish')
+        with patch.dict(self.issue, state='closed'), self.assertRaises(ValueError):
+            self.run_command('publish')
+        self.post.assert_not_called()
+        self.run_command('publish')
+        self.assertEqual(self.post.call_args.args[2:], (self.prefix[1:]+'/issues/12', 'PUT', dict(state_event='close')))
+
+    def test_ready_transition_rejects_different_source_branch(self):
+        change = dict(self.issue, sha=self.tree['sha'], author=dict(id=self.actor), draft=True, title='Draft: 문서',
+                      source_project_id=5, target_project_id=4, source_branch='docs/api', target_branch='trunk')
+        self.read.side_effect = lambda path, params=None: (change, False) if path.endswith('/merge_requests/12') else self.get(path, params)
+        self.req.update(section='requests', operation='ready', reviewed=True, number=12, object='forge:gitlab.example.org:20:4:requests:34')
+        result = self.run_command('read')
+        self.req.update(version=result['rows'][0]['version'], revision=result['info']['revision'])
+        self.preview()
+        with patch.dict(change, source_branch='other'), self.assertRaises(ValueError):
+            self.run_command('publish')
+        self.post.assert_not_called()
+        self.run_command('publish')
+        self.assertEqual(self.post.call_args.args[2:], (self.prefix[1:]+'/merge_requests/12', 'PUT', dict(title='문서')))
+
+    def test_resume_rejects_reused_number_and_changes_of_identity(self):
+        self.prepare('comment')
+        self.issue.update(title='현재 판본', updated_at='2')
+        self.assertEqual(self.run_command('read')['rows'][0]['title'], '#12 현재 판본')
+        with patch.dict(self.issue, id=35), self.assertRaises(ValueError):
+            self.run_command('read')
+        with patch.object(self, 'actor', 10), self.assertRaises(ValueError):
+            self.run_command('read')
+        self.post.assert_not_called()
+
+    def test_job_read_rejects_different_commit_and_marks_allowed_failure(self):
+        run = dict(id=40, status='failed', sha='b'*40, project_id=4)
+        job = dict(id=88, status='failed', name='unit', stage='test', allow_failure=True, pipeline=dict(id=40, sha='b'*40))
+        responses = {'/pipelines':[run], '/pipelines/40':run, '/pipelines/40/jobs':[job]}
+        def response(path, params=None):
+            if path.startswith(self.prefix+'/pipelines'):
+                return responses[path[len(self.prefix):]], False
+            return self.get(path, params)
+        self.read.side_effect = response
+        self.req.update(section='pipelines')
+        self.prepare('retry')
+        self.req.update(section='jobs')
+        row = self.run_command('read')['rows'][0]
+        self.assertEqual(row['state'], 'failed')
+        self.assertIn('실패 허용', row['detail'])
+        with patch.dict(job['pipeline'], sha='c'*40), self.assertRaises(ValueError):
+            self.run_command('read')
+        self.post.assert_not_called()
+
     def test_external_fork_pipeline_is_never_retried(self):
         self.prepare('retry')
         with self.assertRaisesRegex(ValueError, 'Fork'): self.preview()

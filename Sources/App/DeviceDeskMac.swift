@@ -54,6 +54,9 @@ struct DeviceDeskMac: View {
     @ViewState private var showUndo = false
     @ViewState private var before: [String: String] = [:]
     @ViewState private var undoID = ""
+    @AppStorage(DeviceDeskModel.monitoringKey) private var monitor = false
+    @AppStorage(DeviceDeskModel.lastCheckKey) private var lastCheck = 0.0
+    @AppStorage(DeviceDeskModel.checkFailedKey) private var checkFailed = false
     private var local: Bool { target.isEmpty }
     private var profile: PeerProfile? { local ? peers.local : peers.peers.first { $0.id == target }?.profile }
     private var name: String { local ? "이 Mac" : peers.name(target) }
@@ -93,8 +96,16 @@ struct DeviceDeskMac: View {
                     names
                     if local {
                         DeskSection(title: "공유 및 복구 보호") {
+                            Toggle("앱 실행 중 다른 화면에서도 공유 활성화·허용 범위 확대 감시", isOn: $monitor)
+                            if monitor {
+                                Text("서비스와 SMB 공개 설정만 조회합니다. 폴더 권한은 이 화면에서 확인합니다. 사건함과 선택한 알림 채널에는 주소·계정 없이 보냅니다.").font(.caption)
+                                if checkFailed { Text("최근 자동 조회 실패 · 상태를 다시 읽어 주세요.").foregroundStyle(.orange) }
+                                if lastCheck > 0 {
+                                    Text("마지막 공유 조회 · " + Date(timeIntervalSince1970: lastCheck).formatted()).font(.caption)
+                                }
+                            }
                             Toggle("현장에서 확인했고 기존 연결 외에 복구 수단이 있습니다", isOn: $recovery)
-                            Toggle("게스트·쓰기·기존 ACL 등 접근 범위 확대를 별도로 승인합니다", isOn: $expand)
+                            Toggle("게스트·쓰기·기존 ACL 공개·암호화 해제를 별도로 승인합니다", isOn: $expand)
                             Text("서비스 활성과 원격 접근 성공은 다릅니다. 화면 공유와 원격 관리는 동시에 사용할 수 없습니다. SSH·SFTP 변경은 원격 연결을 끊을 수 있으며 전체 디스크 접근은 별도입니다.").font(.caption)
                         }
                         DeskShares(model: model, mac: mac, recovery: $recovery, expand: $expand)
@@ -112,7 +123,7 @@ struct DeviceDeskMac: View {
                 model.perform(["action": "rename", "before": before, "field": field, "value": automatic ? "" : value, "automatic": automatic]) { _ in reset() }
             }
         } message: { Text("\(current) → \(proposed)\n기존 주소와 자동화를 다시 확인하세요.") }
-        .confirmationDialog("마지막 변경을 복구할까요?", isPresented: $showUndo) {
+        .confirmationDialog("표시된 항목을 복구할까요?", isPresented: $showUndo) {
             Button("원래 값으로 복구") {
                 model.perform(["action": "restore", "id": undoID, "localRecovery": recovery, "expand": expand]) { _ in
                     recovery = false; expand = false
@@ -180,7 +191,8 @@ struct DeviceDeskMac: View {
         DeskSection(title: "이 Mac의 변경 기록") {
             if mac.history.isEmpty { Text("기록 없음").foregroundStyle(.secondary) }
             if !mac.undo.isEmpty {
-                Button("복구… · " + mac.undoLabel) { undoID = mac.undo; showUndo = true }
+                Text(mac.undoLabel).textSelection(.enabled)
+                Button("복구 검토…") { undoID = mac.undo; showUndo = true }
             }
             ForEach(Array(mac.history.enumerated()), id: \.offset) { _, item in Text(item).font(.caption) }
         }

@@ -18,6 +18,7 @@ struct SprintDashboard: View {
         switch store.section {
         case .today:
             SprintToday(store:store,projects:projects,navigate:navigate)
+            ForgeToday(store: store, projects: projects, navigate: navigate)
             SprintQuickNote(store:store,projects:projects)
             MacReadinessSummary(navigate:navigate)
             SprintReminderControls(store:store)

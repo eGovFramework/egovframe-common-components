@@ -47,8 +47,9 @@ fi
 stage=$(mktemp -d "$PWD/build/stage.XXXXXX")
 app="$stage/MARU WorkBench.app"
 c="$app/Contents"
-mkdir -p "$c"/{Resources,Helpers,MacOS}
+mkdir -p "$c"/{Resources,Helpers,MacOS,Library/LaunchAgents}
 cp Resources/Info.plist "$c/"
+cp Resources/local.maru.workbench.incidents.plist "$c/Library/LaunchAgents/"
 # Sources/CLI의 구조가 번들의 Contents/Resources 구조가 된다.
 cp -R Sources/CLI/. "$c/Resources/"
 cp Resources/FolderView.applescript "$c/Resources/"

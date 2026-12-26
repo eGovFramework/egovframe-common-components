@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Sources/CLI'))
 import team_run as team
@@ -33,12 +34,148 @@ class TeamRun(unittest.TestCase):
             team.git(self.project, *command)
         with team.transaction() as s:
             team.reconcile(s, [])
-            team.control(s,'handover',dict(actor='user',kind='queue',id='queue',last=0,owner='team',stopped=True))
+            self.transfer(s, 'team')
             run = team.register(s, dict(project=str(self.project),model='local',slots=4,concurrent=2,budget=2,reserve=1,rate=1,
                                         start=team.now(),expires=team.now()+600,retry=1,mode='auto',alerts=False,
                                         tasks=[dict(kind='docs',path='sample.md')]))
             self.approval = dict(actor='user',revision=run['revision'],baseSHA=run['baseSHA'],runID=run['runID'])
             team.control(s, 'approve', self.approval)
+
+    def transfer(self, state, owner):
+        row = state['schedules']['queue']
+        team.control(state, 'handover', dict(actor='user', kind='queue', id=row['id'], last=row['last'],
+                                             revision=row['revision'], owner=owner, stopped=True))
+
+    def test_return_fences_worker_and_requires_review_before_resuming(self):
+        with team.transaction() as state:
+            run, task = team.claim(state, 4)
+            token = state['schedules']['queue']['revision']
+            self.transfer(state, 'observe')
+        with team.transaction() as state:
+            receipt = state['returns']['queue']
+            self.assertEqual(receipt['pending'][0]['taskID'], task['taskID'])
+            self.assertEqual(receipt['last'], state['schedules']['queue']['last'])
+            self.assertFalse(state['runs'][0]['approved'])
+            with self.assertRaises(team.Paused):
+                team.fenced(state, run, task)
+            with self.assertRaises(ValueError):
+                self.transfer(state, 'team')
+            review = dict(actor='user', kind='queue', revision=receipt['revision'])
+            with self.assertRaises(ValueError):
+                team.control(state, 'reviewreturn', review)
+            with patch.object(team, 'now', return_value=receipt['until']):
+                team.control(state, 'reviewreturn', review)
+                self.transfer(state, 'team')
+                with self.assertRaises(ValueError):
+                    team.control(state, 'handover', dict(actor='user', kind='queue', id='queue', last=receipt['last'],
+                                                         owner='observe', revision=token))
+                self.assertIsNone(team.claim(state, 4))
+
+    def test_cross_schedule_collision_blocks_transfer_and_stops_queue(self):
+        with team.transaction() as state:
+            team.reconcile(state, [dict(kind='queue', id='job', active=False, last=4),
+                                   dict(kind='briefing', id='job', active=True, last=8)])
+            self.assertTrue(state['schedules']['queue']['conflict'])
+            self.assertTrue(state['schedules']['briefing']['conflict'])
+            self.assertFalse(state['runs'][0]['approved'])
+            team.control(state, 'reviewreturn', dict(actor='user', kind='queue', revision=state['returns']['queue']['revision']))
+            with self.assertRaises(ValueError):
+                self.transfer(state, 'team')
+
+    def test_live_failure_revokes_before_dispatch_and_recovery_requires_a_user(self):
+        with team.transaction() as state:
+            state['hermesLive'] = True
+            revision = state['runs'][0]['revision']
+        with patch.object(team, 'hermes', side_effect=ValueError('unavailable')), self.assertRaises(ValueError):
+            team.dispatch('wake', dict(self.approval, revision=revision))
+        with team.transaction() as state:
+            self.assertTrue(state['unverified'])
+            self.assertEqual(state['schedules']['queue']['owner'], 'observe')
+            self.assertFalse(state['runs'][0]['approved'])
+            team.reconcile(state, [])
+            self.assertIsNone(team.claim(state, 4))
+
+    def test_wake_preserves_active_generation_and_retry_budget(self):
+        with team.transaction() as state:
+            run, task = team.claim(state, 4)
+            generation = task['generation']
+            team.control(state, 'wake', dict(self.approval, revision=run['revision']))
+            self.assertIsNone(team.claim(state, 4))
+            self.assertEqual(task['generation'], generation)
+            run['retry'] = 0
+            team.control(state, 'pause', dict(self.approval, revision=run['revision']))
+            with self.assertRaises(ValueError):
+                team.control(state, 'approve', dict(self.approval, revision=run['revision']))
+            self.assertIsNone(team.claim(state, 4))
+
+    def test_briefing_claimed_once_across_restart_and_not_restored_by_resume(self):
+        noon = team.time.mktime((2027, 1, 12, 12, 0, 0, 0, 0, -1))
+        with patch.object(team, 'now', return_value=int(noon)):
+            with team.transaction() as state:
+                state['schedules']['briefing']['owner'] = 'team'
+                state['runs'][0].update(approved=False, sprint='public')
+                team.scheduled(state)
+                self.assertEqual(state['briefing'][0]['decisions'], 1)
+            with team.transaction() as state:
+                state['runs'][0]['tasks'][0]['status'] = 'done'
+                team.scheduled(state)
+                self.assertEqual(state['briefing'][0]['done'], 0)
+                team.control(state, 'stop', dict(actor='user'))
+                team.control(state, 'resume', dict(actor='user'))
+                self.assertEqual(state['schedules']['briefing']['owner'], 'observe')
+
+    def test_stop_resume_reapproval_preserves_spent_and_replaces_generation(self):
+        with team.transaction() as state:
+            state['runs'][0]['budget'] = 3
+            previous = team.claim(state, 4)
+            team.control(state, 'stop', dict(actor='user'))
+            receipt = state['returns']['queue']
+        with patch.object(team, 'now', return_value=receipt['until']), team.transaction() as state:
+            team.control(state, 'resume', dict(actor='user'))
+            team.control(state, 'reviewreturn', dict(actor='user', kind='queue', revision=receipt['revision']))
+            self.transfer(state, 'team')
+            self.assertIsNone(team.claim(state, 4))
+            team.control(state, 'approve', dict(self.approval, revision=state['runs'][0]['revision']))
+            run, current = team.claim(state, 4)
+            self.assertEqual(run['spent'], 2)
+            self.assertGreater(current['generation'], previous[1]['generation'])
+            with self.assertRaises(team.Paused):
+                team.fenced(state, *previous)
+
+    def test_stop_invalidates_open_approval_on_paused_contract(self):
+        with team.transaction() as state:
+            run = state['runs'][0]
+            team.control(state, 'pause', dict(self.approval, revision=run['revision']))
+            previous = dict(self.approval, revision=run['revision'])
+            team.control(state, 'stop', dict(actor='user'))
+            team.control(state, 'resume', dict(actor='user'))
+            team.control(state, 'reviewreturn', dict(actor='user', kind='queue', revision=state['returns']['queue']['revision']))
+            self.transfer(state, 'team')
+            with self.assertRaises(ValueError):
+                team.control(state, 'approve', previous)
+            self.assertFalse(run['approved'])
+
+    def test_stopped_probe_cannot_publish_after_immediate_resume(self):
+        with team.transaction() as state:
+            token = team.begin_probe(state)
+            team.control(state, 'stop', dict(actor='user'))
+            team.control(state, 'resume', dict(actor='user'))
+        with patch.object(team, 'probe', side_effect=lambda _, tick: tick()), self.assertRaises(ValueError):
+            team.run_probe(2, token)
+        with team.transaction() as state:
+            self.assertNotIn('probing', state)
+            self.assertNotIn('probes', state)
+
+    def test_new_legacy_cursor_requires_another_handover(self):
+        with team.transaction() as state:
+            self.transfer(state, 'observe')
+            team.control(state, 'reviewreturn', dict(actor='user', kind='queue', revision=state['returns']['queue']['revision']))
+            team.reconcile(state, [dict(kind='queue', id='old', active=False, last=10)])
+            self.transfer(state, 'team')
+            team.reconcile(state, [dict(kind='queue', id='old', active=False, last=11)])
+            self.assertEqual(state['schedules']['queue']['owner'], 'observe')
+            self.assertEqual(state['schedules']['queue']['last'], 11)
+            self.assertFalse(state['returns']['queue']['reviewed'])
 
     def test_racing_claim_expiry_and_reserve(self):
         def attempt(_):
@@ -76,7 +213,7 @@ class TeamRun(unittest.TestCase):
             with self.assertRaises(team.Paused):
                 team.fenced(state, *current)
             with self.assertRaises(ValueError):
-                team.control(state, 'handover',dict(actor='user',kind='queue',id='prod',last=3,owner='team',stopped=True))
+                self.transfer(state, 'team')
             for actor in ('마루','하루'):
                 with self.assertRaises(ValueError):
                     team.control(state,'resume',dict(actor=actor))
@@ -140,6 +277,55 @@ class AgenshEvidence(unittest.TestCase):
                  merges=0, conflicts=0, cancelled=1,
                  acp=dict.fromkeys(('initialize', 'new', 'prompt', 'progress', 'tool', 'denied', 'cancel', 'replacement'), True))
             for driver in ('direct', 'agensh') for count in (4, 6, 8) for i in range(3)]
+
+    def trial(self, run, *tasks):
+        jobs = [dict(taskID=key, runID=run, image='sha256:'+'2'*64, model='local', version='1.0.0', isolatedLab=True,
+                     copy='sample', inputDigest=lab.sha(b'sample'), approvedPublicCopy=True, baseSHA='1'*40,
+                     rate=.1, calls=3, budget=.3) for key in tasks]
+        return dict(jobs=jobs, slots=1, budget=1, isolatedLab=True)
+
+    def test_overlapping_and_replayed_trials(self):
+        with tempfile.TemporaryDirectory() as home:
+            state = Path(home)
+            first = self.trial('one', 'A', 'B')
+            with lab.trial(state, first):
+                with self.assertRaises(BlockingIOError), lab.trial(state, self.trial('two', 'B', 'C')):
+                    self.fail('overlapping reservation')
+            with self.assertRaises(ValueError), lab.trial(state, self.trial('one', 'C')):
+                self.fail('changed work under old approval')
+
+    def deliver(self, job, owner):
+        if job['taskID'] == 'B':
+            raise ChildProcessError('offline')
+        return dict(taskID=job['taskID'], runID=job['runID'], baseSHA=job['baseSHA'], owner=owner,
+                    artifact='result', artifactDigest=lab.sha(b'result'), cost=.3, seconds=1, acp=self.samples[-1]['acp'])
+
+    def test_partial_trial_does_not_reinvoke_or_lose_evidence(self):
+        with tempfile.TemporaryDirectory() as home:
+            state = Path(home)
+            trial = self.trial('one', 'A', 'B')
+            with patch.object(lab, 'sync', side_effect=self.deliver) as sync:
+                with self.assertRaises(ChildProcessError):
+                    lab.sync_batch(state, trial)
+                records = lab.sync_batch(state, trial, inspect=True)
+                self.assertEqual(records[0]['result']['artifact'], 'result')
+                self.assertEqual(records[1]['status'], 'hold')
+                with self.assertRaises(ValueError):
+                    lab.sync_batch(state, trial)
+                self.assertEqual(sync.call_count, 2)
+
+    def test_completed_trial_replays_only_verified_artifacts(self):
+        with tempfile.TemporaryDirectory() as home:
+            state = Path(home)
+            trial = self.trial('one', 'A')
+            with patch.object(lab, 'sync', side_effect=self.deliver) as sync:
+                first = lab.sync_batch(state, trial)
+                self.assertEqual(lab.sync_batch(state, trial), first)
+                self.assertEqual(sync.call_count, 1)
+                with lab.trial(state, trial) as run:
+                    (run / (lab.sha(b'A') + '.result')).write_text('{}')
+                with self.assertRaises(ValueError):
+                    lab.sync_batch(state, trial)
 
     def test_agensh_requires_all_trials_and_counts_proxy_cost(self):
         self.assertIn('충족', lab.evaluate(self.samples)['8'])

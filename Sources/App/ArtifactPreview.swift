@@ -20,7 +20,10 @@ struct ArtifactPreview: View {
     var body: some View {
         Group {
             if let image {
-                MediaImageView(image: image, name: file.url.lastPathComponent, export: export)
+                VStack(spacing: 2) {
+                    if file.format == .craft { Text("내장 미리보기 · 현재 원본과 일치 여부 미확인").font(.caption) }
+                    MediaImageView(image: image, name: file.url.lastPathComponent, export: export)
+                }
             } else if let office {
                 MediaPages(office: office, location: location)
             } else if let document {
@@ -46,7 +49,14 @@ struct ArtifactPreview: View {
 
     @MainActor private func prepare() async throws {
         switch file.format {
-        case .craft: break
+        case .craft:
+            if ["anicraft", "fcproj", "scraft", "scraftz", "loopproj", "sbs", "mcraft"].contains(file.ext) {
+                office = try await Task.detached { [file] in try MediaOffice(file) }.value
+            } else {
+                image = try await Task.detached { [file] in
+                    try MediaArchive.embeddedPreview(file).map { try MediaImage($0) }
+                }.value
+            }
         case .image:
             let data = file.data
             image = try await Task.detached { try MediaImage(data) }.value
@@ -77,6 +87,35 @@ struct ArtifactPreview: View {
     }
 }
 
+struct MediaGridComparison: View {
+    let previous: ArtifactFile
+    let current: ArtifactFile
+    @ViewState private var expanded = false
+    @ViewState private var report = ""
+
+    var body: some View {
+        DisclosureGroup("시트·인쇄 범위·값 변경", isExpanded: $expanded) {
+            if expanded {
+                if report.isEmpty {
+                    ProgressView("셀 대조 중").task {
+                        do {
+                            let changes = try await Task.detached { [previous, current] in
+                                try MediaOffice(current).sheetChanges(since: MediaOffice(previous))
+                            }.value
+                            try Task.checkCancellation()
+                            report = changes.isEmpty ? "저장된 값·수식·인쇄 범위가 같습니다." : changes.joined(separator: "\n")
+                        } catch { if !Task.isCancelled { report = error.localizedDescription } }
+                    }
+                } else {
+                    ScrollView {
+                        Text(verbatim: report).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 180)
+                }
+            }
+        }
+    }
+}
+
 private struct MediaPages: View {
     let office: MediaOffice
     let location: Binding<String>
@@ -101,6 +140,13 @@ private struct MediaPages: View {
                 Text(verbatim: text.isEmpty ? "텍스트 없음" : text).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.id(index)
+            if let table = office.sections[index].table {
+                Button("문서용 셀 표 복사") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(table.markdown, forType: .string)
+                }.help("선택한 시트의 셀 주소·저장된 값을 Markdown 표로 복사합니다. 수식은 실행하지 않습니다.")
+            }
+            if !office.references.isEmpty { MediaReferenceCheck(names: office.references) }
             Text(office.notice).font(.caption).foregroundStyle(.secondary)
         }
         .onChange(of: index, initial: true) { location.wrappedValue = office.sections[index].title }

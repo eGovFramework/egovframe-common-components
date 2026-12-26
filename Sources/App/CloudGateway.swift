@@ -117,7 +117,8 @@ enum CloudGateway: String, CaseIterable, Codable {
         }
         return key
     }
-    func request(_ resource: Resource, key: Data, model: String? = nil, prompt: String = "") async throws -> Data {
+    func request(_ resource: Resource, key: Data, model: String? = nil, prompt: String = "",
+                 phase: GatewayToolProbe.Phase = .text) async throws -> Data {
         let anthropic = resource == .anthropicModels || resource == .anthropicTest
         guard !anthropic || self == .compute else { throw Failure("제공자에서 지원하지 않는 요청입니다.") }
         guard (1...4096).contains(key.count), key.allSatisfy({ (33...126).contains($0) }) else { throw Failure("키 형식을 확인하세요.") }
@@ -141,7 +142,7 @@ enum CloudGateway: String, CaseIterable, Codable {
             guard let model, !model.isEmpty, (1...4096).contains(prompt.utf8.count) else { throw Failure("모델과 질문을 확인하세요.") }
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: ["model":model, "messages":[["role":"user", "content":prompt]], "max_tokens":128, "stream":false])
+            request.httpBody = try GatewayToolProbe.payload(model:model, question:prompt, anthropic:anthropic, phase:phase)
         }
         let (bytes, response) = try await session.bytes(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -191,10 +192,11 @@ struct CloudConnections: View {
         case save = "확인한 키를 이 Mac의 키체인에 저장할까요? 기존 키가 있으면 교체합니다."
         case forget = "이 Mac에 저장된 키를 삭제할까요? 제공자 계정의 키는 폐기되지 않습니다."
         case test = "공개 질문을 한 번 전송할까요? 최대 출력 128토큰이며 비용이 발생합니다."
+        case probe = "앱에서 읽기 전용 도구 왕복을 시험할까요? 최대 2회, 각각 최대 출력 128토큰이며 비용이 발생합니다."
         var id: String { rawValue }
     }
     private func clear() { models = []; selected = ""; status = ""; credits = nil; verifiedKey = ""; answer = "" }
-    private func run(test: Bool = false) {
+    private func run(test: Bool = false, toolProbe: Bool = false) {
         guard pending == nil else { return }
         if !test { clear() }
         pending = Task { @MainActor in
@@ -206,10 +208,13 @@ struct CloudConnections: View {
                     guard identity == verifiedKey, models.contains(selected) else { clear(); throw CloudGateway.Failure("키가 변경됐습니다. 다시 조회하세요.") }
                     credits = nil
                     answer = ""
-                    let reply = try await GatewayBilling.shared.submit(provider: provider, key: candidate, model: selected,
-                        prompt: question, reserve: reserve, throughOMP: viaOMP, anthropic: anthropic)
-                    answer = reply.choices.first?.message.content ?? ""
-                    status = selected + (viaOMP ? " · 격리된 OMP 수신 확인" : " · 응답 확인") + (reply.usage.map { " · 입력 \($0.prompt_tokens) / 출력 \($0.completion_tokens) 토큰" } ?? "")
+                    let receipt = try await GatewayBilling.shared.submit(provider: provider, key: candidate, model: selected,
+                        prompt: question, reserve: reserve, throughOMP: viaOMP, anthropic: anthropic, toolProbe: toolProbe)
+                    answer = receipt.reply.choices.first?.message.content ?? ""
+                    let mode = toolProbe ? "앱 도구 왕복 확인" : (viaOMP ? "격리된 OMP 수신 확인" : "응답 확인")
+                    let usage = receipt.reply.usage.map { " · 마지막 응답 입력 \($0.prompt_tokens) / 출력 \($0.completion_tokens) 토큰" } ?? ""
+                    let after = receipt.after.map { String(describing:$0) } ?? "미확인"
+                    status = "\(selected) · \(mode)\(usage)\n잔액 \(receipt.before) → \(after) \(provider == .baze ? "크레딧" : "USD") · 반영 지연과 다른 사용량이 포함될 수 있습니다."
                 } else {
                     let list = try await provider.catalog(provider.request(anthropic ? .anthropicModels : .models, key: candidate))
                     verifiedKey = identity
@@ -221,7 +226,9 @@ struct CloudConnections: View {
                 }
             } catch {
                 if Task.isCancelled { status = test ? "중단됨 · 이미 전송한 요청은 과금될 수 있습니다." : "중단됨" }
-                else if let reason = (error as? CloudGateway.Failure)?.errorDescription { status = reason }
+                else if let reason = (error as? CloudGateway.Failure)?.errorDescription {
+                    status = reason + (toolProbe ? " 이미 전송한 요청은 과금될 수 있습니다. 사용량을 확인하세요." : "")
+                }
                 else if test { status = "응답 미확인 · 자동 재전송하지 않았습니다. 재시도 전에 사용량을 확인하세요." }
                 else { status = "연결할 수 없습니다. 개발환경 프로필·오프라인 설정과 연결을 확인하세요." }
             }
@@ -231,6 +238,7 @@ struct CloudConnections: View {
         do {
             switch action {
             case .test: run(test: true)
+            case .probe: run(test: true, toolProbe: true)
             case .save:
                 try ModelKey.store(provider.target, Data(key.utf8))
                 key = ""; status = "키체인에 저장했습니다."
@@ -275,6 +283,10 @@ struct CloudConnections: View {
                     Toggle("격리된 OMP를 통해 한 번 요청", isOn: $viaOMP)
                     Button("유료 응답 시험…") { confirm = .test }
                         .disabled((credits?.available ?? 0) <= Decimal(reserve) || !(1...4096).contains(question.utf8.count))
+                    if !viaOMP {
+                        Button("글자 수 도구 왕복 시험…") { confirm = .probe }
+                            .disabled((credits?.available ?? 0) <= Decimal(reserve) || !(1...4096).contains(question.utf8.count))
+                    }
                     if !answer.isEmpty { Text(verbatim: answer).textSelection(.enabled) }
                 }
                 Text("조회할 때는 모델 목록과 잔액만 요청합니다. 프로젝트 파일이나 대화를 보내지 않습니다.").foregroundStyle(.secondary)
@@ -292,6 +304,9 @@ struct CloudConnections: View {
             Button("취소", role: .cancel) {}
         } message: { action in
             if action == .test { Text(verbatim: "\(provider.host) · \(selected) · \(viaOMP ? "OMP" : "앱")\n\(question)") }
+            else if action == .probe {
+                Text(verbatim: "\(provider.host) · \(selected)\n\(question)\n\(GatewayToolProbe.name) · 질문과 다음 결과만 후속 전송합니다: \(GatewayToolProbe.result(question))\n각 요청 전 잔액을 확인합니다. 파일·명령 실행은 허용하지 않습니다.")
+            }
             else { Text(verbatim: provider.host) }
         }.onDisappear { pending?.cancel(); key = "" }
     }

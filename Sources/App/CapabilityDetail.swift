@@ -4,11 +4,14 @@ struct CapabilityDetail: View {
     struct Skill: Decodable {
         let fields: [String: String]
         let scripts: [String]
+        let executables: [String: Bool]
         let revision: String
     }
 
     let item: CapabilityPanel.Item
     let args: [String]
+    let catalog: [CapabilityPanel.Item]
+    let records: [String: CapabilityHistory]
     @Binding var publicOnly: Bool
     @Binding var history: CapabilityHistory
     @Environment(\.dismiss) private var dismiss
@@ -18,7 +21,7 @@ struct CapabilityDetail: View {
     @ViewState private var reading: UUID?
     @ViewState private var session = CapabilitySession.omp
     @ViewState private var report = ""
-    @ViewState private var observations = [CapabilitySession: CapabilityObservation]()
+    @ViewState private var reference = ""
     @ViewState private var search = ""
 
     var body: some View {
@@ -26,12 +29,14 @@ struct CapabilityDetail: View {
             HStack {
                 Text(verbatim: item.name).font(.title2.bold())
                 Spacer()
+                Button("Finder에서 원본 보기") { Task { await reveal() } }
                 Button("닫기") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Text("\(item.scope) · \(item.source) · \(item.state)").foregroundStyle(.secondary)
             if !issue.isEmpty { SecurityWarning(issue) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    otherSources
                     if item.kind == "스킬" { skillDetails } else { serverDetails }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -51,24 +56,119 @@ struct CapabilityDetail: View {
         }
     }
 
+    @ViewBuilder private var otherSources: some View {
+        let others = catalog.filter { $0.kind == item.kind && $0.name == item.name && $0.id != item.id }
+        if !others.isEmpty {
+            DisclosureGroup("같은 이름의 다른 출처 \(others.count)곳 · 실제 선택 경로 미확인") {
+                ForEach(others) { other in
+                    Text("\(other.scope) · \(other.source) · \(other.state) · \(other.identity.prefix(10))")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var skillDetails: some View {
         Text("발견 경로 · \((item.aliases ?? []).joined(separator: ", "))")
         Text("본문과 실행 파일은 표시하지 않습니다. 단순 선언만 읽으며 설치 여부·실제 선택은 미확인입니다. allowed-tools는 승인이 아닙니다.")
             .foregroundStyle(.secondary)
         if let skill {
             Text("파일 판본 · \(skill.revision.prefix(12))").font(.caption)
+            if let name = skill.fields["name"], name != item.name {
+                Text("선언 이름 \(name) · 발견한 폴더 이름과 다릅니다.")
+            }
             ForEach(["description", "compatibility", "packages", "mcp", "allowed-tools"], id: \.self) { key in
                 LabeledContent(key) { Text(verbatim: skill.fields[key].flatMap { $0.isEmpty ? nil : $0 } ?? "미확인") }
             }
+            dependencies(skill)
             Text("스크립트 후보 · 루트 및 scripts 각 128항목 이내")
             Text(verbatim: skill.scripts.isEmpty ? "발견되지 않음" : skill.scripts.joined(separator: ", "))
         } else if issue.isEmpty { WBLoading("선언 확인 중…") }
     }
 
+    @ViewBuilder private func dependencies(_ skill: Skill) -> some View {
+        let required = Set((skill.fields["mcp"] ?? "").components(separatedBy: ", ")).subtracting([""])
+        let allowed = Set((skill.fields["allowed-tools"] ?? "").components(separatedBy: ", ")).subtracting([""])
+        if !skill.executables.isEmpty {
+            Text("필수 패키지와 같은 이름의 실행 파일 · 설치 판정은 아님")
+            ForEach(skill.executables.keys.sorted(), id: \.self) { name in
+                Text("\(name) · \(skill.executables[name] == true ? "실행 경로에 있음" : "실행 경로에서 찾지 못함")")
+            }
+        }
+        if !required.isEmpty || !allowed.isEmpty {
+            Divider()
+            Text("선언·관측 대조 · 현재 읽은 출처만").bold()
+            ForEach(required.sorted(), id: \.self) { name in
+                let servers = catalog.filter { $0.kind == "MCP" && $0.name == name }
+                if servers.isEmpty { Text("\(name) · MCP 선언 찾지 못함") }
+                ForEach(servers) { server in
+                    Text("\(name) · \(server.scope) · \(server.source) · \(server.state)")
+                }
+            }
+            if publicOnly {
+                Text("공개 전용 모델 · 사설 자료와 이전 세션 관측을 사용하지 않습니다.")
+            } else if !allowed.isEmpty {
+                Text("allowed-tools와 이름이 같은 관측만 표시합니다. 이름 일치가 스킬의 호출 권한을 뜻하지 않습니다.")
+                ForEach(allowed.sorted(), id: \.self) { tool in
+                    let found = exposures(tool, required: required)
+                    Text("\(tool) · \(found.isEmpty ? "관측 미확인" : found.joined(separator: ", "))")
+                }
+            }
+        }
+    }
+
+    private func exposures(_ tool: String, required: Set<String>) -> [String] {
+        var matches = [String]()
+        for server in catalog where server.kind == "MCP" {
+            guard let record = records[server.id] else { continue }
+            let requiredServer = required.contains(server.name)
+            guard requiredServer || (required.isEmpty && tool.hasPrefix("mcp__")) else { continue }
+            if requiredServer, record.latest?.status == "complete",
+               record.latest?.tools.contains(where: { $0.name == tool }) == true {
+                matches.append("직접 조회 / \(server.scope) / \(server.name)")
+            }
+            for session in CapabilitySession.allCases where record.observations[session]?.names.contains(tool) == true {
+                matches.append("\(session.rawValue) / \(server.scope) / \(server.name)")
+            }
+        }
+        return matches
+    }
+
+    private var declaredTools: [String]? {
+        if reference.isEmpty { return item.declaredTools }
+        return catalog.first { $0.id == reference }?.declaredTools
+    }
+
+    @ViewBuilder private var declarations: some View {
+        let choices = catalog.filter {
+            $0.kind == "MCP" && $0.name == item.name && $0.id != item.id && $0.declaredTools != nil
+        }
+        if !choices.isEmpty {
+            Picker("비교할 도구 선언", selection: $reference) {
+                Text("현재 선택한 출처").tag("")
+                ForEach(choices) { source in Text("\(source.scope) · \(source.source)").tag(source.id) }
+            }
+            if !reference.isEmpty {
+                Text("같은 이름인 다른 출처의 선언과 비교합니다. 같은 서버나 권한으로 간주하지 않습니다.").font(.caption)
+            }
+        }
+        if let declaredTools {
+            DisclosureGroup("선언 도구 \(declaredTools.count)개 · 실제 노출과 다를 수 있습니다.") {
+                Text(verbatim: declaredTools.joined(separator: ", "))
+            }
+            if !publicOnly, let names = history.completeNames {
+                difference("선언", CapabilityDifference(expected: declaredTools, observed: names))
+            }
+        } else { Text("선언 도구 수 미확인").font(.caption) }
+    }
+
     @ViewBuilder private var serverDetails: some View {
         Text("이 Mac · \(item.transport ?? "미확인") · \(item.reason ?? "상태 미확인") · 원본 설정은 변경하지 않습니다.")
+        Text("선언 판본 \(item.version ?? "미확인") · 기본 모드 \(item.defaultMode ?? "미확인") · 설정 ID \(item.identity.prefix(12))")
+            .font(.caption)
+        declarations
         Toggle("공개 전용 모델로 비교", isOn: $publicOnly).onChange(of: publicOnly) {
-            reading = nil; report = ""; observations.removeAll(); search = ""; issue = ""
+            approval = false; reading = nil; report = ""; search = ""; issue = ""
         }
         if publicOnly {
             Text("사설 자료·Vault 검색·화면·공유 메모리 접근 차단 기준 · 목록을 재사용하지 않습니다. 실제 클라이언트의 권한은 별도로 확인하세요.")
@@ -108,19 +208,41 @@ struct CapabilityDetail: View {
                 TextEditor(text: $report).font(.caption.monospaced()).frame(height: 62)
                 Button("선택 세션에 반영") {
                     if let snapshot = CapabilityObservation(report, server: item.name) {
-                        observations[session] = snapshot; issue = ""
+                        history.observations[session] = snapshot; issue = ""
                     } else { issue = "서버명과 상태 출력 형식을 확인하세요." }
                     report = ""
                 }
                 ForEach(CapabilitySession.allCases, id: \.self) { key in
                     Text("\(key.rawValue) · \(key.loading)").bold()
-                    if let snapshot = observations[key] {
-                        Text(snapshot.connected ? "노출 \(snapshot.names.count)개 · \(snapshot.observed.formatted())" : "연결되지 않음")
-                        Text(verbatim: snapshot.names.joined(separator: ", "))
+                    let snapshot = history.observations[key]
+                    Text(key.diagnosis(disabled: item.state == "비활성", observation: snapshot))
+                    if let snapshot {
+                        HStack {
+                            Text("\(snapshot.connected ? "노출 \(snapshot.names.count)개" : "연결되지 않음") · \(snapshot.observed.formatted())")
+                            Button("관측 지우기") { history.observations[key] = nil }.buttonStyle(.link)
+                        }
+                        if snapshot.connected {
+                            Text(verbatim: snapshot.names.joined(separator: ", "))
+                            if let declared = declaredTools {
+                                difference("선언", CapabilityDifference(expected: declared, observed: snapshot.names, server: item.name))
+                            }
+                            if let direct = history.completeNames {
+                                difference("직접 조회", CapabilityDifference(expected: direct, observed: snapshot.names, server: item.name))
+                            }
+                            if key != .omp, let regular = history.observations[.omp], regular.connected {
+                                difference("일반 OMP", CapabilityDifference(expected: regular.names, observed: snapshot.names))
+                            }
+                        }
                     } else { Text("실제 노출 미확인").foregroundStyle(.secondary) }
                 }
             }.font(.caption)
         }
+    }
+
+    @ViewBuilder private func difference(_ baseline: String, _ diff: CapabilityDifference) -> some View {
+        if diff.missing.isEmpty && diff.added.isEmpty { Text("\(baseline)과 도구 이름 일치") }
+        if !diff.missing.isEmpty { Text("\(baseline)에만 있음 · \(diff.missing.joined(separator: ", "))") }
+        if !diff.added.isEmpty { Text("\(baseline) 대비 관측에만 있음 · \(diff.added.joined(separator: ", "))") }
     }
 
     @ViewBuilder private var inventory: some View {
@@ -159,6 +281,15 @@ struct CapabilityDetail: View {
                 Divider()
             }
         }
+    }
+
+    private func reveal() async {
+        let arguments = ["--reveal", item.id] + args
+        do {
+            _ = try await Task.detached(priority: .utility) {
+                try runCommand(Process(), "capabilities", arguments, input: nil, progress: nil)
+            }.value
+        } catch { issue = capabilityIssue(error, fallback: "목록과 원본 위치를 확인하세요.") }
     }
 
     private func discover(_ request: UUID) async {

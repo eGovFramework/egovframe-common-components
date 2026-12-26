@@ -50,6 +50,22 @@ struct MediaReviewTests {
         #expect(section.text.contains("A1\t합계\nB1\t단가\nA2\t3  [=1+1]\nB2\t미계산  [=2+2]"))
     }
 
+    @Test func sheetComparisonPairsAddressesRatherThanRowOrderAndIncludesPrintArea() throws {
+        func grid(_ range: String, _ cells: String) throws -> MediaOffice {
+            try MediaOffice(package("xlsx", [
+                "xl/workbook.xml": "<workbook xmlns:r='urn:r'><sheet name='검토' r:id='s'/><definedName name='_xlnm.Print_Area' localSheetId='0'>\(range)</definedName></workbook>",
+                "xl/_rels/workbook.xml.rels": "<Relationships><Relationship Id='s' Target='worksheets/a.xml'/></Relationships>",
+                "xl/worksheets/a.xml": "<worksheet><row>\(cells)</row></worksheet>"
+            ]))
+        }
+        let before = try grid("A1:C1", "<c r='A1'><v>1</v></c><c r='B1'><v>2</v></c><c r='C1'><v>3</v></c>")
+        let after = try grid("A1:B1", "<c r='B1'><f>1+1</f></c><c r='A1'><v>1</v></c>")
+        let changes = try after.sheetChanges(since: before)
+        #expect(changes == ["시트 · 검토", "인쇄 범위: A1:C1 → A1:B1", "B1: 2 → 미계산  [=1+1]", "C1: 3 → 삭제"])
+        let table = try #require(after.sections.first?.table)
+        #expect(table.markdown.contains("| B1 | 미계산 |") && !table.markdown.contains("1+1"))
+    }
+
     @Test func honorsPresentationOrderAndRejectsExternalParts() throws {
         var entries = ["ppt/presentation.xml": "<presentation xmlns:r='urn:r'><sldId r:id='b'/><sldId r:id='a'/></presentation>",
                        "ppt/_rels/presentation.xml.rels": "<Relationships><Relationship Id='a' Target='slides/slide1.xml'/><Relationship Id='b' Target='slides/slide2.xml'/></Relationships>",
@@ -95,10 +111,111 @@ struct MediaReviewTests {
         #expect(cad.summary.contains("mm") && cad.summary.contains("치수선") && cad.summary.contains("외부 참조 후보 1개"))
     }
 
+    @Test func videoAndSoundProjectsShowOnlySelectedReferencesAndNeverOpenLinkedPaths() throws {
+        let scratch = try ArtifactScratch()
+        func load(_ ext: String, _ contents: String) throws -> MediaOffice {
+            let path = scratch.directory.appendingPathComponent("작업.\(ext)")
+            try Data(contents.utf8).write(to: path)
+            return try MediaOffice(ArtifactFile(path))
+        }
+        let video = try load("fcproj", """
+        {"format":"filmcraft.project","project":{"items":{
+            "1":{"name":"편집본","kind":{"Sequence":{}}},
+            "2":{"kind":{"Media":{"media":{"File":{"path":"../../외부/장면.mov"}}}}},
+            "3":{"kind":{"Media":{"media":{"File":{"path":"/다른/장면.mov"}}}}}
+        }}}
+        """)
+        #expect(video.sections.first?.text.contains("편집본") == true)
+        #expect(video.references == ["장면.mov", "장면.mov"])
+        #expect(video.sections.last?.text.contains("외부/") == false)
+        let scene = scratch.directory.appendingPathComponent("장면.mov")
+        try Data([1]).write(to: scene)
+        #expect(try MediaReferenceCheck.compare(video.references, with: [scene]).contains("동명 2개"))
+        let animation = try load("anicraft", """
+        {"format":"anicraft","document":{"stage":{"width":400,"height":300,"fps":24},
+        "scenes":[{"name":"프롤로그","timeline":{"layers":[{"name":"배경"}]}}]}}
+        """)
+        #expect(animation.sections.first?.title == "프롤로그")
+        #expect(animation.sections.first?.text.contains("배경") == true)
+        let loop = try load("loopproj", """
+        {"channels":[{"name":"킥","plugin":{"sample":"file:///ignored/kick.wav","samples":["", "pad.wav"]}}],"tracks":[{"name":"드럼"}]}
+        """)
+        #expect(loop.references == ["kick.wav", "pad.wav"])
+        #expect(loop.sections.first?.text.contains("드럼") == true)
+        let session = #"{"tracks":[{"name":"보컬"}],"sources":[{"path":"Audio Files/a.wav"},{"path":"누락.wav"}]}"#
+        #expect(try load("scraft", session).references.count == 2)
+        let bundled = try MediaOffice(package("scraftz", ["session.scraft": session, "Audio Files/a.wav": "included"]))
+        #expect(bundled.references == ["누락.wav"])
+        #expect(bundled.sections.first?.text.contains("보컬") == true)
+        #expect(throws: ArtifactError.self) { try load("fcproj", #"{"format":"other","project":{"items":{}}}"#) }
+    }
+
+    @Test func materialGraphsAndTextureSetsAreInspectableWithoutRenderers() throws {
+        let material = try package("mcraft", ["package.sbs": """
+        <package><content><graph><identifier v="모래"/><graphOutputs><graphoutput><identifier v="roughness"/></graphoutput></graphOutputs>
+        <compNodes><compNode/></compNodes></graph></content></package>
+        """])
+        let graph = try #require(try MediaOffice(material).sections.first)
+        #expect(graph.title == "모래" && graph.text.contains("roughness") && graph.text.contains("노드 1개"))
+        let texture = try package("tcraft", ["project.json": #"{"texture_sets":[{"name":"나무"}],"layers":{"1":{}}}"#])
+        #expect(try MediaCraft(texture).summary.contains("나무"))
+        #expect(try MediaArchive.embeddedPreview(texture) == nil)
+        let layered = try package("pcraft", ["manifest.json": #"{"document":{"layers":[{"name":"광택"}]}}"#, "thumb.png": "not a png"])
+        #expect(try MediaCraft(layered).summary.contains("광택"))
+        #expect(throws: ArtifactError.self) { try MediaArchive.embeddedPreview(layered) }
+    }
+
+    @Test func editsCopyOfSimpleFigCraftDocumentAndRejectsStaleOrAssetLosingWrites() throws {
+        let scratch = try ArtifactScratch()
+        let design = try ArtifactFile(URL(fileURLWithPath: "specs/007-renewal/design/first-run.figcraft"))
+        let preview = try #require(try MediaArchive.embeddedPreview(design))
+        #expect(try MediaImage(preview).bitmap.width > 0)
+        let text = try #require(try MediaCraft(design).textLayers.first)
+        let target = scratch.directory.appendingPathComponent("수정.figcraft")
+        try MediaCraft.saveTextCopy(design, layer: text, text: "수정한 문구", visible: false, to: target)
+        let saved = try ArtifactFile(target)
+        let edited = try #require(try MediaCraft(saved).textLayers.first { $0.id == text.id })
+        #expect(edited.text == "수정한 문구" && !edited.visible)
+        #expect(try ArtifactFile(design.url).digest == design.digest)
+        let next = scratch.directory.appendingPathComponent("다음.figcraft")
+        try (saved.data + Data([32])).write(to: target, options: .atomic)
+        #expect(throws: ArtifactError.self) { try MediaCraft.saveTextCopy(saved, layer: edited, text: "다시", visible: true, to: next) }
+        let archive = try package("figcraft", ["document.json": String(decoding: saved.data, as: UTF8.self), "images/keep.png": "retain"])
+        #expect(try MediaCraft(archive).textLayers.isEmpty)
+        #expect(throws: ArtifactError.self) { try MediaCraft.saveTextCopy(archive, layer: edited, text: "다시", visible: true, to: next) }
+        #expect(!FileManager.default.fileExists(atPath: next.path))
+    }
+
+    @Test func reopenEvidenceIsScopedToProjectFormatAndExactBytes() throws {
+        let scratch = try ArtifactScratch()
+        let path = scratch.directory.appendingPathComponent("교환.fig")
+        try Data("version one".utf8).write(to: path)
+        let first = try ArtifactFile(path)
+        let id = MediaReopenRecord.projectID("/one")
+        let check = MediaReopenRecord(projectID: id, digest: first.digest, ext: first.ext, application: "Figma",
+                                     version: "검토용", environment: "시험", result: .difference, date: Date())
+        let archive = try check.saving(in: Data())
+        let restored = try #require(try MediaReopenRecord.read(archive).first)
+        #expect(restored.result == .difference && restored.matches(first, projectID: id))
+        #expect(!restored.matches(first, projectID: MediaReopenRecord.projectID("/two")))
+        let differentType = path.deletingPathExtension().appendingPathExtension("svg")
+        try first.data.write(to: differentType)
+        #expect(try !restored.matches(ArtifactFile(differentType), projectID: id))
+        try Data("version two".utf8).write(to: path)
+        #expect(try !restored.matches(ArtifactFile(path), projectID: id))
+    }
+
     @Test func channelExportAndLocalReviewKeepTheExactRevision() throws {
         let source = try ArtifactFile(URL(fileURLWithPath: "specs/007-renewal/design/projects.png"))
         let image = try MediaImage(source.data)
         let alpha = try image.render(.alpha, exposure: 0)
+        let square = try MediaImage.Crop.square.apply(alpha)
+        #expect(square.width == square.height && square.width == min(alpha.width, alpha.height))
+        let left = try MediaImage.scene(square, light: .left)
+        let right = try MediaImage.scene(square, light: .right)
+        let leftBytes = try #require(left.dataProvider?.data) as Data
+        let rightBytes = try #require(right.dataProvider?.data) as Data
+        #expect(leftBytes != rightBytes)
         let jpeg = try MediaImage.jpeg(alpha)
         let decoded = try MediaImage(jpeg.data)
         #expect(decoded.bitmap.width == image.bitmap.width)

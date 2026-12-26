@@ -80,9 +80,13 @@ struct AgencyStore {
     func preview(_ draft: AgencyDraft) async throws -> AgencyRelease {
         try draft.validate()
         let content: Data, ext: String
+        var checkedParts: Int?
         if draft.kind == .letter, let form = draft.form {
             let reply = try await AgencyTool.render(bytes(form.original), ext: form.original.ext, values: draft.mapped)
-            guard reply.names == form.fields else { throw AgencyError("양식 판본이 변경되었습니다.") }
+            guard reply.names == form.fields, reply.slots == form.slots, reply.checked > 0 else {
+                throw AgencyError("서식 판본이나 편집 영역이 다릅니다. 원본을 다시 등록하고 영역을 대조하세요.")
+            }
+            checkedParts = reply.checked
             content = reply.data
             ext = form.original.ext
         } else {
@@ -93,7 +97,22 @@ struct AgencyStore {
         let files = [primary] + draft.attachments
         try draft.checkFiles(files)
         for file in draft.attachments { _ = try bytes(file) }
-        return AgencyRelease(id: UUID(), draft: draft, files: files, date: Date())
+        return AgencyRelease(id: UUID(), draft: draft, files: files, date: Date(), checkedParts: checkedParts)
+    }
+
+    func verifyReview(_ release: AgencyRelease, at folder: URL) throws {
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0 != ".DS_Store" }
+        guard Set(names) == Set(release.files.map(\.name)) else {
+            throw AgencyError("검토 폴더의 파일 목록이 바뀌었습니다. 검토본을 다시 생성하세요.")
+        }
+        if let original = release.draft.form?.original { _ = try bytes(original) }
+        for file in release.files {
+            let exported = try Self.read(folder.appendingPathComponent(file.name))
+            guard exported.count == file.size, Self.digest(exported) == file.hash else {
+                throw AgencyError("검토한 파일과 보관본이 다릅니다. 검토본을 다시 생성하세요.")
+            }
+            _ = try bytes(file)
+        }
     }
 
     func export(_ release: AgencyRelease, into folder: URL, review: Bool) throws -> URL {
@@ -117,7 +136,12 @@ struct AgencyStore {
 }
 
 enum AgencyTool {
-    struct Rendered: Decodable { let names: [String]; let data: Data }
+    struct Rendered: Decodable {
+        let names: [String]
+        let slots: [AgencyForm.Slot]
+        let checked: Int
+        let data: Data
+    }
     private struct FormRequest: Encodable { let data: Data; let ext: String; let values: [String:String]? }
     static func render(_ data: Data, ext: String, values: [String:String]? = nil) async throws -> Rendered {
         try await run(FormRequest(data: data, ext: ext, values: values))

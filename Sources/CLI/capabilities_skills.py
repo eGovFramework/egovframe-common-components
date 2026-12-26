@@ -3,6 +3,7 @@ from itertools import islice
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 
 from capabilities_mcp import display, revision
@@ -102,9 +103,15 @@ def details(path):
             if sep and value and not value.startswith(('!', '&', '*', '>', '|')):
                 if key in ('description', 'compatibility'):
                     fields[key] = display(value)
+                elif key == 'name' and NAME.fullmatch(value) and display(value):
+                    fields[key] = value
                 elif key in ('allowed-tools', 'packages', 'mcp'):
-                    names = re.split(r'[,\s]+', value.strip('[]'))
-                    fields[key] = ', '.join(n for n in names[:24] if NAME.fullmatch(n) and display(n))
+                    names = [n.strip("'\"") for n in re.split(r'[,\s]+', value.strip('[]'))]
+                    # Never salvage values out of malformed assignments, mappings or example commands.
+                    if 0 < len(names) <= 24 and all(NAME.fullmatch(n) and display(n) for n in names):
+                        fields[key] = ', '.join(dict.fromkeys(names))
+    packages = fields.get('packages', '')
+    executables = {name: bool(shutil.which(name)) for name in packages.split(', ')} if packages else {}
     scripts = []
     for folder in (path.parent, path.parent / 'scripts'):
         if folder.is_symlink() or not folder.is_dir():
@@ -113,4 +120,4 @@ def details(path):
             if (NAME.fullmatch(file.name) and not file.is_symlink() and file.is_file() and
                     (folder != path.parent or file.suffix in ('.py', '.sh', '.js', '.ts', '.rb', '.pl'))):
                 scripts.append(str(file.relative_to(path.parent)))
-    return dict(fields=fields, scripts=sorted(scripts), revision=revision(text))
+    return dict(fields=fields, scripts=sorted(scripts), executables=executables, revision=revision(text))

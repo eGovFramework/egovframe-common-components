@@ -12,17 +12,19 @@ enum ArtifactFormat: Equatable {
 
     static func identify(_ ext: String) throws -> Self {
         switch ext {
-        case "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "dng", "psd": return .image
+        case "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "psd",
+             "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2": return .image
         case "pdf": return .pdf
         case "mov", "mp4", "m4v", "mp3", "m4a", "wav", "aiff", "caf": return .media
         case "docx", "xlsx", "pptx", "idml": return .office
-        case "figcraft", "fig", "vectorcraft", "svg", "pcraft", "dxf", "dwg", "ecproj", "anicraft", "tcraft": return .craft
+        case "figcraft", "fig", "vectorcraft", "svg", "pcraft", "dxf", "dwg", "ecproj",
+             "anicraft", "fcproj", "scraft", "scraftz", "loopproj", "tcraft", "mcraft", "sbs": return .craft
         default: throw ArtifactError("지원하지 않는 형식입니다. PNG·PDF 또는 렌더된 미디어를 선택하세요.")
         }
     }
 }
 
-struct ArtifactStamp: Equatable {
+struct ArtifactStamp: Hashable {
     let device: dev_t, inode: ino_t, size: off_t
     let modified: Int, nanos: Int, changed: Int, changeNanos: Int
 
@@ -92,7 +94,11 @@ struct ArtifactFile {
         case "png" where !data.starts(with: [137,80,78,71,13,10,26,10]),
              "pdf" where !data.starts(with: "%PDF-".utf8),
              "docx" where !archive, "xlsx" where !archive, "pptx" where !archive, "idml" where !archive,
+             "scraftz" where !archive, "mcraft" where !archive, "tcraft" where !archive,
              "figcraft" where !archive && !data.starts(with: [123]),
+             "anicraft" where !Self.hasObject(data), "fcproj" where !Self.hasObject(data),
+             "scraft" where !Self.hasObject(data), "loopproj" where !Self.hasObject(data),
+             "sbs" where data.first(where: { ![9, 10, 13, 32].contains($0) }) != 60,
              "psd" where !data.starts(with: "8BPS".utf8):
             throw ArtifactError("파일 내용과 확장자가 다르거나 파일이 손상되었습니다.")
         default: break
@@ -100,9 +106,22 @@ struct ArtifactFile {
         digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
+    private static func hasObject(_ data: Data) -> Bool {
+        data.first(where: { ![9, 10, 13, 32].contains($0) }) == 123
+    }
+
+    func checkCurrent() throws {
+        guard try Self.revision(url) == stamp else { throw ArtifactError("파일이 변경되었습니다. 갱신 후 다시 시도하세요.") }
+    }
+
     // Exclusive creation also protects a destination replaced after the save panel closed.
     func saveCopy(to target: URL) throws {
-        guard target.isFileURL, target.pathExtension.lowercased() == ext else { throw ArtifactError("같은 형식의 새 파일 이름을 지정하세요.") }
+        guard target.pathExtension.lowercased() == ext else { throw ArtifactError("같은 형식의 새 파일 이름을 지정하세요.") }
+        try Self.create(data, at: target)
+    }
+
+    static func create(_ data: Data, at target: URL) throws {
+        guard target.isFileURL, (target.host ?? "").isEmpty, !target.path.utf8.contains(0) else { throw ArtifactError("로컬 파일 경로를 확인하세요.") }
         let fd = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw ArtifactError("기존 파일을 바꾸지 않습니다. 새 이름과 저장 폴더 권한을 확인하세요.") }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)

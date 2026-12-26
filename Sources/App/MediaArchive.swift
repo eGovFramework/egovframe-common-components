@@ -31,6 +31,23 @@ struct MediaArchive {
 
     func contains(_ name: String) -> Bool { entries[name] != nil }
 
+    var names: Dictionary<String, Int>.Keys { entries.keys }
+
+    static func embeddedPreview(_ file: ArtifactFile) throws -> Data? {
+        guard file.data.starts(with: [80, 75, 3, 4]) else { return nil }
+        let candidates: [String]
+        switch file.ext {
+        case "figcraft", "tcraft": candidates = ["thumbnail.png"]
+        case "pcraft": candidates = ["composite/preview.png", "thumb.png"]
+        default: return nil
+        }
+        var archive = try Self(file.data)
+        guard let name = candidates.first(where: archive.contains) else { return nil }
+        let bytes = try archive.read(name)
+        guard bytes.starts(with: [137,80,78,71,13,10,26,10]) else { throw ArtifactError("내장 PNG 미리보기가 손상되었습니다.") }
+        return bytes
+    }
+
     mutating func read(_ name: String) throws -> Data {
         try Task.checkCancellation()
         guard let pos = entries[name] else { throw ArtifactError("문서 내부 구성 파일이 없습니다.") }

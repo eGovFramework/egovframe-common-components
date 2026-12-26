@@ -4,11 +4,89 @@ struct MediaOffice {
     struct Section {
         let title: String
         let text: String
+        var table: Table?
+    }
+    struct Table {
+        struct Cell: Equatable {
+            let address: String
+            let value: String
+            let formula: String?
+            var display: String { value + (formula.map { "  [=\($0)]" } ?? "") }
+        }
+        let printArea: String
+        let cells: [Cell]
+
+        var markdown: String {
+            func literal(_ text: String) -> String {
+                text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+                    .replacingOccurrences(of: "|", with: "&#124;").replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+            }
+            var result = "| 셀 | 저장된 값 |\n| --- | --- |"
+            for cell in cells { result += "\n| \(literal(cell.address)) | \(literal(cell.value)) |" }
+            return result
+        }
+
+        func changes(since previous: Self) throws -> [String] {
+            var old = [String: Cell]()
+            for cell in previous.cells {
+                guard cell.address != "?", old.updateValue(cell, forKey: cell.address) == nil else { throw MediaXML.invalid }
+            }
+            var lines = [String]()
+            if printArea != previous.printArea { lines.append("인쇄 범위: \(previous.printArea) → \(printArea)") }
+            var seen = Set<String>()
+            for cell in cells {
+                guard cell.address != "?", seen.insert(cell.address).inserted else { throw MediaXML.invalid }
+                let before = old.removeValue(forKey: cell.address)
+                if before != cell { lines.append("\(cell.address): \(before?.display ?? "없음") → \(cell.display)") }
+            }
+            for (key, cell) in old.sorted(by: { $0.key < $1.key }) { lines.append("\(key): \(cell.display) → 삭제") }
+            return lines
+        }
+    }
+
+    func sheetChanges(since previous: Self) throws -> [String] {
+        var tables = [String: Table]()
+        for part in previous.sections {
+            guard let table = part.table, tables.updateValue(table, forKey: part.title) == nil else { throw MediaXML.invalid }
+        }
+        var lines = [String]()
+        var seen = Set<String>()
+        for part in sections {
+            guard let table = part.table, seen.insert(part.title).inserted else { throw MediaXML.invalid }
+            guard let old = tables.removeValue(forKey: part.title) else { lines.append("시트 추가 · \(part.title)"); continue }
+            let changes = try table.changes(since: old)
+            if !changes.isEmpty { lines.append("시트 · \(part.title)"); lines += changes }
+        }
+        for key in tables.keys.sorted() { lines.append("시트 삭제 · \(key)") }
+        return lines
     }
     let sections: [Section]
     let notice: String
 
+    var references = [String]()
+
     init(_ file: ArtifactFile) throws {
+        if file.ext == "mcraft" || file.ext == "sbs" {
+            let xml: Data
+            if file.ext == "mcraft" {
+                var archive = try MediaArchive(file.data)
+                xml = try archive.read("package.sbs")
+            } else {
+                guard file.data.count <= 12 << 20 else { throw MediaXML.invalid }
+                xml = file.data
+            }
+            sections = try MediaXML(xml).graphs
+            guard !sections.isEmpty else { throw MediaXML.invalid }
+            notice = "재질 그래프와 출력 채널 · 외부 자원·플러그인 실행 없이 목록만 표시합니다."
+            return
+        }
+        if file.format == .craft {
+            let project = try MediaProject(file)
+            sections = project.sections
+            references = project.references
+            notice = project.notice
+            return
+        }
         var archive = try MediaArchive(file.data)
         var parts = [Section]()
         switch file.ext {
@@ -30,7 +108,7 @@ struct MediaOffice {
                 guard let target = links.targets[item.id] else { throw MediaXML.invalid }
                 let path = target.hasPrefix("/") ? String(target.dropFirst()) : "\(root)/\(target)"
                 guard path.hasPrefix(grid ? "xl/worksheets/" : "ppt/slides/"), path.hasSuffix(".xml"), !path.contains("..") else { throw MediaXML.invalid }
-                let part = try MediaXML(archive.read(path), shared: strings, limit: budget)
+                let part = try MediaXML(archive.read(path), shared: strings, limit: budget, collectCells: grid)
                 var text = part.pages.joined(separator: "\n")
                 if grid {
                     if let range = manifest.printAreas[index] { text = "인쇄 범위: \(range)\n" + text }
@@ -38,7 +116,8 @@ struct MediaOffice {
                 }
                 budget -= text.utf8.count
                 guard budget >= 0 else { throw MediaXML.invalid }
-                parts.append(Section(title: grid ? item.name : "슬라이드 \(index + 1)", text: text))
+                let table = grid ? Table(printArea: manifest.printAreas[index] ?? "지정 없음", cells: part.cells) : nil
+                parts.append(Section(title: grid ? item.name : "슬라이드 \(index + 1)", text: text, table: table))
             }
             notice = grid ? "저장된 셀 값 · 수식을 계산하지 않습니다. 빈 결과는 미계산으로 표시합니다." : "발표 순서 · 텍스트만 표시합니다. 그림·배치는 PDF에서 비교하세요."
         case "idml":
@@ -65,7 +144,11 @@ private final class MediaXML: NSObject, XMLParserDelegate {
     var strings = [String]()
     var pages = [""]
     var range = ""
+    var graphs = [MediaOffice.Section]()
+    private var graphName = "", outputs = [String](), nodes = 0
     private let shared: [String]
+    private let collectCells: Bool
+    var cells = [MediaOffice.Table.Cell]()
     private var budget: Int
     private var stack = [String]()
     private var text = "", value = "", formula = "", reference = "", kind = ""
@@ -73,8 +156,9 @@ private final class MediaXML: NSObject, XMLParserDelegate {
     private var printIndex: Int?
     private var count = 0
 
-    init(_ data: Data, shared: [String] = [], limit: Int = 4 << 20) throws {
+    init(_ data: Data, shared: [String] = [], limit: Int = 4 << 20, collectCells: Bool = false) throws {
         self.shared = shared
+        self.collectCells = collectCells
         budget = limit
         super.init()
         guard !data.contains(0), data.range(of: Data("<!DOCTYPE".utf8)) == nil,
@@ -92,6 +176,12 @@ private final class MediaXML: NSObject, XMLParserDelegate {
         let tag = String(elementName.split(separator: ":").last ?? "")
         stack.append(tag)
         switch tag {
+        case "graph":
+            graphName = ""; outputs = []; nodes = 0
+        case "compNode": nodes += 1
+        case "identifier":
+            if stack.dropLast().last == "graph" { graphName = a["v"] ?? "" }
+            if stack.dropLast().last == "graphoutput", let name = a["v"] { outputs.append(name) }
         case "Relationship":
             if a["TargetMode"] != "External", let id = a["Id"], let target = a["Target"] {
                 if targets.updateValue(target, forKey: id) != nil { parser.abortParsing() }
@@ -144,6 +234,10 @@ private final class MediaXML: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
         switch stack.popLast() {
+        case "graph":
+            guard graphs.count < 512 else { parser.abortParsing(); return }
+            graphs.append(.init(title: graphName.isEmpty ? "그래프 \(graphs.count + 1)" : graphName,
+                                text: "노드 \(nodes)개 · 출력: " + outputs.joined(separator: ", ")))
         case "p", "ParagraphStyleRange": append("\n", parser)
         case "si": strings.append(text)
         case "definedName": if let printIndex { printAreas[printIndex] = text }
@@ -153,6 +247,7 @@ private final class MediaXML: NSObject, XMLParserDelegate {
                 value = shared[index]
             } else if kind == "inlineStr" { value = text }
             if formulaPresent && value.isEmpty { value = "미계산" }
+            if collectCells { cells.append(.init(address: reference, value: value, formula: formulaPresent ? formula : nil)) }
             append(reference + "\t", parser)
             append(value, parser)
             if formulaPresent { append("  [=\(formula)]", parser) }

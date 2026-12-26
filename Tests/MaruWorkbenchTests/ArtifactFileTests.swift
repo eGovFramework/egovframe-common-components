@@ -70,6 +70,21 @@ struct ArtifactFileTests {
         #expect(throws: ArtifactError.self) { try ArtifactFile(path) }
     }
 
+    @Test func motionExportsRequireAnExplicitBoundedRangeAndSeparateProxyOptions() throws {
+        let renderer = ArtifactRenderer.effect
+        let interval = try #require(MediaInterval(start: 1.25, end: 4, duration: 10))
+        let clip = try renderer.arguments(ext: "ecproj", output: "mp4", selection: "한글", motion: .init(interval: interval, proxy: false))
+        #expect(clip.contains("1.25") && clip.contains("4.0") && clip.contains("한글"))
+        #expect(!clip.contains("draft") && !clip.contains("--queue"))
+        let proxy = try renderer.arguments(ext: "ecproj", output: "mp4", selection: "", motion: .init(interval: interval, proxy: true))
+        #expect(proxy.contains("quarter") && proxy.contains("draft"))
+        #expect(throws: ArtifactError.self) { try renderer.arguments(ext: "ecproj", output: "mp4", selection: "") }
+        let long = try #require(MediaInterval(start: 0, end: 31, duration: 31))
+        #expect(throws: ArtifactError.self) {
+            try renderer.arguments(ext: "ecproj", output: "mp4", selection: "", motion: .init(interval: long, proxy: true))
+        }
+    }
+
     @Test func renderUsesOnlyExplicitConversionCommands() throws {
         let name = "표지; $(recipe.sh)"
         let args = try ArtifactRenderer.fig.arguments(ext: "figcraft", output: "png", selection: name)

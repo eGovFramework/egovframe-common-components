@@ -55,6 +55,48 @@ class BookPressTests(unittest.TestCase):
         with self.assertRaisesRegex(press.ProofError, '중복'):
             press.compile_book(self.book, PNG)
 
+    def test_caption_after_earlier_reference_and_reorder(self):
+        self.note.update(kind='표', value='위치|횟수\n서울|1')
+        self.first['body'] = '다음 장의 [@rain] 참조'
+        self.second['body'] = '[@rain]'
+        files, _ = press.compile_book(self.book, PNG)
+        self.assertIn('href="c2s1.xhtml#', files['c1s1.xhtml'])
+        self.assertIn('<table>', files['c2s1.xhtml'])
+        self.book['chapters'].reverse()
+        files, _ = press.compile_book(self.book, PNG)
+        self.assertIn('href="c1s1.xhtml#', files['c2s1.xhtml'])
+
+    def test_recheck_refuses_replaced_proof(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'book.epub'
+            path.write_bytes(b'first')
+            previous = press.digest(path)
+            path.write_bytes(b'second')
+            with self.assertRaisesRegex(press.ProofError, '변경'):
+                press.inspect(path, previous)
+
+    def test_untrusted_epubcheck_distribution_never_extracted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'epubcheck-5.4.0.zip'
+            with zipfile.ZipFile(path, 'x') as archive:
+                archive.writestr('epubcheck.jar', b'not official')
+            with self.assertRaisesRegex(press.ProofError, 'SHA-256'):
+                press.official_validator(path, Path(folder))
+            self.assertFalse((Path(folder) / 'epubcheck.jar').exists())
+
+    def test_structured_errors_and_warnings_block_false_success(self):
+        checker = dict(filename='book.epub', checkerVersion='5.4.0', nFatal=0, nError=0, nWarning=1)
+        report = dict(checker=checker, messages=[dict(severity='WARNING', message='검토 필요')])
+        passed, warning, details = press.validation(report, 0)
+        self.assertTrue(passed and warning)
+        self.assertIn('검토 필요', details)
+        self.assertFalse(press.validation(report, 1)[0])
+        checker.update(nError=1)
+        self.assertFalse(press.validation(report, 0)[0])
+        checker.update(filename='stale.epub')
+        with self.assertRaises(press.ProofError):
+            press.validation(report, 0)
+
     def test_fixed_picture_has_viewport_and_description(self):
         self.book['fixed'] = True
         self.book['chapters'].pop()

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import secrets
 import selectors
+import socket
 import subprocess
 import sys
 import threading
@@ -21,19 +22,6 @@ from workbench import require
 
 class Paused(Exception):
     pass
-
-
-def ollama(route, body):
-    client = http.client.HTTPConnection('127.0.0.1', 11434, timeout=100)
-    try:
-        client.request('POST', '/api/' + route, json.dumps(body).encode(), {'Content-Type': 'application/json'})
-        response = client.getresponse()
-        if response.status == 429:
-            raise Paused('429')
-        require(response.status == 200, '로컬 모델 응답 오류')
-        return json.loads(response.read(4 * 1024 * 1024))
-    finally:
-        client.close()
 
 
 class LocalGateway(HTTPServer):
@@ -53,19 +41,52 @@ class LocalGateway(HTTPServer):
         self.expires = time.monotonic() + 90
         self.error = None
         self.answer = None
+        self.transport = None
+        self.cancelled = False
+        self.lock = threading.Lock()
         super().__init__(('127.0.0.1', 0), gateway.Turn)
         self.timeout = 0.2
 
+    def cancel(self):
+        # The gateway thread can still be blocked in getresponse after the OMP
+        # process exits. Disconnect only this job's inference request.
+        with self.lock:
+            self.cancelled = True
+            if self.transport:
+                try:
+                    self.transport.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # Already closed by Ollama.
+
+    def ollama(self, route, body):
+        client = http.client.HTTPConnection('127.0.0.1', 11434, timeout=100)
+        try:
+            client.connect()
+            with self.lock:
+                if self.cancelled:
+                    raise Paused('실행 중지')
+                self.transport = client.sock
+            client.request('POST', '/api/' + route, json.dumps(body).encode(), {'Content-Type': 'application/json'})
+            response = client.getresponse()
+            if response.status == 429:
+                raise Paused('429')
+            require(response.status == 200, '로컬 모델 응답 오류')
+            return json.loads(response.read(4 * 1024 * 1024))
+        finally:
+            with self.lock:
+                self.transport = None
+            client.close()
+
     def exchange(self):
         try:
-            info = ollama('show', {'model': self.model})
+            info = self.ollama('show', {'model': self.model})
             require(info.get('model_info') and not info.get('remote_host') and not info.get('remote_model'), '기기에 저장된 모델만 허용합니다.')
             self.authorized()
             properties = {'report': {'type':'string', 'minLength':1}}
             if self.changes:
                 properties['content'] = {'type':'string', 'minLength':1}
             schema = dict(type='object', properties=properties, required=list(properties), additionalProperties=False)
-            reply = ollama('chat', dict(model=self.model, stream=False, format=schema, options={'temperature': 0, 'num_predict': 8192},
+            reply = self.ollama('chat', dict(model=self.model, stream=False, format=schema, options={'temperature': 0, 'num_predict': 8192},
                                          messages=[{'role': 'user', 'content': self.job}]))
             require(reply['done'] and reply.get('done_reason') != 'length', '모델 출력이 잘렸습니다.')
             self.answer = reply['message']['content']
@@ -190,6 +211,8 @@ class Worker:
 
     def close(self):
         self.closed.set()
+        if self.server:
+            self.server.cancel()
         if self.process:
             if self.process.poll() is None:
                 try:

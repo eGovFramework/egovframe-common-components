@@ -28,16 +28,32 @@ enum ArtifactRenderer: String {
         switch self {
         case .fig: return ["png", "pdf", "svg", "fig"]
         case .vector, .cad: return ["png", "pdf", "svg"]
-        case .photo, .effect: return ["png"]
+        case .photo: return ["png"]
+        case .effect: return ["png", "mp4"]
         }
     }
 
-    func arguments(ext: String, output: String, selection: String, frame: Int = 0) throws -> [String] {
+    struct Motion {
+        let interval: MediaInterval
+        let proxy: Bool
+    }
+
+    func arguments(ext: String, output: String, selection: String, frame: Int = 0, motion: Motion? = nil) throws -> [String] {
         guard Self(ext: ext) == self, outputs.contains(output), selection.utf8.count < 256,
               !selection.hasPrefix("-"), !selection.contains(where: { $0.isNewline || $0 == "\0" }) else {
             throw ArtifactError("형식 또는 프레임 이름을 확인하세요.")
         }
         let source = "input.\(ext)", target = "output/result.\(output)"
+        if output == "mp4" {
+            guard self == .effect, let motion, motion.interval.end <= 86400, motion.interval.end - motion.interval.start <= 30 else {
+                throw ArtifactError("하루 이내의 위치에서 30초 이하로 구간을 정하세요.")
+            }
+            var args = ["render", "--project", source, "--out", target, "--format", "h264",
+                        "--start", String(motion.interval.start), "--end", String(motion.interval.end)]
+            if motion.proxy { args += ["--resolution", "quarter", "--quality", "draft", "--fps", "12"] }
+            if !selection.isEmpty { args += ["--comp", selection] }
+            return args
+        }
         switch self {
         case .fig:
             var args = ["export", source, "-o", target]
@@ -120,12 +136,12 @@ enum ArtifactRenderer: String {
         return text
     }
 
-    func render(_ source: ArtifactFile, project: String, selection: String, output: String, frame: Int = 0) async throws -> (ArtifactFile, String) {
-        try await render(source, executable: installed(outside: project), selection: selection, output: output, frame: frame)
+    func render(_ source: ArtifactFile, project: String, selection: String, output: String, frame: Int = 0, motion: Motion? = nil) async throws -> (ArtifactFile, String) {
+        try await render(source, executable: installed(outside: project), selection: selection, output: output, frame: frame, motion: motion)
     }
 
-    func render(_ source: ArtifactFile, executable: String, selection: String, output: String, frame: Int = 0) async throws -> (ArtifactFile, String) {
-        let args = try arguments(ext: source.ext, output: output, selection: selection, frame: frame)
+    func render(_ source: ArtifactFile, executable: String, selection: String, output: String, frame: Int = 0, motion: Motion? = nil) async throws -> (ArtifactFile, String) {
+        let args = try arguments(ext: source.ext, output: output, selection: selection, frame: frame, motion: motion)
         let scratch = try ArtifactScratch()
         // Atomic exporters create a sibling file, then rename it. Never grant writes to the input directory.
         let directory = scratch.directory.appendingPathComponent("output", isDirectory: true)

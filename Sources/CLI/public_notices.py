@@ -31,8 +31,21 @@ def schema(db):
       title TEXT NOT NULL,url TEXT NOT NULL,stamp TEXT,seen INTEGER NOT NULL,refs TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS versions(id TEXT, revision TEXT,body TEXT,seen INTEGER);
     CREATE TABLE IF NOT EXISTS reviews(id TEXT PRIMARY KEY,revision TEXT,verdict TEXT,note TEXT);
+    CREATE TABLE IF NOT EXISTS patches(id TEXT PRIMARY KEY,product TEXT,version TEXT,response TEXT,proof TEXT);
+    CREATE TABLE IF NOT EXISTS notice_refs(id TEXT,ref TEXT,PRIMARY KEY(id,ref));
+    CREATE INDEX IF NOT EXISTS refs_by_cve ON notice_refs(ref,id);
     CREATE TABLE IF NOT EXISTS feeds(source TEXT PRIMARY KEY,success INTEGER,due INTEGER,error TEXT,cursor TEXT);
     ''')
+    if not db.execute("SELECT 1 FROM settings WHERE key='noticeRefs'").fetchone():
+        with db:
+            for key,refs in db.execute("SELECT id,refs FROM notices WHERE refs!=''"):
+                index_refs(db,key,refs)
+            db.execute("INSERT OR REPLACE INTO settings VALUES('noticeRefs','1')")
+
+
+def index_refs(db,key,refs):
+    db.execute('DELETE FROM notice_refs WHERE id=?',(key,))
+    db.executemany('INSERT OR IGNORE INTO notice_refs VALUES(?,?)',((key,ref) for ref in refs.split() if CVE.fullmatch(ref)))
 
 
 def normalize(source, title, url, stamp='', description='', key=''):
@@ -105,6 +118,7 @@ def store(db, items):
         if old and old[0]==row[2]:
             continue
         db.execute('INSERT OR REPLACE INTO notices VALUES(?,?,?,?,?,?,?,?)',row)
+        index_refs(db,row[0],row[7])
         db.execute('INSERT INTO versions VALUES(?,?,?,?)',(row[0],row[2],json.dumps(row[3:6]+row[7:],ensure_ascii=False),row[6]))
         count+=1
     return count
@@ -164,15 +178,57 @@ def sync(db,source):
         raise ValueError('피드 연결·형식을 확인하세요. 이전 자료와 변경 시점은 유지됩니다.') from exc
 
 
+def review(db,r):
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
+    key=r['id']
+    current=db.execute('SELECT revision FROM notices WHERE id=?',(key,)).fetchone()
+    if (not current or current[0]!=r['revision'] or not r['note'].strip() or
+            r['verdict'] not in ('검토 후보','근거 부족','영향 확인','영향 없음','판정 충돌')):
+        raise ValueError('판본과 판단 근거를 확인하세요.')
+    product,version,response,proof=(r[k].strip() for k in ('product','version','response','proof'))
+    if (len(product)>120 or len(version)>100 or len(proof)>500 or len(r['note'])>500 or
+            response not in ('미정','패치 미제공','완화 가능','패치 가능','적용 대기','재검증 필요','검증 완료')):
+        raise ValueError('제품·판본과 대응 상태 또는 근거 길이를 확인하세요.')
+    if bool(product)!=bool(version) or ((response!='미정' or r['verdict'] in ('영향 확인','영향 없음')) and not product):
+        raise ValueError('로컬 제품과 실제 관측 판본을 함께 입력하세요.')
+    if response=='검증 완료' and (r['verdict'] not in ('영향 확인','영향 없음') or
+            not proof or not all(r.get(k) is True for k in ('buildChecked','restartChecked','serviceChecked','regressionChecked'))):
+        raise ValueError('판본·재시작 필요 여부·서비스·기능 회귀를 확인하고 결과를 기록하세요.')
+    db.execute('INSERT OR REPLACE INTO patches VALUES(?,?,?,?,?)',(key,product,version,response,proof))
+    db.execute('INSERT OR REPLACE INTO reviews VALUES(?,?,?,?)',(key,current[0],r['verdict'],r['note'].strip()))
+
+
 def listing(db,request):
     term=request.get('term','')[:100].strip().lower()
     source=request.get('filter','')
+    scope=request.get('scope','')
     rows=[]
-    for key,src,rev,title,url,stamp,seen,refs,reviewed,verdict,note in db.execute('''
-        SELECT n.*,r.revision,r.verdict,r.note FROM notices n LEFT JOIN reviews r USING(id)
-        WHERE (?='' OR n.source=?) AND instr(lower(n.title||' '||n.refs),?)>0
-        ORDER BY n.seen DESC,n.stamp DESC,n.id LIMIT 100''',(source,source,term)):
-        state='정정 · 재검토' if reviewed and reviewed!=rev else verdict or '미검토'
-        rows.append(dict(id=key,title=title,status=state,revision=rev,url=url,warning=state=='정정 · 재검토' or src=='KEV',
-                         detail=' · '.join(filter(None,(src,stamp,refs[:160],note)))))
+    query='''
+        WITH assessments AS (
+            SELECT n.*,r.revision AS reviewed,r.verdict,r.note,p.product,p.version,p.response,p.proof,
+                EXISTS(SELECT 1 FROM notice_refs a JOIN notice_refs b USING(ref)
+                       JOIN notices k ON k.id=b.id WHERE a.id=n.id AND k.source='KEV') AS exploited
+            FROM notices n LEFT JOIN reviews r USING(id) LEFT JOIN patches p USING(id)
+            WHERE (?='' OR n.source=?) AND instr(lower(n.title||' '||n.refs),?)>0
+        )
+        SELECT * FROM assessments WHERE
+            ?='' OR (?='내 기기 관련' AND product!='') OR (?='정정됨' AND reviewed!=revision)
+            OR (?='긴급 검토' AND exploited AND reviewed=revision AND verdict='영향 확인'
+                AND coalesce(response,'미정')!='검증 완료')
+            OR (?='패치 대기' AND reviewed=revision AND response IN ('패치 가능','적용 대기','재검증 필요'))
+            OR (?='검증 완료' AND reviewed=revision AND response='검증 완료')
+        ORDER BY seen DESC,stamp DESC,id LIMIT 100'''
+    for row in db.execute(query,(source,source,term)+(scope,)*6):
+        key,src,rev,title,url,stamp,seen,refs,reviewed,verdict,note,product,version,response,proof,kev=row
+        stale=bool(reviewed and reviewed!=rev)
+        state='정정 · 재검토' if stale else verdict or '미검토'
+        if not stale and response and response!='미정':
+            state+=' · '+response
+        detail=' · '.join(filter(None,(src,stamp,refs[:160],'KEV 등재' if kev else '',product,version,note)))
+        rows.append(dict(id=key,title=title,status=state,revision=rev,url=url,detail=detail,
+                         warning=stale or (bool(kev) and response!='검증 완료' and verdict!='영향 없음'),
+                         patch=dict(verdict=verdict if not stale and verdict in ('검토 후보','근거 부족','영향 확인','영향 없음','판정 충돌') else '근거 부족',
+                                    product=product or '',version=version or '',response='재검증 필요' if stale and product else response or '미정',
+                                    note='' if stale else note or '',proof='' if stale else proof or '')))
     return rows

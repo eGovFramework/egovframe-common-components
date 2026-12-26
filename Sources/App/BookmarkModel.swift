@@ -47,6 +47,9 @@ struct BookmarkProfile: Codable, Equatable, Identifiable {
     var captured = Date()
     var entries: [BookmarkEntry]
     var source: BookmarkSnapshot?
+    // A patch is not an acknowledgement. Until a fresh export has been reviewed,
+    // entries are the requested state and source is the last observed browser state.
+    var pendingPatch: UUID?
     // Keep deleted origin identities so a stale browser export cannot turn a
     // previously acknowledged deletion into an unrelated new bookmark.
     var originIDs: [String: UUID] = [:]
@@ -75,6 +78,16 @@ struct BookmarkProfile: Codable, Equatable, Identifiable {
         }
         visit(parent, 0)
         return result
+    }
+
+    mutating func normalizeOrder() {
+        var counts: [UUID?: Int] = [:]
+        entries = ordered().map { item in
+            var item = item
+            item.order = counts[item.parent, default: 0]
+            counts[item.parent] = item.order + 1
+            return item
+        }
     }
 
     func paths() -> [UUID: String] {
@@ -113,6 +126,16 @@ struct BookmarkProfile: Codable, Equatable, Identifiable {
             }
         }
         let ids = Set(selected.map(\.id))
+        // A browser may have deleted or recreated the node since the backup.
+        // A backup cannot grant access to an old browser ID.
+        let currentOrigins = Dictionary(uniqueKeysWithValues: entries.compactMap { item in
+            item.origin.map { (item.id, $0) }
+        })
+        let available = Set(source?.rows.map(\.id) ?? [])
+        for i in selected.indices {
+            let origin = currentOrigins[selected[i].id] ?? selected[i].origin
+            selected[i].origin = origin.flatMap { available.contains($0) ? $0 : nil }
+        }
         entries = selected + entries.filter { !ids.contains($0.id) }
         try validate()
     }
@@ -122,12 +145,30 @@ struct BookmarkLibrary: Codable, Equatable {
     var revision = UUID()
     var profiles: [BookmarkProfile] = []
     var links: [BookmarkLink] = []
+    var beforeRestore: UUID?
+
+    func checkScope(_ profile: BookmarkProfile) throws {
+        guard let snapshot = profile.source else { return }
+        if profiles.contains(where: { other in
+            other.id != profile.id && other.source.map(snapshot.overlaps) == true
+        }) {
+            throw BookmarkIssue("같은 동기화 계정 또는 겹치는 확장 폴더가 이미 등록되어 있습니다. 기존 프로필에서 다시 읽거나 한 번만 가져오세요.")
+        }
+    }
+
+    mutating func restore(_ saved: BookmarkProfile, item: UUID?) throws {
+        var target = profiles.first { $0.id == saved.id } ??
+            BookmarkProfile(id: saved.id, browser: saved.browser, name: saved.name, scope: saved.scope, work: saved.work, entries: [])
+        guard target.pendingPatch == nil else { throw BookmarkIssue("반영 결과를 먼저 다시 읽고 비교하세요.") }
+        try target.restore(saved, item: item)
+        try put(target)
+        for i in links.indices where links[i].left == target.id || links[i].right == target.id { links[i].paused = true }
+        beforeRestore = revision
+    }
 
     mutating func put(_ profile: BookmarkProfile) throws {
         try profile.validate()
-        if let snapshot = profile.source, profiles.contains(where: {
-            $0.id != profile.id && $0.source?.profile == snapshot.profile && $0.source?.root == snapshot.root
-        }) { throw BookmarkIssue("이미 연결한 확장 폴더입니다. 기존 프로필에서 다시 읽으세요.") }
+        try checkScope(profile)
         var stored = profile
         if stored.source != nil {
             for item in stored.entries {
@@ -159,6 +200,17 @@ struct BookmarkDisk {
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
+    func undoRestore(_ library: BookmarkLibrary) throws -> BookmarkLibrary {
+        guard let revision = library.beforeRestore,
+              let file = try backups().first(where: { $0.lastPathComponent.hasSuffix("-\(revision).json") }) else {
+            throw BookmarkIssue("복원 직전 백업을 찾을 수 없습니다.")
+        }
+        var previous = try load(file)
+        guard previous.revision == revision else { throw BookmarkIssue("복원 직전 백업이 바뀌었습니다.") }
+        previous.beforeRestore = nil
+        return try save(previous, replacing: library)
+    }
+
     func save(_ next: BookmarkLibrary, replacing old: BookmarkLibrary) throws -> BookmarkLibrary {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -173,6 +225,8 @@ struct BookmarkDisk {
             try fm.copyItem(at: current, to: backup)
         } else if !old.profiles.isEmpty { throw BookmarkIssue("보관 파일이 사라졌습니다. 다시 읽으세요.") }
         var library = next
+        // Exact rollback is available only until the next successful edit.
+        if library.beforeRestore != old.revision { library.beforeRestore = nil }
         library.revision = UUID()
         for profile in library.profiles { try profile.validate() }
         try JSONEncoder().encode(library).write(to: current, options: .atomic)

@@ -8,7 +8,7 @@ repo="$work/작업 repo"
 mkdir -p "$repo/Sources" "$repo/Resources" "$work/bin"
 cp build.sh Makefile "$repo/"
 cp -R Sources/CLI Sources/App Sources/Helpers "$repo/Sources/"
-cp Resources/Info.plist Resources/AppIcon.icns Resources/FolderView.applescript "$repo/Resources/"
+cp Resources/Info.plist Resources/AppIcon.icns Resources/FolderView.applescript Resources/local.maru.workbench.incidents.plist "$repo/Resources/"
 cp -R Resources/Policies "$repo/Resources/"
 cat > "$work/bin/swiftc" <<'STUB'
 #!/bin/bash

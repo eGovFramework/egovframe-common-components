@@ -13,7 +13,8 @@ import UniformTypeIdentifiers
     @ViewState private var replace = false
     @ViewState private var pending: BookProject?
     @ViewState private var selected: UUID?
-    @ViewState private var receipt = ""
+    @ViewState private var receipts = [UUID: String]()
+    @ViewState private var rechecking = false
     private var review: Binding<BookReview> {
         Binding(get: { reviews[channel] ?? BookReview(channel: channel) }, set: { reviews[channel] = $0 })
     }
@@ -52,7 +53,7 @@ import UniformTypeIdentifiers
         .confirmationDialog("저장하지 않은 원고와 이력이 닫힙니다.", isPresented: $replace) {
             Button("다른 원고로 전환", role: .destructive) {
                 guard let pending else { return }
-                book = pending.draft; history = pending.history; selected = nil; proof = nil; reviews.removeAll()
+                book = pending.draft; history = pending.history; selected = nil; proof = nil; reviews.removeAll(); receipts.removeAll()
                 message = "편집을 시작하세요. 이전 검수·승인은 이력으로만 보존합니다."; self.pending = nil
             }
         }
@@ -136,7 +137,11 @@ import UniformTypeIdentifiers
                     HStack {
                         TextField("참조 키", text: $ref.key)
                         Picker("종류", selection: $ref.kind) { ForEach(["각주", "출처", "용어", "그림", "표", "코드"], id: \.self) { Text($0) } }
-                        Button("삭제", role: .destructive) { book.refs.removeAll { $0.id == ref.id } }
+                        Button("삭제", role: .destructive) {
+                            let deleted = ref
+                            book.invalidateChapters(referencing: [deleted.key])
+                            book.refs.removeAll { $0.id == deleted.id }
+                        }
                     }
                     TextField("각주 내용 · 설명 · 그림 대체 텍스트", text: $ref.text, axis: .vertical)
                     TextField("공개 출처와 권리 표시", text: $ref.source)
@@ -151,6 +156,12 @@ import UniformTypeIdentifiers
                     }
                     Toggle("열람과 별도로 인쇄·전자책 재출판 허가 확인", isOn: $ref.allowed)
                 }.padding().background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                .onChange(of: ref) { old, new in
+                    if old.source != new.source || old.text != new.text || old.kind != new.kind || old.value != new.value || old.image != new.image || old.key != new.key {
+                        ref.allowed = false
+                        book.invalidateChapters(referencing: [old.key, new.key])
+                    }
+                }
             }
         }
     }
@@ -197,34 +208,79 @@ import UniformTypeIdentifiers
     @ViewBuilder private var distribution: some View {
         if let proof {
             Text("\(proof.pages)쪽 · 책등 \(proof.spine.formatted()) mm · 내지와 표지 분리 · EPUB 구조 통과").font(.headline)
-            Button("교정쇄 폴더 보기") { NSWorkspace.shared.activateFileViewerSelecting([proof.folder]) }
-            Text(proof.checked ? "EPUBCheck 통과" : "EPUBCheck 미통과 · 전자책 제출 차단").bold()
+            Text("PDF 쪽수·판형·도련 재검사 통과 · \(proof.book.width)×\(proof.book.height) mm · 도련 \(proof.book.bleed) mm · \(proof.book.binding) · \(proof.book.font)")
+            BookProofViewer(proof: proof, busy: $busy, message: $message).id(proof.folder)
+            HStack {
+                Text(proof.checked ? (proof.warning ? "EPUBCheck 경고 검토 필요" : "EPUBCheck 통과") : "EPUBCheck 미통과 · 전자책 제출 차단").bold()
+                Button("같은 EPUB 재검사…") { rechecking = true }
+                    .confirmationDialog("현재 판본을 다시 검사하고 전자책 검수·승인을 초기화합니까? 저장한 이력은 유지합니다.", isPresented: $rechecking) {
+                        Button("설치된 EPUBCheck 다시 실행") { recheck(proof) }
+                        Button("공식 ZIP 선택 후 Java로 실행…") {
+                            let panel = NSOpenPanel()
+                            panel.allowedContentTypes = [.zip]
+                            panel.message = "W3C EPUBCheck 5.4.0 원본 ZIP만 허용합니다. SHA-256 대조 후 임시 폴더에서 로컬 Java로 한 번 검사합니다. 설치하거나 업로드하지 않습니다."
+                            if panel.runModal() == .OK, let url = panel.url { recheck(proof, archive: url) }
+                        }
+                    }
+            }
             Text(proof.report).font(.caption.monospaced()).textSelection(.enabled)
+            if !proof.checked {
+                Text("설치한 epubcheck 명령(/opt/homebrew/bin, /usr/local/bin 또는 /usr/bin) 또는 W3C 5.4.0 원본 ZIP과 Java를 사용합니다. 원고를 고쳤다면 새 교정쇄를 만드세요.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             Picker("채널", selection: $channel) { ForEach(BookReview.channels, id: \.self) { Text($0) } }
             BookReviewPanel(review: review, proof: proof, history: $history, message: $message, busy: $busy, folder: folder).id(channel)
         } else { Text("먼저 서체와 권리를 확인한 뒤 비공개 교정쇄를 만드세요.") }
     }
+    private func recheck(_ current: BookProof, archive: URL? = nil) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let result = try await Task.detached { try current.rechecked(archive: archive) }.value
+                proof = result
+                reviews = reviews.filter { $0.value.printOnly }
+                message = result.checked ? "EPUBCheck 재검사를 마쳤습니다. 실제 리더 검수는 별도입니다." : "검사 결과를 확인하세요."
+            } catch {
+                proof = nil; reviews.removeAll()
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    private var pendingEvents: [BookEvent] {
+        var seen = Set<String>()
+        return history.reversed().filter {
+            $0.channel == channel && seen.insert($0.digest).inserted && !BookEvent.externalSteps($0.stage).isEmpty
+        }
+    }
+
     private var events: some View {
         Group {
             Text("제출과 실제 배포는 다릅니다. 판매 중지는 이미 받은 독자의 파일을 회수하지 않습니다. 재배포는 채널 정책을 확인하고 다시 승인하세요.")
             if history.isEmpty { Text("저장된 이력이 없습니다.").foregroundStyle(.secondary) }
             Picker("채널", selection: $channel) { ForEach(BookReview.channels, id: \.self) { Text($0) } }
-            if let last = history.last(where: { $0.channel == channel }), !BookEvent.externalSteps(last.stage).isEmpty {
-                Text("최근 판본 · \(last.edition) · \(last.stage)")
-                TextField("이 판본의 실제 접수·심사·판매·중지 증빙 또는 반려 사유", text: $receipt)
+            ForEach(pendingEvents) { last in
+                Text("\(last.edition) · \(last.stage) · \(last.date.formatted())")
+                Text(last.digest).font(.caption.monospaced()).textSelection(.enabled)
+                TextField("이 판본의 실제 접수·심사·판매·중지 증빙 또는 반려 사유", text: Binding(
+                    get: { receipts[last.id] ?? "" }, set: { receipts[last.id] = $0 }
+                ))
                 HStack {
                     ForEach(BookEvent.externalSteps(last.stage), id: \.self) { target in
                         Button(target + " 기록") {
                             do {
-                                history.append(try last.followUp(target, evidence: receipt))
-                                reviews[channel]?.stage = target
-                                receipt = ""; message = "채널 이력이 변경되었습니다. 원고와 이력을 저장하세요."
+                                history.append(try last.followUp(target, evidence: receipts[last.id] ?? ""))
+                                if let proof, reviews[channel]?.event(target, proof: proof).digest == last.digest {
+                                    reviews[channel]?.record(target)
+                                }
+                                receipts[last.id] = nil; message = "채널 이력이 변경되었습니다. 원고와 이력을 저장하세요."
                             } catch { message = error.localizedDescription }
                         }
                     }
                 }
             }
-            ForEach(history.reversed()) { event in
+            ForEach(history.reversed().filter { $0.channel == channel }) { event in
                 DisclosureGroup("\(event.date.formatted()) · \(event.channel) · \(event.edition) · \(event.stage)") {
                     Text([event.changes, event.errata, event.rights, event.evidence, event.digest].joined(separator: "\n")).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                 }
@@ -315,6 +371,81 @@ private struct BookOrder<Item: Identifiable>: View {
     }
 }
 
+@MainActor private struct BookProofViewer: View {
+    let proof: BookProof
+    @Binding var busy: Bool
+    @Binding var message: String
+    @ViewState private var readers = [URL]()
+    @ViewState private var selected: URL?
+    private let booksID = "com.apple.iBooksX"
+    private var epub: URL { proof.folder.appendingPathComponent("book.epub") }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button("교정쇄 폴더 보기") { NSWorkspace.shared.activateFileViewerSelecting([proof.folder]) }
+                Button("내지 PDF 열기") { preview("interior.pdf") }
+                Button("표지 PDF 열기") { preview("cover.pdf") }
+            }
+            HStack {
+                Button("Apple Books로 열기…") {
+                    guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: booksID) else {
+                        message = "Apple Books를 찾지 못했습니다."; return
+                    }
+                    selected = app
+                }
+                Menu("독립 리더로 열기…") {
+                    ForEach(readers, id: \.self) { app in
+                        Button(app.deletingPathExtension().lastPathComponent) { selected = app }
+                    }
+                }.disabled(readers.isEmpty)
+                Button("리더 다시 찾기") { refresh() }
+            }
+            if readers.isEmpty {
+                Text("등록된 다른 EPUB 앱이 없습니다. 다른 기기에서 검수할 때는 아래 SHA-256과 먼저 대조하세요.").foregroundStyle(.secondary)
+            }
+            Text("EPUB SHA-256 · " + (proof.hashes["book.epub"] ?? "")).font(.caption.monospaced()).textSelection(.enabled)
+            Text("열기 요청만으로 검수되지 않습니다. 실제 리더와 판본을 확인하고 채널별 결과를 기록하세요.").font(.callout)
+        }
+        .onAppear { refresh() }
+        .confirmationDialog("비공개 EPUB을 \(selected?.lastPathComponent ?? "")에 전달합니다. 서재에 저장되거나 동기화될 수 있으니 허가된 앱과 동기화 설정인지 확인하세요.", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }), titleVisibility: .visible, presenting: selected) { app in
+            Button("확인 후 열기") { open("book.epub", in: app) }
+            Button("취소", role: .cancel) { selected = nil }
+        }
+    }
+    private func refresh() {
+        readers = MediaReopen.applications(for: epub, project: proof.folder.path).filter {
+            Bundle(url: $0)?.bundleIdentifier != booksID
+        }
+    }
+    private func preview(_ name: String) {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") else {
+            message = "미리보기 앱을 찾지 못했습니다."; return
+        }
+        open(name, in: app)
+    }
+    private func open(_ name: String, in app: URL) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let url = proof.folder.appendingPathComponent(name)
+                try await Task.detached { _ = try proof.verified(name) }.value
+                guard MediaReopen.applications(for: url, project: proof.folder.path).contains(app) else {
+                    throw BookIssue("이 형식에 등록된 앱을 찾지 못했습니다. 리더를 다시 찾으세요.")
+                }
+                let launched = try await NSWorkspace.shared.open([url], withApplicationAt: app, configuration: .init())
+                guard launched.bundleURL?.resolvingSymlinksInPath().path == app.resolvingSymlinksInPath().path else {
+                    throw BookIssue("선택한 앱이 열렸는지 확인할 수 없습니다.")
+                }
+                try await Task.detached { _ = try proof.verified(name) }.value
+                let version = Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "판본 미확인"
+                message = "\(launched.localizedName ?? app.lastPathComponent) \(version) 열기 요청 완료 · 실제 화면은 직접 검수하세요."
+            } catch { message = error.localizedDescription }
+        }
+    }
+}
+
 @MainActor private struct BookReviewPanel: View {
     @Binding var review: BookReview
     let proof: BookProof
@@ -334,13 +465,16 @@ private struct BookOrder<Item: Identifiable>: View {
             Toggle("비공개 검수 · 메모·기밀 제외 및 재출판 권리 확인", isOn: $review.privateCheck)
             if !review.printOnly {
                 Toggle("Apple Books에서 실제 읽기 확인", isOn: $review.apple)
+                TextField("Apple Books 판본 · 기기와 실제 확인 결과", text: $review.appleEvidence, axis: .vertical)
                 Toggle("독립 리더에서도 실제 읽기 확인", isOn: $review.reader)
+                TextField("다른 리더 이름과 판본 · 기기와 실제 확인 결과", text: $review.readerEvidence, axis: .vertical)
                 Toggle("글자 확대·다크 모드·스크린 리더·목차·각주 왕복·긴 표와 코드 확인", isOn: $review.accessibility)
                 if proof.book.fixed { Toggle("채널의 고정형 지원 확인", isOn: $review.fixedAllowed) }
                 if proof.warning { TextField("EPUBCheck 경고 검토 근거", text: $review.warningReason) }
             }
-            if review.printOnly || review.channel == "직접 배포" {
+            if review.includesPrint {
                 Toggle("실물 교정쇄에서 한글·책등·판형·쪽수·제본·도련 확인", isOn: $review.proofRead)
+                TextField("교정쇄 확인일 · 출력 조건과 검토 근거", text: $review.printEvidence, axis: .vertical)
                 Toggle("제작처 요구 색상과 실제 출력 조건 일치", isOn: $review.colorChecked)
                 Toggle("제작처 PDF/X 필수 · 자동 판정하지 않음", isOn: $review.requiresX)
                 if review.requiresX { TextField("실제 PDF/X 검사 결과와 보고서 위치", text: $review.pdfX) }
@@ -348,6 +482,13 @@ private struct BookOrder<Item: Identifiable>: View {
         }.disabled(!["교정 중", "반려", "판매 중지"].contains(review.stage))
         TextField("접수증 · 심사/서점 확인 근거 · 반려 사유 · 중지 정책", text: $review.evidence)
         HStack {
+            if ["교정 중", "반려", "판매 중지"].contains(review.stage) {
+                Button("교정 중 근거 기록") {
+                    history.append(review.event("교정 중", proof: proof))
+                    message = "검수 메모와 판본 해시를 기록했습니다. 원고·이력을 저장하세요. 검증 통과나 승인으로 처리하지 않습니다."
+                }
+                .disabled(![review.evidence, review.appleEvidence, review.readerEvidence, review.printEvidence, review.warningReason, review.pdfX].contains(where: \.bookFilled))
+            }
             ForEach(review.next, id: \.self) { target in
                 Button(target + (target == "승인" ? "…" : " 기록")) {
                     if target == "승인" { approving = true } else { advance(target) }
@@ -360,11 +501,16 @@ private struct BookOrder<Item: Identifiable>: View {
         Text("자동 업로드·발주하지 않습니다. 실제 포털에서 별도 승인 후 제출하고, 영수증이나 서점 확인이 있을 때만 다음 단계로 기록하세요.").foregroundStyle(.secondary)
     }
     private func advance(_ stage: String) {
-        do {
-            history.append(try review.advancing(to: stage, proof: proof)); review.stage = stage; review.evidence = ""
-            if stage == "승인" { review.packaged = false }
-            message = "\(review.channel) · \(stage) 기록됨. 원고와 이력을 저장하세요."
-        } catch { message = error.localizedDescription }
+        let current = review
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let event = try await Task.detached { try current.advancing(to: stage, proof: proof) }.value
+                history.append(event); review.record(stage)
+                message = "\(review.channel) · \(stage) 기록됨. 원고와 이력을 저장하세요."
+            } catch { message = error.localizedDescription }
+        }
     }
     private func package() {
         guard let parent = folder() else { return }
@@ -374,7 +520,7 @@ private struct BookOrder<Item: Identifiable>: View {
             defer { busy = false }
             do {
                 let url = try await Task.detached { try current.package(proof, at: parent) }.value
-                review.packaged = true
+                review.record("제출 준비")
                 history.append(current.event("제출 준비", proof: proof))
                 NSWorkspace.shared.activateFileViewerSelecting([url]); message = "비공개 제출 묶음을 저장했습니다. 외부 전송은 하지 않았습니다."
             } catch { message = error.localizedDescription }

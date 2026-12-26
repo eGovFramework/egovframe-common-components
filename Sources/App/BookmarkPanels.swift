@@ -24,12 +24,13 @@ private struct BookmarkScopePicker: View {
     var title: String
     var profile: BookmarkProfile
     var includeLinks = false
+    var reveal = false
     @Binding var selected: UUID?
     var body: some View {
         let paths = profile.paths()
         Picker(title, selection: $selected) {
             Text("전체 · \(profile.scope)").tag(UUID?.none)
-            ForEach(profile.ordered().filter { $0.folder || (includeLinks && !$0.sensitive) }) { item in
+            ForEach(profile.ordered().filter { $0.folder || (includeLinks && (reveal || !$0.sensitive)) }) { item in
                 Text(paths[item.id] ?? item.title).tag(Optional(item.id))
             }
         }
@@ -40,7 +41,6 @@ struct BookmarkDraft: Identifiable {
     let id = UUID()
     var profile: BookmarkProfile
     var skipped = 0
-    var refreshing = false
 }
 
 struct BookmarkImportPanel: View {
@@ -50,19 +50,15 @@ struct BookmarkImportPanel: View {
     var body: some View {
         let value = draft.profile.scoped(to: folder)
         VStack(alignment: .leading, spacing: 12) {
-            Text(draft.refreshing ? "확장 사본 교체 검토" : "가져올 프로필·범위 확인").font(.title2.bold())
-            if draft.refreshing {
-                Text("\(value.label) · 로컬 미반영 변경도 백업 후 교체합니다. 브라우저에는 쓰지 않습니다.")
-            } else {
-                Picker("브라우저", selection: $draft.profile.browser) {
-                    ForEach(value.source == nil ? ["Safari", "Chrome", "Firefox", "Edge", "Brave", "기타"] : ["Chrome", "Firefox", "Edge", "Brave"], id: \.self) { Text($0) }
-                }
-                TextField("프로필 표시 이름", text: $draft.profile.name)
-                Toggle("업무용 · 개인용과 동기화 금지", isOn: $draft.profile.work)
-                Toggle("한 번만 가져오기 · 폴더 연결 안 함", isOn: $draft.profile.once)
-                if value.source == nil { BookmarkScopePicker(title: "허용할 폴더", profile: draft.profile, selected: $folder) }
-                else { Text("확장이 승인한 범위: \(value.scope) · \(value.source?.store ?? "")") }
+            Text("가져올 프로필·범위 확인").font(.title2.bold())
+            Picker("브라우저", selection: $draft.profile.browser) {
+                ForEach(value.source == nil ? ["Safari", "Chrome", "Firefox", "Edge", "Brave", "기타"] : ["Chrome", "Firefox", "Edge", "Brave"], id: \.self) { Text($0) }
             }
+            TextField("프로필 표시 이름", text: $draft.profile.name)
+            Toggle("업무용 · 개인용과 동기화 금지", isOn: $draft.profile.work)
+            Toggle("한 번만 가져오기 · 폴더 연결 안 함", isOn: $draft.profile.once)
+            if value.source == nil { BookmarkScopePicker(title: "허용할 폴더", profile: draft.profile, selected: $folder) }
+            else { Text("확장이 승인한 범위: \(value.scope) · \(value.source?.store ?? "")") }
             Text("\(value.entries.count)개 · 민감 주소 \(value.entries.filter(\.sensitive).count)개 숨김 · 제외 \(draft.skipped)개 (구분선·지원하지 않는 주소 등)")
             Text("계층·제목·HTTP(S) 주소·순서만 가져옵니다. 아이콘·설명·날짜는 제외합니다.").font(.caption)
             let paths = value.paths()
@@ -70,7 +66,7 @@ struct BookmarkImportPanel: View {
                 if item.sensitive { Text("민감 주소 숨김").foregroundStyle(.secondary) }
                 else { Text(verbatim: (paths[item.id] ?? item.title) + "  " + (item.address ?? "")) }
             }
-            BookmarkActions(title: draft.refreshing ? "백업 후 교체" : "읽기 전용으로 가져오기", disabled: value.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            BookmarkActions(title: "읽기 전용으로 가져오기", disabled: value.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                 var result = value
                 if result.once { result.source = nil; for i in result.entries.indices { result.entries[i].origin = nil } }
                 try apply(result)
@@ -100,10 +96,14 @@ struct BookmarkEdit: Identifiable {
         return all
     }
     func result() throws -> BookmarkProfile {
-        guard profile.writable else { throw BookmarkIssue("읽기 전용입니다.") }
+        guard profile.writable, profile.pendingPatch == nil else { throw BookmarkIssue("읽기 전용이거나 확장 반영 확인 대기 중입니다.") }
         var updated = profile
         let scope = affected
-        if remove { updated.entries.removeAll { scope.contains($0.id) }; return updated }
+        if remove {
+            updated.entries.removeAll { scope.contains($0.id) }
+            updated.normalizeOrder()
+            return updated
+        }
         var moving = ids
         if ids.isEmpty {
             let item = BookmarkEntry(parent: parent, order: 0, title: title)
@@ -126,7 +126,9 @@ struct BookmarkEdit: Identifiable {
                 updated.entries[i].tags = tags; updated.entries[i].note = note; updated.entries[i].project = project
             }
         }
-        try updated.validate(); return updated
+        try updated.validate()
+        if move || ids.isEmpty { updated.normalizeOrder() }
+        return updated
     }
 }
 
@@ -169,15 +171,22 @@ struct BookmarkReviewPanel: View {
     var body: some View {
         let left = review.a.paths(), right = review.b.paths(), previous = review.previousPaths
         let mapped = review.link.rightIDs.compactMapValues { right[$0] }
-        let count = review.changes.filter { $0.choice == .erase }.count
+        let deletions = review.changes.filter { $0.choice == .erase }
+        let skipped = review.changes.contains { $0.choice == .skip }
+        let headers = review.refreshing ? ["직전 브라우저 사본", "왼쪽 · 로컬 편집", "오른쪽 · 현재 브라우저", "적용할 변경"] : ["마지막 합의본", "현재 왼쪽", "현재 오른쪽", "적용할 변경"]
         VStack(alignment: .leading, spacing: 12) {
-            Text(review.a.label + (review.link.bilateral ? " ↔ " : " → ") + review.b.label).font(.headline)
-            Text("마지막 로컬 일치: \(review.link.matched?.formatted() ?? "최초 비교") · 실제 브라우저 쓰기 아님")
+            if review.refreshing {
+                Text("\(review.a.label) · 확장 재조회").font(.headline)
+                Text("로컬 편집과 다시 읽은 폴더를 비교합니다. 모두 결정해야 새 기준을 저장합니다. 브라우저에는 쓰지 않습니다.")
+            } else {
+                Text(review.a.label + (review.link.bilateral ? " ↔ " : " → ") + review.b.label).font(.headline)
+                Text("마지막 로컬 일치: \(review.link.matched?.formatted() ?? "최초 비교") · 실제 브라우저 쓰기 아님")
+            }
             HStack {
                 Toggle("민감 주소 표시", isOn: $reveal)
                 Spacer(); Button("모두 건너뛰기") { for i in review.changes.indices { review.changes[i].choice = .skip } }
             }
-            HStack { ForEach(["마지막 합의본", "현재 왼쪽", "현재 오른쪽", "적용할 변경"], id: \.self) { Text($0).frame(maxWidth: .infinity, alignment: .leading) } }
+            HStack { ForEach(headers, id: \.self) { Text($0).frame(maxWidth: .infinity, alignment: .leading) } }
             List($review.changes) { $change in
                 HStack(alignment: .top) {
                     Text(verbatim: describe(change.base, previous)).frame(maxWidth: .infinity, alignment: .leading)
@@ -185,7 +194,7 @@ struct BookmarkReviewPanel: View {
                     Text(verbatim: describe(change.right, mapped)).frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading) {
                         Text(change.reason).font(.caption)
-                        if change.left?.address != nil && change.right == nil && change.base == nil {
+                        if change.left != nil && change.right == nil && change.base == nil {
                             let candidates = review.candidates(for: change)
                             if !candidates.isEmpty {
                                 Menu("원본 합치기…") {
@@ -199,10 +208,14 @@ struct BookmarkReviewPanel: View {
                     }.frame(maxWidth: .infinity)
                 }.textSelection(.enabled)
             }.overlay { if review.changes.isEmpty { Text("변경 없음") } }
-            Text("선택 \(review.changes.filter { $0.choice != .skip }.count)개 · 삭제 \(count)개 · 연결 승인 후에도 자동 반영하지 않습니다.")
-            if count > 0 { Toggle("선택한 삭제 전파 승인", isOn: $deletion) }
-            BookmarkActions(title: "선택한 변경만 적용", disabled: count > 0 && !deletion) { try apply(review, deletion) }
+            Text("선택 \(review.changes.filter { $0.choice != .skip }.count)개 · 삭제 \(deletions.count)개 · 자동 반영하지 않습니다.")
+            if !deletions.isEmpty {
+                Toggle("선택한 삭제 승인 · 왼쪽 \(deletions.filter { $0.left != nil }.count)개 · 오른쪽 \(deletions.filter { $0.right != nil }.count)개", isOn: $deletion)
+            }
+            BookmarkActions(title: review.refreshing ? "백업 후 비교 결과 저장" : "선택한 변경만 적용",
+                            disabled: (!deletions.isEmpty && !deletion) || (review.refreshing && skipped)) { try apply(review, deletion) }
         }.padding(20).frame(width: 830, height: 510)
+            .onChange(of: deletions.map(\.id)) { deletion = false }
     }
 }
 
@@ -214,6 +227,7 @@ struct BookmarkRestorePanel: View {
     @ViewState private var saved: BookmarkLibrary?
     @ViewState private var profileID: UUID?
     @ViewState private var item: UUID?
+    @ViewState private var reveal = false
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("변경 전 백업 복원").font(.headline)
@@ -232,10 +246,15 @@ struct BookmarkRestorePanel: View {
                 Picker("프로필", selection: $profileID) {
                     Text("선택").tag(UUID?.none)
                     ForEach(saved.profiles) { p in Text(p.label).tag(Optional(p.id)) }
-                }.onChange(of: profileID) { item = nil }
+                }.onChange(of: profileID) { item = nil; reveal = false }
             }
             let profile = saved?.profiles.first { $0.id == profileID }
-            if let profile { BookmarkScopePicker(title: "폴더·항목", profile: profile, includeLinks: true, selected: $item) }
+            if let profile {
+                if profile.entries.contains(where: \.sensitive) {
+                    Toggle("민감 주소가 있는 항목의 제목 표시", isOn: $reveal).onChange(of: reveal) { item = nil }
+                }
+                BookmarkScopePicker(title: "폴더·항목", profile: profile, includeLinks: true, reveal: reveal, selected: $item)
+            }
             BookmarkActions(title: "로컬 복원", disabled: profile == nil) { if let profile { try apply(profile, item) } }
         }.padding(20).frame(width: 530)
     }

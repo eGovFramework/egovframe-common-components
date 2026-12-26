@@ -5,6 +5,7 @@ Agensh bridge per disposable container. export validates the returned artifact.
 The experiment never installs anything in a production stack.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from decimal import Decimal
 import fcntl
 import hashlib
@@ -204,24 +205,30 @@ def bridge():
         process.wait(timeout=5)
 
 
-def sync(job):
+def validate_job(job):
+    require(_run_id(job['runID']) and _run_id(job['taskID']) and _base_sha(job['baseSHA']), '실행·작업 ID와 기준 커밋 확인 필요')
     require(re.fullmatch('sha256:[a-f0-9]{64}',job['image']) and job['approvedPublicCopy'] is True and job['isolatedLab'] is True, '격리 이미지·공개 사본 승인 필요')
-    require(0 < job['rate'] <= job['budget'] and 1 <= job['calls'] <= 12 and job['calls']*job['rate'] <= job['budget'], '호출 한도 확인 필요')
+    require(_measurement(job['rate']) and job['rate'] > 0 and _measurement(job['budget']) and
+            type(job['calls']) is int and 1 <= job['calls'] <= 12 and
+            job['calls']*Decimal(str(job['rate'])) <= Decimal(str(job['budget'])), '호출 한도 확인 필요')
     require(re.fullmatch('[a-zA-Z0-9._:/-]{1,100}',job['model']) and 'cloud' not in job['model'].lower(), '로컬 모델만 허용')
+    require(_text(job.get('copy')) and re.fullmatch(r'\d+\.\d+\.\d+', job['version']), '공개 사본과 OMP 판본 확인 필요')
     sample = job['copy'].encode()
     require(len(sample) <= 24000 and sha(sample)==job['inputDigest'], '승인 사본 변경')
+
+
+def sync(job, owner):
     model = http.client.HTTPConnection('127.0.0.1',11434,timeout=60)
     model.request('POST','/api/show',json.dumps({'model':job['model']}))
     info = json.loads(model.getresponse().read(2**22))
     require(info.get('model_info') and not info.get('remote_host') and not info.get('remote_model'), '저장된 모델 확인 필요')
     model.close()
-    owner = uuid.uuid4().hex
     cmd = ['docker','run','--name','maru-'+owner,'--rm','-i','--network=none','--read-only','--pids-limit=96','--memory=2g','--cpus=2',
            '--tmpfs=/work:rw,exec,nosuid,size=768m','--tmpfs=/tmp:rw,nosuid,size=128m','--cap-drop=ALL','--cap-add=CHOWN','--cap-add=SETUID',
            '--cap-add=SETGID','--cap-add=DAC_OVERRIDE','--security-opt=no-new-privileges',job['image']]
     process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     flags = {}
-    spent = 0
+    calls = 0
     started = time.monotonic()
     output = []
     session = None
@@ -234,15 +241,15 @@ def sync(job):
             frame['id'] = seq
         send(frame)
     def response(seq):
-        nonlocal spent
+        nonlocal calls
         while True:
             line = process.stdout.readline(2**21)
             require(line.endswith(b'\n'), 'ACP 세션 종료')
             frame = json.loads(line)
             if 'modelRequest' in frame:
                 data = frame['modelRequest']
-                require(spent + job['rate'] <= job['budget'] and data['model']==job['model'] and data.get('stream'), '프록시 한도 정지')
-                spent += job['rate']
+                require(calls < job['calls'] and data['model']==job['model'] and data.get('stream') is True, '프록시 한도 정지')
+                calls += 1
                 client = http.client.HTTPConnection('127.0.0.1',11434,timeout=60)
                 try:
                     client.request('POST','/v1/chat/completions',json.dumps(data),{'Content-Type':'application/json'})
@@ -306,6 +313,7 @@ def sync(job):
         require(result['stopReason']=='end_turn' and output, '교체 작업 실패')
         flags['replacement'] = True
         text = ''.join(output)
+        spent = float(calls * Decimal(str(job['rate'])))
         return dict(owner=owner,taskID=job['taskID'],runID=job['runID'],baseSHA=job['baseSHA'],acp=flags,cost=spent,
                     seconds=time.monotonic()-started,artifact=text,artifactDigest=sha(text.encode()))
     finally:
@@ -330,6 +338,89 @@ def export(job):
     return {k:row[k] for k in ('taskID','runID','artifact','artifactDigest','cost','seconds','acp')}
 
 
+@contextmanager
+def trial(state, payload, inspect=False):
+    jobs, slots = payload['jobs'], payload['slots']
+    require(type(slots) is int and slots in (1,2,4,6,8) and isinstance(jobs, list) and len(jobs) >= slots,
+            '작업 수 확인 필요')
+    for job in jobs:
+        validate_job(job)
+    ids = {job['taskID'] for job in jobs}
+    require(len(ids) == len(jobs) and all(job[key] == jobs[0][key] for job in jobs
+            for key in ('runID','baseSHA','image','version','model')), '작업 중복 또는 실행 기준 변경')
+    require(_measurement(payload['budget']) and sum(Decimal(str(j['budget'])) for j in jobs) <= Decimal(str(payload['budget'])),
+            '묶음 한도 초과')
+    state.mkdir(parents=True, mode=0o700, exist_ok=True)
+    require(not state.is_symlink() and state.stat().st_uid == os.getuid(), '시험 기록 위치 확인 필요')
+    # A lock over the whole set misses overlaps such as [A,B] and [B,C].
+    # Hold every task lock until all workers have exited, including failures.
+    with ExitStack() as stack:
+        run = state / ('run-' + sha(jobs[0]['runID'].encode()))
+        require(not run.is_symlink() and (not inspect or (run/'contract').is_file()), '실험 기록 확인 필요')
+        run.mkdir(mode=0o700, exist_ok=True)
+        for path in [run/'lock', *(state / ('task-' + sha(key.encode())) for key in sorted(ids))]:
+            lease = stack.enter_context(path.open('a'))
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        digest = sha(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode())
+        manifest = run / 'contract'
+        if manifest.exists():
+            require(manifest.read_text() == digest, '실행 ID의 승인 범위가 달라졌습니다.')
+        else:
+            with manifest.open('x') as file:
+                file.write(digest)
+        yield run
+
+
+def checkpoint(run, job):
+    key = sha(job['taskID'].encode())
+    claim = run / (key + '.owner')
+    result = run / (key + '.result')
+    record = dict(taskID=job['taskID'], runID=job['runID'], status='waiting')
+    if claim.exists():
+        record.update(owner=claim.read_text(), status='hold')
+        if result.is_file():
+            row = json.loads(result.read_text())
+            export(dict(job, owner=record['owner'], result=row))
+            record.update(status='done', result=row)
+    return record
+
+
+def run_job(run, job):
+    key = sha(job['taskID'].encode())
+    claim = run / (key + '.owner')
+    result = run / (key + '.result')
+    owner = uuid.uuid4().hex
+    with claim.open('x') as file:
+        file.write(owner)
+        file.flush()
+        os.fsync(file.fileno())
+    row = sync(job, owner)
+    export(dict(job, owner=owner, result=row))
+    temp = run / (key + '.pending')
+    with temp.open('x') as file:
+        json.dump(row, file)
+        file.flush()
+        os.fsync(file.fileno())
+    temp.replace(result)
+    return row
+
+
+def sync_batch(state, payload, inspect=False):
+    with trial(state, payload, inspect=inspect) as run:
+        # Never replay a model call whose completion is unknown. A disconnected
+        # caller can still retrieve all other verified results with status.
+        records = [checkpoint(run, job) for job in payload['jobs']]
+        if inspect:
+            return records
+        require(not any(r['status'] == 'hold' for r in records),
+                '미완료 작업 · status로 대조한 뒤 새 실행 ID로 승인하세요.')
+        def dispatch(pair):
+            record, job = pair
+            return record['result'] if record['status'] == 'done' else run_job(run, job)
+        with ThreadPoolExecutor(max_workers=payload['slots']) as pool:
+            return list(pool.map(dispatch, zip(records, payload['jobs'])))
+
+
 def main():
     action = sys.argv[1]
     if action=='bridge':
@@ -345,15 +436,8 @@ def main():
         elif action == 'export':
             result = export(payload)
         else:
-            require(action=='sync' and payload['slots'] in (1,2,4,6,8) and len(payload['jobs'])>=payload['slots'], '작업 수 확인 필요')
-            jobs = payload['jobs']
-            require(len({j['taskID'] for j in jobs})==len(jobs) and sum(j['budget'] for j in jobs)<=payload['budget'], '중복 또는 한도 초과')
-            state = Path.home()/'.local/state/maru-team-lab'
-            state.mkdir(parents=True,mode=0o700,exist_ok=True)
-            lock = state/sha(json.dumps(sorted(j['taskID'] for j in jobs)).encode())
-            with lock.open('a') as lease, ThreadPoolExecutor(max_workers=payload['slots']) as pool:
-                fcntl.flock(lease, fcntl.LOCK_EX|fcntl.LOCK_NB)
-                result = list(pool.map(sync,jobs))
+            require(action in ('sync', 'status'), '실험 명령 확인 필요')
+            result = sync_batch(Path.home()/'.local/state/maru-team-lab', payload, inspect=action == 'status')
     print(json.dumps(result))
 
 

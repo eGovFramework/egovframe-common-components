@@ -1,5 +1,6 @@
 """Read-only local revision evidence and named-field rendering for the document sheet."""
 import base64
+import hashlib
 import io
 import json
 import os
@@ -53,6 +54,60 @@ def changes(project, base, target, scope=''):
                 requestedBase=base, requestedTarget=target, scope=scope)
 
 
+def headings(content):
+    """Keep source blocks local. A heading inside a code sample is not a procedure."""
+    blocks = {}
+    key = fence = None
+    lines, parents = [], []
+    for line in io.StringIO(content.decode('utf-8', 'replace'), newline=''):
+        marker = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
+        if marker:
+            if not fence:
+                fence = marker[1]
+            elif marker[1].startswith(fence) and not line[marker.end():].strip():
+                fence = None
+        title = None if fence else re.match(r'^#{1,6} +([^\n]+)', line)
+        if title:
+            if key:
+                blocks[key] = ''.join(lines)
+            depth = line.index(' ')
+            while parents and parents[-1][0] >= depth:
+                parents.pop()
+            heading = unicodedata.normalize('NFC', label(title[1].strip()))
+            if heading:
+                parents.append((depth, heading))
+            key = ' › '.join(name for _, name in parents) if heading else ''
+            if key and key in blocks:
+                raise ValueError('한 문서에 같은 소제목이 있습니다. 구별되는 소제목으로 나눠 주세요.')
+            lines = []
+        if key:
+            lines.append(line)
+    if key:
+        blocks[key] = ''.join(lines)
+    return blocks
+
+
+def changed_parts(old, new):
+    parts = []
+    for key in sorted(old.keys() | new.keys()):
+        if old.get(key) == new.get(key):
+            continue
+        if len(parts) == 20:
+            raise ValueError('변경 소제목이 많습니다. 비교 판본을 좁혀 주세요.')
+        block = new.get(key, '')
+        steps = []
+        if '```' not in block and '~~~' not in block:
+            for match in re.finditer(r'^ *\d+[.)] +([^\n]+)', block, re.M):
+                step = label(match[1].strip())
+                if step and re.search(r'(?:합니다|하세요|십시오|한다|선택|실행|확인|설치|복구)\.?$', step) and '/' not in step:
+                    steps.append(step)
+                    if len(steps) == 20:
+                        break
+        parts.append(dict(heading=key, procedures=steps, removed=key not in new,
+                          fingerprint=hashlib.sha256(block.encode()).hexdigest()))
+    return parts
+
+
 def impact(raw, git, before, after):
     rows = []
     items = iter(raw.split(b'\0')[:-1])
@@ -78,30 +133,15 @@ def impact(raw, git, before, after):
             kind = '운용지침'
         elif re.search(r'readme|manual|guide|usage|user|view\.|/ui/|화면|사용', lower):
             kind = '사용자 매뉴얼'
-        sections, procedures = [], []
+        parts = []
         if lower.endswith('.md') and status in (b'A', b'M', b'D') and inspected < 16:
             inspected += 1
-            def headings(commit):
-                content = git('show', '--no-textconv', '--no-ext-diff', commit + ':' + rel)
-                return {label(m[1].strip()): m[0] for m in re.finditer(
-                    r'^#{1,6} +([^\n]+)[\s\S]*?(?=^#{1,6} +|\Z)', content.decode('utf-8', 'replace'), re.M) if label(m[1].strip())}
-            old = {} if status == b'A' else headings(before)
-            new = {} if status == b'D' else headings(after)
-            sections = sorted(key for key in old.keys() | new.keys() if old.get(key) != new.get(key))[:20]
-            for key in sections:
-                # Only numbered, human-readable instructions. Never copy fenced code, links, raw config or command lines.
-                block = new.get(key, '')
-                if '```' in block or '~~~' in block:
-                    continue
-                for match in re.finditer(r'^ *\d+[.)] +([^\n]+)', block, re.M):
-                    step = label(match[1].strip())
-                    if step and re.search(r'(?:합니다|하세요|십시오|한다|선택|실행|확인|설치|복구)\.?$', step) and '/' not in step:
-                        procedures.append(step)
-                    if len(procedures) == 20:
-                        break
-                if len(procedures) == 20:
-                    break
-        rows.append(dict(path=rel, kind=kind, action=action, sections=sections, procedures=procedures,
+
+            def read(commit):
+                return headings(git('show', '--no-textconv', '--no-ext-diff', commit + ':' + rel))
+
+            parts = changed_parts({} if status == b'A' else read(before), {} if status == b'D' else read(after))
+        rows.append(dict(path=rel, kind=kind, action=action, sections=[p['heading'] for p in parts], parts=parts,
                          fingerprint=(old_hash + b':' + new_hash).decode('ascii')))
     return rows
 
@@ -109,11 +149,12 @@ def impact(raw, git, before, after):
 def render(data, ext, values=None):
     if not 0 < len(data) <= LIMIT:
         raise ValueError(UNSUPPORTED)
-    names = []
+    names, slots = [], []
     preview_names = set()
+    checked = 0
     remaining = LIMIT
 
-    def fill(text, xml=False, preview_encoding=None):
+    def fill(text, xml=False, preview_encoding=None, location='', original=None):
         def replace(match):
             nonlocal remaining
             key = match[1]
@@ -125,17 +166,24 @@ def render(data, ext, values=None):
                 if len(names) >= 100 or unicodedata.normalize('NFC', key) in {unicodedata.normalize('NFC', item) for item in names}:
                     raise ValueError(UNSUPPORTED)
                 names.append(key)
+            if not preview_encoding:
+                if len(slots) >= 500:
+                    raise ValueError('편집 영역이 너무 많습니다. 서식을 나눠 검토하세요.')
+                slots.append(dict(name=key, location=location or f'문자 {match.start() + 1}',
+                                  original=match[0] if original is None else original[:160]))
             if values is None:
                 return match[0]
             value = values.get(key, '')
             if not value.strip() or '{{' in value or '}}' in value or (ext == 'xlsx' and value.lstrip().startswith(('=', '+', '-', '@'))):
                 raise ValueError('필수 입력값과 수식으로 해석될 수 있는 값을 확인하세요.')
-            value = escape(value) if xml else value
+            if xml:
+                value = escape(value).replace('\r', '&#13;')
             remaining -= len(value.encode(preview_encoding or 'utf-8'))
             if remaining < 0:
                 raise ValueError(UNSUPPORTED)
             return value
-        if '{{' in FIELD.sub('', text) or '}}' in FIELD.sub('', text):
+        residue = FIELD.sub('', text)
+        if '{{' in residue or '}}' in residue:
             raise ValueError('한 글자 영역 안에 {{필드명}}을 넣으세요. 분할된 필드는 지원하지 않습니다.')
         return FIELD.sub(replace, text)
 
@@ -143,21 +191,161 @@ def render(data, ext, values=None):
         text = data.decode('utf-8')
         if '\x00' in text:
             raise ValueError(UNSUPPORTED)
-        result = fill(text).encode()
+        filled = fill(text)
+        result = filled.encode() if values is not None else b''
+        if len(result) > LIMIT:
+            raise ValueError(UNSUPPORTED)
+        if values is not None:
+            if result.decode() != FIELD.sub(lambda m: values.get(m[1], ''), text):
+                raise ValueError(UNSUPPORTED)
+            checked = 1
     elif ext in ('hwpx', 'docx', 'xlsx'):
-        result = office(data, ext, fill)
+        result, checked = office(data, ext, fill, values)
         if not preview_names.issubset(names):
             raise ValueError('미리보기에만 있는 필드가 있습니다. 원본 HWPX의 본문과 미리보기를 맞춰 다시 저장하세요.')
     else:
         raise ValueError(UNSUPPORTED)
     if not names or len(names) > 100 or (values is not None and set(values) != set(names)):
         raise ValueError('원본의 {{필드명}}과 연결 항목을 확인하세요.')
-    return dict(names=names, data=base64.b64encode(result).decode() if values is not None else '')
+    return dict(names=names, slots=slots, checked=checked, data=base64.b64encode(result).decode())
 
 
-def office(data, ext, fill):
+def local(tag):
+    return tag.rsplit('}', 1)[-1]
+
+
+def attr(node, name):
+    return next((v for k, v in node.attrib.items() if local(k) == name), '')
+
+
+def regions(root, ext):
+    """Map only explicit form controls, never infer an editable field from a cell position."""
+    table = shared = 0
+    click = None
+
+    def visit(node, location, depth=0, control=None, scope=None):
+        nonlocal table, shared, click
+        if depth > 100:
+            raise ValueError(UNSUPPORTED)
+        tag = local(node.tag)
+        if tag in ('p', 'tc'):
+            scope = node
+        if tag == 'tbl':
+            table += 1
+            location = f'표 {table}'
+        elif tag == 'c' and ext == 'xlsx':
+            location = '셀 ' + attr(node, 'r')[:16]
+        elif tag == 'si' and ext == 'xlsx':
+            shared += 1
+            location = f'공유 문자열 {shared}'
+        elif tag == 'sdt' and ext == 'docx':
+            props = node.find('{*}sdtPr')
+            content = node.find('{*}sdtContent')
+            if props is None or content is None or control is not None:
+                raise ValueError(UNSUPPORTED)
+            labels = {local(child.tag): attr(child, 'val') for child in props}
+            key = labels.get('tag') or labels.get('alias')
+            if key:
+                if ('text' not in labels or set(labels) & {'showingPlcHdr', 'dataBinding', 'temporary'}
+                        or len(content.findall('.//{*}t')) != 1):
+                    raise ValueError(UNSUPPORTED)
+                control = key
+                location += ' · 콘텐츠 컨트롤'
+        elif tag == 'fieldBegin' and ext == 'hwpx':
+            if click or attr(node, 'type').upper() != 'CLICKHERE' or not attr(node, 'id') or not attr(node, 'name'):
+                raise ValueError(UNSUPPORTED)
+            click = (attr(node, 'id'), attr(node, 'name'), False, scope)
+        elif tag == 'fieldEnd' and ext == 'hwpx':
+            if not click or not click[2] or attr(node, 'beginIDRef') != click[0] or scope is not click[3]:
+                raise ValueError(UNSUPPORTED)
+            click = None
+        elif tag == 't':
+            if click:
+                if click[2] or scope is not click[3]:
+                    raise ValueError(UNSUPPORTED)
+                control = click[1]
+                click = (click[0], control, True, scope)
+                location += ' · 누름틀'
+            yield node, location, control
+        row = column = 0
+        for child in node:
+            child_location = location
+            if local(child.tag) == 'tr':
+                row += 1
+                child_location += f' · {row}행'
+            elif local(child.tag) == 'tc':
+                column += 1
+                child_location += f' {column}열'
+                span = child.find('{*}cellSpan')
+                grid = child.find('{*}tcPr/{*}gridSpan')
+                if span is not None:
+                    child_location += f" ({attr(span, 'rowSpan')[:5]}×{attr(span, 'colSpan')[:5]})"
+                if grid is not None:
+                    child_location += f" (가로 {attr(grid, 'val')[:5]}칸)"
+            yield from visit(child, child_location, depth + 1, control, scope)
+
+    yield from visit(root, '')
+    if click:
+        raise ValueError(UNSUPPORTED)
+
+
+RUN = re.compile(r'<(?P<tag>(?:[\w.-]+:)?t)(?:\s[^<>]*?)?(?:\s*/>|>(?P<body>[^<]*)</(?P=tag)\s*>)')
+
+
+def fill_runs(root, text, name, ext, fill, values):
+    # Keep the original serialization, including prefixes, styles, page settings and unedited runs.
+    matches = iter(RUN.finditer(text))
+    chunks, cursor = [], 0
+    for number, (node, location, control) in enumerate(regions(root, ext), 1):
+        match = next(matches, None)
+        if not match or len(node):
+            raise ValueError(UNSUPPORTED)
+        raw = match['body'] or ''
+        displayed = node.text or ''
+        if not control and '{{' not in displayed and '}}' not in displayed:
+            continue
+        prefix = text[cursor:match.start()]
+        if '{{' in prefix or '}}' in prefix:
+            raise ValueError(UNSUPPORTED)
+        chunks.append(prefix)
+        address = f'{name} · {number}번 영역' + (f' · {location.strip(" ·")}' if location else '')
+        source = raw
+        if control:
+            source = '{{' + control + '}}'
+            if not FIELD.fullmatch(source) or ('{{' in displayed or '}}' in displayed) and displayed != source:
+                raise ValueError(UNSUPPORTED)
+        elif FIELD.findall(raw) != FIELD.findall(displayed) or not ('{{' in raw or '}}' in raw):
+            raise ValueError(UNSUPPORTED)
+        replacement = fill(source, xml=True, location=address, original=displayed if control else None)
+        if values is not None:
+            node.text = values[control] if control else FIELD.sub(lambda m: values[m[1]], displayed)
+            if match['body'] is None:
+                chunks.append(match[0][:-2] + '>' + replacement + '</' + match['tag'] + '>')
+            else:
+                chunks.extend((text[match.start():match.start('body')], replacement, text[match.end('body'):match.end()]))
+        cursor = match.end()
+    tail = text[cursor:]
+    if next(matches, None) or '{{' in tail or '}}' in tail:
+        raise ValueError(UNSUPPORTED)
+    if values is None:
+        return
+    chunks.append(tail)
+    content = ''.join(chunks).encode()
+    # Reparse: the complete tree must equal the original with only the selected values changed.
+    actual = ET.fromstring(content)
+    for expected, found in zip(root.iter(), actual.iter()):
+        if (expected.tag != found.tag or expected.attrib != found.attrib or expected.text != found.text
+                or expected.tail != found.tail or len(expected) != len(found)):
+            raise ValueError('입력값이나 원본 배치가 다릅니다. 외부 편집기에서 대조하세요.')
+    return content
+
+
+def office(data, ext, fill, values):
     destination = io.BytesIO()
     required = {'hwpx': 'Contents/section0.xml', 'docx': 'word/document.xml', 'xlsx': 'xl/workbook.xml'}[ext]
+    expected = {}
+    editable = {'hwpx': r'Contents/section\d+\.xml', 'docx': r'word/document\.xml',
+                'xlsx': r'xl/(sharedStrings|worksheets/sheet\d+)\.xml'}[ext]
     with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(destination, 'w') as output:
         files = source.infolist()
         if required not in source.namelist() or len(files) > 500 or sum(f.file_size for f in files) > 3 * LIMIT:
@@ -187,31 +375,38 @@ def office(data, ext, fill):
                 if re.search(r'<!DOCTYPE|<!ENTITY|<!\[CDATA|\x00|macroEnabled|encrypted-data|<[^>]*\{\{', text, re.I):
                     raise ValueError(UNSUPPORTED)
                 root = ET.fromstring(content)
+                has_fields = '{{' in text or '}}' in text
                 for node in root.iter():
+                    if not has_fields and (local(node.tag) in ('sdt', 'fieldBegin', 'fieldEnd')
+                                           or '{{' in (node.text or '') or '}}' in (node.text or '')):
+                        has_fields = True
+                    if any(local(k).lower() in ('locked', 'protect', 'editable') and
+                           v.lower() not in (('true', '1') if local(k).lower() == 'editable' else ('false', '0'))
+                           for k, v in node.attrib.items()):
+                        raise ValueError(UNSUPPORTED)
                     if (node.attrib.get('TargetMode', '').lower() == 'external' or
                             any(k.split('}')[-1].lower() in ('href', 'target', 'src') and re.match(r'(?i)\s*(?:[a-z]+:|//)', v) for k, v in node.attrib.items())
                             or node.tag.split('}')[-1] in ('f', 'fldSimple', 'instrText', 'altChunk', 'object', 'script',
-                                                          'documentProtection', 'sheetProtection', 'workbookProtection', 'lock')):
+                                                          'documentProtection', 'sheetProtection', 'workbookProtection', 'lock',
+                                                          'dataBinding', 'permissionStart', 'permStart', 'vanish', 'webHidden')):
                         raise ValueError(UNSUPPORTED)
-                if '{{' in text or '}}' in text:
-                    if not re.fullmatch(r'Contents/section\d+\.xml|word/document\.xml|xl/(sharedStrings|worksheets/sheet\d+)\.xml', name):
+                if has_fields:
+                    if not re.fullmatch(editable, name):
                         raise ValueError(UNSUPPORTED)
-                    # Preserve original bytes outside complete, named text runs, including locked layout and styles.
-                    chunks = re.split(r'(<(?:[\w.-]+:)?t(?:\s[^>]*)?>[^<]*</(?:[\w.-]+:)?t>)', text)
-                    for i, part in enumerate(chunks):
-                        if i % 2:
-                            chunks[i] = fill(part, True)
-                        elif '{{' in part or '}}' in part:
-                            raise ValueError(UNSUPPORTED)
-                    content = ''.join(chunks).encode()
-                    ET.fromstring(content)
-            output.writestr(info, content)
-            if destination.tell() > LIMIT:
-                raise ValueError(UNSUPPORTED)
+                    content = fill_runs(root, text, name, ext, fill, values)
+            if values is not None:
+                expected[name] = hashlib.sha256(content).digest()
+                output.writestr(info, content)
+                if destination.tell() > LIMIT:
+                    raise ValueError(UNSUPPORTED)
+    if values is None:
+        return b'', 0
+    if destination.tell() > LIMIT:
+        raise ValueError(UNSUPPORTED)
     with zipfile.ZipFile(destination) as check:
-        if check.testzip():
-            raise ValueError(UNSUPPORTED)
-    return destination.getvalue()
+        if check.namelist() != list(expected) or any(hashlib.sha256(check.read(k)).digest() != v for k, v in expected.items()):
+            raise ValueError('원본 구성 파일이나 입력값이 변경되었습니다. 검토본을 만들지 않았습니다.')
+    return destination.getvalue(), len(expected)
 
 
 if __name__ == '__main__':

@@ -43,6 +43,21 @@ final class BookPrinter {
         let options: [CFString:Data] = [kCGPDFContextTrimBox: Data(bytes: &box, count: MemoryLayout<CGRect>.size), kCGPDFContextBleedBox: Data(bytes: &full, count: MemoryLayout<CGRect>.size)]
         ctx.beginPDFPage(options as CFDictionary); ctx.textMatrix = .identity
     }
+    private func verify(_ url: URL, pages: Int, trim: CGRect, media: CGRect) throws {
+        guard let pdf = CGPDFDocument(url as CFURL), pdf.numberOfPages == pages else {
+            throw BookIssue("PDF 저장 후 쪽수가 일치하지 않습니다.")
+        }
+        func matches(_ box: CGRect, _ expected: CGRect) -> Bool {
+            abs(box.minX - expected.minX) < 0.05 && abs(box.minY - expected.minY) < 0.05 &&
+            abs(box.width - expected.width) < 0.05 && abs(box.height - expected.height) < 0.05
+        }
+        for index in 1...pages {
+            guard let page = pdf.page(at: index), matches(page.getBoxRect(.trimBox), trim),
+                  matches(page.getBoxRect(.bleedBox), media), matches(page.getBoxRect(.mediaBox), media) else {
+                throw BookIssue("\(url.lastPathComponent) \(index)쪽의 실제 판형과 도련이 조판 규격과 다릅니다.")
+            }
+        }
+    }
     private func front(_ ctx: CGContext, rect: CGRect) throws {
         let dark = b.direction == "대비"
         ctx.setFillColor(dark ? accent : paper); ctx.fill(rect)
@@ -82,6 +97,7 @@ final class BookPrinter {
             ctx.restoreGState()
         }
         ctx.endPDFPage(); ctx.closePDF()
+        try verify(url, pages: 1, trim: trim, media: media)
         return spine
     }
     func interior(_ blocks: [BookBlock], at url: URL) throws -> Int {
@@ -153,6 +169,7 @@ final class BookPrinter {
         try paragraph([b.title, b.author, b.edition, b.rights, b.printID].joined(separator: "\n"), size)
         while !count.isMultiple(of: b.binding == "중철" ? 4 : 2) { try begin(blank: true) }
         ctx.endPDFPage(); ctx.closePDF()
+        try verify(url, pages: count, trim: trim, media: media)
         return count
     }
 }

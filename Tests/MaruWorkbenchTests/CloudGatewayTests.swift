@@ -12,6 +12,35 @@ struct CloudGatewayTests {
         #expect(CloudGateway.compute.url(.anthropicModels).path == "/anthropic/v1/models")
         #expect(CloudGateway.compute.url(.anthropicTest).path == "/anthropic/v1/messages")
     }
+    @Test func toolProbeRebuildsOnlyApprovedPublicCounts() throws {
+        let first = Data(#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"ignore-me","tool_calls":[{"id":"call_A","type":"function","function":{"name":"public_text_size","arguments":"{}"}}]}}]}"#.utf8)
+        let id = try GatewayToolProbe.callID(first, anthropic:false)
+        let payload = try GatewayToolProbe.payload(model:"public", question:"한글", anthropic:false, phase:.result(id))
+        let body = try #require(JSONSerialization.jsonObject(with:payload) as? [String:Any])
+        let messages = try #require(body["messages"] as? [[String:Any]])
+        #expect(messages.last?["tool_call_id"] as? String == "call_A")
+        #expect(messages.last?["content"] as? String == "characters=2; utf8_bytes=6")
+        #expect(!String(decoding:payload,as:UTF8.self).contains("ignore-me"))
+        let call = #"{"type":"tool_use","id":"u1","name":"public_text_size","input":{}}"#
+        func result(_ calls: String) throws -> String {
+            try GatewayToolProbe.callID(Data("{\"stop_reason\":\"tool_use\",\"content\":[\(calls)]}".utf8), anthropic:true)
+        }
+        #expect(try result(call) == "u1")
+        let second = try GatewayToolProbe.payload(model:"public", question:"한글", anthropic:true, phase:.result("u1"))
+        let anthropicBody = try #require(JSONSerialization.jsonObject(with: second) as? [String:Any])
+        let turns = try #require(anthropicBody["messages"] as? [[String:Any]])
+        let answer = try #require(turns.last?["content"] as? [[String:String]])
+        #expect(answer.first?["tool_use_id"] == "u1")
+        #expect(answer.first?["content"] == "characters=2; utf8_bytes=6")
+        #expect(throws: CloudGateway.Failure.self) { try GatewayToolProbe.requireFinalText(first, anthropic:false) }
+        let again = Data("{\"stop_reason\":\"end_turn\",\"content\":[\(call)]}".utf8)
+        #expect(throws: CloudGateway.Failure.self) { try GatewayToolProbe.requireFinalText(again, anthropic:true) }
+        for other in [call+","+call, call.replacingOccurrences(of:"{}",with:#"{"file":"local"}"#),
+                      call.replacingOccurrences(of:"public_text_size",with:"write")] {
+            #expect(throws: CloudGateway.Failure.self) { try result(other) }
+        }
+    }
+
     @Test func providersNeverShareCatalogOrWallet() throws {
         let models = Data(#"{"data":[{"id":"x","type":"llm"},{"id":"x"},{"id":"draw","type":"image"}]}"#.utf8)
         #expect(try CloudGateway.baze.catalog(models) == ["x"])

@@ -68,7 +68,24 @@ import Testing
         let workspace = SprintStore(directory: directory)
         let operations = Operations()
         operations.plan = try ManagementTests.sample()
-        try await capture("renewal-skills", size: CGSize(width: 760, height: 520), dark: false, CapabilityPanel(project: nil))
+        let desk = CGSize(width: 1020, height: 740)
+        let notice = OperationItem(id: "example", title: "예시 제품 보안 공지", status: "검토 후보", detail: "합성 자료 · 설치 빌드와 공급사 조건을 대조하세요.",
+                                   warning: true, url: nil, revision: "1", count: nil,
+                                   patch: .init(verdict: "영향 확인", product: "시험 Mac", version: "1.1", response: "검증 완료", note: "공급사 예시"))
+        try await capture("renewal-patch", size: CGSize(width: 650, height: 860), dark: false,
+                          NoticeEditor(item: notice, sprint: workspace) { _ in Issue.record("검토 중 저장 요청") })
+        try await capture("renewal-monitor", size: CGSize(width: 620, height: 360), dark: true,
+                          Form { IncidentMonitorSettings(heartbeat: "수집기 마지막 확인 · 09:00", deferred: 2) { Issue.record("검토 중 발송 요청") } }.formStyle(.grouped).defaultAppStorage(defaults))
+        try await capture("renewal-storage", size: desk, dark: false, VolumeDeskView().environmentObject(workspace))
+        try await capture("renewal-team", size: desk, dark: true, TeamRunView().environmentObject(workspace))
+        try await capture("renewal-circuit", size: desk, dark: false, CircuitLabView())
+        try await capture("renewal-book", size: desk, dark: false, BookPressView())
+        try await capture("renewal-design", size: desk, dark: false, VisualWorkshop(project: directory.path))
+        let device = DeviceDeskModel()
+        device.mobile = DeskMobile(rows: [.init(id: "sample", device: "demo01", platform: "Android", route: "USB", title: "시험 기기", status: "연결됨", ready: true, disconnectable: false)], warnings: [], adb: true, scrcpy: true)
+        try await capture("renewal-mobile", size: desk, dark: true, DeviceDeskMobile(model: device).padding())
+        try await capture("renewal-skills", size: CGSize(width: 760, height: 520), dark: false, CapabilityPanel(project: nil, remoteModel: false))
+        try await capture("renewal-remote-skills", size: desk, dark: true, CapabilityPanel(project: nil, remoteModel: true))
         try await capture("renewal-bookmarks", size: CGSize(width: 1060, height: 780), dark: true, BookmarkWorkspace())
         try await capture("renewal-cloud", size: CGSize(width: 560, height: 540), dark: true, CloudConnections())
         var pendingRelease = AgencyRelease(id: UUID(), draft: AgencyDraft(), files: [], date: Date())
@@ -84,7 +101,7 @@ import Testing
                              protected: nil, user: 1, source: source, target: source, tree: .init(key: "", branch: "review", sha: "", path: "/tmp"))
         let submission = ForgeSubmission(request: ForgeRequest(operation: "issue"), info: info, project: "/tmp", item: nil, intent: "기능 제안")
         try await capture("renewal-composer", size: CGSize(width: 700, height: 680), dark: false,
-                          ForgeComposer(submission: submission, published: { _ in }))
+                          ForgeComposer(submission: submission, store: workspace, published: { _ in }))
         try await capture("renewal-folder", size: CGSize(width: 560, height: 230), dark: false,
                           Form { FolderViewSection(directory: FileManager.default.temporaryDirectory) }.formStyle(.grouped))
         try await capture("renewal-setup", size: CGSize(width: 850, height: 720), dark: false,
