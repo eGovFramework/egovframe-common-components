@@ -1,0 +1,263 @@
+{
+  "revision": "R02-01",
+  "classification": "시안 · 예제 데이터",
+  "review": {
+    "status": "검토 전",
+    "selectedFrame": null,
+    "comments": []
+  },
+  "tool": {
+    "version": "FigCraft CLI 0.8.0",
+    "url": "https://github.com/storytold/figcraft/releases/download/v0.8.0/figcraft-cli-0.8.0-macos-universal.zip",
+    "sha256": "c89850dc87804b6254d5d186937bd838c9f1a5e244b435df49772309a4b355bd",
+    "font": "Apple SD Gothic Neo"
+  },
+  "documents": [
+    {
+      "source": "first-run.figcraft",
+      "comparison": "first-run.png",
+      "frames": [
+        {
+          "screen": "first-run",
+          "frame": "시작하기 · 일반 · 밝은 화면",
+          "node": 2,
+          "width": 1024,
+          "height": 592,
+          "density": "일반",
+          "mode": "밝은 화면"
+        },
+        {
+          "screen": "first-run",
+          "frame": "시작하기 · 조밀 · 밝은 화면",
+          "node": 50,
+          "width": 1024,
+          "height": 592,
+          "density": "조밀",
+          "mode": "밝은 화면"
+        },
+        {
+          "screen": "first-run",
+          "frame": "시작하기 · 일반 · 어두운 화면",
+          "node": 98,
+          "width": 1024,
+          "height": 592,
+          "density": "일반",
+          "mode": "어두운 화면"
+        },
+        {
+          "screen": "first-run",
+          "frame": "시작하기 · 조밀 · 어두운 화면",
+          "node": 146,
+          "width": 1024,
+          "height": 592,
+          "density": "조밀",
+          "mode": "어두운 화면"
+        }
+      ]
+    },
+    {
+      "source": "projects.figcraft",
+      "comparison": "projects.png",
+      "frames": [
+        {
+          "screen": "projects",
+          "frame": "프로젝트 · 일반 · 밝은 화면",
+          "node": 2,
+          "width": 1024,
+          "height": 592,
+          "density": "일반",
+          "mode": "밝은 화면"
+        },
+        {
+          "screen": "projects",
+          "frame": "프로젝트 · 조밀 · 밝은 화면",
+          "node": 61,
+          "width": 1024,
+          "height": 592,
+          "density": "조밀",
+          "mode": "밝은 화면"
+        },
+        {
+          "screen": "projects",
+          "frame": "프로젝트 · 일반 · 어두운 화면",
+          "node": 121,
+          "width": 1024,
+          "height": 592,
+          "density": "일반",
+          "mode": "어두운 화면"
+        },
+        {
+          "screen": "projects",
+          "frame": "프로젝트 · 조밀 · 어두운 화면",
+          "node": 180,
+          "width": 1024,
+          "height": 592,
+          "density": "조밀",
+          "mode": "어두운 화면"
+        }
+      ]
+    },
+    {
+      "source": "documents.figcraft",
+      "comparison": "documents.png",
+      "frames": [
+        {
+          "screen": "documents",
+          "frame": "문서 작업대 · 일반 · 밝은 화면",
+          "node": 2,
+          "width": 1024,
+          "height": 592,
+          "density": "일반",
+          "mode": "밝은 화면"
+        },
+        {
+          "screen": "documents",
+          "frame": "문서 작업대 · 조밀 · 밝은 화면",
+          "node": 50,
+          "width": 1024,
+          "height": 592,
+          "density": "조밀",
+          "mode": "밝은 화면"
+        },
+        {
+          "screen": "documents",
+          "frame": "문서 작업대 · 일반 · 어두운 화면",
+          "node": 98,
+          "width": 1024,
+          "height": 592,
+          "density": "일반",
+          "mode": "어두운 화면"
+        },
+        {
+          "screen": "documents",
+          "frame": "문서 작업대 · 조밀 · 어두운 화면",
+          "node": 146,
+          "width": 1024,
+          "height": 592,
+          "density": "조밀",
+          "mode": "어두운 화면"
+        }
+      ]
+    },
+    {
+      "source": "llm.figcraft",
+      "comparison": "llm.png",
+      "frames": [
+        {
+          "screen": "llm",
+          "frame": "LLM 환경 · 일반 · 밝은 화면",
+          "node": 2,
+          "width": 1024,
+          "height": 592,
+          "density": "일반",
+          "mode": "밝은 화면"
+        },
+        {
+          "screen": "llm",
+          "frame": "LLM 환경 · 조밀 · 밝은 화면",
+          "node": 65,
+          "width": 1024,
+          "height": 592,
+          "density": "조밀",
+          "mode": "밝은 화면"
+        },
+        {
+          "screen": "llm",
+          "frame": "LLM 환경 · 일반 · 어두운 화면",
+          "node": 129,
+          "width": 1024,
+          "height": 592,
+          "density": "일반",
+          "mode": "어두운 화면"
+        },
+        {
+          "screen": "llm",
+          "frame": "LLM 환경 · 조밀 · 어두운 화면",
+          "node": 192,
+          "width": 1024,
+          "height": 592,
+          "density": "조밀",
+          "mode": "어두운 화면"
+        }
+      ]
+    },
+    {
+      "source": "structure.figcraft",
+      "comparison": "structure.png",
+      "frames": [
+        {
+          "screen": "first-run",
+          "frame": "시작하기 · 구조 · 기본",
+          "node": 2,
+          "width": 800,
+          "height": 592,
+          "density": "구조",
+          "mode": "기본"
+        },
+        {
+          "screen": "projects",
+          "frame": "프로젝트 · 구조 · 기본",
+          "node": 35,
+          "width": 800,
+          "height": 592,
+          "density": "구조",
+          "mode": "기본"
+        },
+        {
+          "screen": "documents",
+          "frame": "문서 작업대 · 구조 · 기본",
+          "node": 77,
+          "width": 800,
+          "height": 592,
+          "density": "구조",
+          "mode": "기본"
+        },
+        {
+          "screen": "llm",
+          "frame": "LLM 환경 · 구조 · 기본",
+          "node": 110,
+          "width": 800,
+          "height": 592,
+          "density": "구조",
+          "mode": "기본"
+        },
+        {
+          "screen": "first-run",
+          "frame": "시작하기 · 구조 · 오류",
+          "node": 157,
+          "width": 800,
+          "height": 592,
+          "density": "구조",
+          "mode": "오류"
+        },
+        {
+          "screen": "projects",
+          "frame": "프로젝트 · 구조 · 검색 결과 없음",
+          "node": 173,
+          "width": 800,
+          "height": 592,
+          "density": "구조",
+          "mode": "검색 결과 없음"
+        },
+        {
+          "screen": "documents",
+          "frame": "문서 작업대 · 구조 · 권한 부족",
+          "node": 189,
+          "width": 800,
+          "height": 592,
+          "density": "구조",
+          "mode": "권한 부족"
+        },
+        {
+          "screen": "llm",
+          "frame": "LLM 환경 · 구조 · 불러오는 중",
+          "node": 205,
+          "width": 800,
+          "height": 592,
+          "density": "구조",
+          "mode": "불러오는 중"
+        }
+      ]
+    }
+  ]
+}

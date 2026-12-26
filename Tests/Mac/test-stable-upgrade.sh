@@ -39,6 +39,7 @@ mkdir "$root"
 check_install "$initial"
 "$work"/new/*/install.command --upgrade
 check_install "$expected"
+/usr/bin/python3 -I -B "$(dirname "$0")/../../scripts/check_recovery.py"
 id=$("$cli" ops versions | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)[0])')
 token=$("$cli" ops rollback-plan "$id" | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 "$cli" ops rollback "$id" "$token"
