@@ -1,6 +1,27 @@
 import SwiftUI
 import AppKit
 
+struct ManualDispatchStatus: View {
+    let release: AgencyRelease
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("제출본 식별자 · \(release.id.uuidString)").font(.caption.monospaced()).textSelection(.enabled)
+            switch release.stage {
+            case .uncertain:
+                WBNotice("재제출 보류 · 공식 제출 내역에서 수신처·제목·시각을 대조하세요. 조회되지 않으면 담당 기관에 문의한 뒤 제출 또는 미제출 근거를 기록하세요.", tint: .orange)
+            case .frozen, .notSent:
+                Text("공식 채널에서 직접 제출하세요. 응답이 끊기면 다시 보내지 말고 ‘제출 결과 미확인’을 기록하세요.")
+            case .sent:
+                Text("기관의 접수증과 접수 번호를 확인하세요. 제출과 접수는 다릅니다.")
+            case .received:
+                Text("공식 접수 근거를 보관하세요. 접수는 최종 승인과 다릅니다.")
+            case .rejected:
+                Text("기존 제출본은 그대로 보관합니다. 보완 기한 안에 개정본을 검토하세요.")
+            }
+        }
+    }
+}
+
 struct AgencyDocuments: View {
     let project: Inventory.Project
     @Environment(\.dismiss) private var dismiss
@@ -65,7 +86,7 @@ struct AgencyDocuments: View {
             }
         }
         .onChange(of: draft) { _, _ in review = nil; inspected = false; clean = false }
-        .onChange(of: releaseID) { _, _ in note = ""; proof = nil }
+        .onChange(of: releaseID) { _, _ in note = ""; proof = nil; deadline = Date() }
         .task(id: draft) {
             do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
             if ready { perform { try save() } }
@@ -242,6 +263,7 @@ struct AgencyDocuments: View {
             if let item = selected {
                 Text("\(item.draft.version) · 내부 검토: \(item.draft.reviewer) · \(item.draft.form?.channel ?? "직접 제출")").textSelection(.enabled)
                 ForEach(item.files) { file in fileLabel(file) }
+                ManualDispatchStatus(release: item)
                 HStack {
                     Button("제출본 저장…") {
                         guard let folder = choose(folder: true) else { return }
@@ -251,8 +273,11 @@ struct AgencyDocuments: View {
                             message = "파일만 저장했습니다. 외부 제출은 직접 진행하세요."
                         }
                     }
+                    .disabled(item.stage == .uncertain)
                     Button("본문 복사") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.draft.body, forType: .string) }
+                        .disabled(item.stage == .uncertain)
                     Button("개정본 열기") { perform { try save(); draft = item.revision(); page = "작성" } }
+                        .disabled(item.stage == .uncertain)
                     Link("문서24 공식 안내", destination: URL(string: "https://docu.gdoc.go.kr/cmm/info/useinfoContent4.do")!)
                 }
                 Divider()
@@ -272,6 +297,7 @@ struct AgencyDocuments: View {
                     HStack {
                         ForEach(item.transitions, id: \.self) { stage in
                             Button("\(stage.rawValue) 기록") { record(item, stage) }
+                                .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
@@ -284,13 +310,14 @@ struct AgencyDocuments: View {
             try save()
             var next = archive
             guard let index = next.releases.firstIndex(where: { $0.id == item.id }) else { return }
+            if let proof { _ = try store.bytes(proof) }
             try next.releases[index].record(stage, note: note, proof: proof, deadline: stage == .rejected ? deadline : nil)
             if stage == .rejected { next.drafts.append(next.releases[index].revision()) }
             try store.save(&next)
             archive = next
             note = ""; proof = nil
             if stage == .rejected, let revision = next.drafts.last { draft = revision; page = "작성" }
-            message = "사용자 확인 기록을 저장했습니다."
+            message = stage == .uncertain ? "재제출 보류 · 공식 채널에서 제출 내역을 먼저 확인하세요." : "사용자 확인 기록을 저장했습니다."
         }
     }
 

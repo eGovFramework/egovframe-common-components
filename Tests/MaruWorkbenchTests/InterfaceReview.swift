@@ -71,6 +71,14 @@ import Testing
         try await capture("renewal-skills", size: CGSize(width: 760, height: 520), dark: false, CapabilityPanel(project: nil))
         try await capture("renewal-bookmarks", size: CGSize(width: 1060, height: 780), dark: true, BookmarkWorkspace())
         try await capture("renewal-cloud", size: CGSize(width: 560, height: 540), dark: true, CloudConnections())
+        var pendingRelease = AgencyRelease(id: UUID(), draft: AgencyDraft(), files: [], date: Date())
+        try pendingRelease.record(.uncertain, note: "응답 유실")
+        defaults.set(90, forKey: "passwordReview.days")
+        try await capture("renewal-security-review", size: CGSize(width: 600, height: 510), dark: false,
+                          Form {
+                              PasswordReviewSection()
+                              Section("제출함") { ManualDispatchStatus(release: pendingRelease) }
+                          }.formStyle(.grouped).defaultAppStorage(defaults))
         let source = ForgeInfo.Repository(id: 1, level: 30, name: "example/review", branch: "main", visibility: "public", readOnly: false)
         let info = ForgeInfo(host: "github.com", account: "review", base: "", revision: "", url: "https://github.com/example/review",
                              protected: nil, user: 1, source: source, target: source, tree: .init(key: "", branch: "review", sha: "", path: "/tmp"))

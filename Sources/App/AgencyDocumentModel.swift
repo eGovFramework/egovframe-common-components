@@ -172,6 +172,7 @@ struct AgencyDraft: Codable, Equatable, Identifiable {
 struct AgencyRelease: Codable, Equatable, Identifiable {
     enum Stage: String, Codable, CaseIterable {
         case frozen = "제출본 확정", sent = "외부 제출 확인", received = "접수 확인", rejected = "반려"
+        case uncertain = "제출 결과 미확인", notSent = "미제출 확인"
     }
     struct Event: Codable, Equatable, Identifiable {
         var id = UUID()
@@ -189,7 +190,8 @@ struct AgencyRelease: Codable, Equatable, Identifiable {
     var stage: Stage { history.last?.stage ?? .frozen }
     var transitions: [Stage] {
         switch stage {
-        case .frozen: [.sent]
+        case .frozen, .notSent: [.sent, .uncertain]
+        case .uncertain: [.sent, .notSent]
         case .sent: [.received, .rejected]
         case .received: [.rejected]
         case .rejected: []
