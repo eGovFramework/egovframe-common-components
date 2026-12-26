@@ -95,6 +95,36 @@ class KnowledgeTransport(unittest.TestCase):
                 proposal.generate(dict(request, confirmed=True))
             complete.assert_not_called()
 
+    def test_paid_knowledge_models_require_current_catalog_and_explicit_external_approval(self):
+        choices = [dict(id=name, label=name) for name in ('meta/muse-ember-1.1', 'nvidia/google/gemma-3-4b-it')]
+        with patch.dict(proposal.os.environ, {}, clear=True), \
+             patch.object(proposal, 'knowledge_scope', return_value=('approved', True)), \
+             patch.object(proposal.network, 'read_profile', return_value=('personal', {})), \
+             patch.object(proposal.ai, 'require_online'), \
+             patch.object(proposal.lab, 'target', return_value='pinned'), \
+             patch.object(proposal.lab, 'catalog', return_value=(choices, '')), \
+             patch.object(proposal.ai, 'catalog', return_value=(None, dict(providers={}))), \
+             patch.object(proposal.lab, 'Model') as model:
+            targets = proposal.models('/project')['models']
+            self.assertEqual([t['id'] for t in targets], [c['id'] for c in choices])
+            for target in targets:
+                self.assertIn('과금', target['location'])
+                request = dict(knowledge=True, confirmed=True, project='/project', target=target,
+                               prompt=proposal.EXPLANATION_PREFIX, localOnly=False)
+                with self.assertRaises(ValueError):
+                    proposal.generate(dict(request, localOnly=True))
+                with patch.dict(proposal.os.environ, {'CUSTOM_BASE_URL':'https://example.invalid'}):
+                    with self.assertRaises(ValueError):
+                        proposal.generate(request)
+                with patch.object(proposal.lab, 'catalog', return_value=([], '')):
+                    with self.assertRaises(proposal.ai.ModelUnavailable):
+                        proposal.generate(request)
+                model.assert_not_called()
+                model.return_value.ask.return_value = ('approved',)
+                self.assertEqual(proposal.generate(request)['answer'], 'approved')
+                model.assert_called_once_with(target['id'], 'pinned')
+                model.reset_mock()
+
     def test_session_revocation_and_custom_subscription_override_stop_delivery(self):
         selector = 'openai-codex/gpt-5'
         choice = dict(id=selector, label='Codex')

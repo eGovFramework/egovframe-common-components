@@ -51,6 +51,38 @@ class InferenceSafety(unittest.TestCase):
                        usage=dict(input=5,cacheRead=2,cacheWrite=1))
         return json.dumps(dict(type='message_end',message=message)).encode()+b'\n'
 
+    def test_provider_status_is_actionable_but_never_echoes_body(self):
+        for code in (400, 401, 402, 403, 404, 410, 429, 503):
+            event = json.loads(self.turn('nvidia', 'error'))
+            event['message']['errorMessage'] = f'{code} private prompt and credential'
+            with self.assertRaises(lab.ai.ModelUnavailable) as error:
+                lab.response(json.dumps(event).encode(), 'nvidia/shared', False)
+            self.assertIn(f'NVIDIA NIM · HTTP {code}', str(error.exception))
+            self.assertNotIn('private', str(error.exception))
+            if code == 410:
+                self.assertIn('종료', str(error.exception))
+
+    def test_nim_account_error_is_not_retirement_and_hides_identifiers(self):
+        failure = lab.provider_failure('nvidia', {'errorMessage':
+            '404 {"detail":"Function abc: Not found for account private-account"}'})
+        self.assertIn('계정', str(failure))
+        self.assertNotIn('private-account', str(failure))
+        self.assertNotIn('종료', str(failure))
+
+    def test_unverified_and_retired_nim_models_cannot_be_selected(self):
+        items = [dict(provider='nvidia', id=model) for model in
+                 ('meta/llama-3.1-8b-instruct', 'vendor/retired', 'vendor/live', 'nvidia/embed-qa-4')]
+        items.append(dict(provider='meta', id='muse-ember-1.1'))
+        with patch.object(lab.subprocess, 'run') as run, patch.object(lab, 'nim_models') as catalog:
+            run.return_value.stdout = json.dumps(dict(models=items))
+            catalog.return_value = {'vendor/live', 'nvidia/embed-qa-4', 'meta/llama-3.1-8b-instruct'}
+            self.assertEqual([m['id'] for m in lab.catalog('omp')[0]],
+                             ['nvidia/vendor/live', 'meta/muse-ember-1.1'])
+            catalog.side_effect = TimeoutError()
+            rows, message = lab.catalog('omp')
+            self.assertEqual([m['id'] for m in rows], ['meta/muse-ember-1.1'])
+            self.assertIn('NVIDIA', message)
+
     def test_tool_round_trip_and_usage(self):
         result = b'{"type":"tool_execution_end","toolName":"read_evidence","isError":false}\n'
         stream = self.turn(stop='toolUse')+result+self.turn()

@@ -30,11 +30,11 @@ def knowledge_scope(project):
     return ops.digest([project, info.st_dev, info.st_ino, mode]), mode != 'read' and network.read_profile()[0] == 'personal'
 
 
-def subscription_allowed(selector, config):
+def external_allowed(selector, config):
     import relay_usage
     provider = selector.partition('/')[0]
     # An OMP registration can override even a familiar built-in provider name.
-    return (relay_usage.provider_id(selector) in set(relay_usage.PROVIDERS) - relay_usage.CATALOG_ONLY - {'local'}
+    return (relay_usage.provider_id(selector) in set(relay_usage.PROVIDERS) - {'local'}
             and provider not in config['providers']
             and not any(value and key.endswith(('_BASE_URL', '_API_BASE', '_ENDPOINT'))
                         for key, value in os.environ.items()))
@@ -60,7 +60,7 @@ def models(knowledge_project=None):
                                location='이 Mac' if local else '원격 추론 서버',
                                approval=ops.digest([selector, item])))
     for choice in choices:
-        if not choice['id'].startswith('maru-') and (scope is None or subscription_allowed(choice['id'], config)):
+        if not choice['id'].startswith('maru-') and (scope is None or external_allowed(choice['id'], config)):
             location = '외부 API · 요청별 과금 가능' if choice['id'].startswith(('meta/', 'nvidia/')) else '외부 구독 모델'
             result.append(dict(choice, location=location, approval=lab.target(choice['id'])))
     if scope is not None:
@@ -68,9 +68,7 @@ def models(knowledge_project=None):
             row['approval'] = ops.digest([scope, row['approval']])
         if not external:
             message = '개인 수신함·읽기 전용 세션·제한 환경에서는 이 Mac의 모델만 사용할 수 있습니다.'
-        elif result:
-            message = ''
-    return dict(models=result, message=message if scope is not None or not result else '')
+    return dict(models=result, message=message)
 
 
 def proposal_format(has_plan, has_task):
@@ -175,7 +173,11 @@ def generate(request):
         location = '외부 API · 요청별 과금 가능' if provider in ('meta', 'nvidia') else '외부 구독 모델'
         require(project and request['localOnly'] is False and target['location'] == location, '모델 또는 권한 변경')
         if knowledge:
-            require(external and subscription_allowed(selector, ai.catalog()[1]), '구독 모델 설정 변경')
+            require(external and external_allowed(selector, ai.catalog()[1]), '외부 모델 설정 변경')
+            if provider in ('meta', 'nvidia'):
+                available, _ = lab.catalog()
+                if not any(row['id'] == selector for row in available):
+                    raise ai.ModelUnavailable('현재 사용할 수 없는 API 모델입니다. 목록을 갱신하세요.')
             approval = lab.target(selector)
             require(target['approval'] == ops.digest([scope, approval]), '모델 또는 권한 변경')
             ai.require_online()

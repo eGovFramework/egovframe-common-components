@@ -79,7 +79,8 @@ struct ExpertExplanationRequest {
             try await recheck()
         }
         try Task.checkCancellation()
-        guard let answer = try await send(request).answer else { throw KnowledgeIssue("모델 응답이 없습니다.") }
+        let reply = try await send(request)
+        guard let answer = reply.answer else { throw KnowledgeIssue(reply.message ?? "모델 응답이 없습니다.") }
         try await recheck()
         try Task.checkCancellation()
         return [try decode(answer)]
@@ -253,6 +254,7 @@ private extension KnowledgeEvidenceQuestion {
         job = Task { @MainActor in
             defer { job = nil }
             do { try await action() }
+            catch let issue as KnowledgeIssue where !Task.isCancelled { message = issue.message }
             catch {
                 message = Task.isCancelled ? "중단됨 · 이미 전송한 내용은 회수할 수 없습니다." :
                     "모델·세션 권한·근거 판본·요청 크기 또는 응답 형식을 확인하세요. 자동 재시도하지 않았습니다."

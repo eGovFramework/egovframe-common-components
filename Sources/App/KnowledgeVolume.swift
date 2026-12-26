@@ -424,7 +424,7 @@ enum KnowledgeVolume {
         let (stream, continuation) = AsyncThrowingStream<T, Error>.makeStream()
         let timeout = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
         timeout.setEventHandler {
-            continuation.finish(throwing: KnowledgeIssue("저장소 응답 시간이 초과되었습니다. 연결을 확인하세요."))
+            continuation.finish(throwing: KnowledgeIssue("저장소 응답 시간이 초과되었습니다. 연결을 확인하세요.", timedOut: true))
         }
         timeout.schedule(deadline: .now() + 15)
         timeout.activate()

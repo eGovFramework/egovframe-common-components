@@ -59,6 +59,7 @@ enum KnowledgeIndex {
         try await KnowledgeVolume.checkLegacyJournals(root)
         let info: Darwin.stat
         do { info = try await KnowledgeVolume.statFile(root, relative: legacyPath) }
+        catch let issue as KnowledgeIssue where issue.timedOut { throw issue }
         catch {
             try Task.checkCancellation()
             throw KnowledgeIssue("선택한 폴더에서 index/ks.db를 읽을 수 없습니다. 지식 색인의 상위 폴더와 권한을 확인하세요.")
@@ -100,6 +101,7 @@ enum KnowledgeIndex {
                 guard candidate.size == document.size else { throw KnowledgeIssue("원본 크기 변경") }
             } catch {
                 try Task.checkCancellation()
+                if let issue = error as? KnowledgeIssue, issue.timedOut { throw issue }
                 _ = try await KnowledgeVolume.resolve(source.folder)
                 result.skip(relative, (error as? KnowledgeIssue)?.message ?? "원본 접근 권한 없음")
                 continue
@@ -122,6 +124,7 @@ enum KnowledgeIndex {
                     excerpts = try archive.excerpts(document)
                 } catch {
                     try Task.checkCancellation()
+                    if let issue = error as? KnowledgeIssue, issue.timedOut { throw issue }
                     result.skip(relative, (error as? KnowledgeIssue)?.message ?? "기존 추출문 확인 실패")
                     continue
                 }
@@ -191,6 +194,7 @@ enum KnowledgeIndex {
                     candidate = try await file(relative, source: source, root: root)
                 } catch {
                     try Task.checkCancellation()
+                    if let issue = error as? KnowledgeIssue, issue.timedOut { throw issue }
                     // Distinguish one unavailable file from a disconnected volume
                     // before trying the remaining paths on an unresponsive NAS.
                     _ = try await KnowledgeVolume.resolve(source.folder)
@@ -214,6 +218,7 @@ enum KnowledgeIndex {
                         excerpts = try KnowledgeIndexExcerpt.extract(data, format: ext)
                     } catch {
                         try Task.checkCancellation()
+                        if let issue = error as? KnowledgeIssue, issue.timedOut { throw issue }
                         if let match { try database.mark(match.number) }
                         try database.preserve(relative)
                         result.skip(relative, (error as? KnowledgeIssue)?.message ?? "읽기 실패 · 권한 확인 후 다시 갱신하세요.")
@@ -271,6 +276,7 @@ enum KnowledgeIndex {
                     current = try await file(row.hit.relative, source: source, root: root, snapshot: stamp)
                 } catch {
                     try Task.checkCancellation()
+                    if let issue = error as? KnowledgeIssue, issue.timedOut { throw issue }
                     _ = try await KnowledgeVolume.resolve(source.folder)
                     continue
                 }

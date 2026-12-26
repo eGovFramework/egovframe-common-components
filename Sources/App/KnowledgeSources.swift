@@ -58,8 +58,15 @@ struct KnowledgeSources: View {
             Label(source.name, systemImage: source.folder.network ? "network" : "externaldrive").font(.headline)
             Spacer()
             Text(source.folder.network ? "네트워크" : "디스크").foregroundStyle(.secondary)
-            if library.connected[source.id] != nil { Label("연결됨", systemImage: "checkmark.circle").foregroundStyle(.green) }
-            else { Text(source.paused ? "일시 정지" : "연결 확인 필요").foregroundStyle(.orange) }
+            if source.paused { Text("일시 정지").foregroundStyle(.secondary) }
+            else if source.folder.network && library.offline {
+                Label("오프라인", systemImage: "network.slash").foregroundStyle(.orange)
+            } else if library.reconnecting.contains(source.id) {
+                ProgressView().controlSize(.small)
+                Text(source.folder.network ? "네트워크 연결 확인 중…" : "연결 확인 중…")
+            } else if library.connected[source.id] != nil {
+                Label("연결됨", systemImage: "checkmark.circle").foregroundStyle(.green)
+            } else { Text("연결 확인 필요").foregroundStyle(.orange) }
         }
     }
     @ViewBuilder private func summary(_ source: KnowledgeSource) -> some View {
@@ -71,7 +78,8 @@ struct KnowledgeSources: View {
         if let last = library.catalog.records[id] {
             let report = last.progress
             LabeledContent("최근 성공", value: last.completed.formatted(date: .abbreviated, time: .shortened))
-            Text("검색 가능 \(report.indexed)개 · 이번 추출 \(report.extracted)개 · 제외 \(report.skipped)개 · \(ByteCountFormatter.string(fromByteCount: report.bytes, countStyle: .file))").monospacedDigit()
+            let label = library.connected[id] == nil ? "저장된 색인" : "검색 가능"
+            Text("\(label) \(report.indexed)개 · 이번 추출 \(report.extracted)개 · 제외 \(report.skipped)개 · \(ByteCountFormatter.string(fromByteCount: report.bytes, countStyle: .file))").monospacedDigit()
             if !report.failures.isEmpty, library.connected[id] != nil {
                 DisclosureGroup("실패·제외 사유 \(report.failures.count)건") {
                     ForEach(report.failures.indices, id: \.self) { i in Text(verbatim: report.failures[i]).font(.caption) }
@@ -87,7 +95,10 @@ struct KnowledgeSources: View {
             Button(library.catalog.records[id] == nil ? "색인 시작" : "변경분 갱신") { library.update(source) }
                 .disabled(busy || source.paused || library.connected[id] == nil)
             Button(source.paused ? "다시 시작" : "일시 정지") { library.pause(source) }.disabled(busy && library.progress[id] == nil)
-            if !source.paused { Button("다시 연결") { library.reconnect(source) } }
+            if !source.paused {
+                Button("다시 연결") { library.reconnect(source) }
+                    .disabled(library.reconnecting.contains(id) || (source.folder.network && library.offline))
+            }
             Spacer()
             Menu("관리") {
                 Button("저장소 설정…") { editing = source }

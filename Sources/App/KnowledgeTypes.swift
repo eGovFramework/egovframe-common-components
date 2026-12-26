@@ -2,7 +2,11 @@ import Foundation
 
 struct KnowledgeIssue: LocalizedError {
     let message: String
-    init(_ message: String) { self.message = message }
+    let timedOut: Bool
+    init(_ message: String, timedOut: Bool = false) {
+        self.message = message
+        self.timedOut = timedOut
+    }
     var errorDescription: String? { message }
 }
 

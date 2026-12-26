@@ -1,5 +1,6 @@
 import AppKit
 import CoreServices
+import Network
 
 @MainActor final class KnowledgeStore: ObservableObject {
     static let shared = KnowledgeStore()
@@ -24,6 +25,10 @@ import CoreServices
     private var checks: [UUID: Task<Void, Never>] = [:]
     private var attempts: [UUID: Date] = [:]
     private var timer: Timer?
+    private let pathMonitor = NWPathMonitor()
+    @Published private(set) var offline = false
+    @Published private(set) var reconnecting: Set<UUID> = []
+    private var interrupted: Set<UUID> = []
     private var events: [NSObjectProtocol] = []
     @Published private(set) var searched: KnowledgeFilter?
     var enabled: Bool { catalog.enabled }
@@ -43,10 +48,26 @@ import CoreServices
                 Task { @MainActor in self?.volumeChanged(event, path: path) }
             })
         }
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let available = path.status == .satisfied
+            Task { @MainActor in self?.networkChanged(available: available) }
+        }
+        pathMonitor.start(queue: .main)
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
         refresh()
+    }
+
+    private func networkChanged(available: Bool) {
+        let nextOffline = !available
+        guard offline != nextOffline else { return }
+        offline = nextOffline
+        guard enabled else { return }
+        for source in sources where source.folder.network && !source.paused {
+            if available { reconnect(source) }
+            else { disconnect(source.id, message: "네트워크가 복구되면 자동으로 다시 연결합니다.") }
+        }
     }
 
     private func volumeChanged(_ event: Notification.Name, path: String?) {
@@ -98,6 +119,10 @@ import CoreServices
     }
     private func disconnect(_ id: UUID, message: String) {
         checks.removeValue(forKey: id)?.cancel()
+        reconnecting.remove(id)
+        if connected[id] != nil, enabled, sources.contains(where: { $0.id == id && !$0.paused }) {
+            interrupted.insert(id)
+        }
         jobs[id]?.cancel()
         monitors[id] = nil
         connected[id] = nil
@@ -111,16 +136,28 @@ import CoreServices
     }
     func reconnect(_ source: KnowledgeSource) {
         let id = source.id
-        guard enabled, !source.paused else { return }
+        guard enabled, !source.paused, !source.folder.network || !offline else { return }
         checks[id]?.cancel()
+        if connected[id] == nil {
+            reconnecting.insert(id)
+            status[id] = nil
+        }
         checks[id] = Task { [self] in
-            defer { if !Task.isCancelled { checks[id] = nil } }
+            defer {
+                if !Task.isCancelled {
+                    checks[id] = nil
+                    reconnecting.remove(id)
+                }
+            }
             do {
                 let root = try await KnowledgeVolume.resolve(source.folder)
                 guard !Task.isCancelled, enabled, sources.contains(source) else { return }
                 if connected[id] != root.path {
                     connected[id] = root.path
-                    status[id] = "연결됨"
+                    reconnecting.remove(id)
+                    let recovered = interrupted.remove(id) != nil
+                    status[id] = recovered ? "재연결 완료 · 저장소 접근을 확인했습니다." : "연결됨"
+                    if let searched, !busy.contains(id) { search(source, matching: searched) }
                     if !source.folder.network {
                         monitors[id] = KnowledgeMonitor(path: root.path) { [weak self] in
                             Task { @MainActor in self?.changed(id) }
@@ -134,7 +171,9 @@ import CoreServices
                     update(source)
                 }
             } catch {
-                if !Task.isCancelled { disconnect(id, message: error.localizedDescription) }
+                if !Task.isCancelled {
+                    disconnect(id, message: error.localizedDescription + (source.folder.network ? " 30초 간격으로 연결을 확인합니다." : ""))
+                }
             }
         }
     }
@@ -196,6 +235,7 @@ import CoreServices
                     if remove { catalog.forget(id) }
                 }) else { return }
                 attempts[id] = nil
+                interrupted.remove(id)
                 if remove {
                     if searchFilter.source == id { searchFilter.source = nil }
                     if collectionFilter.source == id { collectionFilter.source = nil }
@@ -208,7 +248,8 @@ import CoreServices
 
     func update(_ source: KnowledgeSource) {
         let id = source.id
-        guard enabled, !source.paused, sources.contains(source), !busy.contains(id) else { return }
+        guard enabled, !source.paused, sources.contains(source), !busy.contains(id),
+              !source.folder.network || !offline else { return }
         attempts[id] = Date()
         busy.insert(id)
         progress[id] = KnowledgeProgress()
@@ -232,10 +273,20 @@ import CoreServices
             } catch {
                 if Task.isCancelled {
                     if connected[id] != nil { status[id] = "중단됨 · 다시 시작 가능" }
-                } else { status[id] = error.localizedDescription; invalidate(id) }
+                } else { handleFailure(error, source: source) }
             }
         }
     }
+    private func handleFailure(_ error: Error, source: KnowledgeSource) {
+        let id = source.id
+        if source.folder.network, (error as? KnowledgeIssue)?.timedOut == true {
+            disconnect(id, message: "저장소 응답 시간 초과 · 30초 간격으로 다시 연결합니다.")
+        } else {
+            status[id] = error.localizedDescription
+            invalidate(id)
+        }
+    }
+
     func cancel(_ id: UUID) { jobs[id]?.cancel() }
 
     func search(_ filter: KnowledgeFilter) {
@@ -267,7 +318,7 @@ import CoreServices
                 results[id, default: []].append(contentsOf: rows.prefix(20))
                 if rows.count > 20 { more.insert(id) } else { more.remove(id) }
             } catch {
-                if !Task.isCancelled { status[id] = error.localizedDescription; invalidate(id) }
+                if !Task.isCancelled { handleFailure(error, source: source) }
             }
         }
     }
@@ -295,6 +346,10 @@ import CoreServices
             do { _ = try await KnowledgeIndex.validate(hit, source: source) }
             catch {
                 guard !Task.isCancelled, sources.contains(source) else { return }
+                if source.folder.network, (error as? KnowledgeIssue)?.timedOut == true {
+                    handleFailure(error, source: source)
+                    return
+                }
                 evidence.removeAll { $0.hit == hit }
                 if preview == hit { preview = nil }
             }
@@ -315,7 +370,12 @@ import CoreServices
         guard enabled, let source = sources.first(where: { $0.id == hit.sourceID }), !source.paused, connected[source.id] != nil else {
             throw KnowledgeIssue("저장소를 다시 연결하세요.")
         }
-        let url = try await KnowledgeIndex.validate(hit, source: source)
+        let url: URL
+        do { url = try await KnowledgeIndex.validate(hit, source: source) }
+        catch let issue as KnowledgeIssue where issue.timedOut && source.folder.network {
+            if !Task.isCancelled, sources.contains(source) { handleFailure(issue, source: source) }
+            throw issue
+        }
         guard enabled, connected[source.id] != nil, sources.contains(source) else { throw KnowledgeIssue("저장소 설정이 변경되었습니다.") }
         return url
     }

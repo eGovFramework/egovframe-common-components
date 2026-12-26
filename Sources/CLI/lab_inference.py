@@ -1,5 +1,6 @@
 """One ephemeral OMP process per answer. Only approved excerpts enter the tool workspace."""
 import asyncio
+import http.client
 import json
 import math
 import os
@@ -47,12 +48,37 @@ def registered_environments():
     return registered
 
 
+def nim_chat(model):
+    # OMP labels some specialized NIM endpoints as text chat.
+    return (model != 'meta/llama-3.1-8b-instruct' and
+            not re.search(r'embed|rerank|nemoretriever|nemoguard|safety-guard|video-detector|'
+                          r'gliner|nvclip|riva-translate|(?:^|[-/])(?:decision|decider)(?:-|$)', model, re.I))
+
+
+def nim_models():
+    """Public catalog only: no credentials, redirects, user input or inference."""
+    ai.require_online()
+    client = http.client.HTTPSConnection('integrate.api.nvidia.com', timeout=4)
+    try:
+        client.request('GET', '/v1/models')
+        response = client.getresponse()
+        require(response.status == 200, 'NVIDIA NIM 모델 목록 조회 실패')
+        raw = response.read(1_048_577)
+        require(len(raw) <= 1_048_576, 'NVIDIA NIM 목록 크기 초과')
+        ids = {row['id'] for row in json.loads(raw)['data']}
+        require(ids and all(isinstance(model, str) for model in ids), 'NVIDIA NIM 모델 목록 확인 필요')
+        return ids
+    finally:
+        client.close()
+
+
 def choices(items):
     result = {}
     registered = None
     for item in items:
         provider, model = item['provider'],item['id']
-        if provider == 'muse-code' or (provider == 'meta' and not meta_chat(model)):
+        if (provider == 'muse-code' or (provider == 'meta' and not meta_chat(model))
+                or (provider == 'nvidia' and not nim_chat(model))):
             continue
         selector = provider+'/'+model
         name = item.get('name') or model
@@ -87,6 +113,12 @@ def catalog(cli=None):
         models = choices(json.loads(run.stdout)['models'])
     except (OSError,subprocess.SubprocessError,KeyError,TypeError,AttributeError,ValueError):
         return [],'OMP 모델 조회 실패 · omp models ls --no-extensions --json과 로그인을 확인하세요.'
+    if any(row['id'].startswith('nvidia/') for row in models):
+        try:
+            active = nim_models()
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            return [row for row in models if not row['id'].startswith('nvidia/')], 'NVIDIA NIM 활성 목록을 확인할 수 없어 제외했습니다.'
+        models = [row for row in models if not row['id'].startswith('nvidia/') or row['id'].partition('/')[2] in active]
     return models,'' if models else 'OMP에 사용 가능한 대화 모델이 없습니다. 인증과 모델 등록을 확인하세요.'
 
 
@@ -101,6 +133,28 @@ def target(selector):
         ai.allowed(item['baseUrl'])
         state.append(item)
     return ops.digest(state)
+
+
+def provider_failure(provider, message):
+    # Provider payloads may echo the prompt or credentials. Only expose known
+    # status codes and fixed labels, never the original message.
+    name = PROVIDER_NAMES.get(provider, '외부 모델')
+    match = re.match(r'^(?:HTTP(?:/[\d.]+)?\s+)?([45]\d\d)\b', str(message.get('errorMessage', '')).strip())
+    if not match:
+        return ai.ModelUnavailable(f'{name} · 요청 실패 · 인증과 모델 상태를 확인하세요.')
+    status = match[1]
+    hint = {
+        '400': '요청 형식과 모델 지원 범위를 확인하세요.',
+        '401': '인증이 만료되었거나 유효하지 않습니다. 다시 로그인하세요.',
+        '402': '결제 상태와 잔액을 확인하세요.',
+        '403': '모델 접근 권한을 확인하세요.',
+        '404': '모델을 찾을 수 없습니다. 목록을 갱신하세요.',
+        '410': '지원이 종료된 모델입니다. 목록을 갱신하고 다른 모델을 선택하세요.',
+        '429': '사용 한도 또는 요청 빈도 제한을 확인하세요.',
+    }.get(status, '공급자 서버 상태를 확인하세요.' if status.startswith('5') else '요청 조건을 확인하세요.')
+    if status == '404' and provider == 'nvidia' and 'not found for account' in message['errorMessage'].lower():
+        hint = '현재 계정에 제공되지 않는 모델입니다. 다른 NIM 모델을 선택하세요.'
+    return ai.ModelUnavailable(f'{name} · HTTP {status} · {hint}')
 
 
 def response(stream, selector, guided, metrics=None):
@@ -134,6 +188,8 @@ def response(stream, selector, guided, metrics=None):
         if cost is not None:
             cost = cost + amount if type(amount) in (int,float) and math.isfinite(amount) and amount >= 0 else None
         last = message
+    if last and last.get('stopReason') == 'error':
+        raise provider_failure(provider, last)
     require(last and last.get('stopReason')=='stop','OMP 응답이 완료되지 않았습니다. 모델 연결과 사용 한도를 확인하세요.')
     answer = ''.join(part['text'] for part in last['content'] if part['type']=='text').strip()
     require(answer,'OMP가 빈 답변을 반환했습니다.')
@@ -207,7 +263,7 @@ class Model:
             try:
                 code,stream,elapsed = asyncio.run(request(args+['--system-prompt',system],tmp,question,limit,self.usage))
             except asyncio.TimeoutError:
-                raise ValueError(f'{self.name} · OMP 응답 시간 초과') from None
-        require(code==0,f'{self.name} · OMP 실행 실패 · 인증, 사용 한도와 {limit}초 제한을 확인하세요.')
+                raise ai.ModelUnavailable('OMP 응답 시간 초과 · 연결과 공급자 상태를 확인하세요.') from None
         answer,tokens,read = response(stream,self.name,bool(evidence),self.usage)
+        require(code==0,f'{self.name} · OMP 실행 실패 · 인증, 사용 한도와 {limit}초 제한을 확인하세요.')
         return answer,tokens,elapsed,read
