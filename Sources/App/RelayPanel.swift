@@ -98,7 +98,7 @@ struct RelayStatus: Decodable {
             case "new": "시작 대기"
             case "running": "진행 중"
             case "interrupted": "중단됨"
-            case "completed": "완료"
+            case "completed": "세션 종료"
             default: state
             }
         }
@@ -699,6 +699,8 @@ struct RelayPolicyForm: View {
         if draft.mode == "custom" { roleSection }
         Section {
             Stepper("동시 작업 최대 \(draft.concurrency)개", value: $draft.concurrency, in: 1...4)
+            Text("위임하려면 독립된 작업별 목표와 검증 기준을 알려주세요. OMP 지침에 따라 단일 과제는 총괄이 직접 처리할 수 있습니다.")
+                .font(.caption).foregroundStyle(.secondary)
             Toggle("작업 체크포인트를 이 Mac에 저장", isOn: $draft.checkpoint)
             if draft.mode != "manual" {
                 Toggle("한도 부족 시 자동 인계", isOn: $draft.automatic)

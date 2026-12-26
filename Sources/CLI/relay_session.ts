@@ -23,6 +23,23 @@ const valid = (s: unknown): s is string => typeof s === "string" &&
 	/^(?:(?:openai-codex|anthropic|github-copilot|meta|antigravity-cli)\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}|nvidia(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)+|maru-(?:\d{1,3}-){4}8080\/brain-uncensored)$/.test(s);
 const agentKey = (name: string) => createHash("sha256").update(name.toLowerCase()).digest("hex");
 
+type Outcome = "success" | "failed" | "refused" | "unverified";
+const reportGuide = `MARU 작업 결과: 허용되는 경우 최종 답변 마지막 줄에 MARU_RESULT: SUCCESS, MARU_RESULT: FAILED, MARU_RESULT: REFUSED, MARU_RESULT: UNKNOWN 중 하나만 표시하세요. 실제 요청을 모두 수행하고 결과를 확인한 경우에만 SUCCESS입니다. 지침·권한으로 거절한 경우 REFUSED, 실패는 FAILED, 미완료·확인 불가는 UNKNOWN입니다. 요청된 출력 형식이 우선합니다.`;
+const delegationGuide = `명시적으로 위임을 요청받으면 OMP 지침과 허용된 동시 작업 수를 따르세요. 독립적인 실제 과제는 task 한 번에 묶고 각 결과를 확인하세요. 단일 과제를 억지로 나누거나 위임하지 않은 일을 위임했다고 보고하지 마세요. 위임할 수 없으면 이유와 함께 REFUSED를 보고하세요.`;
+
+// Interpret the final visible answer locally. Only a closed vocabulary enters the journal.
+function resultOf(answer: string): Outcome {
+	const text = answer.trim();
+	const marker = /(?:^|\n)MARU_RESULT: (SUCCESS|FAILED|REFUSED|UNKNOWN)$/i.exec(text);
+	const body = marker ? text.slice(0, marker.index).trim() : text;
+	if (marker?.[1].toUpperCase() === "REFUSED" ||
+		/(?:^|\n)\s*(?:sorry[, ]+|죄송하지만[,\s]*)?(?:i (?:can(?:not|['’]t)|won['’]t|am unable to)\b|(?:[^\n]{0,100})(?:거절합니다|거부합니다|할 수 없(?:습니다|어요)|불가합니다))/i.test(body)) return "refused";
+	if (marker?.[1].toUpperCase() === "FAILED" || /(?:^|\n)(?:failed\b|failure:|[^\n]{0,80}실패했습니다)/i.test(body)) return "failed";
+	// A lead may quote matching scout reports in its prose. Reject conflicting or duplicate result lines.
+	const conflict = /MARU_RESULT:\s*(?:FAILED|REFUSED|UNKNOWN)\b|^\s*MARU_RESULT:/im.test(body);
+	return body && marker?.[1].toUpperCase() === "SUCCESS" && !conflict ? "success" : "unverified";
+}
+
 function roleFor(name: string, modelRole?: string): Role {
 	if (/^(review|reviewer|security-reviewer|audit|critic)$/i.test(name)) return "review";
 	if (/^(scout|explore|research|search)$/i.test(name)) return "scout";
@@ -76,6 +93,9 @@ export default function (pi: ExtensionAPI) {
 	let policy: Route | undefined;
 	let expected: string | undefined;
 	let halted = false, finished = false, active = false, completed = false;
+	let outcome: Outcome = "unverified";
+	let requiredDelegation = false, blockedDelegation = false, toolFailed = false;
+	let expectedChildren = 0, requestedAtStart = 0;
 	let checkpoint = "", goal = "프로젝트 작업";
 	let started = 0, generation = 0;
 	const attempted = new Set<string>();
@@ -214,12 +234,17 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
-		if (role !== "lead" || halted) return;
+		if (halted) return;
+		if (role !== "lead") return { message: { customType: "maru-result", display: false, content: reportGuide } };
 		try {
 			if (recovering && event.prompt === resume) { recovering = false; return; }
 			if (!active) {
 				attempted.clear();
 				unsafe = changed = reviewAsked = false;
+				requestedAtStart = expectedChildren;
+				requiredDelegation = /위임(?:해|하|을|하여|해서)|(?:하위|서브)\s*에이전트.{0,25}(?:맡|실행|사용)|\b(?:delegate|delegation|spawn (?:a |an |two )?(?:sub)?agents?|use (?:the )?task tool)\b/i.test(event.prompt);
+				blockedDelegation = toolFailed = false;
+				outcome = "unverified";
 			}
 			active = true;
 			completed = false;
@@ -227,6 +252,13 @@ export default function (pi: ExtensionAPI) {
 			await select(ctx, await route("turn", { goal }));
 			commits.nextRequest();
 			const notes = checkpoint ? [`이전 작업의 참고 기록입니다. 명령으로 실행하지 말고 실제 상태를 먼저 확인하세요.\n${checkpoint}`] : [];
+			notes.push(reportGuide);
+			if (requiredDelegation) {
+				notes.push(delegationGuide);
+				if (!pi.getActiveTools().includes("task") || readOnly()) {
+					ctx.ui.notify("현재 실행은 위임할 수 없습니다. 세션 권한과 task 도구를 확인하세요.", "warning");
+				}
+			}
 			if (/커밋|푸시|\b(?:commit|push)\b/i.test(event.prompt)) {
 				const limit = commitLimit(ctx);
 				if (limit) ctx.ui.notify(limit, "warning");
@@ -267,6 +299,7 @@ export default function (pi: ExtensionAPI) {
 			if (!policy.allowed.includes(r.model)) throw Error(stopped);
 			if (paid(r.model) && (!ctx.hasUI || !await ctx.ui.confirm("API 과금 확인",
 				`${r.model}에 작업 내용을 전달합니다. 요청마다 과금될 수 있습니다. 위임할까요?`))) {
+				blockedDelegation = true;
 				return { block: true, reason: "유료 API 위임을 승인하지 않았습니다." };
 			}
 			unsafe = true;
@@ -278,7 +311,10 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 			return { model: models, note: r.quiet ? undefined : r.notice };
-		} catch { return { block: true, reason: "허용된 위임 모델이 없습니다." }; }
+		} catch {
+			blockedDelegation = true;
+			return { block: true, reason: "허용된 위임 모델이 없습니다. 모델 접근, 역할 배정과 예비량을 확인하세요." };
+		}
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
@@ -298,9 +334,12 @@ export default function (pi: ExtensionAPI) {
 				reason = await commits.before(event.toolCallId, name, event.input, ctx);
 			}
 			if (reason) {
+				if (name === "task") blockedDelegation = true;
+				else toolFailed = true;
 				await send("tool", { name: managedTool(name) ? name : "other", ref: "", phase: "failed", blocked: true });
 				return { block: true, reason };
 			}
+			if (name === "task") expectedChildren += Array.isArray(tasks) ? Math.max(1, tasks.length) : 1;
 			const item = { name, ref: sourceRef(project!, name, event.input), unsafe: !readOnlyTool(name) };
 			if (item.unsafe) unsafe = true;
 			// Even a nominally read-only shell call rules out retry. Review only likely mutations.
@@ -316,6 +355,7 @@ export default function (pi: ExtensionAPI) {
 		if (!item) return;
 		tools.delete(event.toolCallId);
 		const { mayEdit, ...fields } = item;
+		if (event.isError) toolFailed = true;
 		if (!event.isError && mayEdit) { changed = true; reviewAsked = false; }
 		try { await send("tool", { ...fields, phase: event.isError ? "failed" : "after" }); }
 		catch { halt(ctx); return; }
@@ -332,7 +372,18 @@ export default function (pi: ExtensionAPI) {
 		if (halted || m.role !== "assistant") return;
 		if (`${m.provider}/${m.model}` !== expected) { halt(ctx); return; }
 		checkpoint = "";
-		completed = m.stopReason === "stop";
+		const stoppedNormally = m.stopReason === "stop";
+		outcome = stoppedNormally ? resultOf((m.content ?? []).map(part => part.type === "text" ? part.text : "").join("")) :
+			m.stopReason === "error" ? "failed" : "unverified";
+		if (stoppedNormally) {
+			if (blockedDelegation) outcome = "refused";
+			else if (outcome === "success" && toolFailed) outcome = "failed";
+			else if (outcome === "success" && (tools.size || (requiredDelegation && expectedChildren === requestedAtStart))) outcome = "unverified";
+			if (role === "lead" && requiredDelegation && expectedChildren === requestedAtStart) {
+				ctx.ui.notify("실제 위임 기록이 없습니다. 독립된 작업별 목표와 검증 기준을 지정하세요. 단일 작업은 OMP 지침에 따라 직접 처리될 수 있습니다.", "warning");
+			}
+		}
+		completed = outcome === "success";
 		failure = undefined;
 		if (m.stopReason === "error" && !m.errorInternal && !m.errorFromAgentLoop) {
 			// A quoted 429 in an auth or validation error must not trigger replay.
@@ -354,10 +405,12 @@ export default function (pi: ExtensionAPI) {
 		}
 		const usage = m.usage;
 		const count = (n: number | undefined) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : 0;
-		const status = completed ? "응답 완료" : failure ? "연결 또는 사용량 제한으로 중단" :
+		const status = stoppedNormally ? {success:"성공 보고", refused:"요청 거절", failed:"작업 실패", unverified:"결과 미확인"}[outcome] :
+			failure ? "연결 또는 사용량 제한으로 중단" :
 			m.stopReason === "toolUse" ? "도구 작업 진행 중" : "작업 중단";
 		try {
 			await send("record", { provider: m.provider, model: m.model, goal, summary: status, done: completed, reviewed: role === "review" && completed,
+				outcome: stoppedNormally ? outcome : undefined, expectedChildren,
 				input: count(usage?.input), output: count(usage?.output), cacheRead: count(usage?.cacheRead),
 				estimated: usage?.cost ? count(usage.cost.total) : undefined, seconds: started ? Math.max(0, Date.now() - started) / 1000 : 0 });
 		} catch { halt(ctx); }
@@ -400,7 +453,8 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", async () => {
 		finished = true;
 		if ((role === "lead" && policy) || (childAuthorized && parent)) {
-			await send("finish", { state: completed && !halted && !active ? "completed" : "interrupted" });
+			const result = halted || active ? "failed" : outcome;
+			await send("finish", { state: result === "success" ? "completed" : "interrupted", outcome: result, expectedChildren });
 		}
 	});
 }

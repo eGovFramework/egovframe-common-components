@@ -27,6 +27,8 @@ def observe(db, sid, folder, session, event, reply):
         model = bound['model']
     if 'blocked' in reply or event.get('blocked') or kind == 'rejected':
         stage = 'failed'
+    elif kind in ('finish','record') and event.get('outcome'):
+        stage = ('closed_' if kind == 'finish' else '') + event['outcome']
     elif kind == 'finish':
         stage = 'reported' if event.get('state') == 'completed' else 'disconnected'
     elif kind == 'record':
@@ -52,6 +54,10 @@ def active(folder):
         return False
 
 
+def _closed(stage):
+    return stage.startswith('closed_') or stage in ('reported','disconnected')
+
+
 def _live(run, project, agents):
     import ops
     folder = relay.ROOT/run['session']
@@ -70,7 +76,7 @@ def _live(run, project, agents):
             return None
         permitted = relay.model_access.checker('collaboration')
         if not all(a['model'] in scope['allowed'] and permitted(a['model']) for a in agents
-                   if a['stage'] not in ('reported','disconnected')):
+                   if not _closed(a['stage'])):
             return None
         return scope
     except (OSError,ValueError,KeyError,TypeError):
@@ -90,16 +96,18 @@ def timeline(db, project):
             continue
         agents = run['agents']
         lead = agents[0]
-        closed = lead['stage'] in ('reported','disconnected')
+        closed = _closed(lead['stage'])
         scope = None if closed else _live(run,project,agents)
         pending = lead['stage'] == 'approved' and time.time() < lead['started'] + 90
         for agent in agents:
             stage = agent['stage']
-            if stage in ('reported','failed','disconnected'):
+            if stage.startswith('closed_'):
+                agent['status'] = stage.removeprefix('closed_')
+            elif stage in ('reported','failed','disconnected','refused','unverified'):
                 agent['status'] = stage
             elif scope is None:
                 agent['status'] = 'unknown' if pending else 'disconnected'
-            elif stage in ('question','ready','answered'):
+            elif stage in ('question','ready','answered','success'):
                 agent['status'] = 'waiting'
             else:
                 agent['status'] = 'running'
@@ -145,7 +153,7 @@ def focus(db, project, execution):
     info = Path(project).stat()
     run = next((r for r in db.timeline(project) if r['id'] == execution),None)
     require(run and (run['device'],run['inode']) == (info.st_dev,info.st_ino) and
-            run['agents'][0]['stage'] not in ('reported','disconnected'),issue)
+            not _closed(run['agents'][0]['stage']),issue)
     scope = _live(run,project,run['agents'])
     require(_has_tty(scope) and run['terminal'] in _FOCUS,issue)
     owner = subprocess.run(['/bin/ps','-p',str(scope['owner']),'-o','tty='],capture_output=True,text=True,timeout=2)

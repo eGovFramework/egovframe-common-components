@@ -197,11 +197,47 @@ test('structured OMP status wins over diagnostics and loop errors never cause re
 	}
 });
 
+test('only explicit successful answers qualify; refusal and failure survive shutdown without leaking text', async t => {
+	for (const [text, outcome] of [
+		['I can’t run a single-scout delegation under the active instructions.', 'refused'],
+		['죄송하지만 해당 요청은 수행할 수 없습니다.\nMARU_RESULT: SUCCESS', 'refused'],
+		['Failed to verify.\nMARU_RESULT: FAILED', 'failed'],
+		['', 'unverified'], ['Just a reply', 'unverified'],
+		['Verified SENSITIVE\nMARU_RESULT: SUCCESS', 'success'],
+		['Both agents reported MARU_RESULT: SUCCESS. Static analysis only.\nMARU_RESULT: SUCCESS', 'success'],
+		['One agent reported MARU_RESULT: FAILED.\nMARU_RESULT: SUCCESS', 'unverified'],
+		['Verified\nMARU_RESULT: SUCCESS\nMARU_RESULT: SUCCESS', 'unverified'],
+	]) {
+		const {emit, events, ctx} = await open(t);
+		await emit('message_end', {message:{role:'assistant',provider:ctx.model.provider,model:ctx.model.id,
+			stopReason:'stop',content:[{type:'text',text}]}});
+		await emit('agent_end');
+		await emit('session_shutdown');
+		const [record, finish] = events().slice(-2);
+		assert.equal(record.outcome, outcome);
+		assert.equal(record.done, outcome === 'success');
+		assert.equal(finish.state, outcome === 'success' ? 'completed' : 'interrupted');
+		assert.equal(finish.outcome, outcome);
+		assert.doesNotMatch(JSON.stringify(events()), /SENSITIVE|single-scout/);
+	}
+});
+
+test('a success claim cannot substitute for a requested delegation', async t => {
+	const {emit, events, ctx} = await open(t);
+	await emit('agent_end');
+	await emit('before_agent_start', {prompt:'두 에이전트에 위임해 주세요'});
+	await emit('message_end', {message:{role:'assistant',provider:ctx.model.provider,model:ctx.model.id,
+		stopReason:'stop',content:[{type:'text',text:'Verified\nMARU_RESULT: SUCCESS'}]}});
+	assert.equal(events().at(-1).outcome, 'unverified');
+	assert.match(ctx.notice, /위임 기록/);
+});
+
 test('requests one review after edits and routes the reviewer without forwarding task content', async t => {
 	const { emit, ctx, events } = await open(t);
 	await emit('tool_call', { toolName: 'write', toolCallId: 'w', input: { path: 'src/app.ts', content: 'SENSITIVE' } });
 	await emit('tool_result', { toolCallId: 'w', isError: false });
-	await emit('message_end', { message: { role: 'assistant', provider: ctx.model.provider, model: ctx.model.id, stopReason: 'stop' } });
+	await emit('message_end', { message: { role: 'assistant', provider: ctx.model.provider, model: ctx.model.id,
+		stopReason: 'stop', content: [{type:'text', text:'Edited\nMARU_RESULT: SUCCESS'}] } });
 	assert.equal((await emit('session_stop')).continue, true);
 	assert.equal(await emit('session_stop'), undefined);
 	const spawn = await emit('before_subagent_spawn', { agent: 'reviewer', invocationKind: 'task', parentToolCallId: 't' });

@@ -67,6 +67,33 @@ class RelayTimeline(unittest.TestCase):
         relay.main('clear',dict(id=self.sid))
         self.assertEqual(self.runs(),[])
 
+    def test_shutdown_never_promotes_a_refusal_or_missing_delegation(self):
+        for outcome,expected in [('refused','refused'),('failed','failed'),('success','unverified')]:
+            self.launch()
+            model = self.emit('start',1)['model']
+            provider,model = model.split('/',1)
+            self.emit('record',2,outcome=outcome,expectedChildren=2,provider=provider,model=model)
+            self.emit('finish',3,outcome='success',state='completed')
+            row = self.runs()[0]
+            self.assertFalse(row['active'] or row['focusable'])
+            self.assertEqual(row['agents'][0]['status'],expected)
+            self.assertEqual(self.db.get(self.sid)['state'],'interrupted')
+
+    def test_verified_pair_and_only_that_pair_can_report_success(self):
+        self.launch()
+        lead = self.emit('start',1)['model']
+        child = self.emit('subagent',2,role='worker',agent='a'*64)['model']
+        provider,model = child.split('/',1)
+        for key in ('b'*64,'c'*64):
+            fields = dict(role='worker',agent=key,provider=provider,model=model)
+            self.emit('check',1,definition='a'*64,**fields)
+            self.emit('record',2,outcome='success',**fields)
+            self.emit('finish',3,outcome='success',**fields)
+        provider,model = lead.split('/',1)
+        self.emit('record',3,outcome='success',expectedChildren=2,provider=provider,model=model)
+        self.emit('finish',4,outcome='success',expectedChildren=2)
+        self.assertEqual([a['status'] for a in self.runs()[0]['agents']], ['success']*3)
+
     def test_disabled_timeline_preserves_checkpoint_without_assignments(self):
         request = dict(self.request,timeline=False)
         token = relay.main('plan',request)['token']

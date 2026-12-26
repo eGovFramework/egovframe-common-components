@@ -125,6 +125,9 @@ def _number(value):
     return type(value) in (int, float) and 0 <= value < 2**53 and math.isfinite(value)
 
 
+OUTCOMES = {'success':'성공 보고', 'failed':'작업 실패', 'refused':'요청 거절', 'unverified':'결과 미확인'}
+
+
 def _usage(event):
     numbers = {key: event.get(key, 0) for key in ('input', 'output', 'cacheRead', 'seconds')}
     if not all(map(_number, numbers.values())):
@@ -213,6 +216,36 @@ class Journal:
                 coalesce(nullif(memoSummary,''),nullif(memoGoal,''),nullif(summary,''),goal)
                 AS summary,state,provider FROM sessions
                 WHERE checkpoint=1 ORDER BY updated DESC''')]
+
+    def check_result(self, event):
+        """A final stop cannot upgrade a refusal, missing child or lost receipt."""
+        if event['event'] not in ('record','finish') or 'outcome' not in event:
+            return
+        result = event['outcome']
+        if result not in OUTCOMES:
+            raise ValueError('실행 결과를 확인하세요.')
+        closing_run = event['event'] == 'finish'
+        parent = event.get('parent')
+        if result == 'success' and parent:
+            with self._db() as db:
+                if closing_run:
+                    last = db.execute('SELECT stage FROM assignments WHERE parent=? AND assignment=?',
+                                      (parent,event['assignment'])).fetchone()
+                    if not last or last[0] != 'success':
+                        result = last[0] if last and last[0] in OUTCOMES else 'unverified'
+                if event['assignment'] == parent:
+                    count = event.get('expectedChildren',0)
+                    stages = [row[0] for row in db.execute(
+                        'SELECT stage FROM assignments WHERE parent=? AND assignment<>parent',(parent,))]
+                    if type(count) is not int or count < 0 or len(stages) < count:
+                        result = 'unverified'
+                    elif any(stage not in ('success','closed_success') for stage in stages):
+                        result = 'failed' if any(s in ('failed','closed_failed','refused','closed_refused') for s in stages) else 'unverified'
+        event.update(outcome=result, summary=OUTCOMES[result])
+        if closing_run:
+            event['state'] = 'completed' if result == 'success' else 'interrupted'
+        else:
+            event['done'] = result == 'success'
 
     def record(self, sid, event, *, route=None, blocked=False, approved=False):
         kind = event['event']
@@ -308,8 +341,8 @@ class Journal:
                     if event.get('goal') in ('보안·권한 점검', '오류 수정', '변경 사항 검토',
                                               '동작 검증', '기능 구현', '프로젝트 작업'):
                         s['goal'] = event['goal']
-                    if event.get('summary') in ('응답 완료', '연결 또는 사용량 제한으로 중단',
-                                                 '도구 작업 진행 중', '작업 중단'):
+                    if event.get('summary') in OUTCOMES.values() or event.get('summary') in (
+                            '응답 완료', '연결 또는 사용량 제한으로 중단', '도구 작업 진행 중', '작업 중단'):
                         s['summary'] = event['summary']
                     if repo:
                         s['repo'] = json.dumps(repo, ensure_ascii=False)
@@ -340,8 +373,8 @@ class Journal:
                 (assignment != parent and not re.fullmatch('[a-f0-9]{64}', assignment)) or
                 (role == 'lead') != (assignment == parent) or role not in ('lead','worker','scout','review') or
                 type(sequence) is not int or not 0 < sequence < 2**53 or
-                stage not in ('ready','working','tool','question','delegating','retry','answered',
-                              'reported','failed','disconnected')):
+                (stage.removeprefix('closed_') not in OUTCOMES and stage not in
+                 ('ready','working','tool','question','delegating','retry','answered','reported','disconnected'))):
             raise ValueError('실행 단계와 위임 정보를 확인하세요.')
         with self._db(True) as db:
             if not db.execute('SELECT 1 FROM executions WHERE session=? AND id=?', (sid,parent)).fetchone():
@@ -351,7 +384,7 @@ class Journal:
                 ON CONFLICT(parent,assignment) DO UPDATE SET model=excluded.model, updated=excluded.updated,
                 stage=excluded.stage,sequence=excluded.sequence
                 WHERE assignments.sequence < excluded.sequence AND assignments.role=excluded.role
-                AND assignments.stage NOT IN ('reported','disconnected')''',
+                AND assignments.stage NOT IN ('reported','disconnected') AND assignments.stage NOT GLOB 'closed_*' ''',
                 (parent,assignment,role,model,now,now,stage,sequence)).rowcount
             if changed:
                 db.execute('INSERT INTO stages VALUES(?,?,?,?,?)', (parent,assignment,sequence,stage,now))

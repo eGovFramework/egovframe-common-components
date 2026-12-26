@@ -19,8 +19,11 @@ struct ManagedRun: Decodable, Identifiable, Equatable, Sendable {
             ["lead":"총괄", "worker":"작업", "review":"검토", "scout":"조사"][role] ?? "위임"
         }
         var state: String {
-            ["waiting":"입력 대기", "reported":"완료 보고", "running":"실행", "failed":"실패",
-             "disconnected":"연결 끊김"][status] ?? "미확인"
+            ["waiting":"입력 대기", "reported":"결과 미확인", "running":"실행", "failed":"실패",
+             "success":"성공 보고", "refused":"거절", "unverified":"미확인", "disconnected":"연결 끊김"][status] ?? "미확인"
+        }
+        var successful: Bool {
+            (stage == "success" && status == "waiting") || (stage == "closed_success" && status == "success")
         }
     }
     let id, terminal: String
@@ -28,13 +31,15 @@ struct ManagedRun: Decodable, Identifiable, Equatable, Sendable {
     let agents: [Agent]
     var proposal: Bool {
         guard let lead = agents.first, lead.id == id, lead.role == "lead" else { return false }
-        return lead.status == "reported" || (lead.status == "waiting" && lead.stage == "answered")
+        return agents.allSatisfy(\.successful)
     }
 
     static func stageName(_ stage: String) -> String {
         ["approved":"실행 승인", "ready":"시작", "working":"응답 준비", "tool":"도구 사용", "question":"질문",
-         "delegating":"위임", "retry":"모델 전환", "answered":"응답 완료", "reported":"종료 보고",
-         "failed":"작업 중단", "disconnected":"중단됨"][stage] ?? "미확인"
+         "delegating":"위임", "retry":"모델 전환", "answered":"응답 종료 · 결과 미확인", "reported":"종료 보고",
+         "success":"성공 보고", "refused":"요청 거절", "unverified":"결과 미확인",
+         "closed_success":"세션 종료", "closed_refused":"세션 종료", "closed_failed":"세션 종료",
+         "closed_unverified":"세션 종료", "failed":"작업 실패", "disconnected":"중단됨"][stage] ?? "미확인"
     }
 
     static func load(_ project: String) async throws -> [ManagedRun] {
@@ -210,6 +215,10 @@ private struct RunList: View {
                     }.disabled(tasks.isEmpty || !issue.isEmpty)
                 }
             }.controlSize(.small)
+            if !run.proposal, let lead = run.agents.first, lead.status != "running", lead.stage != "ready" {
+                Text("총괄과 위임 작업 모두 성공 보고가 있어야 완료를 검토할 수 있습니다. 거절되거나 확인되지 않은 요청은 터미널에서 확인하세요.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             ForEach(run.agents) { agent in
                 let lead = agent.id == run.id
                 DisclosureGroup {

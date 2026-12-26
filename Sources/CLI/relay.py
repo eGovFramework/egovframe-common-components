@@ -447,6 +447,7 @@ def _route_event(db,cfg,sid,data,session,folder,project,scope):
         return {'ok':True}
     if action in ('record','tool','finish'):
         require(action!='record' or provider, '허용되지 않은 모델의 응답입니다.')
+        db.check_result(data)
         db.record(sid,data,approved=data.get('approved') is True,blocked=data.get('blocked') is True)
         return {'ok':True}
     require(cfg['enabled'] and ops.digest(cfg)==scope['policy'], '협업 설정 변경 · 새 세션에서 다시 승인하세요.')
