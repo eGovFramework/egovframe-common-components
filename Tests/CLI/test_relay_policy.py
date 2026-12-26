@@ -126,6 +126,17 @@ class RelayPolicy(unittest.TestCase):
         self.copilot['models']=[general+'-2024-11-20',general]
         self.assertEqual(self.routes('worker',providers=['copilot'])[0]['model'],general)
 
+    def test_copilot_scout_prefers_standard_chat_unless_economy_or_pinned(self):
+        mini = 'github-copilot/gpt-4o-mini'
+        general = 'github-copilot/gpt-4.1'
+        self.copilot['models'] = [mini, LUNA, general, 'github-copilot/gpt-6-luna','github-copilot/gpt-4o']
+        self.assertEqual([r['model'] for r in self.routes('scout', providers=['copilot'])],
+                         [general,'github-copilot/gpt-4o'])
+        self.assertEqual(self.routes('worker',providers=['copilot'])[1]['model'],general)
+        self.assertEqual(self.routes('scout', providers=['copilot'],mode='economy')[0]['model'], mini)
+        roles = dict(lead=LUNA,scout=mini,worker='off',review='off')
+        self.assertEqual(self.routes('scout', providers=['copilot'],mode='manual',automatic=False,review=False,roles=roles)[0]['model'],mini)
+
     def test_role_fit_with_equal_headroom(self):
         for role, model in [('lead', ASTRA), ('worker', LUNA), ('review', OPUS), ('scout', LOCAL)]:
             with self.subTest(role=role):

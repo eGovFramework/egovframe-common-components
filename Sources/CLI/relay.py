@@ -101,13 +101,15 @@ def available(snap):
             if account['id'] == 'copilot':
                 return policy.copilot_base(model) in unsupported
             return model in blocked or (account['id'] == 'antigravity' and
-                                        'quota:'+policy.agy_family(model) in blocked)
+                                        ('quota:'+policy.agy_family(model) in blocked or 'acp429:'+model in blocked))
 
         rejected = [m for m in account['models'] if excluded(m)]
         if rejected:
             models = [m for m in account['models'] if m not in rejected]
             account = dict(account,models=models,ready=account['ready'] and bool(models),rejected=rejected)
             if account['id'] == 'antigravity':
+                if any('acp429:'+m in blocked for m in rejected):
+                    account['reason'] = 'OMP의 Antigravity ACP에서 HTTP 429 감지 · 구독 잔여량과 별개로 해당 모델 10분 제외. 직접 실행은 별도 경로입니다.'
                 windows = [w for w in account['windows'] if w['model'] in models]
                 best = max(windows, key=lambda w:w['remaining'], default={})
                 account.update(windows=windows,remaining=best.get('remaining'),reset=best.get('reset'),
@@ -356,12 +358,56 @@ def journal(folder, mode):
 
 def sweep():
     """Remove transcripts left by a killed process. A running session holds its lock."""
-    for path in ROOT.glob('*/session'):
+    for path in (*ROOT.glob('*/session'), *ROOT.glob('*/runtime-*')):
         try:
             with lock(path.parent/'active'):
                 shutil.rmtree(path,ignore_errors=True)
         except (OSError,ValueError):
             pass
+
+
+def _acp_launcher(directory, binary):
+    # Keep the native process and its stdout intact. Redirect only ACP diagnostics,
+    # never read a user's unrelated CLI logs or pass the log to an agent.
+    launcher = directory/'agy'
+    launcher.write_text(f'''#!/bin/sh
+if [ "$1" = acp ]; then
+    umask 077
+    set -- "$@" --cli_log_file "${{0%/*}}/acp-$$.log"
+fi
+exec {shlex.quote(str(binary))} "$@"
+''')
+    launcher.chmod(0o700)
+    return str(launcher)
+
+
+def _acp_throttled(directory, since):
+    # OMP may only see a first-event timeout while agy backs off internally.
+    # Attribute the signal to this session, not to a subscription quota.
+    if not isinstance(since, (int,float)) or not 0 <= time.time()-since <= 180:
+        return False
+    if directory.is_symlink():
+        return False
+    start = time.strftime('%m%d %H:%M:%S', time.localtime(since))
+    end = time.strftime('%m%d %H:%M:%S')
+    for path in directory.glob('acp-*.log'):
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_mtime < since:
+                continue
+            with path.open('rb') as log:
+                log.seek(max(0, os.fstat(log.fileno()).st_size-65536))
+                for line in log:
+                    if b'failed (transport error (ResourceExhausted, HTTP 429)' not in line:
+                        continue
+                    match = re.match(rb'^I(\d{4} [\d:]{8})\.\d+ +\d+ machine_generate\.go:\d+\] Run: attempt \d+ failed ', line)
+                    if match:
+                        at = match[1].decode('ascii')
+                        # Native log timestamps omit the year.
+                        if start <= at <= end or (start > end and (at >= start or at <= end)):
+                            return True
+        except OSError:
+            continue
+    return False
 
 
 def attach(db, cfg, sid):
@@ -397,12 +443,14 @@ def attach(db, cfg, sid):
             env['MARU_RELAY_EXECUTION'] = scope['execution']
         mode = scope['permission']
         env['MARU_RELAY_PERMISSION'] = mode
-        if 'antigravity' in actual['allowed'].values():
-            import relay_usage
-            binary_path = relay_usage.agy_binary()
-            require(binary_path, 'Antigravity CLI 설치 상태를 확인하세요.')
-            env['PI_AGY_PATH'] = str(binary_path)
-        with tempfile.TemporaryDirectory(dir=folder) as tmp, journal(folder,mode) as storage:
+        with tempfile.TemporaryDirectory(dir=folder,prefix='runtime-') as tmp, journal(folder,mode) as storage:
+            if 'antigravity' in actual['allowed'].values():
+                import relay_usage
+                binary_path = relay_usage.agy_binary()
+                require(binary_path, 'Antigravity CLI 설치 상태를 확인하세요.')
+                env['PI_AGY_PATH'] = _acp_launcher(Path(tmp), binary_path)
+                scope['acp'] = Path(tmp).name
+                store(folder/'scope.json',scope)
             config = Path(tmp)/'session.yml'
             store(config,overlay(cfg,choices,model,actual['allowed'],predictions=actual['predictions']))
             args = [binary,*storage,'--config',str(config),'--no-extensions',
@@ -516,9 +564,15 @@ def _route_event(db,cfg,sid,data,session,folder,project,scope):
                 # Avoid immediately assigning the stalled model again next turn.
                 seconds = {'limit':300, 'network':600 if provider=='antigravity' else 60}.get(
                     kind,86400 if provider=='copilot' else 1800)
+                acp = scope.get('acp','')
+                throttled = (provider=='antigravity' and kind=='network' and bool(re.fullmatch(r'runtime-[a-z0-9_-]+',acp))
+                             and _acp_throttled(folder/acp,data.get('since')))
                 key = 'quota:'+policy.agy_family(selector) if provider=='antigravity' and kind=='limit' else selector
+                if throttled:
+                    key = 'acp429:'+selector
                 blocked[key] = max(blocked.get(key,0), time.time()+seconds)
                 store(ROOT/'rejected-models.json',blocked)
+            return dict(ok=True,role=role,acpThrottled=throttled)
         return dict(ok=True,role=role)
     require(action in ('start','turn','subagent','failure'), '알 수 없는 협업 요청입니다.')
     require((action=='subagent') == (role!='lead'), '관리 세션의 역할을 확인하세요.')

@@ -129,7 +129,13 @@ def _rank(settings, account, models, role, now, meter=None):
             return None
         reasons.append(f'잔여 {remaining:g}%')
 
-    model = meter['model'] if meter else _model(models, target)
+    if provider == 'copilot' and role == 'scout' and mode != 'economy':
+        # Prefer standard chat IDs over catalog-only variants and lightweight
+        # summaries. Do not change the score relative to other providers.
+        standard = [m for m in models if re.fullmatch(r'github-copilot/gpt-\d+(?:\.\d+)?o?',m)]
+        model = _model(standard or models, max(target,1))
+    else:
+        model = meter['model'] if meter else _model(models, target)
     tier = 0 if local else _tier(model)
     if not local:
         reasons.append(('경량', '일반', '고성능')[tier])
@@ -243,6 +249,9 @@ def _select(settings, now, role, exclude, candidates):
             if choice and provider == 'copilot' and settings['automatic']:
                 primary = copilot_base(choice[1]['model'])
                 other = [m for m in models if copilot_base(m) != primary]
+                if '-luna' in primary:
+                    # Adjacent Luna versions can be rejected by the same integrator.
+                    other = [m for m in other if '-luna' not in m] or other
                 if other:
                     backup = _rank(settings, account, other, role, now)
         if choice:

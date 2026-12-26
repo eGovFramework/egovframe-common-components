@@ -272,7 +272,7 @@ export default function (pi: ExtensionAPI) {
 				`MARU_TEAM:${items.length}`,
 				"독립적인 읽기 전용 조사 요청입니다. 먼저 공통 범위만 확인한 뒤 OMP 지침에 따라 하나의 task 호출에 다음 조사별 scout 한 명씩을 함께 위임하세요.",
 				"각 조사에 해당하는 파일·검증 기준을 전달하세요. 각자 파일 근거와 판정을 간결하게 요약하고, 허용되는 경우 마지막 줄에 MARU_RESULT 상태를 보고하게 하세요. 조사 결과는 agent://이름 또는 전달된 최종 보고로 확인하고 요약하세요.",
-				"총괄은 각 조사 결과를 원문·규칙과 독립적으로 대조하고 경계값·반례를 직접 검산하세요. 조사마다 별도 줄에 MARU_CHECK 1: 근거와 검산 결과 형식으로 번호를 1부터 순서대로 적으세요. 조사 오류는 바로잡고 FAILED, 근거 부족은 UNKNOWN으로 끝내세요. 추가 위임은 하지 마세요.",
+				"총괄은 각 조사 결과를 원문·규칙과 독립적으로 대조하고 경계값·반례를 직접 검산하세요. 조사마다 별도 줄에 MARU_CHECK 1: 근거와 검산 결과 형식으로 번호를 1부터 순서대로 적으세요. 조사 오류는 바로잡고 FAILED, 근거 부족이나 조사자의 UNKNOWN은 UNKNOWN으로 끝내세요. 모든 조사가 성공해야 SUCCESS입니다. 추가 위임은 하지 마세요.",
 				"위임이 허용되지 않으면 대체 수행하거나 재시도하지 말고 이유와 REFUSED를 보고하세요. 수정이나 외부 전송은 하지 마세요.",
 				...items.map((item, index) => `${index + 1}. ${item}`),
 			].join("\n");
@@ -293,7 +293,10 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		if (halted) return;
-		if (role !== "lead") return { message: { customType: "maru-result", display: false, content: reportGuide } };
+		if (role !== "lead") {
+			const check = role === "scout" ? "\n요청 범위만 판정하세요. 사례별로 원문 조건에 대입하고 경계·반례를 검산하세요. 테스트 설계는 기대값과 근거를 제시하고, 구현 비교가 요청된 경우에만 실제 동작과 대조하세요. 실행하지 않은 결과는 실측으로 표현하지 마세요. 결함 발견 자체는 조사 실패가 아니며 요청된 근거를 확인하지 못하면 UNKNOWN입니다." : "";
+			return { message: { customType: "maru-result", display: false, content: reportGuide + check } };
+		}
 		try {
 			if (recovering && event.prompt === resume) { recovering = false; return; }
 			if (!active) {
@@ -494,13 +497,18 @@ export default function (pi: ExtensionAPI) {
 			else if (stalled || [502,503,504].includes(m.errorStatus ?? 0)) failure = "network";
 			else if (!m.errorStatus) failure = failureKind(detail);
 			childRetry = !!agent && !childUsedTools && empty && !!failure;
-			if (stalled && m.provider === "antigravity-cli") {
-				ctx.ui.notify("Antigravity 응답 대기 시간이 초과됐습니다. 자동 전환은 승인된 후보와 안전한 요청에만 적용됩니다.", "warning");
-			}
 			if (rejected || (failure && m.provider === "antigravity-cli")) {
-				rejection = send("rejected", { agent, provider:m.provider, model:m.model, kind:rejected ? undefined : failure });
-				try { await rejection; }
-				catch { halt(ctx); return; }
+				const receipt = send("rejected", { agent, provider:m.provider, model:m.model, kind:rejected ? undefined : failure,
+					since: stalled && started ? started / 1000 : undefined });
+				rejection = receipt;
+				try {
+					const reply = await receipt;
+					if (stalled && m.provider === "antigravity-cli") {
+						ctx.ui.notify(reply.acpThrottled ?
+							"이 세션의 Antigravity ACP에서 HTTP 429가 발생했습니다. 구독 잔여량과 별개로 해당 모델을 10분간 제외합니다." :
+							"Antigravity 응답 대기 시간이 초과됐습니다. 자동 전환은 승인된 후보와 안전한 요청에만 적용됩니다.", "warning");
+					}
+				} catch { halt(ctx); return; }
 			}
 		}
 		const usage = m.usage;

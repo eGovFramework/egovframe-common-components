@@ -367,6 +367,29 @@ class ManagedSession(unittest.TestCase):
         self.assertEqual((account_after['remaining'],account_after['models']),(60,models[2:]))
         self.assertEqual(account_after['windows'],meters[2:])
 
+    def test_acp_throttle_distinguishes_native_backoff_from_unrelated_errors(self):
+        model = 'antigravity-cli/gemini-4-neon'
+        meter = dict(model=model,remaining=90,reset=self.snapshot['at']+600)
+        self.accounts.append(dict(account('antigravity',model),windows=[meter]))
+        self.start(providers=['antigravity'])
+        folder = relay.ROOT/self.sid
+        logs = folder/'runtime-native'
+        logs.mkdir()
+        scope = folder/'scope.json'
+        relay.store(scope, dict(relay.read(scope),acp=logs.name))
+        since = relay.time.time()-1
+        def diagnostic(at):
+            return relay.time.strftime('I%m%d %H:%M:%S',relay.time.localtime(at))+'.100000 42 machine_generate.go:599] Run: attempt 1 failed (transport error (ResourceExhausted, HTTP 429): private)'
+        file = logs/'acp-42.log'
+        file.write_text(diagnostic(since-30)+'\nquoted HTTP 429')
+        self.assertFalse(relay._acp_throttled(logs,since))
+        file.write_text(diagnostic(since))
+        self.assertTrue(self.send('rejected',model,kind='network',since=since)['acpThrottled'])
+        row = relay.available(self.snapshot)['accounts'][-1]
+        self.assertIn('ACP',row['reason'])
+        self.assertNotIn('private',str(row))
+        self.assertFalse(row['ready'])
+
     def test_stalled_antigravity_does_not_recapture_next_batch_or_block_siblings(self):
         models = ['antigravity-cli/gemini-4-carbon','antigravity-cli/gemini-4-neon']
         meters = [dict(model=m, remaining=80, reset=self.snapshot['at']+3600) for m in models]
