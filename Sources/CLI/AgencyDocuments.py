@@ -110,13 +110,18 @@ def render(data, ext, values=None):
     if not 0 < len(data) <= LIMIT:
         raise ValueError(UNSUPPORTED)
     names = []
+    preview_names = set()
     remaining = LIMIT
 
-    def fill(text, xml=False):
+    def fill(text, xml=False, preview_encoding=None):
         def replace(match):
             nonlocal remaining
             key = match[1]
-            if key not in names:
+            if preview_encoding:
+                preview_names.add(key)
+                if len(preview_names) > 100:
+                    raise ValueError(UNSUPPORTED)
+            elif key not in names:
                 if len(names) >= 100 or unicodedata.normalize('NFC', key) in {unicodedata.normalize('NFC', item) for item in names}:
                     raise ValueError(UNSUPPORTED)
                 names.append(key)
@@ -126,7 +131,7 @@ def render(data, ext, values=None):
             if not value.strip() or '{{' in value or '}}' in value or (ext == 'xlsx' and value.lstrip().startswith(('=', '+', '-', '@'))):
                 raise ValueError('필수 입력값과 수식으로 해석될 수 있는 값을 확인하세요.')
             value = escape(value) if xml else value
-            remaining -= len(value.encode())
+            remaining -= len(value.encode(preview_encoding or 'utf-8'))
             if remaining < 0:
                 raise ValueError(UNSUPPORTED)
             return value
@@ -141,6 +146,8 @@ def render(data, ext, values=None):
         result = fill(text).encode()
     elif ext in ('hwpx', 'docx', 'xlsx'):
         result = office(data, ext, fill)
+        if not preview_names.issubset(names):
+            raise ValueError('미리보기에만 있는 필드가 있습니다. 원본 HWPX의 본문과 미리보기를 맞춰 다시 저장하세요.')
     else:
         raise ValueError(UNSUPPORTED)
     if not names or len(names) > 100 or (values is not None and set(values) != set(names)):
@@ -167,7 +174,15 @@ def office(data, ext, fill):
             content = source.read(info)
             if content.startswith(b'PK\x03\x04'):
                 raise ValueError(UNSUPPORTED)
-            if key.endswith(('.xml', '.rels', '.hpf', '.rdf')):
+            if ext == 'hwpx' and key == 'preview/prvtext.txt':
+                # Preview text is not XML. Preserve the BOM and line endings, even for UTF-16 templates.
+                encoding = {b'\xff\xfe': 'utf-16-le', b'\xfe\xff': 'utf-16-be'}.get(content[:2], 'utf-8')
+                text = content.decode(encoding)
+                if '\x00' in text:
+                    raise ValueError(UNSUPPORTED)
+                if '{{' in text or '}}' in text:
+                    content = fill(text, preview_encoding=encoding).encode(encoding)
+            elif key.endswith(('.xml', '.rels', '.hpf', '.rdf')):
                 text = content.decode('utf-8')
                 if re.search(r'<!DOCTYPE|<!ENTITY|<!\[CDATA|\x00|macroEnabled|encrypted-data|<[^>]*\{\{', text, re.I):
                     raise ValueError(UNSUPPORTED)

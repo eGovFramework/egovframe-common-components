@@ -28,6 +28,29 @@ class AgencyTests(unittest.TestCase):
                     for name, content in parts.items():
                         self.assertEqual(output.read(name).decode(), content)
 
+    def test_hwpx_preview_before_body_keeps_field_order_and_plain_text(self):
+        preview = 'Preview/PrvText.txt'
+        body = 'Contents/section0.xml'
+        values = {'기관명': '연구 & 개발 <본부>', '담당자': '김한글'}
+        for encoding in ('utf-8', 'utf-16-le', 'utf-16-be'):
+            with self.subTest(encoding=encoding):
+                text = '\ufeff{{담당자}}\r\n{{기관명}} · {{담당자}}'
+                data = self.package(preview, text.encode(encoding), {
+                    body: '<r><t>{{기관명}}</t><t>{{담당자}}</t></r>'})
+                self.assertEqual(render(data, 'hwpx')['names'], ['기관명', '담당자'])
+                result = render(data, 'hwpx', values)
+                with zipfile.ZipFile(io.BytesIO(b64decode(result['data']))) as output:
+                    self.assertEqual(output.read(preview), '\ufeff김한글\r\n연구 & 개발 <본부> · 김한글'.encode(encoding))
+                    self.assertEqual(output.read(body).decode(), '<r><t>연구 &amp; 개발 &lt;본부&gt;</t><t>김한글</t></r>')
+
+    def test_hwpx_preview_cannot_add_hidden_fields(self):
+        data = self.package('Contents/section0.xml', '<t>{{기관명}}</t>',
+                            {'Preview/PrvText.txt': '{{기관명}} · {{이전담당자}}'})
+        with self.assertRaisesRegex(ValueError, '미리보기'):
+            render(data, 'hwpx')
+        with self.assertRaisesRegex(ValueError, '미리보기'):
+            render(data, 'hwpx', {'기관명': '기관', '이전담당자': '이름'})
+
     def test_rejects_unsafe_or_unmapped_templates(self):
         for text, extras in [('<t>{{수신}}</t>', {'../path': ''}), ('<t>{{이름}}</t>', {'word/vbaProject.bin': ''}),
                              ('<t>{{제목}}</t>', {'rel.rels': '<r TargetMode="External"/>'}),
