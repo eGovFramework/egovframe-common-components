@@ -109,7 +109,8 @@ def available(snap):
             account = dict(account,models=models,ready=account['ready'] and bool(models),rejected=rejected)
             if account['id'] == 'antigravity':
                 if any('acp429:'+m in blocked for m in rejected):
-                    account['reason'] = 'OMP의 Antigravity ACP에서 HTTP 429 감지 · 구독 잔여량과 별개로 해당 모델 10분 제외. 직접 실행은 별도 경로입니다.'
+                    account['acpLimited'] = True
+                    account['reason'] = 'Antigravity ACP HTTP 429 · 해당 모델 10분 제외. 자동 전환 시 다른 승인된 제공자를 우선합니다. 구독 잔여량과 별개입니다.'
                 windows = [w for w in account['windows'] if w['model'] in models]
                 best = max(windows, key=lambda w:w['remaining'], default={})
                 account.update(windows=windows,remaining=best.get('remaining'),reset=best.get('reset'),

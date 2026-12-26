@@ -51,6 +51,34 @@ class RelayTimeline(unittest.TestCase):
         for private in (self.sid,self.project,'private-path','goal','summary','tty'):
             self.assertNotIn(private,json.dumps(rows,ensure_ascii=False))
 
+    def test_pending_is_not_failure_and_only_a_confirmed_switch_is_retained(self):
+        self.launch()
+        self.emit('start',1)
+        definition = 'a'*64
+        route = self.emit('subagent',2,role='worker',agent=definition)
+        first, second = route['priority'][:2]
+        fields = dict(agent='b'*64,role='worker')
+        provider,model = first.split('/',1)
+        self.emit('check',1,definition=definition,provider=provider,model=model,**fields)
+        self.emit('record',2,provider=provider,model=model,retryReason='network',**fields)
+        with relay.lock(relay.ROOT/self.sid/'active'):
+            pending = self.runs()[0]['agents'][1]
+            self.assertEqual((pending['status'],pending['stage'],pending['switches']),('running','pending_network',[]))
+            with patch.object(relay_timeline.time,'time',return_value=pending['updated']+61):
+                self.assertEqual(self.runs()[0]['agents'][1]['status'],'failed')
+        p,m = second.split('/',1)
+        self.emit('check',3,provider=p,model=m,fallbackFrom=first,**fields)
+        self.emit('record',4,provider=provider,model=model,retryReason='network',**fields)
+        self.assertEqual(self.runs()[0]['agents'][1]['stage'],'retry')
+        for seq in range(5,31):
+            self.emit('tool',seq,name='read',phase='before',**fields)
+        self.emit('record',31,provider=p,model=m,outcome='success',**fields)
+        self.emit('finish',32,outcome='success',**fields)
+        child = self.runs()[0]['agents'][1]
+        self.assertEqual(child['status'],'success')
+        self.assertEqual([(s['previous'],s['current'],s['reason']) for s in child['switches']],[(first,second,'network')])
+        self.assertNotIn('retry',[s['stage'] for s in child['steps']])
+
     def test_resume_has_fresh_execution_and_old_events_cannot_retarget_it(self):
         old = self.launch()
         self.emit('start',1)

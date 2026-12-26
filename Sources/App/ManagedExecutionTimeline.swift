@@ -10,10 +10,21 @@ struct ManagedRun: Decodable, Identifiable, Equatable, Sendable {
         let stage: String
         let at: Double
     }
+    struct ModelSwitch: Decodable, Equatable, Sendable {
+        let sequence: Int
+        let previous, current, reason: String
+        let at: Double
+        var summary: String {
+            let cause = ["acp429":"ACP HTTP 429", "network":"응답 지연·연결 오류",
+                         "limit":"요청 제한", "unsupported":"모델 미지원"][reason] ?? "자동 전환"
+            return "\(cause) · \(previous) → \(current)"
+        }
+    }
     struct Agent: Decodable, Identifiable, Equatable, Sendable {
         let assignment, role, model, status, stage: String
         let started, updated: Double
         let steps: [Step]
+        let switches: [ModelSwitch]
         var id: String { assignment }
         var roleName: String {
             ["lead":"총괄", "worker":"작업", "review":"검토", "scout":"조사"][role] ?? "위임"
@@ -36,6 +47,8 @@ struct ManagedRun: Decodable, Identifiable, Equatable, Sendable {
 
     static func stageName(_ stage: String) -> String {
         ["approved":"실행 승인", "ready":"시작", "working":"응답 준비", "tool":"도구 사용", "question":"질문",
+         "pending_network":"응답 지연 · 전환 대기", "pending_limit":"요청 제한 · 전환 대기",
+         "pending_unsupported":"모델 미지원 · 전환 대기", "pending_acp429":"ACP HTTP 429 · 전환 대기",
          "delegating":"위임", "retry":"모델 전환", "answered":"응답 종료 · 결과 미확인", "reported":"종료 보고",
          "success":"성공 보고", "refused":"요청 거절", "unverified":"결과 미확인",
          "closed_success":"세션 종료", "closed_refused":"세션 종료", "closed_failed":"세션 종료",
@@ -245,6 +258,10 @@ private struct RunList: View {
                 let position = run.agents.firstIndex { $0.id == agent.id } ?? 0
                 let role = lead ? agent.roleName : "\(agent.roleName) \(position)"
                 DisclosureGroup {
+                    ForEach(agent.switches.dropFirst(), id: \.sequence) { change in
+                        Text("\(Date(timeIntervalSince1970: change.at).formatted()) · \(change.summary)")
+                            .font(.caption)
+                    }
                     Text("최근 24개 단계 · 실행 영수증").font(.caption).foregroundStyle(.secondary)
                     ForEach(agent.steps, id: \.sequence) { step in
                         Text("\(Date(timeIntervalSince1970: step.at).formatted()) · \(ManagedRun.stageName(step.stage))")
@@ -257,6 +274,10 @@ private struct RunList: View {
                             Spacer()
                             Button(lead ? "창 이동" : "부모 창 이동") { focus(run.id) }
                                 .disabled(!run.focusable || !issue.isEmpty).controlSize(.small)
+                        }
+                        if let change = agent.switches.first {
+                            Text("전환 \(Date(timeIntervalSince1970: change.at).formatted(date: .omitted, time: .standard)) · \(change.summary)")
+                                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                         Text("\(agent.model) · 시작 \(Date(timeIntervalSince1970: agent.started).formatted()) · 마지막 활동 \(Date(timeIntervalSince1970: agent.updated).formatted(date: .omitted, time: .standard))")
                             .font(.caption).foregroundStyle(.secondary)

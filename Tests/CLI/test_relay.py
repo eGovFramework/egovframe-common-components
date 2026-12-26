@@ -390,6 +390,20 @@ class ManagedSession(unittest.TestCase):
         self.assertNotIn('private',str(row))
         self.assertFalse(row['ready'])
 
+    def test_acp_throttle_prefers_independent_approved_transport_only_during_cooldown(self):
+        models = ['antigravity-cli/gemini-4-carbon','antigravity-cli/gemini-4-neon']
+        meters = [dict(model=m,remaining=90,reset=self.snapshot['at']+900) for m in models]
+        self.accounts.append(dict(account('antigravity',*models),windows=meters))
+        cfg = dict(self.config, providers=['codex','antigravity'])
+        until = relay.time.time()+600
+        relay.store(relay.ROOT/'rejected-models.json',{'acp429:'+models[0]:until})
+        snap = relay.available(self.snapshot)
+        self.assertEqual([r['model'] for r in relay.policy.select(cfg,snap,'scout')],[ASTRA])
+        self.assertEqual([r['model'] for r in relay.policy.select(cfg,snap,'scout',scope=models)],[models[1]])
+        with patch.object(relay.time,'time',return_value=until+1):
+            routes = relay.policy.routes(cfg,relay.available(self.snapshot))
+            self.assertIn('antigravity',[r['id'] for r in routes['scout']])
+
     def test_stalled_antigravity_does_not_recapture_next_batch_or_block_siblings(self):
         models = ['antigravity-cli/gemini-4-carbon','antigravity-cli/gemini-4-neon']
         meters = [dict(model=m, remaining=80, reset=self.snapshot['at']+3600) for m in models]

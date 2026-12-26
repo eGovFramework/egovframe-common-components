@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS stages(
  parent TEXT, assignment TEXT, sequence INTEGER, stage TEXT, at REAL,
  PRIMARY KEY(parent,assignment,sequence),
  FOREIGN KEY(parent,assignment) REFERENCES assignments(parent,assignment) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS model_switches(
+ parent TEXT, assignment TEXT, sequence INTEGER, previous TEXT, current TEXT, reason TEXT, at REAL,
+ PRIMARY KEY(parent,assignment,sequence),
+ FOREIGN KEY(parent,assignment) REFERENCES assignments(parent,assignment) ON DELETE CASCADE);
 '''
 
 # Discard a suspected secret's entire field, not just a potentially incomplete match.
@@ -173,10 +177,10 @@ class Journal:
             os.close(fd)
         with self._db() as db:
             version = db.execute('PRAGMA user_version').fetchone()[0]
-            if version < 4:
+            if version < 5:
                 db.executescript('BEGIN IMMEDIATE;' + (SCHEMA if not version else '') + TIMELINE)
                 db.executemany('INSERT OR IGNORE INTO totals(id) VALUES (?)', ((p,) for p in PROVIDERS))
-                db.execute('PRAGMA user_version=4')
+                db.execute('PRAGMA user_version=5')
 
     @contextmanager
     def _db(self, write=False):
@@ -374,12 +378,15 @@ class Journal:
                 (role == 'lead') != (assignment == parent) or role not in ('lead','worker','scout','review') or
                 type(sequence) is not int or not 0 < sequence < 2**53 or
                 (stage.removeprefix('closed_') not in OUTCOMES and stage not in
-                 ('ready','working','tool','question','delegating','retry','answered','reported','disconnected'))):
+                 ('ready','working','tool','question','delegating','retry','answered','reported','disconnected',
+                  'pending_network','pending_limit','pending_unsupported','pending_acp429'))):
             raise ValueError('실행 단계와 위임 정보를 확인하세요.')
         with self._db(True) as db:
             if not db.execute('SELECT 1 FROM executions WHERE session=? AND id=?', (sid,parent)).fetchone():
                 return
             now = time.time()
+            previous = db.execute('SELECT model,stage FROM assignments WHERE parent=? AND assignment=?',
+                                  (parent,assignment)).fetchone() if stage == 'retry' else None
             changed = db.execute('''INSERT INTO assignments VALUES(?,?,?,?,?,?,?,?)
                 ON CONFLICT(parent,assignment) DO UPDATE SET model=excluded.model, updated=excluded.updated,
                 stage=excluded.stage,sequence=excluded.sequence
@@ -387,6 +394,10 @@ class Journal:
                 AND assignments.stage NOT IN ('reported','disconnected') AND assignments.stage NOT GLOB 'closed_*' ''',
                 (parent,assignment,role,model,now,now,stage,sequence)).rowcount
             if changed:
+                if previous and previous['model'] != model:
+                    reason = previous['stage'].removeprefix('pending_') if previous['stage'].startswith('pending_') else ''
+                    db.execute('INSERT INTO model_switches VALUES(?,?,?,?,?,?,?)',
+                               (parent,assignment,sequence,previous['model'],model,reason,now))
                 db.execute('INSERT INTO stages VALUES(?,?,?,?,?)', (parent,assignment,sequence,stage,now))
                 db.execute('''DELETE FROM stages WHERE parent=? AND assignment=? AND sequence <
                     (SELECT sequence FROM stages WHERE parent=? AND assignment=?
@@ -405,6 +416,9 @@ class Journal:
                 run = runs.setdefault(item['id'], dict(item, agents=[]))
                 agent['steps'] = [dict(step) for step in db.execute('''SELECT sequence,stage,at
                     FROM stages WHERE parent=? AND assignment=? ORDER BY sequence DESC''',
+                    (item['id'],agent['assignment']))]
+                agent['switches'] = [dict(change) for change in db.execute('''SELECT sequence,previous,current,reason,at
+                    FROM model_switches WHERE parent=? AND assignment=? ORDER BY sequence DESC LIMIT 24''',
                     (item['id'],agent['assignment']))]
                 run['agents'].append(agent)
             return list(runs.values())

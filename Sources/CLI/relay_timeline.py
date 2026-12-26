@@ -25,7 +25,18 @@ def observe(db, sid, folder, session, event, reply):
         require(bound and bound.get('runtime') and role == bound['role'] and role != 'lead' and
                 event.get('agent',assignment) == assignment, '승인된 위임을 확인하세요.')
         model = bound['model']
-    if 'blocked' in reply or event.get('blocked') or kind == 'rejected':
+    retry = event.get('retryReason')
+    if kind in ('record','rejected') and retry and event.get('provider','')+'/'+event.get('model','') != model:
+        # A fallback check may have already rebound this child while the old
+        # provider was finishing its usage record.
+        return
+    if 'blocked' in reply or event.get('blocked'):
+        stage = 'failed'
+    elif (kind in ('record','rejected') and not event.get('outcome') and
+          retry in ('limit','network','unsupported','acp429') and
+          (assignment == parent or bound['remaining'])):
+        stage = 'pending_' + ('acp429' if reply.get('acpThrottled') else retry)
+    elif kind == 'rejected':
         stage = 'failed'
     elif kind in ('finish','record') and event.get('outcome'):
         stage = ('closed_' if kind == 'finish' else '') + event['outcome']
@@ -38,7 +49,9 @@ def observe(db, sid, folder, session, event, reply):
         stage = {'ask':'question','task':'delegating'}.get(event.get('name'),'tool')
     elif kind == 'tool' and event.get('phase') == 'failed':
         stage = 'failed'
-    elif kind == 'check' and not (event.get('definition') or event.get('fallbackFrom')):
+    elif kind == 'check' and event.get('fallbackFrom'):
+        stage = 'retry'
+    elif kind == 'check' and not event.get('definition'):
         return
     else:
         stage = {'start':'ready','failure':'retry'}.get(kind,'working')
@@ -105,6 +118,8 @@ def timeline(db, project):
                 agent['status'] = stage.removeprefix('closed_')
             elif stage in ('reported','failed','disconnected','refused','unverified'):
                 agent['status'] = stage
+            elif stage.startswith('pending_') and time.time() - agent['updated'] > 60:
+                agent.update(stage='failed',status='failed')
             elif scope is None:
                 agent['status'] = 'unknown' if pending else 'disconnected'
             elif stage in ('question','ready','answered','success'):

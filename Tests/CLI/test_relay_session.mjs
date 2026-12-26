@@ -245,6 +245,11 @@ test('only explicit successful answers qualify; refusal and failure survive shut
 		['Failed to verify.\nMARU_RESULT: FAILED', 'failed'],
 		['', 'unverified'], ['Just a reply', 'unverified'],
 		['Verified SENSITIVE\nMARU_RESULT: SUCCESS', 'success'],
+		['Evidence\n**MARU_RESULT: SUCCESS**', 'success'],
+		['Evidence\n**MARU_RESULT: FAILED**\n**MARU_RESULT: SUCCESS**', 'unverified'],
+		['**MARU_RESULT: SUCCESS**', 'unverified'],
+		['Evidence\n> **MARU_RESULT: SUCCESS**', 'unverified'],
+		['Evidence\n**MARU_RESULT: SUCCESS', 'unverified'],
 		['Both agents reported MARU_RESULT: SUCCESS. Static analysis only.\nMARU_RESULT: SUCCESS', 'success'],
 		['One agent reported MARU_RESULT: FAILED.\nMARU_RESULT: SUCCESS', 'unverified'],
 		['Bounds verified\nMARU_RESULT: SUCCESS\nBooking verified\nMARU_RESULT: SUCCESS\nMARU_RESULT: SUCCESS', 'success'],
@@ -312,7 +317,8 @@ test('team dispatch counts the requested pair and blocks edits and duplicate lau
 		stopReason:'stop',content:[{type:'text',text:`${text}\nMARU_RESULT: SUCCESS`}]}});
 	const bounds = 'MARU_CHECK 1: SENSITIVE index == count excluded under strict upper bound';
 	const booking = 'MARU_CHECK 2: Half-open intervals allow adjacent bookings';
-	for (const invalid of [bounds, `${bounds}\n${bounds}`, `${bounds}\nMARU_CHECK 2:  `, `${bounds}\n${booking}\nMARU_RESULT: FAILED`]) {
+	for (const invalid of [bounds, `${bounds}\n${bounds}`, `${bounds}\nMARU_CHECK 2:  `, `${bounds}\n${booking}\nMARU_RESULT: FAILED`,
+		`${bounds}\nMARU_CHECK 2: **SUCCESS**`, `${bounds}\n${booking} — FAILED`, `${bounds}\n${bounds.replace("1:", "2:")}`]) {
 		await report(invalid);
 		assert.equal(events().at(-1).outcome, 'unverified');
 	}

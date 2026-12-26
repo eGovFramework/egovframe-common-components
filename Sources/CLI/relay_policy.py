@@ -205,6 +205,7 @@ def _select(settings, now, role, exclude, candidates):
         raise ValueError('지원하지 않는 협업 역할입니다.')
     ranked = []
     backups = []
+    acp_limited = False
     for account, models in candidates:
         provider = account['id']
         if provider not in settings['providers'] or provider in exclude or not models:
@@ -236,6 +237,7 @@ def _select(settings, now, role, exclude, candidates):
             continue
         backup = None
         if provider == 'antigravity':
+            acp_limited = account.get('acpLimited',False)
             # Models in one family share both the short and weekly limit.
             options = [_rank(settings, account, models, role, now, w)
                        for w in account.get('windows', []) if w['model'] in models]
@@ -259,5 +261,11 @@ def _select(settings, now, role, exclude, candidates):
         if backup:
             backups.append(backup[1])
     ranked.sort(key=lambda pair: pair[0], reverse=True)
-    # Include alternates in the launch consent, after independent providers.
-    return [choice for _, choice in ranked] + backups
+    # Other models can share the same throttled ACP transport. Don't spend
+    # another first-event timeout on it when an approved alternative exists.
+    routes = [choice for _, choice in ranked] + backups
+    if settings['automatic'] and acp_limited:
+        independent = [r for r in routes if r['id'] != 'antigravity']
+        if independent:
+            return independent
+    return routes

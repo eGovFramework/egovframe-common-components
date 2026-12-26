@@ -6,7 +6,7 @@ struct RunCompletionReviewTests {
     private func run(status: String) -> ManagedRun {
         ManagedRun(id: "approved", terminal: "terminal", active: false, focusable: false, agents: [
             .init(assignment: "approved", role: "lead", model: "local", status: status,
-                  stage: "closed_success", started: 1, updated: 2, steps: [])
+                  stage: "closed_success", started: 1, updated: 2, steps: [], switches: [])
         ])
     }
 
@@ -28,7 +28,7 @@ struct RunCompletionReviewTests {
             #expect(throws: SprintIssue.self) { try invalid.approve(current: rejected, in: &data) }
         }
         let child = ManagedRun.Agent(assignment:"child",role:"scout",model:"local",status:"refused",
-                                     stage:"closed_refused",started:1,updated:2,steps:[])
+                                     stage:"closed_refused",started:1,updated:2,steps:[],switches:[])
         let partial = ManagedRun(id:report.id,terminal:report.terminal,active:false,focusable:false,agents:report.agents + [child])
         #expect(!partial.proposal)
         let review = RunCompletionReview(run: report, task: task, link: link, blocks: data.blocks)
