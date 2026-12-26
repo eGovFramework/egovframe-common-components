@@ -650,6 +650,9 @@ def environments():
 
 
 def main(args):
+    if args == ["gateway-guard"]:
+        require_online()
+        return True
     if args == ["environments"]:
         return list(environments())
     if (len(args)==2 and args[0]=="inspect") or (len(args)==3 and args[0]=='benchmark'):

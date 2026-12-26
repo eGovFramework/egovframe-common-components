@@ -229,6 +229,7 @@ private struct LLMNavigation: View {
     @ObservedObject var model: Model
     let selection: Int
     private var agents: Bool { MenuGroup.agent.routes.contains(selection) }
+    @ViewState private var capabilities = false
 
     var body: some View {
         ViewThatFits(in:.horizontal) {
@@ -257,6 +258,8 @@ private struct LLMNavigation: View {
             Label("환경 현황",systemImage:"gauge.with.dots.needle.50percent").tag(false)
             Label("에이전트",systemImage:"person.2").tag(true)
         }.labelsHidden().pickerStyle(.segmented).accessibilityLabel(model.llmPage.title + " 관리 화면")
+        Button("도구와 스킬", systemImage: "puzzlepiece.extension") { capabilities = true }
+            .sheet(isPresented: $capabilities) { CapabilityPanel(project: model.projectPath) }
     }
 }
 

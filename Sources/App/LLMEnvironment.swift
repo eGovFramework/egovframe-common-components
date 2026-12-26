@@ -110,6 +110,7 @@ struct LLMEnvironment: View {
         if remote {
             Section {
                 HStack {
+                    GatewayAccessButton()
                     Button("원격 SSH 점검 열기", systemImage: "cpu") { navigate(WorkPage.llm.rawValue) }
                     Button("저장된 점검 기록", systemImage: "clock") { navigate(WorkPage.llmLog.rawValue) }
                 }

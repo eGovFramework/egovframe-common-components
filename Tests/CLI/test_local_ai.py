@@ -16,6 +16,12 @@ class Endpoints(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def test_cloud_guard_requires_valid_development_policy(self):
+        self.assertTrue(ai.main(['gateway-guard']))
+        for policy in [('public', {'valid': True}), ('si', {'valid': True}), ('personal', {'unconfigured': True})]:
+            with patch.object(ai.network, 'read_profile', return_value=policy), self.assertRaises(ValueError):
+                ai.main(['gateway-guard'])
+
     def test_environment_inventory_separates_tunnel_and_does_not_contact_servers(self):
         bases=[ai.address(value) for value in ('localhost','127.0.0.1:18765','100.80.1.2')]
         providers={ai.provider(base):ai.entry(base,['vendor/a','vendor/b'],True) for base in bases}

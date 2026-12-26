@@ -272,6 +272,7 @@ struct RelayPanel: View {
             }
         }
         HStack(spacing: 12) {
+            GatewayAccessButton()
             if route == 61 {
                 let measured = accounts.lazy.filter { $0.remaining != nil }.count
                 WBMetric("잔여율 확인", value: "\(measured)곳", symbol: "chart.bar")
