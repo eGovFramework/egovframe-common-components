@@ -247,6 +247,7 @@ private struct ChannelSettings: View {
     @ObservedObject private var channel = NotificationChannel.shared
     @ViewState private var address=""
     @ViewState private var token=""
+    @ViewState private var reader=""
     @ViewState private var mode="꺼짐"
     @ViewState private var restricted=false
     @ViewState private var local=false
@@ -255,20 +256,27 @@ private struct ChannelSettings: View {
         Section("알림 전달") {
             Toggle("macOS 알림",isOn:$local)
             Picker("ntfy",selection:$mode) { ForEach(["꺼짐","발행","구독","양방향"],id:\.self) { Text($0) } }
-            TextField("https://서버/토픽",text:$address).onChange(of:address) { _,_ in qr=nil; restricted=false; token="" }
+            TextField("https://서버/토픽",text:$address).onChange(of:address) { _,_ in qr=nil; restricted=false; token=""; reader="" }
             if mode != "꺼짐" {
-                SecureField("인증 토큰 · 저장 시 키체인 사용",text:$token)
+                if mode != "구독" { SecureField("발행 토큰 · 쓰기 권한",text:$token) }
+                if mode != "발행" { SecureField("구독 토큰 · 읽기 권한",text:$reader) }
+                Text("토큰은 키체인에 저장합니다. 토픽별 최소 권한을 사용하세요.").font(.caption)
                 Toggle("읽기·쓰기 권한이 제한된 토픽임을 확인했습니다.",isOn:$restricted)
             }
             HStack {
                 Button("설정 저장") { Task {
-                    do { try await channel.configure(address:address,mode:mode,token:token,local:local,restricted:restricted); token="" }
+                    do { try await channel.configure(address:address,mode:mode,token:token,reader:reader,local:local,restricted:restricted); token=""; reader="" }
                     catch { channel.status=error.localizedDescription }
                 }}
                 Button("시험 발송") { Task {
                     do { try await channel.test(address,tokenRequired:channel.address == address && !address.isEmpty) }
                     catch { channel.status="전송 실패 · 주소와 인증을 확인하세요." }
-                }}.disabled(address.isEmpty)
+                }}.disabled(address.isEmpty || (channel.address==address && channel.mode=="구독"))
+                Button("주소 복사") {
+                    guard (try? NotificationChannel.endpoint(address)) != nil else { channel.status="토픽 주소를 확인하세요.";return }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(address,forType:.string)
+                }
                 Button("구독 QR") {
                     guard (try? NotificationChannel.endpoint(address)) != nil else { channel.status="토픽 주소를 확인하세요.";return }
                     let filter = CIFilter.qrCodeGenerator(); filter.message=Data(address.utf8)
@@ -278,6 +286,7 @@ private struct ChannelSettings: View {
                 }
             }
             if let qr { Image(nsImage:qr).interpolation(.none); Button("QR 가리기") { self.qr=nil } }
+            if !channel.subscriptionStatus.isEmpty { Text(channel.subscriptionStatus).font(.callout) }
             if !channel.status.isEmpty { Text(channel.status).font(.callout) }
         }.onAppear { address=channel.address; mode=channel.mode;local=channel.local }
     }

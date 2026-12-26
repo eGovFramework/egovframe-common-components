@@ -96,6 +96,15 @@ class EvidenceTests(unittest.TestCase):
         op.dispatch(self.db,'tick',{})
         self.assertIn('재등록',op.logs(self.db)[0]['status'])
 
+    def test_ntfy_reconnect_does_not_reopen_acknowledged_message(self):
+        data=dict(source='ntfy',key='1'*64,title='수신',urgent=True)
+        op.dispatch(self.db,'record',data)
+        op.dispatch(self.db,'ack',op.events(self.db)[0])
+        op.dispatch(self.db,'record',data)
+        self.assertFalse(op.events(self.db,True))
+        op.dispatch(self.db,'record',dict(data,key='2'*64))
+        self.assertEqual(['ntfy.'+'2'*64],[row['id'] for row in op.events(self.db,True)])
+
     def test_event_ack_cannot_hide_newer_event(self):
         op.emit(self.db,'test','source','수집 실패')
         first=op.events(self.db)[0]

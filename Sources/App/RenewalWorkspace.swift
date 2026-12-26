@@ -85,15 +85,16 @@ enum OperationsEvent {
         let channel = NotificationChannel.shared
         guard !channel.running else { return }
         channel.running = true
-        defer { channel.running = false }
+        channel.restartSubscription()
+        defer { channel.running = false; channel.stopSubscription() }
         while !Task.isCancelled {
             do {
                 let result = try await request("tick")
                 if !result.rows.isEmpty {
                     try await channel.deliver(result.rows)
                 }
-                try await channel.receiveIfNeeded()
-            } catch { channel.status = "수집 또는 통지 보류 · 연결과 권한을 확인하세요." }
+            } catch let error as NtfyTransport.Failure { channel.status = error.localizedDescription }
+            catch { channel.status = "수집 또는 통지 보류 · 연결과 권한을 확인하세요." }
             do { try await Task.sleep(for: .seconds(60)) } catch { return }
         }
     }
@@ -109,6 +110,12 @@ private final class NoNtfyRedirects: NSObject, URLSessionTaskDelegate {
 @MainActor final class NotificationChannel: ObservableObject {
     static let shared = NotificationChannel()
     @Published var status = ""
+    @Published private(set) var subscriptionStatus = ""
+    private var subscription: Task<Void,Never>?
+    private var publishing: Task<String,Error>?
+    private struct Access: Codable {
+        let publish, subscribe: String?
+    }
     var running = false
     @Published private(set) var address = UserDefaults.standard.string(forKey: "incidentTopic") ?? ""
     @Published private(set) var mode = UserDefaults.standard.string(forKey: "incidentMode") ?? "꺼짐"
@@ -128,10 +135,14 @@ private final class NoNtfyRedirects: NSObject, URLSessionTaskDelegate {
         "local.maru.ntfy." + SHA256.hash(data: Data(address.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    func configure(address next: String, mode nextMode: String, token: String, local notify: Bool, restricted: Bool) async throws {
+    func configure(address next: String, mode nextMode: String, token: String, reader: String, local notify: Bool, restricted: Bool) async throws {
+        let access = Access(publish: ["발행","양방향"].contains(nextMode) ? token:nil,
+                            subscribe: ["구독","양방향"].contains(nextMode) ? reader:nil)
         if nextMode != "꺼짐" {
             _ = try Self.endpoint(next)
-            guard restricted, !token.isEmpty else { throw SprintIssue("사건 통지용 접근 제한 토픽과 인증 토큰을 확인하세요.") }
+            guard restricted, [access.publish,access.subscribe].compactMap({$0}).allSatisfy({
+                !$0.isEmpty && $0.utf8.allSatisfy { (33...126).contains($0) }
+            }) else { throw SprintIssue("접근 제한 토픽과 각 방향의 인증 토큰을 확인하세요.") }
         }
         if notify {
             guard try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) else {
@@ -139,7 +150,7 @@ private final class NoNtfyRedirects: NSObject, URLSessionTaskDelegate {
             }
         }
         if nextMode != "꺼짐" {
-            try ModelKey.store(KeyTarget(service: service(next), base: "ntfy"), Data(token.utf8))
+            try ModelKey.store(KeyTarget(service: service(next), base: "ntfy"), try JSONEncoder().encode(access))
         }
         let defaults = UserDefaults.standard
         if next != address || nextMode == "꺼짐" {
@@ -150,7 +161,9 @@ private final class NoNtfyRedirects: NSObject, URLSessionTaskDelegate {
             }
             defaults.removeObject(forKey: "incidentCursor")
             defaults.removeObject(forKey: "incidentPublished")
+            defaults.removeObject(forKey: "incidentReceived")
         }
+        publishing?.cancel()
         mode = nextMode
         local = notify
         address = nextMode == "꺼짐" ? "" : next
@@ -158,37 +171,41 @@ private final class NoNtfyRedirects: NSObject, URLSessionTaskDelegate {
         defaults.set(mode, forKey: "incidentMode")
         defaults.set(local, forKey: "incidentLocal")
         status = "알림 설정 저장됨 · 앱 실행 중에만 자동 조회"
+        restartSubscription()
     }
 
-    private func remote(read: Bool, message: String = "", topic: String, authenticated: Bool = true) async throws -> Data {
-        var url = try Self.endpoint(topic)
-        if read {
-            let since = UserDefaults.standard.string(forKey: "incidentCursor") ?? "1h"
-            url = url.appendingPathComponent("json").appending(queryItems: [.init(name: "poll", value: "1"), .init(name: "since", value: since)])
+    private func transport(read: Bool) throws -> NtfyTransport {
+        var value: CFTypeRef?
+        let match: [String:Any] = [kSecClass as String:kSecClassGenericPassword,kSecAttrAccount as String:NSUserName(),
+                                   kSecAttrService as String:service(address),kSecReturnData as String:true]
+        guard SecItemCopyMatching(match as CFDictionary,&value)==errSecSuccess, let data=value as? Data,
+              let access=try? JSONDecoder().decode(Access.self,from:data),
+              let token=read ? access.subscribe : access.publish else {
+            throw SprintIssue("ntfy 방향별 인증 토큰을 다시 저장하세요.")
         }
-        var request = URLRequest(url: url, timeoutInterval: 12)
-        if authenticated {
-            var data: CFTypeRef?
-            let match: [String: Any] = [kSecClass as String:kSecClassGenericPassword,kSecAttrAccount as String:NSUserName(),
-                                        kSecAttrService as String:service(topic),kSecReturnData as String:true]
-            guard SecItemCopyMatching(match as CFDictionary, &data) == errSecSuccess, let bytes = data as? Data else {
-                throw SprintIssue("키체인에서 ntfy 자격을 확인할 수 없습니다.")
-            }
-            request.setValue("Bearer " + String(decoding: bytes, as: UTF8.self), forHTTPHeaderField: "Authorization")
-        }
-        if !read { request.httpMethod = "POST"; request.httpBody = Data(message.utf8) }
-        let (stream, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { throw SprintIssue("ntfy 요청 거절") }
-        var payload = Data()
-        for try await byte in stream {
-            guard payload.count < 1024 * 1024 else { throw SprintIssue("수신량 제한 초과 · 구독 이력 확인 필요") }
-            payload.append(byte)
-        }
-        return payload
+        return NtfyTransport(session:session,url:try Self.endpoint(address),token:token)
+    }
+
+    private func publish(_ message:String, urgent:Bool) async throws {
+        guard publishing == nil else { throw SprintIssue("발행 중입니다.") }
+        let writer=try transport(read:false)
+        let task=Task { try await writer.publish(message,urgent:urgent) }
+        publishing=task
+        defer { publishing=nil }
+        let id=try await task.value
+        guard !task.isCancelled else { throw CancellationError() }
+        let defaults=UserDefaults.standard
+        let sent=defaults.stringArray(forKey:"incidentPublished") ?? []
+        defaults.set(Array((sent+[id]).suffix(256)),forKey:"incidentPublished")
     }
 
     func test(_ topic: String, tokenRequired: Bool) async throws {
-        _ = try await remote(read: false, message: "WorkBench 알림 연결 시험", topic: topic, authenticated: tokenRequired)
+        if tokenRequired {
+            try await publish("WorkBench 알림 연결 시험",urgent:false)
+        } else {
+            let writer=NtfyTransport(session:session,url:try Self.endpoint(topic),token:nil)
+            _ = try await writer.publish("WorkBench 알림 연결 시험",urgent:false)
+        }
         status = "서버 접수 · 휴대폰의 실제 알림 수신을 확인하세요."
     }
 
@@ -204,31 +221,66 @@ private final class NoNtfyRedirects: NSObject, URLSessionTaskDelegate {
             try await UNUserNotificationCenter.current().add(.init(identifier: "operations."+rows[0].id, content: item, trigger: nil))
         }
         if !incoming.isEmpty && (mode == "발행" || mode == "양방향") {
-            let selected=address
-            let response = try await remote(read: false, message: message, topic: selected)
-            guard selected == address, let object = try JSONSerialization.jsonObject(with: response) as? [String:Any],
-                  let id = object["id"] as? String else { throw SprintIssue("발행 확인 보류") }
-            let defaults = UserDefaults.standard
-            let sent = defaults.stringArray(forKey:"incidentPublished") ?? []
-            defaults.set(Array((sent+[id]).suffix(256)),forKey:"incidentPublished")
+            try await publish(message,urgent:incoming.contains(where:\.warning))
         }
         let counts = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.count ?? 0) })
         _ = try await OperationsEvent.request("delivered", ["counts":counts])
     }
 
-    func receiveIfNeeded() async throws {
-        guard mode == "구독" || mode == "양방향" else { return }
-        let selected = address
-        let payload = try await remote(read: true, topic: selected)
-        let defaults = UserDefaults.standard
-        for line in payload.split(separator: 10) {
-            guard selected == address else { return }
-            guard let obj = try JSONSerialization.jsonObject(with: Data(line)) as? [String:Any], obj["event"] as? String == "message",
-                  let id = obj["id"] as? String, id.wholeMatch(of: #/[a-zA-Z0-9_-]{1,64}/#) != nil else { continue }
-            if !(defaults.stringArray(forKey: "incidentPublished") ?? []).contains(id) && id != defaults.string(forKey: "incidentCursor") {
-                _ = try await OperationsEvent.request("record", ["source":"ntfy", "key":id, "title":"ntfy 구독 메시지 · 원본 앱에서 확인", "urgent":(obj["priority"] as? Int ?? 0) >= 4])
+    func stopSubscription() {
+        subscription?.cancel()
+        subscription=nil
+        subscriptionStatus=""
+    }
+
+    func restartSubscription() {
+        stopSubscription()
+        guard running, mode == "구독" || mode == "양방향" else { return }
+        subscription=Task { await listen() }
+    }
+
+    private func listen() async {
+        let defaults=UserDefaults.standard
+        var delay=2
+        while !Task.isCancelled {
+            do {
+                let reader=try transport(read:true)
+                let cursor=defaults.string(forKey:"incidentCursor")
+                subscriptionStatus="ntfy 구독 연결 중"
+                var recent=defaults.stringArray(forKey:"incidentReceived") ?? []
+                try await reader.subscribe(since:cursor,seen:Set(recent)) { item in
+                    try Task.checkCancellation()
+                    if item.event=="open" {
+                        delay=2
+                        subscriptionStatus=cursor == nil ? "연결됨 · 최근 1시간부터 수신" : "연결됨 · 마지막 메시지 이후 복구 요청 · 보관 만료 구간은 확인 불가"
+                        return
+                    }
+                    let pending=await publishing?.result
+                    try Task.checkCancellation()
+                    let echoed=(try? pending?.get()) == item.id || (defaults.stringArray(forKey:"incidentPublished") ?? []).contains(item.id)
+                    if !echoed && item.id != defaults.string(forKey:"incidentCursor") {
+                        _ = try await OperationsEvent.request("record", ["source":"ntfy", "key":reader.eventKey(item.id),
+                            "title":"ntfy 구독 메시지 · 원본 앱에서 확인", "urgent":(item.priority ?? 0)>=4])
+                    }
+                    try Task.checkCancellation()
+                    recent.append(item.id)
+                    if recent.count>256 { recent.removeFirst() }
+                    defaults.set(recent,forKey:"incidentReceived")
+                    defaults.set(item.id, forKey:"incidentCursor")
+                }
+            } catch {
+                if Task.isCancelled { return }
+                if let failure=error as? NtfyTransport.Failure {
+                    subscriptionStatus=failure.localizedDescription
+                    if case .denied=failure { return }
+                    if case .limited=failure { delay=60 }
+                } else if let issue=error as? SprintIssue {
+                    subscriptionStatus=issue.localizedDescription
+                    return
+                } else { subscriptionStatus="ntfy 연결 끊김 · 재연결 대기" }
+                do { try await Task.sleep(for:.seconds(delay)) } catch { return }
+                delay=min(delay*2,120)
             }
-            defaults.set(id, forKey: "incidentCursor")
         }
     }
 }

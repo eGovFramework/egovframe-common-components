@@ -20,6 +20,15 @@ struct RenewalWorkspaceTests {
         #expect(store.data.tasks.count==1)
     }
 
+    @Test func topicScopedMessageIdentities() throws {
+        let one = NtfyTransport(session:.shared,url:try NotificationChannel.endpoint("https://example.org/one"),token:nil)
+        let two = NtfyTransport(session:.shared,url:try NotificationChannel.endpoint("https://example.org/two"),token:nil)
+        let refreshed = NtfyTransport(session:.shared,url:one.url,token:"other")
+        #expect(one.eventKey("id") != two.eventKey("id"))
+        #expect(one.eventKey("id") == refreshed.eventKey("id"))
+        #expect(one.eventKey("id") != one.eventKey("id2"))
+    }
+
     @Test func topicBoundaries() throws {
         for invalid in ["http://example.org/private", "https://example.org/a/b", "https://host/topic?token=1", "https://name@host/topic", "https://host/t%2Fother"] {
             #expect(throws: SprintIssue.self) { try NotificationChannel.endpoint(invalid) }
