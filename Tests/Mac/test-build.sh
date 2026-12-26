@@ -8,7 +8,7 @@ repo="$work/작업 repo"
 mkdir -p "$repo/Sources" "$repo/Resources" "$work/bin"
 cp build.sh Makefile "$repo/"
 cp -R Sources/CLI Sources/App Sources/Helpers "$repo/Sources/"
-cp Resources/Info.plist Resources/AppIcon.icns "$repo/Resources/"
+cp Resources/Info.plist Resources/AppIcon.icns Resources/FolderView.applescript "$repo/Resources/"
 cp -R Resources/Policies "$repo/Resources/"
 cat > "$work/bin/swiftc" <<'STUB'
 #!/bin/bash
@@ -112,4 +112,5 @@ done
 STUB_LABEL=policy make build > "$work/log"
 expect policy
 [[ -s "$app/Contents/Resources/maru-install-v1.json" ]]
+cmp Resources/FolderView.applescript "$app/Contents/Resources/FolderView.applescript"
 echo 'Missing, broken and connected policy branches PASS'

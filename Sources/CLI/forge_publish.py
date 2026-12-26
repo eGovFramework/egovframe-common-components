@@ -23,7 +23,7 @@ def draft(req):
         body = body.strip()
     require(body.strip() and len(body) <= 32000 and len(title) <= 200 and not re.search(r'[\x00-\x1f\x7f]', title), '제목은 한 줄 200자, 본문은 1~32,000자로 입력하세요.')
     value = title+'\n'+body
-    require(not re.search(r'(?i)(?:\b(?:glpat-|gh[pousr]_|github_pat_|AKIA|sk-)[\w-]{12,}|-----BEGIN [\w ]*PRIVATE KEY|://[^/\s]+:[^/\s]+@|(?:password|token|secret|api[_-]?key)\s*[:=]\s*\S+|/Users/[^/\s]+/)', value),
+    require(not re.search(r'(?i)(?:\b(?:glpat-|gh[pousr]_|github_pat_|AKIA|sk-)[\w-]{12,}|-----BEGIN [\w ]*PRIVATE KEY|://[^/\s]+:[^/\s]+@|(?:password|token|secret|api[_-]?key)\s*[:=]\s*\S+|/(?:Users|home)/[^/\s]+/)', value),
             '키·인증 정보·개인 경로를 제거하세요.')
     require(not re.search(r'(?im)^\s*/[a-z]+\b', value), '슬래시 명령은 공식 화면에서 별도로 검토하세요.')
     require(req.get('close') is True or not re.search(r'(?i)\b(?:clos(?:e[sd]?|ing)|fix(?:es|ed|ing)?|resolv(?:e[sd]?|ing)|implement(?:s|ed|ing)?)\s*:?\s*(?:\S*#|https?://)', value), '이슈 자동 종료 문구를 별도로 승인하세요.')

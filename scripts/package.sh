@@ -56,6 +56,7 @@ sources = {p.relative_to(cli): p for p in cli.rglob("*")
            if "__pycache__" not in p.parts and p.name != ".DS_Store" and p.is_file()}
 sources.update({Path(p.name): p for p in Path("Resources/Policies").glob("*.json")})
 sources[Path("MaruMoon.icns")] = Path("Resources/AppIcon.icns")
+sources[Path("FolderView.applescript")] = Path("Resources/FolderView.applescript")
 resources = contents / "Resources"
 expected = set(sources) | {Path("apple-touch-icon.png"), Path("icon-192.png"), Path("icon-512.png")}
 actual = {p.relative_to(resources) for p in resources.rglob("*") if not p.is_dir()}

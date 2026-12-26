@@ -95,12 +95,18 @@ struct ExpertCorrectionPanel: View {
         }
     }
 
+    private func comparison(_ finding: ExpertFinding, old: ExpertReference, facts: [ExpertFact]) -> String {
+        func describe(_ fact: ExpertFact) -> String { "\(fact.state.rawValue) · \(fact.observed)" }
+        let before = finding.facts.filter { $0.reference == old }.map(describe).joined(separator: " / ")
+        let after = facts.filter { $0.ruleID == finding.id }.map(describe).joined(separator: " / ")
+        return "\(finding.rule.title) · \(before) → \(after.isEmpty ? "근거 없음" : after)"
+    }
+
     @ViewBuilder private func preview(_ old: ExpertReference, _ item: KnowledgeEvidence) -> some View {
         let facts = ExpertReceipt.facts(item, target: report.target, at: Date())
-        ForEach(report.findings.filter { $0.facts.contains { $0.reference == old } }) { finding in
-            let before = finding.facts.filter { $0.reference == old }.map { $0.state.rawValue + " · " + $0.observed }
-            let after = facts.filter { $0.ruleID == finding.id }.map { $0.state.rawValue + " · " + $0.observed }
-            Text(finding.rule.title + " · " + before.joined(separator: " / ") + " → " + (after.isEmpty ? "근거 없음" : after.joined(separator: " / ")))
+        let affected = report.findings.filter { finding in finding.facts.contains { $0.reference == old } }
+        ForEach(affected) { finding in
+            Text(verbatim: comparison(finding, old: old, facts: facts))
         }
         Text(verbatim: item.hit.text).textSelection(.enabled)
         TextField("확인 담당자 (80자 이내)", text: $reviewer)

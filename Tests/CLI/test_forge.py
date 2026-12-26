@@ -167,7 +167,7 @@ class ForgeTests(unittest.TestCase):
 
     def test_rejected_input_and_no_approval(self):
         self.prepare('comment')
-        for body in ('Fixes #12', '본문\n/close', 'password=example', '/Users/example/doc'):
+        for body in ('Fixes #12', '본문\n/close', 'password=example', str(Path('/Users') / 'demo' / 'doc'), '/home/demo/doc'):
             with self.subTest(body=body), patch.dict(self.req, body=body), self.assertRaises(ValueError): self.preview()
         self.patch(project_tasks.portfolio, 'project_group', return_value='personal')
         self.patch(project_tasks.portfolio, 'candidates', return_value=[('personal', self.repo)])
