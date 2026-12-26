@@ -1,0 +1,166 @@
+"""Bounded, read-only repository discovery. Never evaluate workspace patterns or manifests."""
+from collections import deque
+from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
+import os
+from pathlib import Path
+import re
+
+
+SKIP = set('node_modules vendor vendors third_party third-party Pods Carthage DerivedData build dist out target bin obj coverage generated __pycache__ venv env cache .cache .build'.split())
+EXAMPLES = set('example examples samples sample fixtures __fixtures__ demo demos'.split())
+MANIFESTS = set('''Package.swift Podfile pom.xml build.gradle build.gradle.kts build.sbt settings.gradle settings.gradle.kts
+package.json deno.json pyproject.toml requirements.txt setup.py Pipfile environment.yml tox.ini go.mod go.work Cargo.toml
+CMakeLists.txt meson.build configure.ac Gemfile composer.json pubspec.yaml platformio.ini west.yml prj.conf
+mix.exs rebar.config renv.lock Project.toml build.zig WORKSPACE WORKSPACE.bazel MODULE.bazel flake.nix
+Chart.yaml dbt_project.yml Dockerfile Makefile Taskfile.yml justfile ansible.cfg mkdocs.yml pnpm-workspace.yaml
+CMakePresets.json global.json environment.yaml .nvmrc .node-version .java-version .python-version .ruby-version
+.php-version .swift-version .go-version .tool-versions .mise.toml mise.toml .terraform-version rust-toolchain.toml'''.split())
+PROJECTS = ('.csproj','.vbproj','.fsproj','.sln','.slnx','.gemspec','.rockspec')
+LOCKS = set('''Package.resolved Gemfile.lock pubspec.lock composer.lock Cargo.lock go.sum go.work.sum packages.lock.json
+package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb uv.lock poetry.lock Pipfile.lock
+renv.lock Manifest.toml flake.lock .terraform.lock.hcl Podfile.lock gradle.lockfile'''.split())
+SOURCE = set('''.java .kt .kts .scala .swift .m .mm .js .jsx .ts .tsx .vue .mjs .cjs .py .go .rs .cs .fs .vb
+.c .cpp .cc .cxx .h .hpp .rb .php .dart .ino .ps1 .psm1 .sh .bash .zsh .md .rst .sql .ipynb .tf .tfvars
+.ex .exs .erl .lua .R .r .jl .zig .bzl .nix .jar .gemspec .rockspec'''.split())
+MAX_FILES, MAX_DEPTH, MAX_MODULES = 20000, 12, 64
+
+
+@dataclass
+class Module:
+    path: Path
+    files: set = field(default_factory=set)
+    sources: dict = field(default_factory=dict)
+    xcode: str = ''
+    partial: set = field(default_factory=set)
+    optional: bool = False
+    jars: dict = field(default_factory=dict)
+    package: str = ''
+    dependencies: set = field(default_factory=set)
+
+
+def _source(path, ext):
+    if ext and ext not in SOURCE:
+        return ''
+    try:
+        with path.open('rb') as stream:
+            sample = stream.read(512)
+    except OSError:
+        return ''
+    if b'\0' in sample:
+        return ''
+    if ext == '.ts' and re.search(br'<(?:\?xml|!DOCTYPE\s+TS|TS\b)', sample):
+        return ''
+    if b'Code generated' in sample and b'DO NOT EDIT' in sample:
+        return ''
+    if not ext:
+        if re.match(br'^#![^\n]*\b(?:ba|z|k|da)?sh\b',sample):
+            return '.sh'
+        if re.match(br'^#![^\n]*\bpython[0-9.]*\b',sample):
+            return '.py'
+    return ext
+
+
+def discover(root, digest):
+    """Assign each source to the closest manifest. Do not descend into other worktrees."""
+    base = Module(root)
+    modules = [base]
+    pending = deque([(root,base,0)])
+    budget = MAX_FILES
+    while pending:
+        folder, owner, depth = pending.popleft()
+        if depth and os.path.lexists(folder/'.git'):
+            continue
+        files, children, xcode = set(), [], ''
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if budget <= 0:
+                        base.partial.add('.')
+                        pending.clear()
+                        break
+                    budget -= 1
+                    name = entry.name
+                    if not name.isprintable() or entry.is_symlink():
+                        continue
+                    if entry.is_file(follow_symlinks=False):
+                        files.add(name)
+                    elif entry.is_dir(follow_symlinks=False):
+                        if name.endswith(('.xcodeproj','.xcworkspace')):
+                            xcode = min(xcode,name) if xcode else name
+                        elif name not in SKIP and not name.startswith('.'):
+                            children.append(name)
+        except OSError:
+            owner.partial.add(str(folder.relative_to(owner.path)))
+            continue
+        # A solution owns its nested project targets, unless they also declare a separate build.
+        dotnet = any(n.endswith(PROJECTS) for n in files) and not any(n.endswith(('.sln','.slnx')) for n in owner.files)
+        if depth and (files & MANIFESTS or xcode or dotnet or folder.name.lower() in EXAMPLES):
+            if len(modules) >= MAX_MODULES:
+                base.partial.add('.')
+                continue
+            owner = Module(folder,optional=owner.optional or folder.name.lower() in EXAMPLES)
+            modules.append(owner)
+        if folder == owner.path:
+            owner.files, owner.xcode = files, xcode
+        for name in sorted(files):
+            path = folder/name
+            if name in LOCKS or name.endswith('.lock'):
+                # Also covers binary/large locks. Replacement or in-place edits invalidate approval.
+                info = path.lstat()
+                digest.update(os.fsencode(path)+f':{info.st_ino}:{info.st_size}:{info.st_ctime_ns}'.encode())
+            ext = path.suffix
+            if ext=='.jar':
+                jar = re.fullmatch(r'(.+?)-([0-9]+(?:\.[0-9]+)+)(?:[.-][\w.]+)?\.jar',name)
+                if jar:
+                    owner.jars.setdefault(jar[1],set()).add(jar[2])
+                continue
+            if ext in owner.sources or name.startswith('.') or name in MANIFESTS or name in LOCKS:
+                continue
+            if ext in ('.js','.jsx','.mjs','.cjs') and 'Sources' in folder.relative_to(owner.path).parts:
+                continue  # Bundled web assets are not evidence that a Node installation is required.
+            kind = ext if ext in PROJECTS else _source(path,ext)
+            if kind:
+                owner.sources.setdefault(kind,str(path.relative_to(owner.path)))
+        if children and depth >= MAX_DEPTH:
+            owner.partial.add(str(folder.relative_to(owner.path)))
+        elif budget:
+            pending.extend((folder/name,owner,depth+1) for name in sorted(children))
+    return modules
+
+
+def workspace_patterns(package, yaml):
+    """Only match paths already discovered inside the worktree; never glob the filesystem."""
+    entries = package.get('workspaces',[])
+    if isinstance(entries,dict):
+        entries = entries.get('packages')
+    if not isinstance(entries,list) or len(entries)>128:
+        return None
+    if yaml:
+        block = re.search(r'^packages:[ \t]*\n((?:[ \t]+-[^\n]*\n?)+)',yaml,re.M)
+        if not block:
+            return None
+        entries = entries+[s.strip()[1:].strip().strip("'\"") for s in block[1].splitlines()]
+    if len(entries)>128:
+        return None
+    patterns = []
+    for entry in entries:
+        if not isinstance(entry,str) or len(entry)>256 or not re.fullmatch(r'[\w./*-]+',entry):
+            return None
+        parts = Path(entry).parts
+        if not parts or '..' in parts or '**' in parts or entry.startswith('/'):
+            return None
+        patterns.append(parts)
+    return patterns
+
+
+def workspace_manager(folder, rules):
+    for root,patterns,manager in reversed(rules):
+        if root not in folder.parents:
+            continue
+        if patterns is None:
+            return False
+        parts = folder.relative_to(root).parts
+        if any(len(pattern)==len(parts) and all(fnmatchcase(s,p) for s,p in zip(parts,pattern)) for pattern in patterns):
+            return manager
+    return None

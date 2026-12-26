@@ -50,7 +50,8 @@ class ProjectCheckTests(unittest.TestCase):
         rows = {r['label']:r for r in report['rows']}
         for label in ('Node.js','vue'):
             self.assertEqual(rows[label]['state'],'different')
-        for label in ('MARU_KEY','pnpm','MCP','CI/CD','작업 지침'):
+        self.assertEqual(rows['CI/CD']['state'],'unknown')
+        for label in ('MARU_KEY','pnpm','MCP','작업 지침'):
             self.assertEqual(rows[label]['state'],'ready')
         self.assertEqual(rows['PostgreSQL']['route'],13)
         self.assertFalse(report['java'])
@@ -138,7 +139,7 @@ class ProjectCheckTests(unittest.TestCase):
                           'Clang':('Sources/Helpers/run.c',False)})
         self.assertEqual([c['command'] for c in report['commands']],['make build','make test-cli'])
 
-    def test_sources_scan_ignores_links_depth_and_bundled_scripts(self):
+    def test_sources_scan_finds_deep_code_but_ignores_links_and_bundled_scripts(self):
         outside = self.root/'outside'
         outside.mkdir()
         (outside/'App.swift').touch()
@@ -146,7 +147,7 @@ class ProjectCheckTests(unittest.TestCase):
         self.write('Sources/App/Deep/tool.py','')
         (self.project/'Sources/Linked').symlink_to(outside)
         (self.project/'Sources/App.swift').symlink_to(outside/'App.swift')
-        self.assertEqual(pc.inspect(self.project,{})['stack'],[])
+        self.assertEqual(pc.inspect(self.project,{})['stack'],['Python'])
         (self.project/'Sources').rename(self.root/'moved')
         (self.project/'Sources').symlink_to(self.root/'moved')
         self.assertEqual(pc.portfolio.source_files(self.project),({},[]))
@@ -159,6 +160,8 @@ class ProjectCheckTests(unittest.TestCase):
         self.assertEqual({k:rows[k]['required'] for k in ('Swift','Python','Node.js')},
                          {'Swift':True,'Python':False,'Node.js':False})
         self.write('CMakeLists.txt','project(demo)')
+        self.assertIn('Node.js',pc.inspect(self.project,{})['stack'])
+        self.write('Sources/App/hook.ts','<?xml version="1.0"?><TS version="2.1"/>')
         self.assertNotIn('Node.js',pc.inspect(self.project,{})['stack'])
 
     def test_nested_dotnet_project_matches_inventory(self):
@@ -166,7 +169,8 @@ class ProjectCheckTests(unittest.TestCase):
         report = pc.inspect(self.project,{})
         self.assertIn('.NET',report['stack'])
         self.assertEqual([c['command'] for c in report['commands']],
-                         ['dotnet build Sources/App/App.csproj','dotnet test Sources/App/App.csproj'])
+                         ['dotnet build','dotnet test'])
+        self.assertEqual({c['module'] for c in report['commands']},{'Sources/App'})
         self.write('Demo.sln','Microsoft Visual Studio Solution File')
         self.assertEqual([c['command'] for c in pc.inspect(self.project,{})['commands']],['dotnet build','dotnet test'])
 
@@ -217,8 +221,8 @@ class ProjectCheckTests(unittest.TestCase):
         for report, state in ((before,'configure'),(after,'ready')):
             rows = {r['label']:r for r in report['rows']}
             self.assertEqual((report['ready'],report['required']),(1,1))
-            for label in ('가상환경','CI/CD'):
-                self.assertEqual(rows[label]['state'],state)
+            self.assertEqual(rows['가상환경']['state'],state)
+            self.assertEqual(rows['CI/CD']['state'],'unknown')
         self.assertEqual(after['commands'][0]['argv'][0],'.venv/bin/python')
 
     def test_reject_outside_and_unapproved_paths(self):

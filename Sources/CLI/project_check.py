@@ -15,36 +15,20 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import container_tools as ct
 import portfolio
+import project_languages
+import project_modules as modules
+import project_versions as versions
 import runtime
 import workbench as w
 
 
-VERSION = r'(?:temurin-|zulu-|v)?\d{1,5}(?:\.\d{1,5}){0,3}(?:\+[0-9.]+)?'
+VERSION = versions.VERSION
 CONSTRAINT = r'(?:[~^<>=]{0,2}\s*' + VERSION + r'(?:\.x)?)(?:[, ]+\s*[<>=]{1,2}\s*' + VERSION + r')*'
 
 
 def compatible(actual, requested):
-    """Only compare numeric pins and simple ranges. Unknown syntax isn't a mismatch."""
-    if not re.fullmatch(VERSION, actual) or not re.fullmatch(CONSTRAINT, requested):
-        return None
-    def parts(value):
-        return tuple(map(int, re.findall(r'\d+', value.split('+')[0])))
-    current = parts(actual)
-    for op, version in re.findall(r'([~^<>=]{0,2})\s*(' + VERSION + r')', requested):
-        target = parts(version)
-        left, right = current + (0,)*(4-len(current)), target + (0,)*(4-len(target))
-        if op in ('~', '^'):
-            width = min(len(target), 2) if op == '~' else next((i+1 for i,v in enumerate(target) if v),len(target))
-            matches = left >= right and left[:width] == right[:width]
-        elif op in ('', '=', '=='):
-            matches = left[:len(target)] == target
-        elif op in ('>', '>=', '<', '<='):
-            matches = {'>':left>right, '>=':left>=right, '<':left<right, '<=':left<=right}[op]
-        else:
-            return None
-        if not matches:
-            return False
-    return True
+    state = versions.compare(actual,[requested],'')
+    return {'ready':True,'different':False}.get(state)
 
 
 def regular(folder, name):
@@ -93,21 +77,72 @@ def inspect(folder, active=None):
         except (ValueError, OSError, subprocess.TimeoutExpired):
             active = {}
     rows, commands, stack = [], [], []
-    files, xcode = set(), ''
-    with os.scandir(folder) as entries:
-        for entry in entries:
-            if entry.is_file(follow_symlinks=False):
-                files.add(entry.name)
-            elif entry.name.endswith('.xcodeproj') and entry.is_dir(follow_symlinks=False):
-                xcode = entry.name if not xcode else min(xcode,entry.name)
-    names = sorted(files)
     digest = hashlib.sha256(os.fsencode(folder))
+    java = False
+    inherited = {}
+    workspaces = []
+    inventory = modules.discover(folder,digest)
+
+    @lru_cache(maxsize=1)
+    def developer_dir():
+        return _developer_dir()
+
+    for module in inventory:
+        relative = str(module.path.relative_to(folder))
+        pins = {}
+        for ancestor in module.path.parents:
+            if ancestor in inherited:
+                pins = inherited[ancestor]
+                break
+        local, candidates, labels, declared, jvm = _inspect_module(module,relative,active,digest,developer_dir,pins,workspaces)
+        inherited[module.path] = declared
+        rows.extend(local)
+        java |= jvm
+        stack.extend(label for label in labels if label not in stack)
+        for entry in candidates:
+            entry.update(id=str(len(commands)),module=relative)
+            if relative!='.':
+                entry['kind'] = relative+' · '+entry['kind']
+            commands.append(entry)
+    fingerprint = digest.digest()
+    for entry in commands:
+        entry['token'] = hashlib.sha256(fingerprint+json.dumps(entry).encode()).hexdigest()
+    required = [row for row in rows if row['required']]
+    by_package = {}
+    for module in inventory:
+        if module.package:
+            by_package.setdefault(module.package,[]).append(str(module.path.relative_to(folder)))
+    graph = {str(m.path.relative_to(folder)): sorted(path for key in m.dependencies for path in by_package.get(key,()))
+             for m in inventory if m.package}
+    return dict(rows=rows,java=java,stack=stack,commands=commands,dependencies=graph,
+                required=len(required),ready=sum(row['state']=='ready' for row in required))
+
+
+def _inspect_module(module,relative,active,digest,developer_dir,inherited,workspaces):
+    folder,files,xcode = module.path,module.files,module.xcode
+    names = sorted(files)
+    rows,commands,stack = [],[],[]
     info = folder.stat()
-    digest.update(f'{info.st_dev}:{info.st_ino}'.encode())
+    digest.update(os.fsencode(folder)+f'{info.st_dev}:{info.st_ino}'.encode())
     cache = {}
 
-    def add(label, source, detail, state='unknown', required=True, route=0):
-        rows.append(dict(label=label, source=source, detail=detail, state=state, required=required, route=route))
+    def path(name):
+        return name if relative=='.' else relative+'/'+name
+
+    def add(label, source, detail, state='unknown', required=True, route=0, *, evidence=None, action='', **fields):
+        if relative!='.' and state=='na':
+            return
+        source = path(source)
+        if module.optional:
+            required = False
+            detail = '예제 · '+detail
+        if not action and state not in ('ready','na'):
+            action = {'missing':'프로젝트용 도구 선택 후 재점검','different':'이 작업 폴더의 버전 선택 후 재점검',
+                      'configure':'프로젝트 설정 확인 후 재점검'}.get(state,'근거와 요구 조건 확인')
+        if action:
+            detail += ' · '+action
+        rows.append(dict(label=label,source=source,detail=detail,state=state,required=required,route=route,
+                         module=relative,evidence=evidence or [dict(file=source,line=1)],action=action,**fields))
 
     def read(name):
         if name not in cache:
@@ -141,22 +176,18 @@ def inspect(folder, active=None):
     def suffix(*extensions):
         return next((n for n in names if n.endswith(extensions)), '')
 
-    sources, unreadable = portfolio.source_files(folder)
-    for name in unreadable:
-        add('소스 폴더',name,'읽을 수 없어 소스 종류를 확인하지 못함 · 폴더 권한 확인 필요',required=False)
+    sources = module.sources
+    for name in sorted(module.partial):
+        add('소스 폴더',name,'분석 일부 · 탐색 한도 또는 읽기 권한 확인',required=False)
 
     def nested(*extensions):
         return min((sources[e] for e in extensions if e in sources), default='')
 
-    # Without a root manifest, Sources is the only evidence of the toolchain.
-    # With one, a helper script there does not make another toolchain mandatory.
+    # A helper script under an existing product manifest does not mandate another runtime.
     declared_root = bool(xcode or first('Package.swift','package.json','pom.xml','build.gradle','build.gradle.kts',
-                                        'go.mod','Cargo.toml','CMakeLists.txt','pyproject.toml','requirements.txt')
+                                        'go.mod','Cargo.toml','CMakeLists.txt','pyproject.toml','requirements.txt',
+                                        'composer.json','Gemfile','pubspec.yaml','platformio.ini','meson.build','build.sbt')
                          or suffix('.sln','.slnx','.csproj','.fsproj','.vbproj','.pro'))
-
-    @lru_cache(maxsize=1)
-    def developer_dir():
-        return _developer_dir()
 
     @lru_cache(maxsize=None)
     def executable(name):
@@ -181,36 +212,62 @@ def inspect(folder, active=None):
             target = executable(args[0]).resolve()
             stat = target.stat()
             digest.update(os.fsencode(target)+f':{stat.st_ino}:{stat.st_mtime_ns}'.encode())
-        commands.append(dict(id=str(len(commands)),kind=kind,source=source,argv=args,
+        commands.append(dict(kind=kind,source=path(source),argv=args,
                              command=' '.join(args),available=available))
 
     pins = {}
-    for name, key in (('.nvmrc','node'),('.node-version','node'),('.java-version','java'),
-                      ('.python-version','python'),('.go-version','go'),('.swift-version','swift')):
+    def pin(key,name,value,line=1):
+        key = {'nodejs':'node','golang':'go','rustc':'rust'}.get(key,key)
+        values = pins.setdefault(key,[])
+        if len(values)<16:
+            values.append((path(name),line,value.strip()))
+        elif len(values)==16:
+            values.append((path(name),line,''))
+            add('버전 선언',name,'분석 일부 · 중복 선언 한도 초과')
+
+    for name,key in (('.nvmrc','node'),('.node-version','node'),('.java-version','java'),
+                     ('.python-version','python'),('.go-version','go'),('.swift-version','swift'),
+                     ('.ruby-version','ruby'),('.php-version','php'),('.terraform-version','terraform')):
         if name in files:
-            pins[key] = (name, read(name).strip())
-    for key, value in re.findall(r'^([\w-]+)\s+([^\s#]+)',read('.tool-versions'),re.M):
-        pins[{'nodejs':'node','golang':'go'}.get(key,key)] = ('.tool-versions',value)
+            pin(key,name,read(name))
+    for number,line in enumerate(read('.tool-versions').splitlines(),1):
+        match = re.match(r'\s*([\w-]+)\s+([^#]+)',line)
+        if match:
+            pin(match[1],'.tool-versions',match[2],number)
     for name in ('mise.toml','.mise.toml','mise.local.toml','.mise.local.toml'):
         tools = False
-        for line in read(name).splitlines():
+        for number,line in enumerate(read(name).splitlines(),1):
             if line.strip().startswith('['):
-                tools = line.strip().split('#')[0].strip() == '[tools]'
+                tools = line.partition('#')[0].strip()=='[tools]'
             match = re.match(r'''\s*([\w-]+)\s*=\s*["']([^"']+)["']''',line)
             if tools and match:
-                pins[match[1]] = (name,match[2])
+                pin(match[1],name,match[2],number)
+            elif tools and '=' in line and not line.lstrip().startswith('#'):
+                add('버전 선언',name,f'분석 일부 · {number}행 동적 도구 설정')
+    declarations = dict(inherited,**pins)
+    used = set()
 
-    def tool(key, source, label=None, exe=None, version='', required=True, route=10):
+    def tool(key, source, label=None, exe=None, version='', required=True, route=10, extra=()):
         exe = exe or key
-        pin = pins.pop(key,None)
-        if pin:
-            source, version = pin
+        used.add(key)
+        specs = list(declarations.get(key,()))
+        if key in pins:
             required = True
-        requested = version.strip() if isinstance(version,str) else ''
-        if key == 'java' and requested == '1.8':
-            requested = '8'
+            source = source or pins[key][0][len(path('')):]
+        for file,value in [(source,version),*extra]:
+            if value=='':
+                continue
+            if len(specs)>=32:
+                specs.append((path(file),1,''))
+                add('버전 선언',file,'분석 일부 · 선언 한도 초과')
+                break
+            value = value.strip() if isinstance(value,str) else ''
+            text = cache.get(file,'')
+            needle = value.lstrip('>=') if value.startswith('>=') and value not in text else value
+            offset = text.find(needle)
+            specs.append((path(file),text.count('\n',0,max(0,offset))+1,value))
         current = active.get(key,'')
-        if not re.fullmatch(VERSION,current):
+        if not isinstance(current,str) or not re.fullmatch(VERSION,current):
             current = ''
         available = current or found(exe)
         detail = '홈 '+current if current else ('실행 파일 확인' if available else '실행 파일 없음')
@@ -222,13 +279,26 @@ def inspect(folder, active=None):
                 state, detail = 'unknown', 'macOS 실행 경로만 확인 · 개발 도구 선택 확인 필요'
         elif not current and exe in ('java','javac','python3') and shutil.which(exe) == '/usr/bin/'+exe:
             state, detail = 'unknown', 'macOS 기본 경로 · 실제 설치 확인 필요'
-        if requested:
-            safe = len(requested)<=64 and re.fullmatch(CONSTRAINT,requested)
-            detail = ('요구 '+requested if safe else '요구 버전 형식 확인 필요')+' · '+detail
-            if available:
-                match = compatible(current,requested) if safe else None
-                state = 'unknown' if match is None else ('ready' if match else 'different')
-        add(label or key,source,detail,state,required,route)
+        evidence = []
+        requested = []
+        for file,line,value in specs:
+            value = '8' if key=='java' and value=='1.8' else value
+            requested.append(value)
+            safe = value if versions.ranges(value,key) is not None else ''
+            evidence.append(dict(file=file,line=line,requested=safe))
+        action = ''
+        if evidence:
+            requirement = ' / '.join(f"{e['file']}:{e['line']} {e['requested'] or '분석 일부'}" for e in evidence)
+            detail = '요구 '+requirement+' · '+detail
+            comparison = versions.compare(current,requested,key)
+            if comparison=='conflict':
+                state = 'different'
+                action = '버전 충돌 · 선언 간 요구 범위를 먼저 조정한 뒤 재점검'
+            elif available:
+                state = comparison
+                if comparison=='unknown':
+                    action = '이 작업 폴더의 실제 버전과 선언 형식 확인'
+        add(label or key,source,detail,state,required,route,evidence=evidence,action=action,current=current)
 
     def marker(label, name, route=0):
         add(label,name,'선언 파일 확인','ready',True,route)
@@ -237,20 +307,48 @@ def inspect(folder, active=None):
         result = re.search(pattern,text,re.M|re.I)
         return result[1] if result else ''
 
+    if relative=='.':
+        # Bind approval to local revision changes without running Git or following gitdir pointers.
+        head = read('.git/HEAD').strip()
+        if re.fullmatch(r'ref: refs/heads/[\w./-]+',head) and '..' not in head:
+            read('.git/'+head[5:])
+        for name in ('.git','.git/packed-refs','.git/index'):
+            if regular(folder,name):
+                info = (folder/name).stat()
+                digest.update(os.fsencode(name)+f':{info.st_ino}:{info.st_ctime_ns}'.encode())
     attributes = read('.gitattributes')
     if any(re.search(r'\sfilter=lfs(?:\s|$)',line) for line in attributes.splitlines()
            if not line.lstrip().startswith('#')):
         tool('git-lfs','.gitattributes','Git LFS',route=3)
     pom = read('pom.xml')
     gradle = first('build.gradle.kts','build.gradle')
-    java_text = pom+'\n'+read(gradle)
-    java_source = first('pom.xml',gradle,'settings.gradle','settings.gradle.kts') or suffix('.java')
-    java = bool(java_source or 'java' in pins or directory(folder,'src/main/java'))
+    pom = re.sub(r'<!--.*?-->','',pom,flags=re.S)
+    gradle_text = re.sub(r'/\*.*?\*/|//[^\n]*','',read(gradle),flags=re.S)
+    java_text = pom+'\n'+gradle_text
+    java_source = first('pom.xml',gradle,'settings.gradle','settings.gradle.kts','build.sbt') or nested('.java','.kt','.scala')
+    java = bool(java_source or 'java' in pins)
     if java:
         stack.append('Java')
-        src = java_source or 'src/main/java'
-        version = match(r'<(?:java.version|maven.compiler.release|maven.compiler.source)>\s*([^<]+)',pom) or match(r'''(?:JavaLanguageVersion.of\(|sourceCompatibility\s*=?\s*(?:JavaVersion.VERSION_)?["']?)([\d.]+)''',java_text)
-        tool('java',src,'JDK','javac',version,route=11)
+        src = java_source
+        jdk = match(r'<java\.version>\s*([^<]+)',pom)
+        bytecode = match(r'<maven\.compiler\.(?:release|source|target)>\s*([^<]+)',pom)
+        gradle_version = match(r'''(?:JavaLanguageVersion\.of\(|jvmToolchain\()\s*([^)]+)''',gradle_text)
+        target = match(r'''(?:source|target)Compatibility\s*=?\s*(?:JavaVersion.VERSION_)?["']?([\d._]+)''',gradle_text)
+        extra = [(gradle,gradle_version)]
+        for name,level in (('pom.xml',bytecode),(gradle,target.replace('_','.'))):
+            if level and level!='${java.version}':
+                extra.append((name,'>='+('8' if level=='1.8' else level)))
+        tool('java',src,'JDK','javac',jdk,route=11,extra=extra)
+        duplicates = sum(len(values)>1 for values in module.jars.values())
+        if duplicates:
+            add('JAR 버전 충돌',src,f'같은 라이브러리의 복수 버전 {duplicates}건','different',route=32,
+                action='배포 대상의 클래스 경로와 BOM 대조')
+        if re.search(r'com\.android\.',java_text):
+            add('Android SDK',gradle or src,'SDK·NDK·에뮬레이터 대상 확인',route=16)
+        if re.search(r'egovframe',java_text,re.I):
+            servlet = re.findall(r'\b(javax|jakarta)\.servlet\b',java_text)
+            add('Servlet · WAS',src,'javax·jakarta 충돌' if len(set(servlet))>1 else 'JDK·WAS·테스트 DB 프로필 확인',
+                'different' if len(set(servlet))>1 else 'unknown',route=32)
         for source,wrapper,name,exe,build in ((first('pom.xml'),'mvnw','maven','mvn','package'),(gradle,'gradlew','gradle','gradle','build')):
             if not source:
                 continue
@@ -282,26 +380,47 @@ def inspect(folder, active=None):
     optional = optional if isinstance(optional,dict) else {}
     # A script bundled under Sources does not imply Node; TypeScript does.
     # Qt projects use .ts for XML translations.
-    node_root = first('package.json') or suffix('.js','.ts','.tsx','.jsx','.vue')
-    node_source = node_root or ('' if first('CMakeLists.txt') or suffix('.pro') else nested('.ts','.tsx'))
+    locks = {'pnpm-lock.yaml':'pnpm','yarn.lock':'yarn','bun.lock':'bun','bun.lockb':'bun','package-lock.json':'npm','npm-shrinkwrap.json':'npm'}
+    node_source = first('package.json','pnpm-workspace.yaml','nx.json','turbo.json',*locks) or nested('.js','.jsx','.mjs','.cjs','.vue','.tsx','.ts')
+    node_root = node_source and '/' not in node_source
     if node_source or 'node' in pins:
         stack.append('Node.js')
         engines = package.get('engines')
         source = node_source
         tool('node',source,'Node.js',version=engines.get('node','') if isinstance(engines,dict) else '',
              required=bool(node_root) or not declared_root,route=11)
-        pm = re.fullmatch(r'(npm|pnpm|yarn|bun)(?:@([\d.]+)(?:\+.*)?)?',str(package.get('packageManager','')))
-        locks = {'pnpm-lock.yaml':'pnpm','yarn.lock':'yarn','bun.lock':'bun','bun.lockb':'bun','package-lock.json':'npm'}
+        pm_value = package.get('packageManager','')
+        pm = re.fullmatch(r'(npm|pnpm|yarn|bun)(?:@([0-9]+(?:\.[0-9]+){0,2})(?:\+[\w.-]+)?)?',pm_value) if isinstance(pm_value,str) else None
+        ts = nested('.ts','.tsx')
+        if ts and 'typescript' not in node_deps:
+            tool('tsc',ts,'TypeScript',required=False,route=16)
         lock = first(*locks)
-        manager = pm[1] if pm else locks.get(lock,'npm')
-        if package or lock:
-            tool(manager,'package.json' if pm else lock or source,version=pm[2] if pm else '',route=11 if manager=='pnpm' else 10)
+        parent_manager = modules.workspace_manager(folder,workspaces)
+        manager = pm[1] if pm else locks.get(lock,parent_manager or ('pnpm' if 'pnpm-workspace.yaml' in files else 'npm'))
+        if isinstance(package.get('name'),str):
+            module.package = package['name']
+            module.dependencies = set(node_deps)
         scripts = package.get('scripts')
-        ambiguous = not pm and ('packageManager' in package or sum(n in files for n in locks)>1)
+        managers = {locks[n] for n in locks if n in files}
+        ambiguous = (('packageManager' in package and not pm) or bool(managers-{manager}) or
+                     parent_manager is not None and manager!=parent_manager)
+        if 'workspaces' in package or 'pnpm-workspace.yaml' in files:
+            patterns = modules.workspace_patterns(package,read('pnpm-workspace.yaml'))
+            if patterns is None or not patterns and 'pnpm-workspace.yaml' in files:
+                add('워크스페이스',source,'분석 일부 · 정적 패키지 경로와 관리자 확인',route=16)
+                patterns = None
+            workspaces.append((folder,patterns,False if ambiguous else manager))
         if ambiguous:
-            add('패키지 관리자','package.json','관리자 선언 또는 잠금 파일 충돌 확인 필요','configure',True,16)
+            evidence = [dict(file=path(n),line=1) for n in ('package.json',*locks) if n in files]
+            add('패키지 관리자',source,'관리자 선언 또는 잠금 파일 충돌: '+', '.join(e['file'] for e in evidence),
+                'configure',True,16,evidence=evidence,action='저장소가 지정한 관리자와 잠금 파일 확인')
+        elif package or lock:
+            tool(manager,'package.json' if pm else lock or source,version=pm[2] if pm else '',route=11 if manager=='pnpm' else 10)
         if isinstance(scripts,dict) and not ambiguous:
-            for action,label in (('build','빌드'),('test','테스트'),('test:unit','단위 테스트'),('test:ci','CI 테스트')):
+            if any(key in scripts for key in ('preinstall','install','postinstall','prepare')):
+                add('설치 훅','package.json','패키지 설치 전 스크립트·네이티브 모듈 검토 필요',required=False,route=16)
+            for action,label in (('build','빌드'),('test','테스트'),('test:unit','단위 테스트'),('test:ci','CI 테스트'),
+                                 ('lint','정적 검사'),('typecheck','타입 검사'),('test:e2e','브라우저 테스트')):
                 if isinstance(scripts.get(action),str) and scripts[action].strip():
                     command(label,'package.json',manager,'run',action)
         if node_deps:
@@ -310,7 +429,7 @@ def inspect(folder, active=None):
                 installed = directory(folder,'node_modules')
                 if installed and len(deps)<=1000:
                     count = sum(bool(re.fullmatch(r'(?:@[\w-]+/)?[\w-][\w.-]*',dep)) and
-                                (folder/'node_modules'/dep/'package.json').is_file() for dep in deps)
+                                regular(folder,'node_modules/'+dep+'/package.json') for dep in deps)
                     state = 'ready' if count==len(deps) else 'configure'
                     detail = f'직접 의존성 {count}/{len(deps)}개 설치 경로 확인'
                 else:
@@ -322,29 +441,32 @@ def inspect(folder, active=None):
                 continue
             if dep in ('react','vue'):
                 stack.append(dep.title())
-            present = (folder/'node_modules'/dep/'package.json').is_file()
+            present = regular(folder,'node_modules/'+dep+'/package.json')
             requested = node_deps[dep]
             detail = '로컬 패키지 확인' if present else '설치 경로 확인 필요'
             state = 'ready' if present else 'unknown' if '.pnp.cjs' in files else 'configure'
-            if isinstance(requested,str) and len(requested)<65 and re.fullmatch(CONSTRAINT,requested):
+            if isinstance(requested,str) and versions.ranges(requested,'node') is not None:
                 detail = '요구 '+requested+' · '+detail
                 if present:
-                    path = 'node_modules/'+dep+'/package.json'
-                    actual = obj(path).get('version') if regular(folder,path) else None
+                    actual = obj('node_modules/'+dep+'/package.json').get('version')
                     if isinstance(actual,str) and re.fullmatch(VERSION,actual):
                         detail += ' '+actual
-                        state = 'ready' if compatible(actual,requested) else 'different'
+                        state = versions.compare(actual,[requested],'node')
                     else:
                         state = 'unknown'
+            elif present:
+                state = 'unknown'
             add(dep,source,detail,state,dep not in optional,16)
 
-    py_root = first('pyproject.toml','requirements.txt','setup.py','Pipfile','uv.lock','poetry.lock','pytest.ini') or suffix('.py')
+    py_root = first('pyproject.toml','requirements.txt','setup.py','Pipfile','uv.lock','poetry.lock','pytest.ini','tox.ini','environment.yml','environment.yaml') or (nested('.py') if '/' not in nested('.py') else '')
     py = py_root or nested('.py')
     python_text = '\n'.join(read(n) for n in ('pyproject.toml','requirements.txt','Pipfile'))
     if py or 'python' in pins:
         stack.append('Python')
-        version = match(r'''^\s*(?:requires-python|python)\s*=\s*["']([^"']+)''',python_text)
-        tool('python',py,'Python','python3',version,required=bool(py_root) or not declared_root,route=11)
+        version = match(r'''^\s*(?:requires-python|python)\s*=\s*["']([^"']+)''',read('pyproject.toml'))
+        pip_version = match(r'''^\s*python_(?:full_)?version\s*=\s*["']([^"']+)''',read('Pipfile'))
+        tool('python',py,'Python','python3',version,required=bool(py_root) or not declared_root,route=11,
+             extra=[('Pipfile',pip_version)])
         venv = found('.venv/bin/python')
         add('가상환경',py or '.python-version','.venv 확인' if venv else '.venv 미감지','ready' if venv else 'configure',False,16)
         uv = first('uv.lock','uv.toml') or ('pyproject.toml' if '[tool.uv' in python_text else '')
@@ -357,7 +479,7 @@ def inspect(folder, active=None):
         if requirements or declared.strip():
             add('Python 패키지','requirements.txt' if requirements else 'pyproject.toml',
                 '의존성 선언 · 가상환경에서 설치 버전 확인 필요','unknown',True,16)
-        for name in ('pytest','ruff'):
+        for name in ('pytest','ruff','mypy'):
             declared = first(name+'.ini',name+'.toml','.'+name+'.toml') or (py if re.search(r'\b'+name+r'\b',python_text,re.I) else '')
             local = '.venv/bin/'+name
             if declared:
@@ -370,7 +492,7 @@ def inspect(folder, active=None):
         elif py_root and directory(folder,'tests') or suffix('_test.py') or any(n.startswith('test_') and n.endswith('.py') for n in files):
             command('테스트',py,python,'-m','unittest','discover',*(['-s','tests'] if directory(folder,'tests') else []))
 
-    swift_root = first('Package.swift') or suffix('.swift')
+    swift_root = first('Package.swift','Package.resolved') or (nested('.swift') if '/' not in nested('.swift') else '')
     swift = swift_root or nested('.swift')
     if swift or xcode or 'swift' in pins:
         stack.append('Swift')
@@ -387,26 +509,36 @@ def inspect(folder, active=None):
             state, detail = 'unknown', '선택된 개발 도구에서 macOS SDK를 찾지 못함'
         add('Xcode · macOS SDK',xcode or swift or '.swift-version',detail,state,bool(xcode),16)
         if xcode:
-            command('빌드',xcode+'/project.pbxproj','xcodebuild','build')
+            add('Xcode 대상',xcode,'scheme·배포 대상·시뮬레이터와 서명 필요 여부 확인',required=False,route=16)
+            if xcode.endswith('.xcodeproj'):
+                command('빌드',xcode+'/project.pbxproj','xcodebuild','build')
         if swift=='Package.swift':
             marker('Swift Package Manager',swift)
             command('빌드',swift,'swift','build')
             if '.testTarget' in read(swift) or directory(folder,'Tests'):
                 command('테스트',swift,'swift','test')
-    if 'go.mod' in files or 'go' in pins or suffix('.go'):
+    if first('go.mod','go.work','go.sum') or 'go' in pins or nested('.go'):
         stack.append('Go')
-        version = match(r'^go\s+([\d.]+)',read('go.mod'))
-        tool('go',first('go.mod') or suffix('.go'),'Go',version='>='+version if version else '')
+        source = first('go.mod','go.work','go.sum') or nested('.go')
+        go_specs = []
+        for name in ('go.mod','go.work'):
+            for value in re.findall(r'^(?:go\s+|toolchain\s+go)([\d.]+)',read(name),re.M):
+                go_specs.append((name,'>='+value))
+        tool('go',source,'Go',extra=go_specs)
         if 'go.mod' in files:
             marker('Go 모듈','go.mod')
             command('빌드','go.mod','go','build','./...')
             command('테스트','go.mod','go','test','./...')
         lint = first('.golangci.yml','.golangci.yaml','.golangci.toml')
         tool('golangci-lint',lint or 'Go',required=bool(lint))
-    rust = first('Cargo.toml','rust-toolchain.toml','rust-toolchain') or suffix('.rs')
+    rust = first('Cargo.toml','rust-toolchain.toml','rust-toolchain','Cargo.lock') or nested('.rs')
     if rust or 'rust' in pins:
         stack.append('Rust')
-        tool('rust',rust,'Rust','rustc',match(r'''channel\s*=\s*["']([^"']+)''',read('rust-toolchain.toml')) or read('rust-toolchain').strip())
+        minimum = match(r'''^\s*rust-version\s*=\s*["']([^"']+)''',read('Cargo.toml'))
+        tool('rust',rust,'Rust','rustc',extra=[('rust-toolchain.toml',match(r'''channel\s*=\s*["']([^"']+)''',read('rust-toolchain.toml'))),
+            ('rust-toolchain',read('rust-toolchain').strip()),('Cargo.toml','>='+minimum if minimum else '')])
+        if 'build.rs' in files:
+            add('Cargo build.rs','build.rs','빌드 시 프로젝트 코드 실행 · 실행 전 검토',required=False,route=16)
         if 'Cargo.toml' in files:
             tool('cargo','Cargo.toml','Cargo')
             command('빌드','Cargo.toml','cargo','build')
@@ -414,12 +546,16 @@ def inspect(folder, active=None):
         for name,exe in (('clippy','cargo-clippy'),('rustfmt','rustfmt')):
             config = first(name+'.toml','.'+name+'.toml')
             tool(name,config or 'Rust',exe=exe,required=bool(config))
-    net_nested = nested('.sln') or nested('.csproj','.fsproj')
+    net_nested = nested('.sln','.slnx') or nested('.csproj','.fsproj','.vbproj')
+    if '/' not in net_nested:
+        net_nested = ''
     net = suffix('.sln','.slnx','.csproj','.fsproj','.vbproj') or net_nested or first('global.json')
-    if net or 'dotnet' in pins:
+    if net or 'dotnet' in pins or nested('.cs','.fs','.vb'):
         stack.append('.NET')
         sdk = obj('global.json').get('sdk')
-        tool('dotnet',first('global.json') or net,'.NET SDK',version=sdk.get('version','') if isinstance(sdk,dict) else '')
+        tool('dotnet',first('global.json') or net or nested('.cs','.fs','.vb'),'.NET SDK',version=sdk.get('version','') if isinstance(sdk,dict) else '')
+        if isinstance(sdk,dict) and 'rollForward' in sdk:
+            add('.NET rollForward','global.json','SDK 대체 허용 범위와 대상 TFM·RID 확인',route=16)
         if net and net!='global.json':
             add('NuGet',net,'패키지 복원 상태 확인 필요',route=16)
             target = [net] if net==net_nested else []
@@ -428,12 +564,13 @@ def inspect(folder, active=None):
     cmake = read('CMakeLists.txt')
     make = first('Makefile','makefile','GNUmakefile')
     cpp_types = ('.c','.cpp','.cc','.cxx','.h','.hpp')
-    cpp = first('CMakeLists.txt') or suffix(*cpp_types) or nested(*cpp_types)
+    cpp = first('CMakeLists.txt','CMakePresets.json','meson.build','configure.ac','vcpkg.json','conanfile.py') or nested(*cpp_types)
     if cpp:
         stack.append('C/C++')
         tool('clang',cpp,'Clang',required='clang' in cmake.lower(),route=16)
         if cmake:
-            tool('cmake',cpp,'CMake')
+            minimum = match(r'cmake_minimum_required\(\s*VERSION\s+([0-9.]+)',cmake)
+            tool('cmake',cpp,'CMake',version='>='+minimum if minimum else '')
             tool('ninja',cpp,'Ninja',required='Ninja' in cmake)
             configured = regular(folder,'build/CMakeCache.txt')
             add('CMake 빌드 폴더',cpp,'build 확인' if configured else 'build 폴더 구성 필요','ready' if configured else 'configure',True,16)
@@ -448,8 +585,9 @@ def inspect(folder, active=None):
     for script,kind in (('build.sh','빌드'),('test.sh','테스트'),('test-views.sh','화면 테스트')):
         if script in files:
             command(kind,script,'./'+script)
-    for key in ('node','npm','pnpm','yarn','bun','maven','gradle','uv','terraform','ruby','php','deno'):
-        if key in pins:
+    project_languages.inspect(stack,first,nested,read,obj,match,tool,add,command,pins,declared_root)
+    for key in ('node','npm','pnpm','yarn','bun','maven','gradle','uv','terraform','ruby','php','deno','dart','flutter','zig','elixir','erlang','julia'):
+        if key in pins and key not in used:
             tool(key,'',exe='mvn' if key=='maven' else key,route=11 if key in runtime.TOOLS else 10)
 
     compose = first(*ct.COMPOSE)
@@ -464,6 +602,7 @@ def inspect(folder, active=None):
         stack.append('Kubernetes')
         tool('kubectl',k8s,'Kubernetes CLI',route=14)
     if 'Chart.yaml' in files:
+        stack.append('Helm')
         tool('helm','Chart.yaml','Helm',route=14)
     if not (container or k8s or 'Chart.yaml' in files):
         add('컨테이너','루트 선언','컨테이너 선언 없음','na',False)
@@ -498,13 +637,59 @@ def inspect(folder, active=None):
         model = bool(suffix('.gguf'))
         add('모델',llm,'GGUF 파일 확인' if model else '모델 경로 확인 필요','ready' if model else 'unknown',True,41)
 
-    for label,name in (('작업 지침','AGENTS.md'),('CI/CD',first('.gitlab-ci.yml','Jenkinsfile','azure-pipelines.yml'))):
-        present = name in files
-        if label=='CI/CD' and not present and directory(folder,'.github/workflows'):
-            name = '.github/workflows'
-            present = any(p.suffix in ('.yml','.yaml') and not p.is_symlink() and p.is_file() for p in (folder/name).iterdir())
-        detail = '선언 파일 확인 · 실행 결과는 별도 확인' if label=='CI/CD' else '파일 확인'
-        add(label,name or 'CI/CD',detail if present else '선언 없음','ready' if present else 'configure',False,16)
+    if 'AGENTS.md' in files:
+        add('작업 지침','AGENTS.md','파일 확인 · 실행 권한 아님','ready',False,16)
+    for label,candidates in (
+        ('기여 절차',('CONTRIBUTING.md','CONTRIBUTING','.github/CONTRIBUTING.md','docs/CONTRIBUTING.md')),
+        ('개발 문서',('DEVELOPMENT.md','docs/development.md','HACKING','HACKING.md')),
+        ('행동 강령',('CODE_OF_CONDUCT.md','.github/CODE_OF_CONDUCT.md')),
+        ('보안 신고',('SECURITY.md','.github/SECURITY.md')),('라이선스',('LICENSE','LICENSE.md','COPYING')),
+        ('리뷰 담당',('CODEOWNERS','.github/CODEOWNERS','.gitlab/CODEOWNERS','docs/CODEOWNERS')),
+        ('PR/MR 양식',('.github/PULL_REQUEST_TEMPLATE.md','.github/pull_request_template.md','.gitlab/merge_request_templates/Default.md')),
+        ('설치 절차',('INSTALL','INSTALL.md')),('서브모듈',('.gitmodules',)),
+        ('편집 규칙',('.editorconfig',)),('훅',('.pre-commit-config.yaml','.husky/pre-commit')),
+        ('개발 컨테이너',('.devcontainer/devcontainer.json','.devcontainer.json')),('Spec Kit',('.specify/memory/constitution.md',))):
+        source = next((n for n in candidates if n in files or '/' in n and regular(folder,n)),None)
+        if source:
+            add(label,source,'작업 폴더의 선언 · 기준 브랜치와 대조 필요',required=False,route=16)
+            if label=='기여 절차':
+                text = read(source)
+                for rule,pattern in (('DCO',r'\bDCO\b|Signed-off-by:'),('CLA',r'\bCLA\b|Contributor License Agreement'),
+                                     ('커밋 서명',r'signed commits?|sign your commits?|GPG'),('변경 기록',r'CHANGELOG')):
+                    hit = re.search(pattern,text,re.I)
+                    if hit:
+                        line = text.count('\n',0,hit.start())+1
+                        add(rule,source,f'{line}행 · 적용 조건과 이행 여부 확인',required=False,route=16,
+                            evidence=[dict(file=path(source),line=line)])
+    if relative=='.':
+        for label,locations in (('이슈 양식',('.github/ISSUE_TEMPLATE','.gitlab/issue_templates')),
+                                ('PR/MR 양식 폴더',('.github/PULL_REQUEST_TEMPLATE','.gitlab/merge_request_templates'))):
+            for location in locations:
+                if directory(folder,location):
+                    add(label,location,'기준 브랜치에서 적용 양식과 필수 항목 확인',required=False,route=16)
+        ci = [n for n in ('.gitlab-ci.yml','.gitlab-ci.yaml','Jenkinsfile','azure-pipelines.yml') if n in files]
+        if directory(folder,'.github/workflows'):
+            try:
+                with os.scandir(folder/'.github/workflows') as entries:
+                    for i,entry in enumerate(entries):
+                        if i>=128:
+                            add('CI 분석','.github/workflows','분석 일부 · 탐색 한도 초과',required=False)
+                            break
+                        if entry.name.isprintable() and entry.name.endswith(('.yml','.yaml')) and entry.is_file(follow_symlinks=False):
+                            ci.append('.github/workflows/'+entry.name)
+            except OSError:
+                add('CI 분석','.github/workflows','분석 일부 · 읽기 권한 확인',required=False)
+        for name in sorted(ci) or ['CI/CD']:
+            add('CI/CD',name,'선언 확인 · 실행 결과 미확인' if ci else '로컬 선언 없음 · 원격 규칙 미확인',
+                'unknown',False,16,action='제출 SHA의 필수 검사와 실행 결과 대조')
+            if ci:
+                text = read(name)
+                for label,pattern in (('CI 매트릭스',r'^\s*matrix\s*:'),('외부 CI 선언',r'^\s*(?:include\s*:|uses:\s*\S+/.github/workflows/)')):
+                    hit = re.search(pattern,text,re.M)
+                    if hit:
+                        line = text.count('\n',0,hit.start())+1
+                        add(label,name,f'{line}행 · 분석 일부 · 판본과 적용 대상 확인',required=False,route=16,
+                            evidence=[dict(file=name,line=line)])
     mcp = first('.mcp.json','mcp.json') or ('.vscode/mcp.json' if regular(folder,'.vscode/mcp.json') else '')
     if mcp:
         config = obj(mcp)
@@ -515,20 +700,17 @@ def inspect(folder, active=None):
         add('MCP','.mcp.json','서버 선언 없음','na',False)
     if 'Brewfile' in files:
         tool('brew','Brewfile','Homebrew')
-        declarations = re.findall(r'''^\s*(brew|cask)\s+["']([a-zA-Z0-9+@._/-]{1,100})["']''',read('Brewfile'),re.M)
-        if len(declarations)>512:
+        packages = re.findall(r'''^\s*(brew|cask)\s+["']([a-zA-Z0-9+@._/-]{1,100})["']''',read('Brewfile'),re.M)
+        if len(packages)>512:
             add('Homebrew 패키지','Brewfile','처음 512개만 점검','unknown')
-        for kind,name in declarations[:512]:
+        for kind,name in packages[:512]:
             leaf = name.split('/')[-1]
             if leaf in ('','.','..'):
                 continue
             root = 'Cellar' if kind=='brew' else 'Caskroom'
             installed = any((Path(base)/root/leaf).is_dir() for base in ('/opt/homebrew','/usr/local'))
             add(name,'Brewfile',kind+' · '+('설치 경로 확인' if installed else '기본 설치 경로에 없음'),'ready' if installed else 'missing',True,10)
-    for entry in commands:
-        entry['token'] = hashlib.sha256(digest.digest()+json.dumps(entry).encode()).hexdigest()
-    required = [row for row in rows if row['required']]
-    return dict(rows=rows,java=java,stack=stack,commands=commands,required=len(required),ready=sum(row['state']=='ready' for row in required))
+    return rows,commands,stack,declarations,java
 
 
 def run(folder, ident, token):
@@ -541,7 +723,9 @@ def run(folder, ident, token):
         w.require(args[0] and os.path.isabs(args[0]),'실행 파일 경로 확인 필요')
     start = time.monotonic()
     # Build scripts can print environment variables, credentials, and private source.
-    with subprocess.Popen(args,cwd=folder,start_new_session=True,stdin=subprocess.DEVNULL,
+    target = folder/command['module']
+    w.require(target.resolve()==target and target.is_dir(),'모듈 경로를 다시 확인하세요.')
+    with subprocess.Popen(args,cwd=target,start_new_session=True,stdin=subprocess.DEVNULL,
                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as process:
         try:
             code = process.wait(timeout=300)
