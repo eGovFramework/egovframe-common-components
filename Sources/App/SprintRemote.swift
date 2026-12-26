@@ -66,7 +66,7 @@ struct SprintRemotePreview: Identifiable {
     func approve(note: SprintNote, operation: String, in data: inout SprintData) throws -> SprintPublication {
         try validate(data)
         guard scope.allowWrite, !operation.isEmpty, data.notes.contains(note), note.project == scope.project,
-              note.accessible, note.externalID == nil, !note.localOnly, !SprintProposalPreview.restricted(note.latest.body),
+              note.accessible, note.externalID == nil, !note.localOnly, !note.isKnowledgeMaterial, !SprintProposalPreview.restricted(note.latest.body),
               !note.latest.body.isEmpty, note.latest.body.utf8.count <= 2000 else {
             throw SprintIssue("같은 프로젝트의 직접 작성 자료만 보낼 수 있습니다. 공개 범위와 본문 길이를 확인하세요.")
         }

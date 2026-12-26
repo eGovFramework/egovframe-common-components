@@ -141,6 +141,10 @@ struct SprintProposalPreview {
         var number = 0
         let filter = search.trimmingCharacters(in: .whitespacesAndNewlines)
         for note in selected {
+            if note.isKnowledgeMaterial {
+                exclusions.append("지식 근거 · 원문을 지식관리시스템에서 다시 선택하세요.")
+                continue
+            }
             let scope: [String]
             do { scope = try SprintExcerpt.scope(of: note, in: data) }
             catch { exclusions.append("접근 또는 모델 권한 없음 · \(note.id.uuidString.prefix(6))"); continue }

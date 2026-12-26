@@ -39,9 +39,11 @@ private struct StudioResult: Decodable {
         let alias, status: String?
         let checked: Double?
         let ready, warning: Bool?
+        var environment: String? = nil
     }
     struct Model: Decodable, Identifiable {
         let id, label: String
+        var environment: String? = nil
     }
     struct Agent: Decodable {
         let agent: String
@@ -153,7 +155,7 @@ private struct RepairDraft {
     }
     var reviewModel:String {
         guard tokenTab == "repair" else { return modelA }
-        return pending.dropFirst(2).first == "repair-delegate" ? fallbackID : "Qwen4 · 자동 선택"
+        return pending.dropFirst(2).first == "repair-delegate" ? fallbackID : "원격 LLM · 자동 선택"
     }
     @Published var section = "docker"
     @Published var tokenTab = "tools"
@@ -454,7 +456,19 @@ struct StudioPanel: View {
     }
 }
 
+private struct RemoteRegistrationKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var remoteModelRegistration: Bool {
+        get { self[RemoteRegistrationKey.self] }
+        set { self[RemoteRegistrationKey.self] = newValue }
+    }
+}
+
 private struct StudioContent: View {
+    @Environment(\.remoteModelRegistration) private var remote
     let page: StudioPage
     let refresh: Int
     let initialFolder: String?
@@ -663,7 +677,8 @@ private struct StudioContent: View {
             Section {
                 ForEach(model.rows.indices,id:\.self) { index in
                     let row = model.rows[index]
-                    if (page.key != "containers" || model.search.isEmpty || (row.title+" "+row.detail).localizedCaseInsensitiveContains(model.search)) &&
+                    if (page.key != "fleet" || row.environment == nil || row.environment == (remote ? "remote" : "local")) &&
+                        (page.key != "containers" || model.search.isEmpty || (row.title+" "+row.detail).localizedCaseInsensitiveContains(model.search)) &&
                         (page.key != "delivery" || !row.buttons.contains(where:{$0.id.hasSuffix("-egov") || $0.id.hasSuffix("-spring")})) {
                         resultRow(row)
                     }
@@ -908,9 +923,11 @@ private struct OMPModelPicker:View {
 }
 
 private struct OMPCatalog:View {
+    @Environment(\.remoteModelRegistration) private var remote
     let refresh:Int
     let revision:Int
     @ViewState private var models:[StudioResult.Model] = []
+    @ViewState private var includeUnknown = false
     @ViewState private var message = ""
     @ViewState private var search = ""
     @ViewState private var busy = false
@@ -919,11 +936,17 @@ private struct OMPCatalog:View {
         Section {
             if busy { ProgressView("OMP 모델 확인 중…").controlSize(.small) }
             if !message.isEmpty { Text(message).textSelection(.enabled) }
-            if !models.isEmpty {
-                DisclosureGroup("OMP 대화 모델 \(models.count)개") {
+            let unknown = models.filter { $0.environment != "local" && $0.environment != "remote" }
+            let visible = models.filter { $0.environment == (remote ? "remote" : "local") }
+            if !unknown.isEmpty {
+                Toggle("환경 미확인 모델 \(unknown.count)개도 보기",isOn:$includeUnknown)
+            }
+            let catalog = includeUnknown ? visible + unknown : visible
+            if !catalog.isEmpty {
+                DisclosureGroup("OMP 대화 모델 \(catalog.count)개") {
                     Text("제공자 인증과 추론은 별도로 확인하세요.").font(.caption).foregroundStyle(.secondary)
                     TextField("모델 이름, ID 또는 제공자",text:$search).textFieldStyle(.roundedBorder)
-                    let matches = search.isEmpty ? models : models.filter {
+                    let matches = search.isEmpty ? catalog : catalog.filter {
                         $0.label.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search)
                     }
                     if matches.isEmpty { Text("검색 결과가 없습니다.").foregroundStyle(.secondary) }
@@ -932,6 +955,9 @@ private struct OMPCatalog:View {
                             ForEach(matches) { item in
                                 VStack(alignment:.leading) {
                                     Text(verbatim:item.label)
+                                    if item.environment != "local" && item.environment != "remote" {
+                                        Text("환경 미확인").font(.caption).foregroundStyle(.secondary)
+                                    }
                                     Text(verbatim:item.id).font(.caption.monospaced()).foregroundStyle(.secondary)
                                 }.textSelection(.enabled)
                             }
@@ -939,7 +965,7 @@ private struct OMPCatalog:View {
                     }.frame(maxHeight:240)
                 }
             }
-            if !busy && models.isEmpty && message.isEmpty { Text("OMP 대화 모델이 없습니다.").foregroundStyle(.secondary) }
+            if !busy && catalog.isEmpty && message.isEmpty { Text("이 환경에 등록된 OMP 대화 모델이 없습니다.").foregroundStyle(.secondary) }
         }.task(id:[refresh,revision]) {
             busy = true
             message = ""
@@ -967,22 +993,36 @@ struct AIEndpoint: Decodable {
     let registered:[String]?
 }
 
+enum RegistrationScope {
+    static func isRemote(_ address: String) -> Bool {
+        let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = URLComponents(string: raw.contains("://") ? raw : "http://" + raw)
+        return !["localhost", "127.0.0.1"].contains(url?.host ?? "") || url?.port == 18765
+    }
+}
+
 @MainActor private struct LocalAISection:View {
+    @Environment(\.remoteModelRegistration) private var remote
     @ObservedObject var studio:StudioModel
     let hint:String
     @StateObject private var ai = AIRegistration()
     var body:some View {
-        Section("서버 연결") {
+        let mismatch = !ai.address.isEmpty && RegistrationScope.isRemote(ai.address) != remote
+        Section(remote ? "원격 모델 연결" : "이 Mac의 모델 연결") {
+            if remote {
+                Text("Tailscale IPv4 주소 또는 등록된 SSH 터널을 입력하세요.").foregroundStyle(.secondary)
+                Button("SSH 터널 주소 입력") { ai.address = "127.0.0.1:18765" }
+            } else {
+                HStack {
+                    ForEach(LocalLLMRuntime.allCases) { runtime in
+                        Button(runtime.title) { ai.address = "127.0.0.1:\(runtime.port)" }
+                            .help("기본 주소 입력 · 127.0.0.1:\(runtime.port)")
+                            .accessibilityLabel("\(runtime.title) 주소 입력")
+                    }
+                }.buttonStyle(.bordered).controlSize(.small)
+            }
             HStack {
-                Text("이 Mac").font(.callout).foregroundStyle(.secondary)
-                ForEach(LocalLLMRuntime.allCases) { runtime in
-                    Button(runtime.title) { ai.address = "127.0.0.1:\(runtime.port)" }
-                        .help("기본 주소 입력 · 127.0.0.1:\(runtime.port)")
-                        .accessibilityLabel("\(runtime.title) 주소 입력")
-                }
-            }.buttonStyle(.bordered).controlSize(.small)
-            HStack {
-                TextField("주소",text:$ai.address,prompt:Text("원격 IP 또는 로컬 모델 주소"))
+                TextField("주소",text:$ai.address,prompt:Text(remote ? "Tailscale IPv4:포트" : "127.0.0.1:포트"))
                     .textFieldStyle(.roundedBorder)
                     .onChange(of:ai.address) { _,_ in
                         ai.answer = ""; ai.prompt = ""; ai.endpoint = nil; ai.model = ""; ai.message = ""; ai.key = ""; ai.showKey = false
@@ -990,10 +1030,13 @@ struct AIEndpoint: Decodable {
                     }
                 Button("연결 확인") { ai.run("check",studio) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(ai.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(mismatch || ai.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if ai.busy {ProgressView().controlSize(.small)}
             }
-            if !LocalLLMRuntime.allCases.contains(where: { ai.address == "127.0.0.1:\($0.port)" }) {
+            if mismatch {
+                WBNotice(remote ? "이 Mac의 엔진은 로컬 LLM에서 연결하세요." : "로컬 주소를 입력하세요. 터널과 Tailscale은 원격 LLM에서 연결하세요.")
+            }
+            if remote {
                 Toggle("원격 SSH 자동 인증",isOn:$ai.automatic)
                 Text("기본 포트 8080 · 등록된 원격 추론 서버에서만 키체인 인증 실패 시 SSH로 Splash 키를 확인합니다. 인증된 키는 이 Mac의 키체인에 저장됩니다.").font(.caption).foregroundStyle(.secondary)
             }
@@ -1011,7 +1054,7 @@ struct AIEndpoint: Decodable {
                         Button("저장") {ai.run("key",studio)}
                         Button("취소",role:.cancel) {}
                     } message: {Text(ai.address)}
-            }
+            }.disabled(mismatch)
             if let endpoint = ai.endpoint {
                 Label(endpoint.device+" · "+endpoint.base,systemImage:"checkmark.circle.fill").foregroundStyle(.green)
                 LabeledContent("인증",value:endpoint.auth ? (endpoint.source == "ssh" ? "SSH 확인 · 키체인" : "API 키 · 키체인") : "키 불필요")
@@ -1082,7 +1125,7 @@ struct AIEndpoint: Decodable {
     @Published var confirmAsk = false
     private struct Reply:Decodable {let model,answer:String}
     @Published var registered = Set<String>()
-    @Published var automatic = true
+    @Published var automatic = false
     @Published var confirmKey = false
     @Published var forget = false
     private struct KeyStatus:Decodable {let present:Bool}

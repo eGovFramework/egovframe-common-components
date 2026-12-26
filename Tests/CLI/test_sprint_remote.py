@@ -50,6 +50,49 @@ class ProposalTransport(unittest.TestCase):
             self.complete(dict(content='{}'), model='other')
 
 
+class KnowledgeTransport(unittest.TestCase):
+    def test_inbox_catalog_is_local_and_approval_pins_registration(self):
+        base = 'http://127.0.0.1:8080/v1'
+        forwarded = 'http://127.0.0.1:18765/v1'
+        providers = {proposal.ai.provider(url): proposal.ai.entry(url, ['demo'], False)
+                     for url in (base, forwarded)}
+        with patch.object(proposal.ai, 'catalog', return_value=(None, dict(providers=providers))), \
+             patch.object(proposal.lab, 'catalog') as external, patch.object(proposal, 'complete') as complete:
+            model, = proposal.models('')['models']
+            external.assert_not_called()
+            self.assertEqual(model['location'], '이 Mac')
+            request = dict(knowledge=True, project='', target=model, prompt='스프린트 개선안', localOnly=True)
+            with self.assertRaises(ValueError):
+                proposal.generate(request)
+            providers[proposal.ai.provider(base)] = proposal.ai.entry(base, ['demo', 'changed'], False)
+            with self.assertRaises(ValueError):
+                proposal.generate(dict(request, confirmed=True))
+            complete.assert_not_called()
+
+    def test_session_revocation_and_custom_subscription_override_stop_delivery(self):
+        selector = 'openai-codex/gpt-5'
+        choice = dict(id=selector, label='Codex')
+        providers = {}
+        with patch.dict(proposal.os.environ, {}, clear=True), \
+             patch.object(proposal, 'knowledge_scope', return_value=('approved', True)) as scope, \
+             patch.object(proposal.network, 'read_profile', return_value=('personal', {})), \
+             patch.object(proposal.lab, 'target', return_value='pinned'), \
+             patch.object(proposal.lab, 'catalog', return_value=([choice], '')), \
+             patch.object(proposal.ai, 'catalog', return_value=(None, dict(providers=providers))), \
+             patch.object(proposal.lab, 'Model') as model:
+            target, = proposal.models('/project')['models']
+            request = dict(knowledge=True, confirmed=True, project='/project', target=target,
+                           prompt='스프린트 개선안', localOnly=False)
+            scope.return_value = ('changed', False)
+            with self.assertRaises(ValueError):
+                proposal.generate(request)
+            scope.return_value = ('approved', True)
+            providers['openai-codex'] = {'baseUrl': 'https://example.invalid'}
+            with self.assertRaises(ValueError):
+                proposal.generate(request)
+            model.assert_not_called()
+
+
 class SelectiveRead(unittest.TestCase):
     def test_account_version_and_target_are_checked_before_post(self):
         with tempfile.TemporaryDirectory() as folder:

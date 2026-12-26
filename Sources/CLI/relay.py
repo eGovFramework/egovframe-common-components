@@ -46,10 +46,23 @@ def store(path, value):
 def settings(*, for_display=False):
     path = ROOT/'settings.json'
     if path.exists() or path.is_symlink():
-        return policy.validate(read(path), for_display=for_display)
+        saved = read(path)
+        if isinstance(saved, dict) and isinstance(saved.get('fees'), dict) and isinstance(saved.get('providers'), list) and isinstance(saved.get('roles'), dict):
+            # A legacy subscription grant never authorizes paid API calls.
+            saved['fees'].pop('muse', None)
+            if 'muse' in saved['providers'] or any(v == 'muse' or str(v).startswith('muse-code/') for v in saved['roles'].values()):
+                saved['enabled'] = False
+                saved['providers'] = [p for p in saved['providers'] if p != 'muse']
+                for role, value in saved['roles'].items():
+                    if value == 'muse' or str(value).startswith('muse-code/'):
+                        saved['roles'][role] = 'off' if saved.get('mode') == 'manual' else 'auto'
+        return policy.validate(saved, for_display=for_display)
     if DEFAULTS.exists():
-        value = policy.validate(read(DEFAULTS))
-        require(not value['enabled'] and value['providers']==['local'], '공유 기본값은 원격 Qwen4 전용·비활성 상태여야 합니다.')
+        shared = read(DEFAULTS)
+        if isinstance(shared, dict) and isinstance(shared.get('fees'), dict):
+            shared['fees'].pop('muse', None)
+        value = policy.validate(shared)
+        require(not value['enabled'] and value['providers']==['local'], '공유 기본값은 원격 LLM 전용·비활성 상태여야 합니다.')
         return value
     return policy.defaults()
 
@@ -97,8 +110,8 @@ def snapshot(db, cfg, dashboard=False, refresh=False):
         if not refresh and cache.exists() and 0 <= time.time()-cache.stat().st_mtime < 30:
             snap = read(cache)
             now = time.time()
-            if not any(w.get('expires',w['reset']) <= now for a in snap['accounts'] if a['id']=='antigravity'
-                       for w in a.get('windows', [])):
+            if not any(a['id'] == 'muse' or (a['id'] == 'antigravity' and any(
+                    w.get('expires',w['reset']) <= now for w in a.get('windows', []))) for a in snap['accounts']):
                 return available(snap), db.metrics() if dashboard else None
         snap = relay_usage.snapshot(local_only=local)
         metrics = db.metrics(snap)
@@ -166,8 +179,8 @@ def launch(db, cfg, project, terminal, token=None, resume=None, *, sprint_projec
     if cfg['mode']=='manual':
         warning = ('모델 직접 지정 · 자동 인계·자동 검토·다음 요청 자동 완성 꺼짐\n'
                    '잔여량을 확인할 수 없는 모델은 예비량을 보장하지 못합니다. 한도와 비용을 직접 확인하세요.\n')
-        if 'nvidia' in scope['allowed'].values():
-            warning += 'NVIDIA NIM API는 위임을 포함해 요청마다 과금될 수 있습니다. 비용에 동의할 때만 실행하세요.\n'
+        if policy.CATALOG_ONLY.intersection(scope['allowed'].values()):
+            warning += '유료 API는 위임을 포함해 요청마다 과금될 수 있습니다. 비용에 동의할 때만 실행하세요.\n'
         warning += ''.join(f"{policy.ROLES[role][0]} · {rows[0]['model']} · {rows[0]['reason']}\n"
                            for role,rows in choices.items() if rows)
     message = (f"관리형 OMP · {label}\n{project}\n시작 · {lead['model']}\n" + warning

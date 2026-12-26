@@ -7,6 +7,8 @@ enum WorkPage: Int, CaseIterable {
     case macLLM, remoteLLM
     case sprint, macPreferences, connectors
     case management, peers
+    case knowledgeSearch, knowledgeLibrary, knowledgeSources, knowledgeJobs
+    case expert, expertHistory, expertRules
     var title: String {
         switch self {
         case .remote: return "원격 저장소"
@@ -30,6 +32,13 @@ enum WorkPage: Int, CaseIterable {
         case .sprint: return "스프린트"
         case .macPreferences: return "이 Mac 설정"
         case .connectors: return "외부 서비스"
+        case .knowledgeSearch: return "통합 검색"
+        case .knowledgeLibrary: return "자료 보관함"
+        case .knowledgeSources: return "저장소"
+        case .knowledgeJobs: return "색인 작업"
+        case .expert: return "진단"
+        case .expertHistory: return "판정 기록"
+        case .expertRules: return "규칙"
         }
     }
     var icon: String {
@@ -54,6 +63,13 @@ enum WorkPage: Int, CaseIterable {
         case .sprint: return "calendar.badge.clock"
         case .macPreferences: return "switch.2"
         case .connectors: return "point.3.connected.trianglepath.dotted"
+        case .knowledgeSearch: return "magnifyingglass"
+        case .knowledgeLibrary: return "books.vertical"
+        case .knowledgeSources: return "externaldrive"
+        case .knowledgeJobs: return "list.bullet.clipboard"
+        case .expert: return "checkmark.seal"
+        case .expertHistory: return "clock.arrow.circlepath"
+        case .expertRules: return "slider.horizontal.3"
         default: return "checklist"
         }
     }
@@ -130,10 +146,15 @@ struct WorkbenchPicker: View {
             HStack(spacing: 6) {
                 if showIcon { Image(systemName: icons[route]).accessibilityHidden(true) }
                 Text(labels[i]).fontWeight(current ? .semibold : .regular)
-            }.fixedSize().padding(.horizontal, 10).frame(height: 30)
-                .background(Color.indigo.opacity(current ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(alignment: .bottom) {
-                    if current { Capsule().fill(.indigo).frame(height: 2).padding(.horizontal, 10) }
+            }.fixedSize().padding(.horizontal, 10).frame(height: 32)
+                .foregroundStyle(current ? Color.primary : Color.secondary)
+                .background {
+                    if current {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                            .shadow(color: .black.opacity(0.10), radius: 2, y: 1)
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(0.55)))
+                    }
                 }.contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
     }
@@ -141,7 +162,7 @@ struct WorkbenchPicker: View {
     private func row(_ range: Range<Int>, icons: Bool = false) -> some View {
         HStack(spacing: 2) {
             ForEach(range, id: \.self) { i in tab(i, showIcon: icons) }
-        }.fixedSize()
+        }.fixedSize().padding(3).background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 11))
     }
 
     var body: some View {
@@ -164,31 +185,78 @@ struct WorkbenchPicker: View {
     }
 }
 
-private struct AgentNavigation: View {
+struct AgentNavigation: View {
     @Binding var selection: Int
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 14) {
-                ForEach(MenuGroup.agentAreas) { area in
-                    if area.id != 7 { Divider().frame(height: 48) }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(area.title).font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.leading, 10)
-                        WorkbenchPicker(title: area.title, routes: area.routes, labels: area.labels, selection: $selection)
-                    }
-                }
-            }.fixedSize()
-            if let area = MenuGroup.agentAreas.first(where: { $0.routes.contains(selection) }) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Picker("에이전트 작업", selection: Binding(get: { area.id }, set: { selection = $0 })) {
-                        ForEach(MenuGroup.agentAreas) { item in
-                            Text(item.title).tag(item.id)
-                        }
-                    }.pickerStyle(.segmented).labelsHidden()
+        if let area = MenuGroup.agentAreas.first(where: { $0.routes.contains(selection) }) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    areaMenu(area)
+                    Divider().frame(height: 18)
                     WorkbenchPicker(title: area.title, routes: area.routes, labels: area.labels, selection: $selection)
+                }.fixedSize()
+                HStack {
+                    areaMenu(area)
+                    Picker("화면",selection:$selection) {
+                        ForEach(area.routes.indices,id:\.self) { i in
+                            Text(area.labels[i]).tag(area.routes[i])
+                        }
+                    }.labelsHidden().accessibilityLabel(area.title + " 화면")
                 }
             }
         }
+    }
+
+    private func areaMenu(_ area:MenuGroup) -> some View {
+        Menu {
+            ForEach(MenuGroup.agentAreas) { group in
+                Section(group.title) {
+                    ForEach(group.routes.indices,id:\.self) { i in
+                        let route = group.routes[i]
+                        Button(group.labels[i],systemImage:selection == route ? "checkmark" : icons[route]) {
+                            selection = route
+                        }
+                    }
+                }
+            }
+        } label: { Label(area.title,systemImage:area.symbol) }
+            .fixedSize().accessibilityLabel("에이전트 영역 · " + area.title)
+    }
+}
+
+private struct LLMNavigation: View {
+    @ObservedObject var model: Model
+    let selection: Int
+    private var agents: Bool { MenuGroup.agent.routes.contains(selection) }
+
+    var body: some View {
+        ViewThatFits(in:.horizontal) {
+            HStack(spacing:12) { controls }.fixedSize()
+            VStack(alignment:.leading,spacing:6) { controls }
+        }
+        if agents {
+            AgentNavigation(selection:Binding(get:{selection},set:{ model.navigate($0) }))
+            if selection != 7 && selection != 20 {
+                Label("이 Mac 공통 · 두 환경에 같은 설정과 기록을 사용합니다.",systemImage:"link")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
+        Picker("LLM 환경",selection:Binding(get:{model.llmPage},set:model.selectEnvironment)) {
+            ForEach([WorkPage.macLLM,.remoteLLM],id:\.self) { page in
+                Label(page.title,systemImage:page.icon).tag(page)
+            }
+        }.labelsHidden().pickerStyle(.segmented).accessibilityLabel("LLM 환경")
+        Picker("관리 화면",selection:Binding(get:{agents},set:{ enabled in
+            if enabled { model.navigateMenu(MenuGroup.agent.id) }
+            else { model.navigate(model.llmPage.rawValue) }
+        })) {
+            Label("환경 현황",systemImage:"gauge.with.dots.needle.50percent").tag(false)
+            Label("에이전트",systemImage:"person.2").tag(true)
+        }.labelsHidden().pickerStyle(.segmented).accessibilityLabel(model.llmPage.title + " 관리 화면")
     }
 }
 
@@ -249,16 +317,9 @@ extension Board {
             }.buttonStyle(.link).help(path)
         }
         if group.id == WorkPage.macLLM.rawValue {
-            let sshTools = ToolArea.llm.routes.contains(selected)
-            HStack(spacing:12) {
-                Picker("LLM 실행 위치",selection:Binding(get:{
-                    sshTools ? WorkPage.remoteLLM.rawValue : selected
-                },set:jump)) {
-                    ForEach([WorkPage.macLLM,.remoteLLM],id:\.self) { page in
-                        Label(page.title,systemImage:page.icon).tag(page.rawValue)
-                    }
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                if sshTools {
+            LLMNavigation(model:m,selection:selected)
+            if ToolArea.llm.routes.contains(selected) {
+                HStack {
                     Button("등록 서버 목록",systemImage:"chevron.left") { jump(WorkPage.remoteLLM.rawValue) }
                     Text("원격 SSH").font(.headline)
                 }
@@ -278,8 +339,6 @@ extension Board {
             }
             WorkbenchPicker(title:"도구",routes:area.routes,labels:area.routes.map { pages[$0] },
                             selection:Binding(get:{selected},set:jump))
-        } else if group.id == 7 {
-            AgentNavigation(selection: Binding(get:{selected}, set:jump))
         } else if group.id != WorkPage.macLLM.rawValue {
             WorkbenchPicker(title:group.title,routes:group.routes,labels:group.labels,
                             selection:Binding(get:{MenuGroup.parent(selected)},set:jump))

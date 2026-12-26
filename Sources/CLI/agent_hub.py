@@ -20,7 +20,7 @@ import workbench as w
 from workbench import require
 
 TOOLS = {'herdr':'Herdr', 'omp':'OMP', 'claude':'Claude Code', 'codex':'Codex CLI',
-         'copilot':'GitHub Copilot CLI', 'agy':'Antigravity CLI', 'muse':'Muse Code', 'hermes':'Hermes'}
+         'copilot':'GitHub Copilot CLI', 'agy':'Antigravity CLI', 'hermes':'Hermes'}
 IDE = 'antigravity-ide'
 TERMINALS = {'ghostty':'Ghostty', 'terminal':'macOS 터미널'}
 
@@ -109,10 +109,10 @@ def status(include_models=True):
 
 
 def launch(args, token=None):
-    require(len(args) in (3,4), '도구, 터미널, 프로젝트와 OMP 모델을 확인하세요.')
+    require(len(args) in (3,4,5), '도구, 터미널, 프로젝트와 OMP 모델을 확인하세요.')
     name, terminal, path = args[:3]
     require((name==IDE and terminal=='app' or name in TOOLS and terminal in TERMINALS)
-            and (name=='omp')==(len(args)==4), '실행 옵션을 확인하세요.')
+            and (name=='omp')==(len(args)>=4), '실행 옵션을 확인하세요.')
     root = Path(path)
     require(root.is_dir() and root.resolve()==root and root not in (w.HOME,Path('/'))
             and any(portfolio.path_key(p)==portfolio.path_key(root) and root.samefile(p) for p in projects()[0]),
@@ -150,9 +150,16 @@ def launch(args, token=None):
     if name=='omp':
         selector = args[3]
         models, error = lab_inference.catalog(binary)
-        require(any(model['id']==selector for model in models), error or '사용 가능한 OMP 모델을 다시 선택하세요.')
-        state.append(lab_inference.target(selector))
-        message += '\n모델 · '+selector
+        model = next((row for row in models if row['id']==selector), None)
+        require(model, error or '사용 가능한 OMP 모델을 다시 선택하세요.')
+        environment = model.get('environment', 'unknown')
+        if len(args)==5:
+            require(args[4]==environment, '모델 환경이 변경되었습니다. 새로고침 후 모델을 다시 선택하세요.')
+        state.extend([lab_inference.target(selector), environment])
+        scope = {'local':'이 Mac', 'remote':'원격', 'unknown':'환경 미확인 · 외부 서비스에 연결될 수 있습니다.'}
+        message += f'\n모델 · {selector}\n연결 · {scope[environment]}'
+        if selector.startswith(('meta/', 'nvidia/')):
+            message += '\nAPI 요청마다 과금될 수 있습니다.'
     message += warning
     page.row(TOOLS[name],path)
     mode = None
@@ -161,7 +168,7 @@ def launch(args, token=None):
         mode = permissions.effective(root)
         state.append(permissions.arguments(name,mode))
         message += '\n세션 권한 · '+permissions.LABELS[mode]
-        if name in ('copilot','agy','muse'):
+        if name in ('copilot','agy'):
             message += '\nCLI에 저장된 도구 권한과 신뢰 설정이 적용될 수 있습니다. 다른 권한 설정은 OMP를 이용하세요.'
     page.action(name,TOOLS[name],message,lambda:w.launch_terminal(name,terminal,root,binary,selector,permission=mode),state)
     return page.execute(name,token)
@@ -178,7 +185,7 @@ def main(args):
     if args[:1]==['apply'] and len(args)>=2:
         with w.package_change():
             return launch(args[2:],args[1])
-    raise ValueError('maru agent-hub status | inventory | plan 또는 apply <승인값> 뒤에 <도구> <터미널> <프로젝트> [OMP 모델] 또는 antigravity-ide app <프로젝트>')
+    raise ValueError('maru agent-hub status | inventory | plan 또는 apply <승인값> 뒤에 <도구> <터미널> <프로젝트> [OMP 모델 [local|remote|unknown]] 또는 antigravity-ide app <프로젝트>')
 
 
 if __name__=='__main__':

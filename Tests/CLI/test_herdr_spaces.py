@@ -216,7 +216,7 @@ class HerdrSpaces(unittest.TestCase):
         self.assertEqual([(r['running'],r['working'],r['agents']) for r in rows],[(2,1,[]),(0,0,[])])
 
     def test_native_sessions_do_not_silently_downgrade_project_permissions(self):
-        for kind,label in [('copilot','GitHub Copilot'),('agy','Antigravity'),('muse','Muse Code')]:
+        for kind,label in [('copilot','GitHub Copilot'),('agy','Antigravity')]:
             with self.subTest(kind=kind):
                 for mode in ('read','develop','full'):
                     with self.assertRaisesRegex(ValueError,'직접 승인'):

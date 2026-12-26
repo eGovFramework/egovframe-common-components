@@ -69,6 +69,8 @@ struct SprintData: Codable, Equatable {
     var calendarLinks: [SprintCalendarLink] = []
     var trash: [SprintTrashEntry] = []
     var peer: PeerLedger?
+    // Local approval receipts survive task edits and deletion. Older snapshots omit them.
+    var expertLinks: [ExpertTaskLink]?
 
     @discardableResult
     mutating func cancelRemainingBlocks(for taskIDs: Set<UUID>) -> Bool {

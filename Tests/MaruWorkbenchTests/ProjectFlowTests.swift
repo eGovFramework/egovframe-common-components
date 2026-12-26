@@ -71,7 +71,7 @@ struct ProjectFlowTests {
         defaults.set(old.map { $0.0 },forKey:"pinnedScreens")
         let pins = WorkbenchPins(defaults:defaults)
         let model = Model()
-        let management = MenuGroup.all[6]
+        let management = MenuGroup.owner(of: WorkPage.management.rawValue)
         model.navigate(management.id)
         #expect(model.tab == WorkPage.management.rawValue)
         #expect(management.routes == [WorkPage.management.rawValue,10,68,5,28,60])
@@ -95,10 +95,104 @@ struct ProjectFlowTests {
         #expect(model.repository == "chezmoi-dotfiles")
     }
 
+    @Test @MainActor func legacyAgentDestinationsSurviveHistoryAndRelaunch() throws {
+        let suite = "AgentRoutes-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let old = [7,63,64,20,61,62,26,27]
+        defaults.set(old,forKey:"pinnedScreens")
+        let pins = WorkbenchPins(defaults:defaults)
+        #expect(pins.routes == old)
+        #expect(Set(MenuGroup.matches("에이전트")).isSuperset(of:old))
+        let model = Model(defaults:defaults)
+        model.navigate(ProjectSection.tests,path:"/example/private")
+        for route in pins.routes {
+            model.navigate(route)
+            #expect(model.projectPath == "/example/private")
+            #expect(MenuGroup.owner(of:route).title == "LLM 환경")
+            #expect(MenuGroup.sidebarID(route) == WorkPage.macLLM.rawValue)
+            #expect(MenuGroup.context(route).hasPrefix("LLM 환경 → 로컬 LLM → 에이전트 → "))
+            let restored = Model(defaults:defaults)
+            #expect(restored.tab == route && restored.projectPath == nil)
+            model.navigate(WorkPage.remoteLLM.rawValue)
+            let home = Model(defaults:defaults)
+            #expect(home.tab == 18)
+            home.selectEnvironment(.macLLM)
+            home.navigateMenu(MenuGroup.agent.id)
+            #expect(home.tab == route)
+            model.travel(back:true)
+            #expect(model.tab == route && model.projectPath == "/example/private")
+        }
+        model.navigate(7)
+        #expect(model.tab == 7)
+        model.travel(back:true)
+        model.navigateMenu(MenuGroup.agent.id)
+        #expect(model.tab == 27)
+    }
+
+    @Test @MainActor func menuShortcutsAndKnowledgeSearchReachDistinctDestinations() throws {
+        let shortcuts = MenuGroup.shortcuts
+        #expect(!MenuGroup.workspaces.contains { $0.id == MenuGroup.agent.id })
+        let model = Model()
+        for (key,id) in [("3",65),("4",7),("5",2),("6",8),("7",70),("8",WorkPage.knowledgeSearch.rawValue)] {
+            let matches = shortcuts.filter { $0.shortcut == Character(key) }
+            #expect(matches.count == 1)
+            let item = try #require(matches.first)
+            model.navigateMenu(item.id)
+            #expect(model.tab == id)
+        }
+        model.searchScope = "지식관리시스템"
+        for (index,label) in ["통합 검색","자료 보관함","저장소","색인 작업"].enumerated() {
+            model.command = label
+            #expect(model.searchRoutes == [MenuGroup.knowledgeRoutes[index]])
+        }
+        model.searchScope = "LLM 환경"
+        model.command = "최적화와 평가"
+        #expect(model.searchRoutes == [26,27])
+    }
+
+    @Test @MainActor func environmentHistoryKeepsIndependentAgentPages() throws {
+        let name = "Environment-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName:name))
+        defer { defaults.removePersistentDomain(forName:name) }
+        let model = Model(defaults:defaults)
+        model.navigate(7,path:"/project")
+        model.selectEnvironment(.remoteLLM)
+        #expect(model.tab == 7 && model.remoteLLM)
+        model.travel(back:true)
+        #expect(model.tab == 7 && !model.remoteLLM)
+        model.travel(back:false)
+        #expect(model.remoteLLM && model.projectPath == "/project")
+        model.navigate(61)
+        model.selectEnvironment(.macLLM)
+        #expect(model.tab == 7 && !model.remoteLLM)
+        model.navigate(20)
+        model.selectEnvironment(.remoteLLM)
+        #expect(model.tab == 61 && model.projectPath == "/project")
+        let restored = Model(defaults:defaults)
+        #expect(restored.remoteLLM && restored.tab == 61 && restored.projectPath == nil)
+        restored.selectEnvironment(.macLLM)
+        #expect(restored.tab == 20)
+        restored.navigate(WorkPage.llm.rawValue)
+        restored.navigateMenu(MenuGroup.agent.id)
+        #expect(restored.remoteLLM && restored.tab == 61)
+    }
+
+    @Test func registrationSeparatesLocalPortsFromRemoteTunnels() {
+        #expect(!RegistrationScope.isRemote("localhost:11434"))
+        #expect(!RegistrationScope.isRemote(" http://127.0.0.1:1234/v1 "))
+        #expect(RegistrationScope.isRemote("127.0.0.1:18765"))
+        #expect(RegistrationScope.isRemote("https://localhost:18765/v1"))
+        #expect(RegistrationScope.isRemote("100.80.1.2:8080"))
+    }
+
     @Test func llmNavigationKeepsRegistrationAndInspectionSeparate() throws {
         let local = WorkPage.macLLM.rawValue, remote = WorkPage.remoteLLM.rawValue
         #expect(MenuGroup.owner(of: remote).id == local)
-        #expect(MenuGroup.owner(of: 20).title == "에이전트")
+        #expect(MenuGroup.owner(of: 20).id == local)
+        #expect(MenuGroup.matches("에이전트 모델 관리").first == 20)
+        #expect(MenuGroup.matches("Herdr").first == WorkPage.spaces.rawValue)
+        #expect(MenuGroup.matches("OMP").contains(7))
         #expect(MenuGroup.matches("원격 LLM").first == remote)
         #expect(MenuGroup.matches("로컬 LLM 환경").first == local)
         #expect(ToolArea.containing(local) == nil && ToolArea.containing(remote) == nil)

@@ -1,0 +1,135 @@
+import Foundation
+
+enum ExpertEngine {
+    private static let release = ExpertRules(domain: .release, rules: [
+        ExpertRule(id: "signature", title: "앱 서명",
+                   expected: "대상 빌드 번호 일치, codesign 엄격 검증 통과, 실행 중인 앱과 동일한 서명 인증서",
+                   action: "앱의 빌드 번호와 서명 인증서를 확인하고 해당 앱을 다시 선택해 서명을 검사하세요."),
+        ExpertRule(id: "tests", title: "테스트 결과",
+                   expected: "같은 프로젝트·커밋·빌드·환경에서 실행한 테스트 통과 기록",
+                   action: "해당 빌드의 테스트를 실행하고 대상과 통과 여부가 명시된 결과를 연결하세요."),
+        ExpertRule(id: "recovery", title: "복구 검증",
+                   expected: "해당 대상의 복구 절차 검증과 복구 리허설 성공 기록 모두 확인",
+                   action: "복구 절차를 검증하고 리허설을 수행한 뒤 두 결과가 담긴 기록을 연결하세요.")
+    ])
+    private static let development = ExpertRules(domain: .development, rules: [
+        ExpertRule(id: "git", title: "Git 작업 트리",
+                   expected: "선택한 프로젝트의 HEAD가 대상 커밋과 일치하고 작업 트리에 변경 사항 없음",
+                   action: "git status로 변경 사항을 검토하고 대상 커밋을 체크아웃한 뒤 다시 검사하세요."),
+        ExpertRule(id: "swift", title: "Swift 실행 파일",
+                   expected: "이 Mac에 실행 가능한 Swift 도구 설치",
+                   action: "Xcode 또는 명령어 라인 도구를 설치하고 활성 개발자 경로를 확인한 뒤 다시 검사하세요."),
+        ExpertRule(id: "manifest", title: "Swift 패키지 명세",
+                   expected: "프로젝트 루트에 Package.swift 파일 존재",
+                   action: "Package.swift가 있는 패키지 루트를 선택한 뒤 다시 검사하세요.")
+    ])
+    private static let network = ExpertRules(domain: .network, rules: [
+        ExpertRule(id: "interface", title: "네트워크 인터페이스",
+                   expected: "루프백 이외의 활성 네트워크 인터페이스가 하나 이상 있음",
+                   action: "Wi-Fi 또는 유선 연결을 활성화한 뒤 인터페이스를 다시 검사하세요."),
+        ExpertRule(id: "dns", title: "DNS 설정",
+                   expected: "시스템에 DNS 확인 서버가 하나 이상 설정됨",
+                   action: "네트워크 설정에서 DNS 서버 또는 DHCP 구성을 확인한 뒤 다시 검사하세요.")
+    ])
+    private static let model = ExpertRules(domain: .model, rules: [
+        ExpertRule(id: "runtime", title: "모델 엔진 응답",
+                   expected: "선택한 로컬 엔진 또는 등록된 원격 엔진이 검사 요청에 응답",
+                   action: "선택한 엔진의 실행 상태와 연결 설정을 확인한 뒤 응답을 다시 검사하세요."),
+        ExpertRule(id: "inventory", title: "제공 모델",
+                   expected: "선택한 엔진이 제공하는 모델 목록에 모델이 하나 이상 있음",
+                   action: "엔진의 모델 등록·로드 상태를 확인한 뒤 제공 모델 목록을 다시 검사하세요.")
+    ])
+
+    static func rules(_ domain: ExpertDomain) -> ExpertRules {
+        switch domain {
+        case .release: return release
+        case .development: return development
+        case .network: return network
+        case .model: return model
+        }
+    }
+
+    private enum PublicationError: LocalizedError {
+        case version, definition, hours, required
+
+        var errorDescription: String? {
+            switch self {
+            case .version: return "규칙 버전은 양수여야 합니다."
+            case .definition: return "기본 검사 항목과 순서는 변경할 수 없습니다."
+            case .hours: return "근거 유효 기간은 1~8,760시간이어야 합니다."
+            case .required: return "필수 검사를 하나 이상 지정하세요."
+            }
+        }
+    }
+
+    static func validate(_ proposed: ExpertRules) throws {
+        guard proposed.version > 0 else { throw PublicationError.version }
+        let defaults = rules(proposed.domain).rules
+        guard proposed.rules.count == defaults.count else { throw PublicationError.definition }
+        for (rule, fixed) in zip(proposed.rules, defaults) {
+            guard rule.id == fixed.id, rule.title == fixed.title,
+                  rule.expected == fixed.expected, rule.action == fixed.action else {
+                throw PublicationError.definition
+            }
+            guard (1...8760).contains(rule.hours) else { throw PublicationError.hours }
+        }
+        guard proposed.rules.contains(where: \.required) else { throw PublicationError.required }
+    }
+
+    // Only typed probe results and revalidated, structured attestations enter this table.
+    // A new history entry has its own identity even when the decision is unchanged.
+    static func evaluate(target: ExpertTarget, rules: ExpertRules, facts: [ExpertFact],
+                         at date: Date, previous: UUID? = nil) -> ExpertReport {
+        var verdict = ExpertVerdict.insufficient
+        let findings = rules.rules.map { rule in
+            finding(rule, target: target, facts: facts, at: date)
+        }
+        if target.domain == rules.domain {
+            if findings.contains(where: { $0.rule.required && $0.state == .fail }) {
+                verdict = .blocked
+            } else if findings.contains(where: { $0.rule.required }) &&
+                        findings.allSatisfy({ !$0.rule.required || $0.state == .pass }) {
+                verdict = target.domain == .release ? .ready : .satisfied
+            }
+        }
+        return ExpertReport(id: UUID(), target: target, rules: rules, date: date, verdict: verdict,
+                            findings: findings, previous: previous)
+    }
+
+    // Historical comparison only. Live decisions require renewed source access checks.
+    static func preview(report: ExpertReport, rules: ExpertRules, at date: Date) -> ExpertReport {
+        evaluate(target: report.target, rules: rules, facts: report.findings.flatMap(\.facts),
+                 at: date, previous: report.id)
+    }
+
+    private static func finding(_ rule: ExpertRule, target: ExpertTarget,
+                                facts: [ExpertFact], at date: Date) -> ExpertFinding {
+        var matching: [ExpertFact] = []
+        var mismatch = false, expired = false, future = false
+        var passed = false, failed = false, unknown = false
+        let lifetime = TimeInterval(rule.hours) * 3600
+        for fact in facts where fact.ruleID == rule.id {
+            guard fact.target == target else { mismatch = true; continue }
+            matching.append(fact)
+            let age = date.timeIntervalSince(fact.date)
+            guard age >= 0 else { future = true; continue }
+            guard age <= lifetime else { expired = true; continue }
+            switch fact.state {
+            case .pass: passed = true
+            case .fail: failed = true
+            case .unknown: unknown = true
+            }
+        }
+        func result(_ state: ExpertState, _ reason: String) -> ExpertFinding {
+            ExpertFinding(rule: rule, state: state, reason: reason, facts: matching)
+        }
+        if passed && failed { return result(.unknown, "유효한 출처 사이에 통과·실패 결과가 충돌합니다.") }
+        if failed { return result(.fail, "유효한 검사 결과가 기준을 충족하지 않습니다.") }
+        if unknown { return result(.unknown, "출처에 접근할 수 없거나 검사 결과가 확정되지 않았습니다.") }
+        if passed { return result(.pass, "유효한 검사 결과가 기준을 충족합니다.") }
+        if expired { return result(.unknown, "근거의 유효 기간이 만료되었습니다.") }
+        if future { return result(.unknown, "검사 시각이 판정 시각보다 늦습니다.") }
+        if mismatch { return result(.unknown, "근거의 대상이 선택한 대상과 일치하지 않습니다.") }
+        return result(.unknown, "이 대상의 검사 근거가 없습니다.")
+    }
+}

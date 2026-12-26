@@ -203,7 +203,7 @@ struct SprintProposalReview: View {
     }
 }
 
-private struct ProposalDiff: View {
+struct ProposalDiff: View {
     let change: SprintProposal.Change
     let project: String
     @ObservedObject var store: SprintStore

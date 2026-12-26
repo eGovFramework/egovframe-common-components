@@ -340,7 +340,7 @@ struct HerdrLaunchControls: View {
 struct HerdrPanel:View {
     private static let launchers: [(id:String,name:String,native:Bool)] = [
         ("omp","OMP",false), ("claude","Claude",false), ("codex","Codex",false),
-        ("agy","Antigravity",true), ("copilot","GitHub Copilot",true), ("muse","Muse Code",true)
+        ("agy","Antigravity",true), ("copilot","GitHub Copilot",true)
     ]
     let initialPath:String?
     let navigate: (Int, String?) -> Void
@@ -415,9 +415,9 @@ struct HerdrPanel:View {
                     }.disabled(tool.native && p.permission != "직접 승인")
                 }
             }.buttonStyle(.bordered).disabled(model.readError)
-            WBNotice("Antigravity·Copilot·Muse CLI는 직접 승인에서만 시작합니다.", symbol: "lock")
+            WBNotice("Antigravity·Copilot CLI는 직접 승인에서만 시작합니다.", symbol: "lock")
             DisclosureGroup("OMP 모델 선택 안내") {
-                WBNotice("Herdr의 OMP는 모델을 자동으로 선택하며 NVIDIA NIM은 제외됩니다. NIM은 에이전트 실행 → 일반 실행에서 OMP 모델로 직접 선택하세요.", symbol: "cpu")
+                WBNotice("Herdr 자동 선택은 유료 API를 제외합니다. Meta Model API와 NVIDIA NIM은 에이전트 실행 → 직접 실행에서 OMP 모델로 선택하세요.", symbol: "cpu")
                 HStack {
                     Button("에이전트 실행", systemImage: "terminal") { navigate(7, p.path) }
                     Button("모델 관리", systemImage: "slider.horizontal.3") { navigate(20, p.path) }

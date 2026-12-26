@@ -414,7 +414,7 @@ def open_tool(name, terminal, selector=None):
     return launch_terminal(name, terminal, repo("agents-workbench"), binary, selector)
 
 
-SESSION_TOOLS = ("omp", "claude", "codex", "copilot", "agy", "muse")
+SESSION_TOOLS = ("omp", "claude", "codex", "copilot", "agy")
 
 
 def launch_terminal(name, terminal, root, binary, selector=None, *, spaces=False, permission=None):

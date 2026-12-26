@@ -17,7 +17,9 @@ from workbench import require
 
 TOOL = Path(__file__).with_name('lab_evidence.ts')
 PROVIDER_NAMES = {'antigravity-cli':'Antigravity', 'github-copilot':'GitHub Copilot',
-                  'nvidia':'NVIDIA NIM', 'muse-code':'Muse Code'}
+                  'nvidia':'NVIDIA NIM', 'meta':'Meta Model API'}
+CLOUD_PROVIDERS = frozenset({'antigravity-cli', 'github-copilot', 'nvidia', 'meta',
+                             'openai-codex', 'anthropic', 'openai', 'google'})
 
 
 def executable():
@@ -25,10 +27,33 @@ def executable():
     return str(local) if os.access(local,os.X_OK) else shutil.which('omp')
 
 
+def meta_chat(model):
+    return len(model) <= 128 and bool(re.fullmatch(r'muse-(?:spark|ember|wonder(?:-full)?)-[0-9]+(?:\.[0-9]+)*', model))
+
+
+def registered_environments():
+    # Match both parts of the selector. A MARU-looking provider is not proof of ownership.
+    scopes = {'loopback':'local', 'tunnel':'remote', 'tailscale':'remote'}
+    registered = {}
+    try:
+        for row in ai.environments():
+            provider = ai.provider(row['base'])
+            scope = scopes.get(row['transport'], 'unknown')
+            for model in row['models']:
+                if isinstance(model, str):
+                    registered[provider, model] = scope
+    except (ValueError, OSError):
+        return {}
+    return registered
+
+
 def choices(items):
     result = {}
+    registered = None
     for item in items:
         provider, model = item['provider'],item['id']
+        if provider == 'muse-code' or (provider == 'meta' and not meta_chat(model)):
+            continue
         selector = provider+'/'+model
         name = item.get('name') or model
         if (item.get('kind','chat')!='chat' or 'text' not in item.get('input',['text'])
@@ -40,7 +65,12 @@ def choices(items):
         if provider.startswith('maru-') and model=='local/brain-uncensored':
             continue
         label = PROVIDER_NAMES.get(provider,provider)
-        result[selector] = dict(id=selector,label=f'{name} · {label}')
+        environment = 'remote' if provider in CLOUD_PROVIDERS else 'unknown'
+        if provider.startswith('maru-'):
+            if registered is None:
+                registered = registered_environments()
+            environment = registered.get((provider, model), 'unknown')
+        result[selector] = dict(id=selector,label=f'{name} · {label}',environment=environment)
     return list(result.values())
 
 

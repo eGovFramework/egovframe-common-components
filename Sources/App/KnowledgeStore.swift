@@ -1,0 +1,341 @@
+import AppKit
+import CoreServices
+
+@MainActor final class KnowledgeStore: ObservableObject {
+    static let shared = KnowledgeStore()
+    private let file: KnowledgeCatalogFile
+    @Published private(set) var catalog = KnowledgeCatalog()
+    @Published private(set) var connected: [UUID: String] = [:]
+    @Published private(set) var status: [UUID: String] = [:]
+    @Published private(set) var progress: [UUID: KnowledgeProgress] = [:]
+    @Published private(set) var busy: Set<UUID> = []
+    @Published private(set) var evidence: [KnowledgeEvidence] = []
+    @Published private(set) var results: [UUID: [KnowledgeHit]] = [:]
+    @Published private(set) var searching: Set<UUID> = []
+    @Published private(set) var more: Set<UUID> = []
+    @Published var filter = KnowledgeFilter()
+    @Published var error = ""
+    @Published var preview: KnowledgeHit?
+    @Published var focus: UUID?
+    private var jobs: [UUID: Task<Void, Never>] = [:]
+    private var queries: [UUID: Task<Void, Never>] = [:]
+    private var monitors: [UUID: KnowledgeMonitor] = [:]
+    private var checks: [UUID: Task<Void, Never>] = [:]
+    private var attempts: [UUID: Date] = [:]
+    private var timer: Timer?
+    private var events: [NSObjectProtocol] = []
+    private var searched: KnowledgeFilter?
+    var enabled: Bool { catalog.enabled }
+    var sources: [KnowledgeSource] { catalog.sources }
+
+    init(directory: URL = KnowledgePaths.root) {
+        file = KnowledgeCatalogFile(directory: directory)
+        do { catalog = try file.read() } catch { self.error = "카탈로그를 열 수 없습니다. \(error.localizedDescription)" }
+    }
+
+    func start() {
+        guard timer == nil else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        for event in [NSWorkspace.willUnmountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didMountNotification, NSWorkspace.didWakeNotification, NSWorkspace.willSleepNotification] {
+            events.append(center.addObserver(forName: event, object: nil, queue: .main) { [weak self] note in
+                let path = (note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path
+                Task { @MainActor in self?.volumeChanged(event, path: path) }
+            })
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        refresh()
+    }
+
+    private func volumeChanged(_ event: Notification.Name, path: String?) {
+        if event == NSWorkspace.didWakeNotification || event == NSWorkspace.didMountNotification { refresh(); return }
+        for source in sources {
+            let current = connected[source.id] ?? source.folder.path
+            if let path, !current.hasPrefix(path + "/"), current != path { continue }
+            disconnect(source.id, message: "연결 대기 중")
+        }
+    }
+
+    @discardableResult private func save(_ change: (inout KnowledgeCatalog) throws -> Void) -> Bool {
+        do {
+            var next = catalog
+            try change(&next)
+            if next != catalog { try file.write(next, replacing: catalog); catalog = next }
+            error = ""
+            return true
+        } catch { self.error = error.localizedDescription; return false }
+    }
+
+    func reload() {
+        guard busy.isEmpty else { error = "진행 중인 색인 작업이 끝난 뒤 다시 시도하세요."; return }
+        do {
+            let next = try file.read()
+            for source in sources { disconnect(source.id, message: "") }
+            catalog = next
+            error = ""
+            refresh()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func enable(_ value: Bool) {
+        guard save({ $0.enabled = value }) else { return }
+        if value { refresh() }
+        else { for source in sources { disconnect(source.id, message: "사용 안 함") } }
+    }
+
+    private func stopQuery(_ id: UUID) {
+        queries.removeValue(forKey: id)?.cancel()
+        searching.remove(id)
+        results[id] = nil
+        more.remove(id)
+    }
+    private func invalidate(_ id: UUID) {
+        stopQuery(id)
+        evidence.removeAll { $0.hit.sourceID == id }
+        if preview?.sourceID == id { preview = nil }
+    }
+    private func disconnect(_ id: UUID, message: String) {
+        checks.removeValue(forKey: id)?.cancel()
+        jobs[id]?.cancel()
+        monitors[id] = nil
+        connected[id] = nil
+        status[id] = message
+        invalidate(id)
+    }
+
+    func refresh() {
+        guard enabled else { return }
+        for source in sources where !source.paused && checks[source.id] == nil { reconnect(source) }
+    }
+    func reconnect(_ source: KnowledgeSource) {
+        let id = source.id
+        guard enabled, !source.paused else { return }
+        checks[id]?.cancel()
+        checks[id] = Task { [self] in
+            defer { if !Task.isCancelled { checks[id] = nil } }
+            do {
+                let root = try await KnowledgeVolume.resolve(source.folder)
+                guard !Task.isCancelled, enabled, sources.contains(source) else { return }
+                if connected[id] != root.path {
+                    connected[id] = root.path
+                    status[id] = "연결됨"
+                    if !source.folder.network {
+                        monitors[id] = KnowledgeMonitor(path: root.path) { [weak self] in
+                            Task { @MainActor in self?.changed(id) }
+                        }
+                    }
+                }
+                if let chosen = preview, chosen.sourceID == id { _ = try await validatedURL(chosen) }
+                let chosen = evidence.filter { $0.hit.sourceID == id }
+                if !chosen.isEmpty { try await validate(chosen) }
+                guard !Task.isCancelled else { return }
+                if let last = catalog.records[id]?.completed, source.intervalMinutes > 0,
+                   Date().timeIntervalSince(attempts[id] ?? last) >= Double(source.intervalMinutes) * 60 {
+                    update(source)
+                }
+            } catch {
+                if !Task.isCancelled { disconnect(id, message: error.localizedDescription) }
+            }
+        }
+    }
+
+    private func changed(_ id: UUID) {
+        guard let source = sources.first(where: { $0.id == id }), connected[id] != nil else { return }
+        invalidate(id)
+        if !busy.contains(id) { status[id] = "변경 감지 · 갱신 필요" }
+        if source.intervalMinutes > 0, catalog.records[id] != nil { update(source) }
+    }
+
+    func pause(_ source: KnowledgeSource) {
+        var next = source
+        next.paused.toggle()
+        guard save({ try $0.put(next) }) else { return }
+        if next.paused { disconnect(next.id, message: "일시 정지") }
+        else { reconnect(next) }
+    }
+
+    func register(_ source: KnowledgeSource) async throws {
+        guard enabled, !busy.contains(source.id) else { throw KnowledgeIssue("색인 작업을 먼저 종료하세요.") }
+        if let duplicate = sources.first(where: { $0.id != source.id && KnowledgeVolume.overlaps($0.folder, source.folder) }) {
+            focus = duplicate.id
+            throw KnowledgeIssue("‘\(duplicate.name)’와 겹치는 폴더입니다. 취소하면 기존 저장소로 이동합니다.")
+        }
+        let root = try await KnowledgeVolume.resolve(source.folder)
+        let storage = file.directory.standardizedFileURL.path
+        guard storage != root.path, !storage.hasPrefix(root.path + "/"), !root.path.hasPrefix(storage + "/") else {
+            throw KnowledgeIssue("앱 데이터가 포함되지 않은 문서 폴더를 선택하세요.")
+        }
+        try Task.checkCancellation()
+        if let old = sources.first(where: { $0.id == source.id }), old != source {
+            guard !busy.contains(old.id) else { throw KnowledgeIssue("색인 작업이 진행 중입니다.") }
+            disconnect(old.id, message: "설정 변경 중")
+            if old.folder != source.folder || old.exclusions != source.exclusions || old.metadataOnly != source.metadataOnly || old.limitMB != source.limitMB {
+                busy.insert(old.id)
+                defer { busy.remove(old.id) }
+                try await KnowledgeIndex.clear(old)
+                guard save({ $0.records[old.id] = nil }) else { throw KnowledgeIssue(error) }
+            }
+        }
+        guard save({ try $0.put(source) }) else { throw KnowledgeIssue(error) }
+        focus = source.id
+        reconnect(source)
+        if !source.paused { update(source) }
+    }
+
+    func clear(_ source: KnowledgeSource, remove: Bool) {
+        let id = source.id
+        guard !busy.contains(id) else { return }
+        disconnect(id, message: "정리 중")
+        busy.insert(id)
+        jobs[id] = Task { [self] in
+            defer { busy.remove(id); jobs[id] = nil }
+            do {
+                try await KnowledgeIndex.clear(source)
+                guard save({ catalog in
+                    catalog.records[id] = nil
+                    if remove { catalog.forget(id) }
+                }) else { return }
+                attempts[id] = nil
+                status[id] = remove ? nil : "색인 비움"
+                if !remove { reconnect(source) }
+            } catch { status[id] = error.localizedDescription }
+        }
+    }
+
+    func update(_ source: KnowledgeSource) {
+        let id = source.id
+        guard enabled, !source.paused, sources.contains(source), !busy.contains(id) else { return }
+        attempts[id] = Date()
+        busy.insert(id)
+        progress[id] = KnowledgeProgress()
+        status[id] = "색인 중"
+        jobs[id] = Task { [self] in
+            defer { busy.remove(id); jobs[id] = nil; progress[id] = nil }
+            do {
+                let report = try await KnowledgeIndex.update(source) { [weak self] value in
+                    Task { @MainActor in if self?.busy.contains(id) == true { self?.progress[id] = value } }
+                }
+                try Task.checkCancellation()
+                let date = Date()
+                attempts[id] = date
+                if save({ $0.records[id] = KnowledgeRecord(completed: date, progress: report) }) {
+                    status[id] = "갱신 완료"
+                    if connected[id] == nil { reconnect(source) }
+                    if let searched { search(source, matching: searched) }
+                }
+            } catch {
+                if Task.isCancelled {
+                    if connected[id] != nil { status[id] = "중단됨 · 다시 시작 가능" }
+                } else { status[id] = error.localizedDescription; invalidate(id) }
+            }
+        }
+    }
+    func cancel(_ id: UUID) { jobs[id]?.cancel() }
+
+    func search() {
+        searched = filter
+        for source in sources { search(source, matching: filter) }
+    }
+    func loadMore(_ source: KnowledgeSource) {
+        if let searched { search(source, matching: searched, append: true) }
+    }
+    private func search(_ source: KnowledgeSource, matching filter: KnowledgeFilter, append: Bool = false) {
+        let id = source.id
+        if !append { stopQuery(id) }
+        guard enabled, connected[id] != nil, !source.paused, catalog.records[id] != nil,
+              filter.source == nil || filter.source == id, !searching.contains(id) else { return }
+        let ids = filter.selection(in: catalog, for: source)
+        if ids?.isEmpty == true { return }
+        let start = results[id]?.count ?? 0
+        let since = filter.days == 0 ? nil : Calendar.current.date(byAdding: .day, value: -filter.days, to: Date())
+        searching.insert(id)
+        queries[id] = Task {
+            defer { if !Task.isCancelled { searching.remove(id); queries[id] = nil } }
+            do {
+                let rows = try await KnowledgeIndex.search(source, query: filter.query, limit: 21, offset: start,
+                    since: since, format: filter.format, documentIDs: ids)
+                guard !Task.isCancelled, connected[id] != nil else { return }
+                results[id, default: []].append(contentsOf: rows.prefix(20))
+                if rows.count > 20 { more.insert(id) } else { more.remove(id) }
+            } catch {
+                if !Task.isCancelled { status[id] = error.localizedDescription; invalidate(id) }
+            }
+        }
+    }
+
+    func mark(_ hit: KnowledgeHit) -> KnowledgeMark { catalog.marks[hit.documentID] ?? KnowledgeMark(sourceID: hit.sourceID) }
+    @discardableResult func setMark(_ hit: KnowledgeHit, _ mark: KnowledgeMark) -> Bool {
+        guard connected[hit.sourceID] != nil else { return false }
+        return save { $0.marks[hit.documentID] = mark.isEmpty ? nil : mark }
+    }
+    func link(_ items: [KnowledgeEvidence], task: UUID) {
+        save { next in
+            for item in items where connected[item.hit.sourceID] != nil {
+                next.marks[item.hit.documentID, default: mark(item.hit)].tasks.insert(task)
+                next.marks[item.hit.documentID]?.references[task] = item.hit.revision
+            }
+        }
+    }
+    func removeEvidence(_ id: String) { evidence.removeAll { $0.id == id } }
+    func addEvidence(_ hit: KnowledgeHit) async throws {
+        _ = try await validatedURL(hit)
+        guard let source = sources.first(where: { $0.id == hit.sourceID }), !source.metadataOnly,
+              !hit.text.isEmpty, !evidence.contains(where: { $0.id == hit.id }) else { return }
+        evidence.append(KnowledgeEvidence(hit: hit, sourceName: source.name, policy: source.policy))
+    }
+    func validatedURL(_ hit: KnowledgeHit) async throws -> URL {
+        guard enabled, let source = sources.first(where: { $0.id == hit.sourceID }), !source.paused, connected[source.id] != nil else {
+            throw KnowledgeIssue("저장소를 다시 연결하세요.")
+        }
+        let url = try await KnowledgeIndex.validate(hit, source: source)
+        guard enabled, connected[source.id] != nil, sources.contains(source) else { throw KnowledgeIssue("저장소 설정이 변경되었습니다.") }
+        return url
+    }
+    // Historical references are independent of the basket. A policy change in
+    // another window must also invalidate the in-memory registration.
+    func evidenceSources() throws -> [KnowledgeSource] {
+        guard enabled else { return [] }
+        let saved = try file.read()
+        guard saved.enabled else { return [] }
+        return sources.filter { !$0.paused && !$0.metadataOnly && saved.sources.contains($0) }
+    }
+
+    func validate(_ items: [KnowledgeEvidence]) async throws {
+        func current(_ item: KnowledgeEvidence) -> Bool {
+            evidence.contains(item) && sources.contains {
+                $0.id == item.hit.sourceID && !$0.metadataOnly && !$0.paused && $0.policy == item.policy
+            }
+        }
+        for item in items {
+            guard current(item) else { throw KnowledgeIssue("선택한 근거가 변경되었습니다.") }
+            _ = try await validatedURL(item.hit)
+        }
+        guard items.allSatisfy(current) else { throw KnowledgeIssue("근거를 다시 확인하세요.") }
+    }
+}
+
+private final class KnowledgeMonitor {
+    private final class Sink {
+        let change: @Sendable () -> Void
+        init(_ change: @escaping @Sendable () -> Void) { self.change = change }
+    }
+    private let stream: FSEventStreamRef
+    init?(path: String, change: @escaping @Sendable () -> Void) {
+        let sink = Sink(change)
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(sink).toOpaque(),
+            retain: { UnsafeRawPointer(Unmanaged<Sink>.fromOpaque($0!).retain().toOpaque()) },
+            release: { Unmanaged<Sink>.fromOpaque($0!).release() }, copyDescription: nil)
+        let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
+            if let info { Unmanaged<Sink>.fromOpaque(info).takeUnretainedValue().change() }
+        }
+        guard let stream = withExtendedLifetime(sink, {
+            FSEventStreamCreate(nil, callback, &context, [path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+                                1, FSEventStreamCreateFlags(kFSEventStreamCreateFlagWatchRoot))
+        }) else { return nil }
+        self.stream = stream
+        FSEventStreamSetDispatchQueue(stream, .main)
+        guard FSEventStreamStart(stream) else { return nil }
+    }
+    deinit { FSEventStreamStop(stream); FSEventStreamInvalidate(stream); FSEventStreamRelease(stream) }
+}

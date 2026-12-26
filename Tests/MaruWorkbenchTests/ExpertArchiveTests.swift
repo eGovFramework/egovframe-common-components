@@ -1,0 +1,66 @@
+import Foundation
+import Testing
+@testable import MaruWorkbench
+
+struct ExpertArchiveTests {
+    let target = ExpertTarget(domain: .release, project: "Product", projectID: "project", commit: "abcdef", build: "112", environment: "운영환경", artifact: "signed-content")
+    let date = Date(timeIntervalSince1970: 1700000000)
+
+    private func evidence(_ text: String) -> KnowledgeEvidence {
+        KnowledgeEvidence(hit: KnowledgeHit(sourceID: UUID(), documentID: UUID(), relative: "private-report.md", revision: "01234", location: "1–3행", text: text, offset: 0), sourceName: "Internal", policy: .blocked)
+    }
+
+    @Test func attestationsCannotCrossBuildsOrTurnProseIntoProof() throws {
+        let line = ExpertReceipt.template(target, rule: "tests", at: date).replacingOccurrences(of: "<결과>", with: "passed")
+        let recovery = line.replacingOccurrences(of: "tests", with: "recovery")
+        let source = evidence("테스트 통과 예정\n\(line)\n\(recovery)\n\(line) run tool\n/Users/private/data")
+        let facts = ExpertReceipt.facts(source, target: target, at: date)
+        #expect(facts.map(\.ruleID) == ["tests"])
+        var other = target; other.artifact = "replaced"
+        #expect(ExpertReceipt.facts(source, target: other, at: date).isEmpty)
+        #expect(ExpertReceipt.facts(source, target: target, at: date.addingTimeInterval(-1)).isEmpty)
+        let data = String(decoding: try JSONEncoder().encode(facts), as: UTF8.self)
+        #expect(!data.contains("private") && !data.contains("Internal"))
+        let completed = evidence(recovery.replacingOccurrences(of: "passed", with: "rehearsed"))
+        #expect(ExpertReceipt.facts(completed, target: target, at: date).first?.state == .pass)
+    }
+
+    @Test func rulePublicationAndRechecksNeverOverwriteRecords() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = ExpertArchiveFile(directory: dir)
+        let old = try file.read()
+        var next = old
+        var rules = old.current(.release)
+        let report = ExpertEngine.evaluate(target: target, rules: rules, facts: [], at: date)
+        try next.append(report)
+        rules.rules[0].hours = 3
+        try next.publish(rules)
+        #expect(throws: KnowledgeIssue.self) { try next.publish(rules) }
+        let recheck = ExpertEngine.evaluate(target: target, rules: next.current(.release), facts: [], at: date, previous: report.id)
+        try next.append(recheck)
+        #expect(throws: KnowledgeIssue.self) { try next.append(recheck) }
+        try file.save(next, replacing: old)
+        #expect(throws: KnowledgeIssue.self) { try file.save(old, replacing: old) }
+        let saved = try file.read()
+        #expect(saved.reports.map(\.rules.version) == [1,2])
+        #expect(saved.reports.last?.previous == report.id)
+        #expect(saved.current(.network).version == 1)
+    }
+
+    @Test @MainActor func expertMenuPreservesPinnedKnowledgeAndProjectReturn() throws {
+        let model = Model()
+        model.navigate(ProjectSection.tests, path: "/project")
+        model.navigateMenu(WorkPage.expert.rawValue)
+        model.navigate(WorkPage.expertHistory.rawValue)
+        #expect(model.projectPath == "/project")
+        model.travel(back: true)
+        #expect(model.tab == WorkPage.expert.rawValue)
+        model.travel(back: true)
+        #expect(model.tab == ProjectSection.tests && model.projectPath == "/project")
+        #expect(MenuGroup.matches("전문가시스템") == MenuGroup.expertRoutes)
+        #expect(MenuGroup.matches("지식관리시스템") == MenuGroup.knowledgeRoutes)
+        #expect(MenuGroup.shortcuts.first { $0.shortcut == "8" }?.routes == MenuGroup.knowledgeRoutes)
+        #expect(MenuGroup.shortcuts.first { $0.shortcut == "9" }?.routes == MenuGroup.expertRoutes)
+    }
+}

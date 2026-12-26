@@ -1,6 +1,7 @@
 import SwiftUI
 
-private struct ProposalRequest: Encodable {
+struct ProposalRequest: Encodable {
+    let knowledge: Bool?
     let catalog: Bool?
     let target: SprintModelTarget?
     let project, prompt: String?
@@ -8,6 +9,7 @@ private struct ProposalRequest: Encodable {
     let hasPlan, hasTask: Bool?
 
     init(_ context: SprintProposalContext?) throws {
+        knowledge = nil
         catalog = context == nil ? true : nil
         target = context?.target
         project = context?.project
@@ -16,6 +18,28 @@ private struct ProposalRequest: Encodable {
         localOnly = context?.localOnly
         hasPlan = context?.excerpts.contains(where: \.plan)
         hasTask = context.map { $0.task != nil }
+    }
+
+    init(knowledgeProject: String) {
+        self.init(knowledgeProject: knowledgeProject, approved: nil)
+    }
+
+    init(approved: KnowledgeEvidenceQuestion, validate: ([KnowledgeEvidence]) async throws -> Void) async throws {
+        try await validate(approved.evidence)
+        try Task.checkCancellation()
+        self.init(knowledgeProject: approved.project, approved: approved)
+    }
+
+    private init(knowledgeProject: String, approved: KnowledgeEvidenceQuestion?) {
+        knowledge = true
+        catalog = approved == nil ? true : nil
+        target = approved?.target
+        project = knowledgeProject
+        prompt = approved?.prompt
+        confirmed = approved == nil ? nil : true
+        localOnly = approved?.localOnly
+        hasPlan = nil
+        hasTask = nil
     }
 
     struct Reply: Decodable {

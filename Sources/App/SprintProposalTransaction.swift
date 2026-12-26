@@ -38,7 +38,13 @@ extension SprintProposal {
                 edits[item.noteID, default: []].append((item, change.patch.after))
             case .create:
                 if let sprint = change.sprintID, !data.sprints.contains(where: { $0.id == sprint }) { throw SprintIssue("스프린트가 삭제됐습니다.") }
-                var task = SprintTask(sprintID: change.sprintID, project: context.project, title: change.patch.after,
+                if let taskID = change.creationID,
+                   data.tasks.contains(where: { $0.id == taskID }) ||
+                   data.trash.contains(where: { $0.tasks.contains(where: { $0.id == taskID }) }) ||
+                   approval.tasks.contains(where: { $0.after.id == taskID }) {
+                    throw SprintIssue("이미 생성한 작업입니다. 작업 목록과 휴지통을 확인하세요.")
+                }
+                var task = SprintTask(id: change.creationID ?? UUID(), sprintID: change.sprintID, project: context.project, title: change.patch.after,
                                       criteria: change.patch.criteria, updated: now)
                 try applyTask(change, to: &task)
                 approval.tasks.append(TaskPair(before: nil, after: task))

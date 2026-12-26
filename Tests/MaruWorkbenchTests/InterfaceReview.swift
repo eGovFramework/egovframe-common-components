@@ -51,6 +51,15 @@ import Testing
         operations.plan = try ManagementTests.sample()
         let management = MenuGroup.owner(of: WorkPage.management.rawValue)
         for compact in [false, true] {
+            let navigation = VStack(alignment:.leading,spacing:12) {
+                AgentNavigation(selection:.constant(WorkPage.cooperation.rawValue))
+                Divider()
+                let knowledge = MenuGroup.owner(of:WorkPage.knowledgeSources.rawValue)
+                WorkbenchPicker(title:knowledge.title,routes:knowledge.routes,labels:knowledge.labels,
+                                selection:.constant(WorkPage.knowledgeSources.rawValue))
+            }.padding().dynamicTypeSize(compact ? .accessibility2 : .large)
+            try await capture(compact ? "navigation-compact" : "navigation",
+                              size:CGSize(width:compact ? 470 : 1100,height:260),dark:compact,navigation)
             let panel = VStack(spacing: 0) {
                 WorkbenchPicker(title: management.title, routes: management.routes, labels: management.labels, selection: .constant(management.id))
                     .padding(12)

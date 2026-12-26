@@ -154,10 +154,10 @@ class Journal:
             os.close(fd)
         with self._db() as db:
             version = db.execute('PRAGMA user_version').fetchone()[0]
-            if version < 2:
+            if version < 3:
                 db.executescript('BEGIN IMMEDIATE;' + (SCHEMA if not version else ''))
                 db.executemany('INSERT OR IGNORE INTO totals(id) VALUES (?)', ((p,) for p in PROVIDERS))
-                db.execute('PRAGMA user_version=2')
+                db.execute('PRAGMA user_version=3')
 
     @contextmanager
     def _db(self, write=False):

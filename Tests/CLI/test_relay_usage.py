@@ -123,6 +123,17 @@ class SubscriptionUsage(unittest.TestCase):
             manifest.write_text('{"version":"../bin/1.6.4"}')
             self.assertIsNone(usage.agy_binary())
 
+    def test_subject_login_maps_only_one_listed_account_to_native_directory(self):
+        rows = dict(accounts=[dict(provider='antigravity-cli', identityKey='account:123')])
+        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(rows))), \
+             patch.object(subprocess, 'check_output', return_value='1. AgY@example.org\n') as listed:
+            self.assertEqual(usage._usage('omp', True),
+                             [('antigravity-cli', sha256(b'email:agy@example.org').hexdigest())])
+            listed.return_value = '1. 123\n'
+            self.assertEqual(usage._usage('omp', True), [('antigravity-cli', sha256(b'sub:123').hexdigest())])
+            listed.return_value = '1. a@example.org\n2. b@example.org\n'
+            self.assertEqual(usage._usage('omp', True), [('antigravity-cli', None)])
+
     def test_tightest_window_with_own_reset_and_no_identity(self):
         data = report('anthropic', [limit('anthropic:5h', 82), limit('anthropic:7d', 14, 86400)],
                       subscriptionPlan='Pro')
@@ -155,32 +166,18 @@ class SubscriptionUsage(unittest.TestCase):
         self.assertIsNone(account()['remaining'])
         self.assertTrue(account()['manual'])
 
-    def test_muse_requires_both_observed_windows_and_subscription_auth(self):
-        rolling, weekly = limit('300m', 81), limit('1w', 21, 86400)
-        for item in (rolling, weekly):
-            item['window']['id'] = item['id']
-        data = report('muse-code', [rolling, weekly], tier='Power Usage')
-
-        def account(auth='muse-code'):
-            return usage._cloud('muse', [data], [auth], ['muse-code/muse-spark-1.3'], NOW)
-
-        row = account()
-        self.assertTrue(row['ready'])
-        self.assertEqual((row['plan'], row['remaining'], row['reset']), ('Power Usage', 21, NOW+86400))
-        self.assertEqual([w['label'] for w in row['windows']], ['300분', '1주'])
-        self.assertNotIn('private', json.dumps(row))
-        self.assertFalse(account('meta')['ready'])
+    def test_meta_is_manual_only_even_with_an_old_subscription(self):
+        models = ['meta/muse-spark-1.3']
+        legacy = report('muse-code', [limit('300m', 81)], tier='Power Usage')
+        row = usage._cloud('meta', [legacy], ['muse-code'], models, NOW)
+        self.assertFalse(row['manual'] or row['ready'])
+        row = usage._cloud('meta', [legacy], [], models, NOW, api_registered=True)
+        self.assertTrue(row['manual'])
+        self.assertFalse(row['ready'])
+        self.assertIsNone(row['remaining'])
+        self.assertEqual(row['name'], 'Meta Model API')
         with patch.dict(os.environ, {'META_API_KEY': 'private'}):
-            self.assertFalse(account()['ready'])
-        weekly['notes'] = ['Carried from the last reported usage; later usage not visible']
-        self.assertIsNone(account()['remaining'])
-        self.assertEqual([w['label'] for w in account()['windows']], ['300분'])
-        data['limits'].pop()
-        self.assertFalse(account()['ready'])
-        rolling['notes'] = ['Idle: no request has opened this window']
-        self.assertEqual(account()['windows'], [])
-        self.assertTrue(account()['manual'])
-        self.assertFalse(account()['ready'])
+            self.assertFalse(usage._cloud('meta', [], [], models, NOW, api_registered=True)['manual'])
 
     def test_manual_auth_does_not_imply_measured_quota_or_override_a_denial(self):
         provider = 'github-copilot'
@@ -203,7 +200,9 @@ class SubscriptionUsage(unittest.TestCase):
         self.assertFalse(usage._cloud('antigravity', [], [], agy, NOW)['manual'])
         self.assertFalse(usage._cloud('antigravity', [], ['antigravity-cli'], agy, NOW)['manual'])
         self.assertFalse(usage._cloud('nvidia', [], [], [], NOW)['manual'])
-        nim = usage._cloud('nvidia', [], [], ['nvidia/01-ai/yi-large'], NOW)
+        self.assertFalse(usage._cloud('nvidia', [], [], ['nvidia/01-ai/yi-large'], NOW)['manual'])
+        nim = usage._cloud('nvidia', [], [], ['nvidia/01-ai/yi-large'], NOW, api_registered=True)
+        self.assertEqual(nim['plan'], 'OMP API 키 등록됨')
         self.assertTrue(nim['manual'])
         self.assertFalse(nim['ready'])
 
@@ -242,18 +241,19 @@ class SubscriptionUsage(unittest.TestCase):
              patch.object(usage.splash_auth, 'profile', return_value=None), \
              patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'not JSON')):
             rows = usage.snapshot()['accounts']
-        self.assertTrue({'codex', 'claude', 'copilot', 'local', 'muse', 'antigravity', 'nvidia'} <= {r['id'] for r in rows})
+        self.assertTrue({'codex', 'claude', 'copilot', 'local', 'meta', 'antigravity', 'nvidia'} <= {r['id'] for r in rows})
         self.assertFalse(any(r['ready'] for r in rows))
 
     def test_cloud_catalog_gates_brain_and_groups_selectors_once(self):
         selectors = {'claude': 'anthropic/claude-sonnet-5', 'codex': 'openai-codex/gpt-6',
-                     'copilot': 'github-copilot/claude-haiku-5.5-1m', 'muse': 'muse-code/muse-wonder-full-1.0',
+                     'copilot': 'github-copilot/claude-haiku-5.5-1m', 'meta': 'meta/muse-wonder-1.0',
                      'antigravity': 'antigravity-cli/gemini-4-neon',
                      'nvidia': 'nvidia/nvidia/llama-3.1-nemotron-70b-instruct'}
         models = [dict(id=selector) for selector in selectors.values()]
         with patch.object(usage.lab_inference, 'executable', return_value='omp'), \
              patch.object(usage.lab_inference, 'catalog', return_value=(models,'')) as catalog, \
              patch.object(usage, '_usage', return_value=[]), \
+             patch.object(usage, '_api_registered', return_value=True), \
              patch.object(usage.splash_auth, 'profile', return_value=dict(ip='100.64.0.1')), \
              patch.object(usage.local_ai, 'check') as probe:
             rows = usage.snapshot()['accounts']
@@ -262,7 +262,7 @@ class SubscriptionUsage(unittest.TestCase):
         self.assertEqual({row['id']: row['models'] for row in rows if row['models']},
                          {key: [value] for key, value in selectors.items() if key != 'antigravity'})
         self.assertFalse(any(row['ready'] or row['remaining'] is not None for row in rows))
-        self.assertEqual({row['id'] for row in rows if row['catalogOnly']}, {'nvidia'})
+        self.assertEqual({row['id'] for row in rows if row['catalogOnly']}, {'nvidia', 'meta'})
 
     def test_local_only_requires_matching_registered_auth_and_no_cloud_cli(self):
         ai = usage.local_ai
@@ -284,7 +284,7 @@ class SubscriptionUsage(unittest.TestCase):
 
     def test_selector_rejects_other_providers_and_contributor(self):
         for selector in ['openai/gpt-6', 'github-copilot/copilot-search-a', 'anthropic/gpt-6',
-                         'meta/muse-spark-1.3', 'muse-code/muse-wonder-1.0-contributor',
+                         'muse-code/muse-spark-1.3', 'meta/muse-wonder-1.0-contributor', 'meta/muse-video-2.0', 'meta/muse-realtime-voice-1.0',
                          'antigravity-cli/gemini-4-carbon-disabled', 'nvidia/../private', 'nvidia/a//b',
                          'openai-codex/gpt-6-contributor', 'maru-private/brain-uncensored', None]:
             self.assertIsNone(usage.provider_id(selector))

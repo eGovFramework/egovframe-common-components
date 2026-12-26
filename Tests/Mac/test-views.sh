@@ -164,12 +164,12 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         model.repair = .sample
         model.load()
         try await wait(model)
-        precondition(model.rows.contains{$0.title == "Qwen4 코드 생성과 자체 수정"},model.message)
+        precondition(model.rows.contains{$0.title == "원격 LLM 코드 생성과 자체 수정"},model.message)
         precondition(model.actionOptions("repair-run") == ["--tab","repair","--stdin"] && !model.canPlan("repair-delegate"))
         if model.offersRepair("repair-run") {
             model.plan("repair-run")
             try await wait(model)
-            precondition(model.reviewingQuestion && model.canApply && model.reviewModel.contains("Qwen4"),model.message)
+            precondition(model.reviewingQuestion && model.canApply && model.reviewModel.contains("원격 LLM"),model.message)
             model.repair.problem += "!"
             precondition(!model.reviewingQuestion && !model.canApply && model.preview.isEmpty)
         }
@@ -366,6 +366,9 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         precondition(service.amount=="0건")
         precondition(InternetAccounts.Service(id:"mail",label:"메일",unit:"건",note:"",active:true,count:nil).amount=="미확인")
         precondition(groups.flatMap{$0.destinations.map(\.route)}.sorted() == pages.indices.filter{$0 != 15})
+        precondition(groups.first { $0.id == WorkPage.macLLM.rawValue }?.routes.contains(7) == true)
+        precondition(MenuGroup.matches("LLM 환경 에이전트 세션 권한") == [WorkPage.permissions.rawValue])
+        precondition(MenuGroup.matches("지식관리시스템") == MenuGroup.knowledgeRoutes)
         let details=Model()
         details.navigate(24,path:"/example/a")
         details.navigate(21)

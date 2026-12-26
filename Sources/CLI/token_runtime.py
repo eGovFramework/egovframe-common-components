@@ -289,7 +289,7 @@ def _services(role):
     if role=='brain':
         for label in ('local.qwen4-korean','local.brain-live.server','local.brain-auto.server'):
             result=subprocess.run(['/bin/launchctl','list',label],capture_output=True,text=True,timeout=5)
-            name={'local.qwen4-korean':'Qwen4','local.brain-live.server':'실시간 모니터링','local.brain-auto.server':'자동 제어'}[label]
+            name={'local.qwen4-korean':'원격 LLM','local.brain-live.server':'실시간 모니터링','local.brain-auto.server':'자동 제어'}[label]
             lines.append(name+(' 실행 중' if '\"PID\"' in result.stdout else ' 확인 필요'))
     labels={'home':['local.hermes-gateway','local.knowledge-search','local.appm.brain-relay'],
             'brain':['local.appm.brain-ops']}[role]

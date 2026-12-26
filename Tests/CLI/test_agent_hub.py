@@ -80,7 +80,7 @@ class AgentHub(unittest.TestCase):
 
     def test_native_agents_require_current_approval_and_interactive_permissions(self):
         import session_permissions as prefs
-        for name in ('copilot','agy','muse'):
+        for name in ('copilot','agy'):
             with self.subTest(name=name):
                 binary = hub.w.HOME/name
                 binary.symlink_to(self.binary)
@@ -120,11 +120,26 @@ class AgentHub(unittest.TestCase):
             hub.main(['apply',preview['token'],*args])
             self.opened.assert_called_once_with('/usr/bin/open','-a',app,self.project)
 
+    def test_omp_approval_pins_environment_and_rejects_stale_catalog(self):
+        row = dict(id=self.args[3],label='Test',environment='local')
+        self.catalog.return_value = ([row],'')
+        with self.assertRaisesRegex(ValueError,'환경'):
+            hub.main(['plan',*self.args,'remote'])
+        preview = hub.main(['plan',*self.args,'local'])
+        self.assertIn('이 Mac',preview['message'])
+        row['environment'] = 'unknown'
+        with self.assertRaisesRegex(ValueError,'환경'):
+            hub.main(['apply',preview['token'],*self.args,'local'])
+        with self.assertRaises(ValueError):
+            hub.main(['apply',preview['token'],*self.args])
+        self.assertIn('환경 미확인',hub.main(['plan',*self.args,'unknown'])['message'])
+        self.opened.assert_not_called()
+
     def test_registered_provider_selection_preserves_nested_model_id(self):
         models = hub.lab_inference.choices([dict(provider='nvidia',id='vendor/chat'),
-                                            dict(provider='muse-code',id='chat')])
+                                            dict(provider='meta',id='muse-ember-1.1')])
         self.catalog.return_value = (models,'')
-        for selector in ('nvidia/vendor/chat','muse-code/chat'):
+        for selector in ('nvidia/vendor/chat','meta/muse-ember-1.1'):
             args = [*self.args[:3],selector]
             preview = hub.main(['plan',*args])
             hub.main(['apply',preview['token'],*args])

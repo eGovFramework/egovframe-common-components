@@ -168,7 +168,7 @@ def panel(page):
         brain = primary(models)
     except (ValueError,OSError):
         brain = None
-    page.row('Qwen4 코드 생성과 자체 수정',error or ('원격 추론 서버에서 JavaScript solve(input)을 생성합니다. 테스트가 실패하면 첫 실패 사례와 코드를 돌려주고 최대 3번 고칩니다. 전체 통과 시 즉시 중단합니다.' if brain else '개발환경 프로필에서 원격 추론 서버와 OMP의 Qwen4 연결을 확인하세요.'))
+    page.row('원격 LLM 코드 생성과 자체 수정',error or ('원격 추론 서버에서 JavaScript solve(input)을 생성합니다. 테스트가 실패하면 첫 실패 사례와 코드를 돌려주고 최대 3번 고칩니다. 전체 통과 시 즉시 중단합니다.' if brain else '개발환경 프로필에서 원격 LLM 연결과 OMP 모델 등록을 확인하세요.'))
     if brain:
         action(page,'repair-run','생성 및 테스트',brain,state)
     if report:

@@ -27,14 +27,16 @@ struct WBDisclosureStyle: DisclosureGroupStyle {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.caption.bold()).frame(width: 14).accessibilityHidden(true)
+                    .font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                    .frame(width: 16).accessibilityHidden(true)
                 configuration.label
             }
-            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityValue(configuration.isExpanded ? "펼쳐짐" : "접힘")
+        .accessibilityHint(configuration.isExpanded ? "내용 접기" : "내용 펼치기")
         if configuration.isExpanded { configuration.content }
     }
 }
@@ -46,7 +48,7 @@ struct WBInlineProgress: View {
     var body: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small).accessibilityHidden(true)
-            Text(verbatim: message).font(.callout).foregroundStyle(.secondary)
+            Text(verbatim: message).font(.callout.weight(.medium))
                 .fixedSize(horizontal: false, vertical: true)
         }.accessibilityElement(children: .combine)
     }
@@ -64,8 +66,8 @@ struct WBLoading: View {
         } else {
             VStack(spacing: 12) {
                 ProgressView().controlSize(.regular).accessibilityHidden(true)
-                Text(verbatim: message).font(.callout).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                Text(verbatim: message).font(.body.weight(.medium))
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityElement(children: .combine)
         }
@@ -90,13 +92,15 @@ struct WBIcon: View {
     let symbol: String
     let tint: Color
     let size: CGFloat
+    @Environment(\.colorSchemeContrast) private var contrast
     init(_ symbol: String, tint: Color = .indigo, size: CGFloat = 32) {
         self.symbol = symbol; self.tint = tint; self.size = size
     }
     var body: some View {
-        Image(systemName: symbol).font(.system(size: size * 0.48, weight: .medium))
-            .foregroundStyle(tint).frame(width: size, height: size)
-            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+        Image(systemName: symbol).font(.system(size: size * 0.5, weight: .medium))
+            .foregroundStyle(contrast == .increased ? Color.primary : tint)
+            .frame(width: size, height: size)
+            .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -112,8 +116,11 @@ struct WBBadge: View {
         HStack(spacing: 4) {
             if let symbol { Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true) }
             Text(verbatim: text).lineLimit(1).truncationMode(.middle)
-        }.font(.caption.weight(.medium)).monospacedDigit().padding(.horizontal, 8).padding(.vertical, 3)
-            .background(tint.opacity(0.12), in: Capsule()).help(text)
+        }.font(.callout.weight(.medium)).monospacedDigit().foregroundStyle(.primary)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(tint.opacity(0.11), in: Capsule())
+            .overlay(Capsule().strokeBorder(tint.opacity(0.22), lineWidth: 0.75).allowsHitTesting(false))
+            .help(text).accessibilityElement(children: .combine)
     }
 }
 
@@ -127,7 +134,8 @@ struct WBNotice: View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
             Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
             Text(verbatim: text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-        }.font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        }.font(.callout).foregroundStyle(.primary).lineSpacing(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -143,9 +151,12 @@ struct WBRecovery: View {
             VStack(alignment: .leading, spacing: 6) {
                 ViewThatFits(in: .horizontal) {
                     HStack { heading; Spacer(); retry }
-                    VStack(alignment: .leading, spacing: 6) { Text(verbatim: title).font(.headline); retry }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                        retry
+                    }
                 }
-                Text(verbatim: detail).font(.callout).foregroundStyle(.secondary)
+                Text(verbatim: detail).font(.callout).lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.padding(.vertical, 5)
@@ -171,8 +182,10 @@ struct WBMetric: View {
     }
     private var labels: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: title).font(.caption).foregroundStyle(.secondary)
-            Text(verbatim: value).font(.headline.monospacedDigit()).lineLimit(2).truncationMode(.middle).help(value)
+            Text(verbatim: title).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: value).font(.title3.weight(.semibold).monospacedDigit())
+                .lineLimit(2).truncationMode(.middle).help(value)
         }
     }
 }
@@ -186,8 +199,9 @@ struct WBSectionTitle: View {
     var body: some View {
         HStack(spacing: 7) {
             Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
-            Text(verbatim: title).font(.headline).textCase(nil)
-        }.accessibilityAddTraits(.isHeader)
+            Text(verbatim: title).font(.headline).textCase(nil).foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -195,6 +209,6 @@ extension View {
     func wbSurface() -> some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         return padding(14).background(Color(nsColor: .controlBackgroundColor), in: shape)
-            .overlay(shape.strokeBorder(.separator.opacity(0.6), lineWidth: 0.75).allowsHitTesting(false))
+            .overlay(shape.strokeBorder(.separator, lineWidth: 1).allowsHitTesting(false))
     }
 }

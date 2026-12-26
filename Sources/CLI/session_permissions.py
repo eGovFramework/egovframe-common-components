@@ -68,10 +68,8 @@ def arguments(kind,mode,*,managed=False):
             if not managed:
                 flags.append('--no-tools')
         return flags
-    if kind in ('agy','copilot','muse'):
+    if kind in ('agy','copilot'):
         require(mode=='ask','이 CLI는 직접 승인에서만 시작합니다. 다른 세션 권한은 OMP 모델을 이용하세요.')
-        if kind=='muse':
-            return ['--approval-mode','untrusted','--approval-judge','off']
         if kind=='copilot':
             return ['--mode','interactive','--no-auto-update']
         return []

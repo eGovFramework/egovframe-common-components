@@ -19,6 +19,22 @@ class InferenceSafety(unittest.TestCase):
                   dict(provider='maru-test',id='local/brain-uncensored')]
         self.assertEqual([row['id'] for row in lab.choices(items)],['one/shared','two/shared','maru-test/brain-uncensored'])
 
+    def test_catalog_environment_requires_exact_registration_or_cloud_provider(self):
+        bases = [lab.ai.address(host) for host in ('localhost', '127.0.0.1:18765', '100.80.1.2')]
+        providers = {lab.ai.provider(base):lab.ai.entry(base,['vendor/chat'],True) for base in bases}
+        items = [dict(provider=name,id='vendor/chat') for name in providers]
+        items += [dict(provider=lab.ai.provider(bases[0]),id='missing'),
+                  dict(provider='maru-127-0-0-1-9999',id='local'),
+                  dict(provider='custom',id='nvidia/chat',name='Meta Model API'),
+                  dict(provider='nvidia',id='vendor/chat'), dict(provider='meta',id='muse-ember-1.1')]
+        with patch.object(lab.ai,'catalog',return_value=('',dict(providers=providers))):
+            rows = lab.choices(items)
+        self.assertEqual([row['environment'] for row in rows],
+                         ['local','remote','remote','unknown','unknown','unknown','remote','remote'])
+        with patch.object(lab.ai,'catalog',side_effect=ValueError('invalid')):
+            rows = lab.choices([items[0],items[-1]])
+        self.assertEqual([row['environment'] for row in rows],['unknown','remote'])
+
     def test_registered_server_policy_still_required(self):
         base = 'http://127.0.0.1:8080/v1'
         provider = lab.ai.provider(base)

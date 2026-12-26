@@ -55,6 +55,7 @@ import SwiftUI
             recent(history)
             ManagementTransferPanel(ops: ops, navigate: navigate)
             Section("진단 자료") {
+                Button("전문가 진단 열기", systemImage: "checkmark.seal") { navigate(WorkPage.expert.rawValue) }
                 Button("범위와 가린 내용 검토…", systemImage: "doc.text.magnifyingglass") {
                     report = ManagementDiagnostics(assessment: assessment, events: history, inspected: ops.error.isEmpty ? ops.checkedAt : nil,
                                                    launch: PerformanceMonitor.shared.launchMilliseconds, generated: Date())

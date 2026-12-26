@@ -24,72 +24,102 @@ struct LLMEnvironment: View {
     let navigate: (Int) -> Void
     @ViewState private var registered: [LLMEndpoint]?
     @ViewState private var refreshing = false
+    @ViewState private var scanning = false
     @ViewState private var issue = ""
     @ViewState private var retry = 0
-    private enum LibraryAction: Int, Identifiable {
-        case browse, add
-        var id: Int { rawValue }
-    }
-    @ViewState private var library: LibraryAction?
 
-    private var navigation: some View {
-        Group {
-            Button("모델 관리", systemImage: "slider.horizontal.3") { navigate(20) }
-            Button("에이전트 실행", systemImage: "terminal") { navigate(7) }
-            Button(remote ? "로컬 LLM" : "원격 LLM", systemImage: remote ? "desktopcomputer" : "server.rack") {
-                navigate(remote ? WorkPage.macLLM.rawValue : WorkPage.remoteLLM.rawValue)
+    private var title: some View {
+        HStack(spacing: 12) {
+            WBIcon(remote ? "server.rack" : "desktopcomputer", tint: remote ? .teal : .indigo, size: 40)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(remote ? "원격 추론 서버" : "이 Mac의 추론 환경")
+                    .font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                if refreshing || (registered == nil && issue.isEmpty) {
+                    WBInlineProgress(registered == nil ? "등록 목록 읽는 중…" : "등록 목록 새로고침 중…")
+                } else {
+                    Text(issue.isEmpty ? "OMP에 등록된 서버와 모델" : "등록 목록 확인 필요")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
         }
+    }
+
+    private var actions: some View {
+        HStack {
+            Button("모델 관리", systemImage: "slider.horizontal.3") { navigate(20) }
+                .buttonStyle(.borderedProminent)
+            Button("에이전트 실행", systemImage: "terminal") { navigate(7) }
+        }.fixedSize()
+    }
+
+    private func overview(_ endpoints: [LLMEndpoint]) -> some View {
+        HStack(spacing: 14) {
+            WBMetric("등록 서버", value: "\(endpoints.count)대", symbol: "server.rack")
+            WBMetric("등록 모델", value: "\(endpoints.reduce(0) { $0 + $1.models.count })개", symbol: "cube")
+            Divider()
+            if remote {
+                let tunnels = endpoints.lazy.filter { $0.transport == .tunnel }.count
+                WBMetric("SSH 터널", value: "\(tunnels)대", symbol: "lock.shield", tint: .teal)
+                WBMetric("Tailscale", value: "\(endpoints.count - tunnels)대", symbol: "network", tint: .teal)
+            } else {
+                LocalEngineMetrics()
+            }
+        }.fixedSize(horizontal: false, vertical: true)
     }
 
     var body: some View {
         let endpoints = registered?.filter { $0.remote == remote }
-        if !remote {
-            MacInferenceInventory(refresh: refresh) { library = .browse }
-            Section("모델 파일") {
-                HStack {
-                    Button("GGUF 파일 추가…", systemImage: "plus") { library = .add }
-                    Button("GGUF · LoRA 보관함 열기", systemImage: "folder") { library = .browse }
-                }
-                .sheet(item: $library) { action in ModelLibrarySheet(initialImport: action == .add) }
-                WBNotice("기존 GGUF 파일을 이 Mac의 보관함에 복사합니다. 원본은 유지되며 Ollama 또는 에이전트에 자동 등록되지 않습니다.")
-            }
-        }
         Section {
-            ViewThatFits(in: .horizontal) {
-                HStack { navigation }.fixedSize()
-                VStack(alignment: .leading, spacing: 8) { navigation }
-            }
-            if !issue.isEmpty {
-                WBRecovery(title: endpoints == nil ? "등록 목록을 읽을 수 없습니다" : "새로고침 실패 · 이전 목록입니다",
-                           detail: issue) { retry += 1 }
-            }
-            if let endpoints {
-                if endpoints.isEmpty {
-                    WBNotice(remote ? "등록된 원격 LLM이 없습니다. 모델 관리에서 원격 서버에 연결하고 모델을 OMP에 추가하세요." : "등록된 로컬 모델이 없습니다. 모델 관리에서 127.0.0.1과 포트로 연결한 뒤 OMP에 추가하세요.", symbol: "tray")
-                } else {
-                    WBNotice("서버 \(endpoints.count)대 · 등록 모델 \(endpoints.reduce(0) { $0 + $1.models.count })개. 상태 확인은 선택한 서버의 모델 목록과 지표만 조회합니다. 벤치마크를 승인할 때만 질문을 보냅니다.")
+            VStack(alignment: .leading, spacing: 16) {
+                ViewThatFits(in: .horizontal) {
+                    HStack { title.fixedSize(); Spacer(); actions }
+                    VStack(alignment: .leading, spacing: 10) { title; actions }
                 }
-            }
-            if refreshing || (registered == nil && issue.isEmpty) {
-                ProgressView(registered == nil ? "등록 목록 읽는 중…" : "등록 목록 새로고침 중…").controlSize(.small)
-            }
+                if let endpoints { overview(endpoints) }
+                if !remote && scanning { WBInlineProgress("엔진 설치 상태 확인 중…") }
+                if !issue.isEmpty {
+                    WBRecovery(title: endpoints == nil ? "등록 목록을 읽을 수 없습니다" : "새로고침 실패 · 이전 목록입니다",
+                               detail: issue) { retry += 1 }
+                } else if endpoints?.isEmpty == true && !refreshing {
+                    WBNotice(remote
+                        ? "모델 관리에서 원격 서버에 연결하고 사용할 모델을 OMP에 추가하세요."
+                        : "모델 관리에서 127.0.0.1과 포트로 연결한 뒤 사용할 모델을 OMP에 추가하세요.", symbol: "tray")
+                }
+            }.padding(.vertical, 6)
         } header: {
-            WBSectionTitle(remote ? "등록된 원격 서버" : "등록된 로컬 서버", symbol: remote ? "server.rack" : "desktopcomputer")
+            EmptyView()
+        } footer: {
+            if endpoints?.isEmpty == false {
+                Text("상태 확인은 선택한 서버의 모델 목록과 지표만 조회합니다. 벤치마크를 승인할 때만 질문을 보냅니다.")
+            }
         }.task(id: [refresh, retry, remote ? 1 : 0]) { await load() }
+        .task(id: [refresh, remote ? 1 : 0]) {
+            guard !remote else { return }
+            scanning = true
+            await LocalInstallState.shared.scan()
+            if !Task.isCancelled { scanning = false }
+        }
+        .task(id: remote) {
+            if !remote { await LocalEngines.shared.monitor() }
+        }
         if let endpoints {
             ForEach(endpoints) { endpoint in
                 EndpointStatus(endpoint: endpoint).disabled(refreshing || !issue.isEmpty)
             }
         }
         if remote {
-            Section("원격 SSH 도구") {
-                WBNotice("모델 등록과 별개로 지정한 원격 추론 서버에 SSH로 연결합니다. 다른 서버에는 적용되지 않습니다.")
+            Section {
                 HStack {
                     Button("원격 SSH 점검 열기", systemImage: "cpu") { navigate(WorkPage.llm.rawValue) }
                     Button("저장된 점검 기록", systemImage: "clock") { navigate(WorkPage.llmLog.rawValue) }
                 }
+            } header: {
+                WBSectionTitle("서버 진단", symbol: "stethoscope", tint: .teal)
+            } footer: {
+                Text("모델 등록과 별개로 점검 대상 서버에만 SSH로 연결합니다.")
             }
+        } else {
+            MacInferenceInventory()
         }
     }
 
@@ -233,91 +263,142 @@ struct LLMEnvironment: View {
     }
 }
 
+private struct LocalEngineMetrics: View {
+    @ObservedObject private var state = LocalInstallState.shared
+    @ObservedObject private var engines = LocalEngines.shared
+
+    var body: some View {
+        let running = LocalLLMRuntime.allCases.lazy.filter {
+            engines.running.contains($0) || engines.samples[$0]?.pids.isEmpty == false
+        }.count
+        WBMetric("설치 엔진", value: state.installed.map { "\($0.count)개" } ?? "확인 중",
+                 symbol: "shippingbox", tint: .teal)
+        WBMetric("실행 엔진", value: engines.samples.isEmpty ? "확인 중" : "\(running)개",
+                 symbol: "waveform.path.ecg", tint: .teal)
+    }
+}
+
 private struct MacInferenceInventory: View {
     typealias Action = LocalInstallState.Action
-    let refresh: Int
-    let openLibrary: () -> Void
+    private enum LibraryAction: Int, Identifiable {
+        case browse, add
+        var id: Int { rawValue }
+    }
+    @ViewState private var library: LibraryAction?
     @ObservedObject private var state = LocalInstallState.shared
     @ObservedObject private var engines = LocalEngines.shared
     @ViewState private var approval: Action?
     @ViewState private var selected = LocalOllama.catalog[0]
 
-    private func purpose(_ runtime: LocalLLMRuntime) -> String {
+    private func engineInfo(_ runtime: LocalLLMRuntime) -> (symbol: String, purpose: String) {
         switch runtime {
-        case .ollama: return "명령줄 · 모델 다운로드와 로컬 API"
-        case .studio: return "데스크톱 앱 · 모델 검색과 채팅"
-        case .llama: return "llama-server · GGUF 파일 직접 실행"
-        case .splash: return "Apple Silicon 추론 엔진 · GGUF 및 MLX · splash serve"
+        case .ollama: ("terminal", "명령줄 · 모델 다운로드와 로컬 API")
+        case .studio: ("macwindow", "데스크톱 앱 · 모델 검색과 채팅")
+        case .llama: ("doc", "llama-server · GGUF 파일 직접 실행")
+        case .splash: ("cpu", "Apple Silicon · GGUF 및 MLX · splash serve")
         }
     }
-    var body: some View {
-        Section("로컬 추론 환경") {
-            HStack {
-                let system = ProcessInfo.processInfo
-                let os = system.operatingSystemVersion
-                WBMetric("메모리", value: "\(system.physicalMemory >> 30) GB", symbol: "memorychip")
-                WBMetric("CPU 코어", value: "\(system.processorCount)개", symbol: "cpu")
-                WBMetric("macOS", value: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)", symbol: "desktopcomputer")
+
+    private var hardware: some View {
+        let system = ProcessInfo.processInfo
+        let os = system.operatingSystemVersion
+        return HStack(spacing: 16) {
+            WBMetric("메모리", value: "\(system.physicalMemory >> 30) GB", symbol: "memorychip")
+            WBMetric("CPU 코어", value: "\(system.processorCount)개", symbol: "cpu")
+            WBMetric("macOS", value: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)", symbol: "desktopcomputer")
+        }.padding(.vertical, 4)
+    }
+
+    @ViewBuilder private func installation(_ runtime: LocalLLMRuntime, installed: Bool, external: Bool) -> some View {
+        if installed {
+            if let installation = state.managed[runtime] {
+                Menu {
+                    Button("\(runtime.title) 삭제…", role: .destructive) { approval = .remove(runtime, installation) }
+                        .disabled(state.operation != nil || !engines.canRemove(runtime))
+                } label: {
+                    Label("엔진 관리", systemImage: "gearshape")
+                }
+                .fixedSize()
+                .accessibilityLabel("\(runtime.title) 관리")
+                .help("Homebrew \(installation.version) · 삭제하려면 먼저 엔진을 중지하세요.")
+            } else {
+                Text("직접 관리").font(.caption).foregroundStyle(.secondary)
+                    .help("Homebrew 설치 기록과 실행 경로가 일치하지 않아 앱에서 삭제할 수 없습니다.")
             }
-            if let installed = state.installed {
-                ForEach(LocalLLMRuntime.allCases) { runtime in
-                    let externalSplash = runtime == .splash && engines.samples[runtime]?.pids.isEmpty == false
+        } else if external {
+            WBBadge("외부 실행", tint: .secondary)
+        } else if let requirement = runtime.requirement {
+            Text(requirement).font(.caption).foregroundStyle(.secondary)
+        } else {
+            Button("설치…", systemImage: "arrow.down.circle") { approval = .runtime(runtime) }
+                .accessibilityLabel("\(runtime.title) 설치…")
+                .disabled(!state.hasBrew || state.operation != nil)
+        }
+    }
+
+    private func engineRow(_ runtime: LocalLLMRuntime, installed: Bool) -> some View {
+        let info = engineInfo(runtime)
+        let external = runtime == .splash && engines.samples[runtime]?.pids.isEmpty == false
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                WBIcon(info.symbol, tint: installed || external ? .indigo : .secondary)
+                VStack(alignment: .leading, spacing: 3) {
                     HStack {
-                        VStack(alignment: .leading) {
-                            Text(runtime.title).font(.headline)
-                            Text(purpose(runtime)).font(.caption).foregroundStyle(.secondary)
+                        Text(runtime.title).font(.headline)
+                        if installed {
+                            WBBadge("설치됨", symbol: "checkmark.circle", tint: .teal)
                         }
+                    }
+                    Text(info.purpose).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 6)
+                installation(runtime, installed: installed, external: external)
+            }
+            if installed || external {
+                LocalEngineControls(runtime: runtime, disabled: state.operation != nil && runtime == .ollama,
+                                    openLibrary: { library = .browse })
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(9)
+                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            }
+            if runtime == .studio && (installed || state.studioProtected) {
+                if !state.studioProfileIssue.isEmpty {
+                    WBNotice(state.studioProfileIssue, symbol: "exclamationmark.triangle", tint: .orange)
+                } else {
+                    HStack {
+                        Label(state.studioProtected ? "새 zsh 터미널 · 외부 lms 보호 켜짐" : "외부 lms 실행 시 앱 서명 보호",
+                              systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary)
                         Spacer()
-                        if installed.contains(runtime) {
-                            WBBadge("설치됨", symbol: "checkmark.circle", tint: .green)
-                            if let installation = state.managed[runtime] {
-                                Button("\(runtime.title) 삭제…", role: .destructive) {
-                                    approval = .remove(runtime, installation)
-                                }
-                                .disabled(state.operation != nil || !engines.canRemove(runtime))
-                                .help("Homebrew \(installation.version) · 실행 중이면 먼저 중지하세요.")
-                            } else {
-                                Text("직접 관리").font(.caption).foregroundStyle(.secondary)
-                                    .help("Homebrew 설치 기록과 실행 경로가 일치하지 않아 앱에서 삭제할 수 없습니다.")
-                            }
-                        } else if externalSplash {
-                            WBBadge("외부 실행", tint: .secondary)
-                        } else if let requirement = runtime.requirement {
-                            Text(requirement).font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Button("\(runtime.title) 설치…") { approval = .runtime(runtime) }
-                                .disabled(!state.hasBrew || state.operation != nil)
-                        }
-                    }
-                    if installed.contains(runtime) || externalSplash {
-                        LocalEngineControls(runtime: runtime, disabled: state.operation != nil && runtime == .ollama,
-                                            openLibrary: openLibrary)
-                    }
-                    if runtime == .studio && (installed.contains(.studio) || state.studioProtected) {
-                        if !state.studioProfileIssue.isEmpty {
-                            WBNotice(state.studioProfileIssue)
-                        } else {
-                            HStack {
-                                Text(state.studioProtected ? "새 zsh 터미널 · 외부 lms 보호 켜짐" : "외부 lms 실행 시 앱 서명 보호")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Spacer()
-                                let change = Action.studioProtection(!state.studioProtected)
-                                Button(change.title + "…") { approval = change }
-                                    .disabled(state.operation != nil)
-                            }
-                        }
+                        let change = Action.studioProtection(!state.studioProtected)
+                        Button(change.title + "…") { approval = change }
+                            .controlSize(.small).disabled(state.operation != nil)
                     }
                 }
-                WBNotice("WorkBench가 시작한 엔진만 중지하거나 재시작할 수 있습니다. 앱 종료 시 함께 중지됩니다. RSS는 자식 프로세스를 포함한 실제 메모리 합계로, 공유 메모리가 중복될 수 있습니다.")
+            }
+        }.padding(.vertical, 6)
+    }
+
+    var body: some View {
+        Section {
+            hardware
+            if let operation = state.operation { WBInlineProgress(operation.title + " 중…") }
+            if !state.status.isEmpty { Text(state.status).font(.callout).textSelection(.enabled) }
+            if !state.failure.isEmpty { WBNotice(state.failure, symbol: "exclamationmark.triangle", tint: .orange) }
+            if let installed = state.installed {
+                ForEach(LocalLLMRuntime.allCases) { runtime in
+                    engineRow(runtime, installed: installed.contains(runtime))
+                }
                 if !state.hasBrew && installed.count < LocalLLMRuntime.allCases.count {
                     Link("설치에 필요한 Homebrew 안내", destination: URL(string: "https://brew.sh/ko/")!)
                 }
-            } else { ProgressView("설치 상태 확인 중…") }
-            if let operation = state.operation { ProgressView(operation.title + " 중…").controlSize(.small) }
-            if !state.status.isEmpty { Text(state.status).font(.callout).textSelection(.enabled) }
-            if !state.failure.isEmpty { WBNotice(state.failure, symbol: "exclamationmark.triangle") }
-        }.task(id: refresh) { await state.scan() }
-        .task { await LocalEngines.shared.monitor() }
+            }
+        } header: {
+            WBSectionTitle("로컬 추론 엔진", symbol: "cpu")
+        } footer: {
+            Text("WorkBench가 시작한 엔진만 중지하거나 재시작할 수 있으며 앱 종료 시 함께 중지됩니다. RSS는 자식 프로세스를 포함한 메모리 합계로 공유 메모리가 중복될 수 있습니다.")
+        }
         .confirmationDialog("이 Mac에서 진행할까요?", isPresented: Binding(
             get: { approval != nil }, set: { if !$0 { approval = nil } }
         ), titleVisibility: .visible, presenting: approval) { action in
@@ -325,29 +406,53 @@ private struct MacInferenceInventory: View {
             Button("취소", role: .cancel) {}
         } message: { action in Text(action.detail) }
 
-        if state.installed?.contains(.splash) == true { SplashDownloads() }
-
-        Section("Ollama 모델") {
+        Section {
             HStack {
-                Picker("모델", selection: $selected) {
-                    ForEach(LocalOllama.catalog, id: \.self) { name in
-                        Text("\(name) · \(Action.size(name))").tag(name)
-                    }
-                }.frame(maxWidth: 320)
-                if state.models?.contains(selected) == true {
-                    WBBadge("다운로드됨", symbol: "checkmark.circle", tint: .green)
-                } else {
-                    Button("모델 다운로드…", systemImage: "arrow.down.circle") { approval = .pull(selected) }
-                }
-                Button("설치 모델 조회") { state.perform(.list) }
+                Button("GGUF 파일 추가…", systemImage: "plus") { library = .add }
+                Button("GGUF · LoRA 보관함 열기", systemImage: "folder") { library = .browse }
+            }
+        } header: {
+            WBSectionTitle("모델 파일", symbol: "folder")
+        } footer: {
+            Text("GGUF 파일을 이 Mac의 보관함에 복사합니다. 원본은 유지되며 Ollama 또는 에이전트에 자동 등록되지 않습니다.")
+        }.sheet(item: $library) { action in ModelLibrarySheet(initialImport: action == .add) }
+
+        Section {
+            ViewThatFits(in: .horizontal) {
+                HStack { modelPicker; Spacer(); downloadActions }.fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 8) { modelPicker; downloadActions }
             }.disabled(state.operation != nil)
             if let models = state.models {
                 Text(models.isEmpty ? "설치한 모델이 없습니다." : models.joined(separator: " · ")).textSelection(.enabled)
             } else {
                 Text("설치 모델 조회로 실행 중인 Ollama의 모델 목록을 확인하세요.").foregroundStyle(.secondary)
             }
-            WBNotice("이 Mac의 127.0.0.1:11434만 사용합니다. 다운로드한 모델은 모델 관리에서 별도로 등록하세요.")
+        } header: {
+            WBSectionTitle("Ollama 모델", symbol: "arrow.down.circle")
+        } footer: {
+            Text("이 Mac의 127.0.0.1:11434만 사용합니다. 다운로드한 모델은 모델 관리에서 별도로 등록하세요.")
         }
+
+        if state.installed?.contains(.splash) == true { SplashDownloads() }
+    }
+
+    private var modelPicker: some View {
+        Picker("모델", selection: $selected) {
+            ForEach(LocalOllama.catalog, id: \.self) { name in
+                Text("\(name) · \(Action.size(name))").tag(name)
+            }
+        }.fixedSize()
+    }
+
+    private var downloadActions: some View {
+        HStack {
+            if state.models?.contains(selected) == true {
+                WBBadge("다운로드됨", symbol: "checkmark.circle", tint: .green)
+            } else {
+                Button("모델 다운로드…", systemImage: "arrow.down.circle") { approval = .pull(selected) }
+            }
+            Button("설치 모델 조회") { state.perform(.list) }
+        }.fixedSize()
     }
 }
 
@@ -365,6 +470,7 @@ private struct EndpointStatus: View {
     @ViewState private var benchmarks: [String: LLMBenchmark] = [:]
     @ViewState private var failure: (model: String, message: String)?
     @ViewState private var result: Response?
+    @ViewState private var checkedAt: Date?
     @ViewState private var busy = false
     @ViewState private var issue = ""
 
@@ -374,16 +480,25 @@ private struct EndpointStatus: View {
 
     var body: some View {
         Section {
-            HStack {
-                Text(endpoint.transport.title).font(.headline)
-                Spacer()
+            HStack(spacing: 12) {
+                WBIcon(endpoint.remote ? "network" : "desktopcomputer", tint: endpoint.remote ? .teal : .indigo)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text(endpoint.transport.title).font(.headline)
+                        Text("등록 모델 \(endpoint.models.count)개").font(.caption).foregroundStyle(.secondary)
+                        if result == nil && !busy && !preparing && issue.isEmpty {
+                            WBBadge("미확인")
+                        }
+                    }
+                    Text(verbatim: endpoint.base).font(.callout.monospaced()).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
                 if busy { ProgressView().controlSize(.small) }
                 Button(issue.isEmpty ? "상태 확인" : "다시 확인", systemImage: "arrow.clockwise") {
                     Task { await inspect() }
                 }.disabled(busy || running != nil || preparing).fixedSize()
-            }
-            Text(verbatim: endpoint.base).font(.callout.monospaced()).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            }.padding(.vertical, 5)
             if preparing {
                 WBNotice("Splash API 준비 중 · 포트 8000 수신을 시작한 뒤 상태를 확인하세요.", symbol: "hourglass", tint: .blue)
             }
@@ -391,19 +506,28 @@ private struct EndpointStatus: View {
                 requestNotice(issue).textSelection(.enabled)
             }
             if let result {
-                LabeledContent(endpoint.transport == .tunnel ? "SSH 터널" : result.device,
-                               value: "API 응답 · \(result.auth ? "키 인증" : "키 불필요") · 모델 \(result.models.count)개")
+                HStack {
+                    WBBadge("API 응답", symbol: "checkmark.circle", tint: .teal)
+                    if let checkedAt {
+                        Text(checkedAt, style: .time).monospacedDigit().foregroundStyle(.secondary)
+                            .help(checkedAt.formatted())
+                    }
+                    Text(endpoint.transport == .tunnel ? "SSH 터널" : result.device)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Text("\(result.auth ? "키 인증" : "키 불필요") · 서버 모델 \(result.models.count)개")
+                        .foregroundStyle(.secondary).fixedSize()
+                }.font(.callout)
             }
             ForEach(endpoint.models, id: \.self) { model in
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        Text(verbatim: model).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: model).font(.body.weight(.medium))
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         if let result {
                             let found = result.models.contains(model)
                             WBBadge(found ? "목록에 있음" : "목록에 없음", tint: found ? .teal : .orange).fixedSize()
-                        } else {
-                            Text(busy ? "확인 중" : "등록됨 · 미확인").font(.callout).foregroundStyle(.secondary).fixedSize()
                         }
                     }
                     if let result, result.models.contains(model) {
@@ -486,6 +610,7 @@ private struct EndpointStatus: View {
             result = try await Task.detached {
                 try JSONDecoder().decode(Response.self, from: queryData("ai", ["inspect", base]))
             }.value
+            checkedAt = Date()
         } catch { issue = error.localizedDescription }
     }
 }

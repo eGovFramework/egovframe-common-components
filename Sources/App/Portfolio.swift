@@ -618,6 +618,7 @@ private struct ProjectRow:View {
         if item.personalAllowed { Button("모델 관리"){navigate(20,item.path)} }
         Button("에이전트 실행"){navigate(7,item.path)}
         Button("Herdr 공간"){navigate(WorkPage.spaces.rawValue,item.path)}
+        Button("전문가 진단",systemImage:"checkmark.seal"){navigate(WorkPage.expert.rawValue,item.path)}
         Button("공급망 점검"){navigate(23,item.path)}
     }
     private var repository:some View {

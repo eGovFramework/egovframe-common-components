@@ -136,7 +136,7 @@ extension PeerMerge {
     }
 
     private static func noteRecord(_ note: SprintNote, scope: PeerScope) -> PeerRecord? {
-        guard let parent = note.sprintID, scope.sprints.contains(parent), note.accessible,
+        guard let parent = note.sprintID, scope.sprints.contains(parent), note.accessible, !note.isKnowledgeCitation,
               note.externalID == nil, note.origin == nil, let latest = note.revisions.last,
               ["사용자", "사용자 · 복원", "WorkBench 기기"].contains(latest.author),
               let project = projectID(note.project, scope: scope), let tags = try? encoded(Set(note.tags)) else { return nil }

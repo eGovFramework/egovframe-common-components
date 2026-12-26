@@ -134,18 +134,27 @@ class RelayPolicy(unittest.TestCase):
         self.assertEqual(self.routes(exclude=['codex']), [])
 
     def test_new_providers_require_opt_in_and_quota_support(self):
-        muse = account('muse', 'muse-code/muse-spark-1.3')
-        self.snapshot['accounts'].extend([muse, account('antigravity', 'antigravity-cli/gemini-4-neon'),
+        meta = account('meta', 'meta/muse-spark-1.3')
+        self.snapshot['accounts'].extend([meta, account('antigravity', 'antigravity-cli/gemini-4-neon'),
                                           account('nvidia', 'nvidia/nvidia/llama-3.1-nemotron-70b-instruct')])
         legacy = dict(self.settings, fees=dict(codex=100, claude=0, copilot=0, local=0))
         self.assertEqual(policy.validate(legacy), legacy)
-        self.assertNotIn('muse', [route['id'] for route in policy.select(legacy, self.snapshot, 'review')])
-        self.settings['roles']['review'] = 'muse'
-        providers = ['muse', 'antigravity', 'nvidia', 'copilot']
-        options = dict(mode='custom', providers=providers, fees={'muse': 100, 'nvidia': 50})
-        self.assertEqual([r['id'] for r in self.routes('review', **options)], ['muse', 'copilot'])
-        muse['remaining'] = None
+        self.assertNotIn('meta', [route['id'] for route in policy.select(legacy, self.snapshot, 'review')])
+        self.settings['roles']['review'] = 'meta'
+        providers = ['meta', 'antigravity', 'nvidia', 'copilot']
+        options = dict(mode='custom', providers=providers, fees={'meta': 100, 'nvidia': 50})
         self.assertEqual([r['id'] for r in self.routes('review', **options)], ['copilot'])
+
+    def test_muse_grant_never_becomes_a_paid_meta_grant(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(relay, 'ROOT', Path(tmp)):
+            legacy = dict(policy.defaults(), enabled=True, providers=['muse'], fees={'muse': 500})
+            legacy['roles']['lead'] = 'muse'
+            relay.store(relay.ROOT/'settings.json', legacy)
+            current = relay.settings()
+            self.assertFalse(current['enabled'])
+            self.assertEqual(current['providers'], [])
+            self.assertEqual(current['roles']['lead'], 'auto')
+            self.assertEqual(current['fees'], {})
 
     def test_manual_pins_roles_without_auto_selection_or_reserve_bypass(self):
         nim = 'nvidia/nvidia/llama-3.1-nemotron-70b-instruct'

@@ -73,7 +73,7 @@ def inventory():
 # Schema 1: the latest check and attempt per role, never SSH output or key paths.
 MAX_AGE=15*60
 PROFILES={'missing':'없음','ready':'현재 설정','legacy':'이전 설정','protected':'사용자 설정 보호'}
-SERVICES={'brain':('Qwen4','실시간 모니터링','자동 제어','원격 추론 관리','추론 /health'),
+SERVICES={'brain':('원격 LLM','실시간 모니터링','자동 제어','원격 추론 관리','추론 /health'),
           'home':('local.hermes-gateway','local.knowledge-search','원격 추론 중계','추론 /health')}
 ERRORS={'checking':'점검 중 또는 중단 · 다시 점검하세요.',
         'uncertain':'변경 진행 중 또는 전송 결과 불확실 · 재실행 전 연결 점검이 필요합니다.',

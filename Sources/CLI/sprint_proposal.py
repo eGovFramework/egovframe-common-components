@@ -1,5 +1,6 @@
 """One explicitly selected model, no tools, sessions, history or fallback."""
 import json
+import os
 import signal
 import subprocess
 from http.client import HTTPException
@@ -17,25 +18,59 @@ import portfolio
 from workbench import require
 
 
-def models():
+def knowledge_scope(project):
+    import session_permissions
+    if not project:
+        return '', False
+    folder = Path(project).resolve(strict=True)
+    require(str(folder) == project and folder.parent == portfolio.project_root()/'personal'
+            and portfolio.personal_project(folder), '개인 프로젝트만 지원합니다.')
+    mode = session_permissions.effective(folder)
+    info = folder.stat()
+    return ops.digest([project, info.st_dev, info.st_ino, mode]), mode != 'read' and network.read_profile()[0] == 'personal'
+
+
+def subscription_allowed(selector, config):
+    import relay_usage
+    provider = selector.partition('/')[0]
+    # An OMP registration can override even a familiar built-in provider name.
+    return (relay_usage.provider_id(selector) in set(relay_usage.PROVIDERS) - relay_usage.CATALOG_ONLY - {'local'}
+            and provider not in config['providers']
+            and not any(value and key.endswith(('_BASE_URL', '_API_BASE', '_ENDPOINT'))
+                        for key, value in os.environ.items()))
+
+
+def models(knowledge_project=None):
     # Registered servers do not need OMP installed. In particular, never send
     # local-only evidence through an agent with configurable provider routing.
-    choices, message = lab.catalog()
+    scope, external = knowledge_scope(knowledge_project) if knowledge_project is not None else (None, True)
+    choices, message = lab.catalog() if external else ([], '')
     result = []
-    for name, item in ai.catalog()[1]['providers'].items():
+    config = ai.catalog()[1]
+    for name, item in config['providers'].items():
         if not ai.owned(name, item):
             continue
         base = item['baseUrl']
         local = urlsplit(base).hostname == ai.LOOP and urlsplit(base).port != 18765
+        if not local and not external:
+            continue
         for model in item['models']:
             selector = name + '/' + model['id']
             result.append(dict(id=selector, label=model['id'] + ' · ' + base,
                                location='이 Mac' if local else '원격 추론 서버',
                                approval=ops.digest([selector, item])))
     for choice in choices:
-        if not choice['id'].startswith('maru-'):
-            result.append(dict(choice, location='외부 구독 모델', approval=lab.target(choice['id'])))
-    return dict(models=result, message='' if result else message)
+        if not choice['id'].startswith('maru-') and (scope is None or subscription_allowed(choice['id'], config)):
+            location = '외부 API · 요청별 과금 가능' if choice['id'].startswith(('meta/', 'nvidia/')) else '외부 구독 모델'
+            result.append(dict(choice, location=location, approval=lab.target(choice['id'])))
+    if scope is not None:
+        for row in result:
+            row['approval'] = ops.digest([scope, row['approval']])
+        if not external:
+            message = '개인 수신함·읽기 전용 세션·제한 환경에서는 이 Mac의 모델만 사용할 수 있습니다.'
+        elif result:
+            message = ''
+    return dict(models=result, message=message if scope is not None or not result else '')
 
 
 def proposal_format(has_plan, has_task):
@@ -55,6 +90,16 @@ def proposal_format(has_plan, has_task):
     return dict(type='json_schema', json_schema=dict(name='sprint_proposal', strict=True, schema=schema))
 
 
+EXPLANATION_PREFIX = '전문가시스템 · 판정 설명\n'
+
+
+def explanation_format():
+    fields = dict(explanation={'type': 'string', 'minLength': 1},
+                  citations={'type': 'array', 'items': {'type': 'integer', 'minimum': 1}})
+    schema = dict(type='object', properties=fields, required=list(fields), additionalProperties=False)
+    return dict(type='json_schema', json_schema=dict(name='expert_explanation', strict=True, schema=schema))
+
+
 def complete(base, model, auth, prompt, *, has_plan=False, has_task=False):
     # local_ai.completion returns only text. A patch also requires proof of
     # model identity and a normal stop, so check the original response here.
@@ -66,7 +111,8 @@ def complete(base, model, auth, prompt, *, has_plan=False, has_task=False):
     client = (ai.HTTPSConnection if url.scheme == 'https' else ai.HTTPConnection)(url.hostname, url.port, timeout=90)
     try:
         body = dict(model=model, messages=[dict(role='user', content=prompt)], stream=False, max_tokens=4096,
-                    response_format=proposal_format(has_plan, has_task), temperature=0)
+                    response_format=explanation_format() if prompt.startswith(EXPLANATION_PREFIX)
+                    else proposal_format(has_plan, has_task), temperature=0)
         client.request('POST', '/v1/chat/completions', json.dumps(body).encode(), headers)
         response = client.getresponse()
         ai.check_loading(response)
@@ -93,11 +139,17 @@ def complete(base, model, auth, prompt, *, has_plan=False, has_task=False):
 
 def generate(request):
     prompt, project = request['prompt'], request['project']
-    require(request['confirmed'] is True and prompt.startswith('스프린트 개선안') and len(prompt.encode()) <= 32768, '요청 확인 필요')
+    explanation = request.get('knowledge') is True and prompt.startswith(EXPLANATION_PREFIX)
+    require(request.get('confirmed') is True and (explanation or prompt.startswith('스프린트 개선안'))
+            and len(prompt.encode()) <= 32768, '요청 확인 필요')
     target = request['target']
     selector = target['id']
     provider, model = selector.split('/', 1)
-    if project:
+    knowledge = request.get('knowledge') is True
+    if knowledge:
+        scope, external = knowledge_scope(project)
+        require(target['location'] == '이 Mac' or external, '외부 모델 전송 권한 없음')
+    elif project:
         folder = Path(project).resolve(strict=True)
         require(folder.is_dir() and str(folder) == project, '프로젝트 경로 확인 필요')
         require(folder.parent == portfolio.project_root()/'personal' and portfolio.personal_project(folder), '개인 프로젝트만 지원합니다.')
@@ -105,8 +157,9 @@ def generate(request):
         require(network.read_profile()[0] == 'personal', '개발환경에서만 외부 모델을 사용할 수 있습니다.')
     if provider.startswith('maru-'):
         item = ai.catalog()[1]['providers'][provider]
+        approval = ops.digest([selector, item])
         require(ai.owned(provider, item) and model in [m['id'] for m in item['models']] and
-                target['approval'] == ops.digest([selector, item]), '모델 설정 변경')
+                target['approval'] == (ops.digest([scope, approval]) if knowledge else approval), '모델 설정 변경')
         base = item['baseUrl']
         local = urlsplit(base).hostname == ai.LOOP and urlsplit(base).port != 18765
         require(target['location'] == ('이 Mac' if local else '원격 추론 서버') and
@@ -114,8 +167,17 @@ def generate(request):
         answer = complete(base, model, item['apiKey'] != 'maru-local', prompt,
                           has_plan=request.get('hasPlan') is True, has_task=local and request.get('hasTask') is True)
     else:
-        require(project and request['localOnly'] is False and target in models()['models'], '모델 또는 권한 변경')
-        answer = lab.Model(selector, target['approval']).ask(prompt)[0]
+        location = '외부 API · 요청별 과금 가능' if provider in ('meta', 'nvidia') else '외부 구독 모델'
+        require(project and request['localOnly'] is False and target['location'] == location, '모델 또는 권한 변경')
+        if knowledge:
+            require(external and subscription_allowed(selector, ai.catalog()[1]), '구독 모델 설정 변경')
+            approval = lab.target(selector)
+            require(target['approval'] == ops.digest([scope, approval]), '모델 또는 권한 변경')
+            ai.require_online()
+        else:
+            require(target in models()['models'], '모델 또는 권한 변경')
+            approval = target['approval']
+        answer = lab.Model(selector, approval).ask(prompt)[0]
     require(isinstance(answer, str) and len(answer.encode()) <= 65536, '응답 크기 초과')
     return dict(answer=answer)
 
@@ -130,7 +192,12 @@ def main():
     signal.alarm(130)
     try:
         request = json.loads(sys.stdin.buffer.read(131073))
-        result = models() if request == {'catalog': True} else generate(request)
+        if request == {'catalog': True}:
+            result = models()
+        elif request.get('knowledge') is True and request.get('catalog') is True:
+            result = models(request['project'])
+        else:
+            result = generate(request)
     except ai.ModelUnavailable as error:
         result = dict(message=str(error))
     except KeyboardInterrupt:

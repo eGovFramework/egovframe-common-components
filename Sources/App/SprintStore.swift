@@ -48,6 +48,8 @@ private final class SprintDatabase {
             COMMIT;
             """)
         }
+        // Older clients reject unknown record kinds. Keep local receipts in a side table.
+        try exec("CREATE TABLE IF NOT EXISTS expert_links (kind TEXT, id TEXT PRIMARY KEY, position INTEGER, payload BLOB NOT NULL)")
     }
     deinit { sqlite3_close(db) }
     private var failure: SprintIssue { SprintIssue("스프린트 저장 실패 · 저장 공간과 다른 창의 작업을 확인하세요. (\(sqlite3_errcode(db)))") }
@@ -84,7 +86,7 @@ private final class SprintDatabase {
     func read() throws -> SprintData {
         try transaction(write:false) {
             var state = SprintData()
-            try statement("SELECT kind,id,payload FROM records ORDER BY kind,position") { stmt in
+            try statement("SELECT kind,id,payload,position FROM records UNION ALL SELECT kind,id,payload,position FROM expert_links ORDER BY kind,position") { stmt in
                 let decoder = JSONDecoder()
                 func append<T: Decodable & Identifiable>(_ rows: inout [T], _ raw: Data, _ id: String) throws where T.ID == UUID {
                     let item = try decoder.decode(T.self, from:raw)
@@ -100,6 +102,9 @@ private final class SprintDatabase {
                     switch String(cString:sqlite3_column_text(stmt,0)) {
                     case "sprint": try append(&state.sprints,raw,id)
                     case "task": try append(&state.tasks,raw,id)
+                    case "expertLink":
+                        if state.expertLinks == nil { state.expertLinks = [] }
+                        try append(&state.expertLinks!,raw,id)
                     case "block": try append(&state.blocks,raw,id)
                     case "note": try append(&state.notes,raw,id)
                     case "draft": try append(&state.drafts,raw,id)
@@ -129,7 +134,8 @@ private final class SprintDatabase {
             guard before != after else { return }
             var index = Dictionary(uniqueKeysWithValues: before.indices.map { (before[$0].id,$0) })
             var seen = Set<UUID>()
-            try statement("INSERT OR REPLACE INTO records(kind,id,position,payload) VALUES(?,?,?,?)") { stmt in
+            let table = kind == "expertLink" ? "expert_links" : "records"
+            try statement("INSERT OR REPLACE INTO \(table)(kind,id,position,payload) VALUES(?,?,?,?)") { stmt in
                 for (i,item) in after.enumerated() {
                     guard seen.insert(item.id).inserted else { throw SprintIssue("중복된 항목은 저장할 수 없습니다.") }
                     if index.removeValue(forKey:item.id) == i && before[i] == item { continue }
@@ -143,7 +149,7 @@ private final class SprintDatabase {
                 }
             }
             for id in index.keys {
-                try statement("DELETE FROM records WHERE kind=? AND id=?") { stmt in
+                try statement("DELETE FROM \(table) WHERE kind=? AND id=?") { stmt in
                     guard sqlite3_bind_text(stmt,1,kind,-1,Self.transient) == SQLITE_OK,
                           sqlite3_bind_text(stmt,2,id.uuidString,-1,Self.transient) == SQLITE_OK,
                           sqlite3_step(stmt) == SQLITE_DONE else { throw failure }
@@ -153,6 +159,7 @@ private final class SprintDatabase {
         try transaction(write:true) {
             try sync("sprint",old.sprints,state.sprints)
             try sync("task",old.tasks,state.tasks)
+            try sync("expertLink",old.expertLinks ?? [],state.expertLinks ?? [])
             try sync("block",old.blocks,state.blocks)
             try sync("note",old.notes,state.notes)
             try sync("draft",old.drafts,state.drafts)
@@ -198,6 +205,7 @@ extension SprintData {
     @Published var section: SprintSection = .today
     @Published var evidenceIDs: Set<UUID> = []
     private var database: SprintDatabase?
+    var revision: Int64? { database?.generation }
     private let directory: URL
 
     init(directory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/MARU WorkBench/sprints")) {

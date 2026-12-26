@@ -124,7 +124,7 @@ struct SessionPermissions: View {
         } header: {
             WBSectionTitle("Mac 및 모바일 · 새 세션", symbol: "lock.shield")
         } footer: {
-            Text("OMP·Claude·Codex는 선택한 권한을 적용합니다. Antigravity·Copilot·Muse CLI는 직접 승인에서만 시작할 수 있으며 각 도구의 기존 허용 설정도 적용됩니다. 다른 권한은 OMP 모델을 이용하세요.")
+            Text("OMP·Claude·Codex는 선택한 권한을 적용합니다. Antigravity·Copilot CLI는 직접 승인에서만 시작할 수 있으며 각 도구의 기존 허용 설정도 적용됩니다. 다른 권한은 OMP 모델을 이용하세요.")
         }
         .disabled(busy).task(id:refresh){await load(["status"])}
         .onChange(of: initialPath) { _, path in

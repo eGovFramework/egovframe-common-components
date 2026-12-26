@@ -41,7 +41,7 @@ enum MacSetting: String, CaseIterable, Identifiable, Codable {
         case .sip: return .init("SIP", "시스템 무결성 보호", "시스템 파일 보호 기능입니다. 변경이 필요하면 기기 관리자에게 문의하세요.", "시스템 보호 설정 → SIP", report: "SIP")
         case .policy: return .init("관리 정책", "프로파일 MDM 기기 관리", "관리자가 적용한 설정은 이곳에서 변경할 수 없습니다. 조직 관리자에게 문의하세요.", "시스템 설정 → 기기 관리 또는 프로파일", access: .guide)
         case .services: return .init("서비스 관리", "개발환경 서버", "개발 서비스의 실행 상태와 관리는 서비스 화면에서 확인하세요.", "개발환경 → 서비스", owner: WorkPage.services.rawValue)
-        case .sessions: return .init("세션 권한", "에이전트 승인", "이 Mac 설정이나 개발 준비 프리셋은 에이전트 실행 권한을 변경하지 않습니다.", "에이전트 → 세션 권한", owner: WorkPage.permissions.rawValue)
+        case .sessions: return .init("세션 권한", "에이전트 승인", "이 Mac 설정이나 개발 준비 프리셋은 에이전트 실행 권한을 변경하지 않습니다.", "LLM 환경 → 에이전트 → 실행과 세션 → 세션 권한", owner: WorkPage.permissions.rawValue)
         }
     }
 

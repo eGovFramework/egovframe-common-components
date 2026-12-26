@@ -37,8 +37,8 @@ struct RelaySettings: Codable, Equatable {
             return nil
         }
         guard enabled, !accounts.contains(where: permits) else { return nil }
-        if mode == "local" { return "원격 Qwen4 전용 모드에서는 Qwen4를 허용하세요." }
-        return "협업 가능한 구독 제공자를 선택하거나 원격 Qwen4를 허용하고 보조 기능을 켜세요."
+        if mode == "local" { return "원격 LLM 전용 모드에서는 원격 LLM을 허용하세요." }
+        return "협업 가능한 구독 제공자를 선택하거나 원격 LLM을 허용하고 보조 기능을 켜세요."
     }
 
     var monthly: String {
@@ -103,7 +103,7 @@ struct RelayStatus: Decodable {
 
 private let relayRoles = [("lead", "작업 총괄"), ("worker", "구현"), ("scout", "탐색"), ("review", "검토")]
 private let relayModes = [("balanced", "균형"), ("economy", "절약"), ("performance", "성능 우선"),
-                          ("subscription", "구독 우선"), ("local", "원격 Qwen4 전용"),
+                          ("subscription", "구독 우선"), ("local", "원격 LLM 전용"),
                           ("custom", "사용자 지정"), ("manual", "모델 직접 지정")]
 
 private extension RelayStatus.Account {
@@ -201,7 +201,7 @@ struct RelayPanel: View {
                      symbol: "exclamationmark.triangle", tint: .orange)
         }
         if saved.mode == "local" {
-            WBNotice("원격 Qwen4 전용에서는 구독을 조회하지 않습니다. 다른 방식으로 저장하면 구독 모델을 조회할 수 있습니다.")
+            WBNotice("원격 LLM 전용에서는 구독을 조회하지 않습니다. 다른 방식으로 저장하면 구독 모델을 조회할 수 있습니다.")
         }
     }
 
@@ -432,9 +432,10 @@ struct RelayAccountSection: View {
             if let metric { RelayMetricView(metric: metric) }
         } label: {
             HStack(alignment: .top, spacing: 12) {
-                WBIcon(account.ready ? "checkmark.circle.fill" : "exclamationmark.triangle",
-                       tint: account.ready ? .teal : .orange, size: 28)
-                    .accessibilityLabel(account.ready ? "연결 가능" : "연결 확인 필요")
+                let manual = account.manual == true
+                WBIcon(account.ready ? "checkmark.circle.fill" : manual ? "person.crop.circle.badge.checkmark" : "exclamationmark.triangle",
+                       tint: account.ready ? .teal : manual ? .blue : .orange, size: 28)
+                    .accessibilityLabel(account.ready ? "연결 가능" : manual ? "직접 지정 가능" : "연결 확인 필요")
                 VStack(alignment: .leading, spacing: 4) {
                     Text(account.plan.isEmpty ? account.name : account.name + " · " + account.plan).font(.headline)
                     if !account.reason.isEmpty {
@@ -447,7 +448,7 @@ struct RelayAccountSection: View {
                     if let reset = account.reset {
                         Text("\(relayDate(reset)) 초기화").font(.caption).foregroundStyle(.secondary)
                     }
-                    if account.catalogOnly == true || account.manual == true {
+                    if manual {
                         Text("자동 배정 제외 · 모델 직접 지정에서만 선택 가능").font(.caption).foregroundStyle(.secondary)
                     }
                     if let warning = account.quotaWarning(reserve: settings.reserve) {
@@ -563,10 +564,10 @@ struct RelayPolicyForm: View {
 
     private var modeSummary: String {
         switch draft.mode {
-        case "economy": "원격 Qwen4와 경량 모델을 먼저 사용합니다."
+        case "economy": "원격 LLM과 경량 모델을 먼저 사용합니다."
         case "performance": "구독 모델 중 성능이 높은 모델을 우선합니다."
         case "subscription": "구독 모델을 우선하며, 초기화 우선 사용을 켜면 다음 초기화 시각을 반영합니다."
-        case "local": "원격 Qwen4만 사용합니다. 연결할 수 없어도 구독 모델로 전환하지 않습니다."
+        case "local": "원격 LLM만 사용합니다. 연결할 수 없어도 구독 모델로 전환하지 않습니다."
         case "custom": "역할별로 우선 제공자를 지정합니다. 배정할 수 없으면 다른 후보를 찾습니다."
         case "manual": "역할마다 지정한 OMP 모델만 사용합니다. 자동 인계·자동 검토·다음 요청 자동 완성은 꺼집니다."
         default: "남은 한도와 역할, 모델 성능을 함께 고려합니다."
@@ -625,7 +626,7 @@ struct RelayPolicyForm: View {
         Section {
             Stepper("예비량 \(draft.reserve)%", value: $draft.reserve, in: 5...50)
             if draft.mode != "manual" && draft.mode != "local" {
-                Toggle("원격 Qwen4 보조 허용", isOn: $draft.localHelp)
+                Toggle("원격 LLM 보조 허용", isOn: $draft.localHelp)
                 WBNotice("잔여량이 \(draft.reserve)% 이하이거나 확인되지 않은 구독은 자동 배정에서 제외합니다.", symbol: "gauge.with.dots.needle.50percent")
             }
             ForEach(accounts) { account in
@@ -634,7 +635,7 @@ struct RelayPolicyForm: View {
                         .accessibilityLabel("\(account.name) 협업 허용")
                         .disabled(draft.mode != "manual" && account.catalogOnly == true && !draft.providers.contains(account.id))
                     if draft.mode == "local" && account.id != "local" {
-                        Text("원격 Qwen4 전용에서는 배정 제외").font(.caption).foregroundStyle(.secondary)
+                        Text("원격 LLM 전용에서는 배정 제외").font(.caption).foregroundStyle(.secondary)
                     } else if account.id == "local" && draft.mode != "local" && !draft.localHelp {
                         Text(draft.mode == "manual" ? "다시 허용하면 직접 지정할 수 있습니다." : "보조 허용이 꺼져 있어 배정 제외")
                             .font(.caption).foregroundStyle(.secondary)
@@ -732,7 +733,7 @@ struct RelayPolicyForm: View {
                     }
                 }.pickerStyle(.menu)
             }
-            WBNotice("잔여량을 확인할 수 없는 모델은 예비량을 보장하지 못합니다. NVIDIA NIM API는 위임을 포함해 요청마다 과금될 수 있습니다.",
+            WBNotice("잔여량을 확인할 수 없는 모델은 예비량을 보장하지 못합니다. Meta Model API와 NVIDIA NIM은 위임을 포함해 요청마다 과금될 수 있습니다.",
                      symbol: "exclamationmark.triangle", tint: .orange)
         }
     }
@@ -791,7 +792,7 @@ struct RelayPolicyForm: View {
                 Button("취소", role: .cancel) {}
             } message: {
                 if draft.mode == "manual" {
-                    Text("구독의 초과 과금을 끄고 잔여량을 직접 확인하세요. NVIDIA NIM API는 별도로 과금될 수 있습니다. 저장만으로 모델을 호출하지 않으며 실행할 때 다시 승인합니다.")
+                    Text("구독의 초과 과금을 끄고 잔여량을 직접 확인하세요. Meta Model API와 NVIDIA NIM은 별도로 과금될 수 있습니다. 저장만으로 모델을 호출하지 않으며 실행할 때 다시 승인합니다.")
                 } else {
                     Text("선택한 모든 클라우드 제공자의 결제 페이지에서 추가 사용량 및 초과 과금을 끄고, 유료 API가 아닌 구독 계정인지 확인하세요. 확인할 수 없다면 취소하세요.")
                 }

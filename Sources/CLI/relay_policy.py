@@ -39,13 +39,13 @@ def validate(settings, *, for_display=False):
     manual = settings['mode'] == 'manual'
     if settings['enabled'] and not manual:
         if settings['mode'] == 'local' and 'local' not in providers:
-            raise ValueError('원격 Qwen4 전용 모드에서는 Qwen4를 허용하세요.')
+            raise ValueError('원격 LLM 전용 모드에서는 원격 LLM을 허용하세요.')
         local = 'local' in providers and (settings['localHelp'] or settings['mode'] == 'local')
         cloud = any(p != 'local' and p not in CATALOG_ONLY for p in providers)
         # Older versions counted catalog entries. Let the dashboard show those
         # settings for repair without rewriting them or authorizing a launch.
         if not local and not cloud and not (for_display and CATALOG_ONLY.intersection(providers)):
-            raise ValueError('협업 가능한 구독 제공자를 허용하거나 원격 Qwen4를 허용하고 보조 기능을 켜세요.')
+            raise ValueError('협업 가능한 구독 제공자를 허용하거나 원격 LLM을 허용하고 보조 기능을 켜세요.')
     roles = settings['roles']
     if not isinstance(roles, dict) or roles.keys() != ROLES.keys():
         raise ValueError('역할별 설정을 확인하세요.')
@@ -103,7 +103,7 @@ def _rank(settings, account, role, now, meter=None):
     if local:
         if mode != 'local' and not settings['localHelp']:
             return None
-        reasons.append('원격 Qwen4 · 구독량 미사용')
+        reasons.append('원격 LLM · 구독량 미사용')
         remaining, reset = 0, None
     else:
         if mode == 'local':
@@ -171,10 +171,10 @@ def select(settings, snapshot, role, exclude=()):
             if provider == 'local':
                 if not settings['localHelp'] or not account['ready']:
                     continue
-                reason = '원격 Qwen4'
+                reason = '원격 LLM'
             elif remaining is None and (account.get('manual') is True or
                                         (provider == 'antigravity' and account.get('windows'))):
-                reason = 'API 과금 가능 · 잔여량 미확인' if provider == 'nvidia' else '잔여량 미확인'
+                reason = 'API 과금 가능 · 잔여량 미확인' if provider in CATALOG_ONLY else '잔여량 미확인'
             elif (provider not in CATALOG_ONLY and account['ready'] and type(remaining) in (int, float)
                   and settings['reserve'] < remaining <= 100):
                 reason = f'잔여 {remaining:g}%'

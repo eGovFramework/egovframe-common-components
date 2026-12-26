@@ -20,7 +20,7 @@ _CLOUD = {
     'codex': ('openai-codex', 'Codex', 'planType', ('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_CODEX_OAUTH_TOKEN')),
     'claude': ('anthropic', 'Claude', 'subscriptionPlan', ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')),
     'copilot': ('github-copilot', 'GitHub Copilot', 'plan', ('COPILOT_GITHUB_TOKEN',)),
-    'muse': ('muse-code', 'Muse Code', 'tier', ('MODEL_API_KEY', 'META_API_KEY')),
+    'meta': ('meta', 'Meta Model API', None, ('MODEL_API_KEY', 'META_API_KEY')),
     'antigravity': ('antigravity-cli', 'Antigravity CLI', 'paidTier', ()),
     'nvidia': ('nvidia', 'NVIDIA NIM', None, ('NVIDIA_API_KEY', 'NIM_API_KEY')),
 }
@@ -31,7 +31,6 @@ _PLANS = {'prolite': 'Pro Lite', 'plus': 'Plus', 'pro': 'Pro', 'go': 'Go', 'free
           'team': 'Team', 'business': 'Business', 'enterprise': 'Enterprise', 'edu': 'Edu',
           'max': 'Max', 'max5x': 'Max 5x', 'max20x': 'Max 20x', 'individual': 'Individual',
           'individualpro': 'Individual Pro', 'individualproplus': 'Individual Pro+', 'pro+': 'Pro+'}
-_MUSE_PLANS = {'powerusage': 'Power Usage'}
 _METERS = {'copilot:premium': 'AI Credits', 'copilot:chat': 'Chat AI Credits',
            'copilot:completions': 'Completion AI Credits'}
 
@@ -48,9 +47,8 @@ def provider_id(selector):
     if provider == 'antigravity-cli' and re.fullmatch(
             r'(?:gemini|claude|gpt-oss)-[a-z0-9][a-z0-9.-]{0,63}', model) and not model.endswith('-disabled'):
         return 'antigravity'
-    if provider == 'muse-code' and len(model) <= 128 and re.fullmatch(
-            r'muse-(?:spark|ember|wonder(?:-full)?)-[0-9]+(?:\.[0-9]+)*', model):
-        return 'muse'
+    if provider == 'meta' and lab_inference.meta_chat(model):
+        return 'meta'
     if provider == 'github-copilot' and re.fullmatch(
             r'(?:(?:gemini|grok|mai-code)-[0-9][a-z0-9.-]{0,63}|claude-(?:opus|sonnet|haiku)-[0-9][0-9.-]{0,31}-1m)', model):
         return 'copilot'
@@ -78,13 +76,44 @@ def _usage(cli, accounts=False):
                     provider, identity = row.get('provider'), row.get('identityKey')
                     digest = None
                     if provider == 'antigravity-cli' and isinstance(identity, str) and identity.strip():
-                        digest = sha256(identity.encode()).hexdigest()
+                        if identity.startswith('account:'):
+                            # OMP usage identifies the account by subject, but agyCredentialKey
+                            # prefers its normalized email. Never select a directory by recency.
+                            digest = _agy_account_key(cli, identity[8:]) if sum(
+                                item.get('provider') == provider for item in rows) == 1 else None
+                        else:
+                            digest = sha256(identity.encode()).hexdigest()
                     registrations.append((provider, digest))
                 return registrations
             return rows
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         pass
     return []
+
+
+def _agy_account_key(cli, subject):
+    with tempfile.TemporaryDirectory() as tmp:
+        label = subprocess.check_output([cli, 'token', 'antigravity-cli', '--list'], cwd=tmp,
+                                        stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        text=True, timeout=5).strip()
+    match = re.fullmatch(r'1\. ([^\s@]+@[^\s@]+)(?: \([^\r\n]*\))?', label)
+    if match:
+        identity = 'email:' + match[1].lower()
+    elif subject and label == '1. ' + subject:
+        identity = 'sub:' + subject
+    else:
+        return None
+    return sha256(identity.encode()).hexdigest()
+
+
+def _api_registered(cli, provider):
+    # The exit status reports credential availability, not balance or API acceptance.
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            return subprocess.run([cli, 'token', provider], cwd=tmp, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def _number(value):
@@ -254,22 +283,34 @@ def _account(key, name, models):
                 windows=[], remaining=None, reset=None, models=models)
 
 
-def _cloud(key, reports, auth, models, now, agy=None):
+def _cloud(key, reports, auth, models, now, agy=None, api_registered=False):
     provider, name, plan_field, overrides = _CLOUD[key]
     if key == 'antigravity':
         models = [m for m in models if agy and m.split('/', 1)[1] in agy['models']]
     row = _account(key, name, models)
     matches = [item for item in reports if item.get('provider') == provider]
     # `models ls` lists configured chat models, not a live quota or token check.
-    # NVIDIA uses API auth and therefore never appears in `usage accounts`.
+    # API keys are not OAuth accounts and do not imply a spendable subscription.
     override = any(os.environ.get(var) for var in overrides)
-    registered = bool(models) and not override and (key == 'nvidia' or auth.count(provider) == 1)
+    registered = bool(models) and not override and (api_registered if key in CATALOG_ONLY else auth.count(provider) == 1)
     if len(matches) > 1 or auth.count(provider) > 1:
         row['reason'] = '계정이 여러 개여서 적용 한도를 확인할 수 없습니다.'
         return row
+    if key in CATALOG_ONLY:
+        if override:
+            row['reason'] = '환경 변수의 API 키와 OMP 등록을 확인하세요.'
+        elif api_registered:
+            row.update(plan='OMP API 키 등록됨', manual=registered,
+                       reason='구독 잔여율 미제공 · 호출별 과금 가능 · 직접 지정 전용' if models else 'OMP 대화 모델 확인 필요')
+        else:
+            row['reason'] = f'OMP의 {name} 키 등록을 확인하세요.'
+        return row
     if key == 'antigravity':
-        row.update(manual=registered, reason='잔여량 미확인 · 직접 지정 전용' if registered
-                   else 'OMP 로그인과 사용 가능한 대화 모델 확인 필요')
+        if auth.count(provider) != 1:
+            row['reason'] = 'OMP의 Antigravity CLI 로그인을 확인하세요.'
+            return row
+        row.update(plan='OMP 로그인됨', manual=registered, reason='잔여량 미확인 · 직접 지정 전용' if registered
+                   else 'Antigravity CLI 연결과 사용 가능한 공통 모델을 확인하세요.')
         if registered and agy['plan']:
             row['plan'] = agy['plan']
             windows = [w for model in models if (w := _agy_window(model, agy, now))]
@@ -282,26 +323,19 @@ def _cloud(key, reports, auth, models, now, agy=None):
         row['manual'] = registered
         if not registered:
             row['reason'] = 'OMP 로그인과 사용 가능한 대화 모델 확인 필요'
-        elif key == 'nvidia':
-            row['reason'] = 'API 키 방식 · 호출별 과금 가능 · 직접 지정 전용'
         else:
             row['reason'] = '잔여량 미확인 · 직접 지정 전용'
         return row
     report = matches[0]
     meta = _obj(report.get('metadata'))
     plan = re.sub(r'[ _-]', '', str(meta.get(plan_field, '')).lower())
-    plans = _MUSE_PLANS if key == 'muse' else _PLANS
-    if plan in plans:
-        row['plan'] = plans[plan]
+    if plan in _PLANS:
+        row['plan'] = _PLANS[plan]
     limits = report.get('limits')
     if not isinstance(limits, list) or not all(isinstance(item, dict) for item in limits):
         return row
     relevant = []
     for item in limits:
-        # Muse's idle report may synthesize a fresh window and carry forward
-        # an old weekly reading. Neither is an observed spendable balance.
-        if key == 'muse' and item.get('notes'):
-            continue
         window, percent = _window(item, meta.get('quotaResetDate') if key == 'copilot' else None)
         row['windows'].append(window)
         # Completions and premium credits cannot fund a Copilot chat turn.
@@ -314,19 +348,13 @@ def _cloud(key, reports, auth, models, now, agy=None):
     elif (meta.get('allowed', True) is not True or meter.get('allowed', True) is not True
           or meta.get('limitReached') or meta.get('spendOnly')):
         row['reason'] = '구독 한도 도달 또는 대화 제한'
-    # OMP omits unmetered Copilot chat entirely (premium is not chat), and
-    # synthesizes Muse idle windows. Neither is a measured balance.
-    elif (not relevant and (key in CATALOG_ONLY or plan in plans)
-          and fetched and -60 <= now - fetched <= 600
+    # OMP omits unmetered Copilot chat entirely (premium is not chat).
+    elif (not relevant and plan in _PLANS and fetched and -60 <= now - fetched <= 600
           and (not limits or (key == 'copilot' and all(item.get('id') in ('copilot:premium','copilot:completions')
-                                                      for item in limits))
-               or (key == 'muse' and len(limits) == 1
-                   and limits[0].get('notes') == ['Idle: no request has opened this window']))):
+                                                      for item in limits)))):
         row.update(manual=True, reason='잔여량 미확인 · 직접 지정 전용')
-    elif plan not in plans:
+    elif plan not in _PLANS:
         row['reason'] = '구독 유형 확인 필요'
-    elif key == 'muse' and not _measured_muse_limits(limits):
-        row['reason'] = '최근 구간과 주간 잔여량 확인 필요'
     elif not fetched or not -60 <= now - fetched <= 600 or any(t and t <= now for _, t in relevant):
         row['reason'] = '최신 사용량 확인 필요'
     elif not relevant or any(p is None for p, _ in relevant):
@@ -340,26 +368,9 @@ def _cloud(key, reports, auth, models, now, agy=None):
     return row
 
 
-def _measured_muse_limits(limits):
-    if len(limits) != 2:
-        return False
-    windows = set()
-    for item in limits:
-        window = _obj(item.get('window'))
-        key = window.get('id')
-        if (not isinstance(key, str) or item.get('id') != key or item.get('notes')
-                or _obj(item.get('amount')).get('unit') != 'percent' or not _epoch(window.get('resetsAt'))):
-            return False
-        if key == '1w':
-            windows.add('weekly')
-        elif re.fullmatch(r'rolling|[1-9][0-9]{0,3}m', key):
-            windows.add('rolling')
-    return len(windows) == 2
-
-
 def _local(cli, models):
-    row = _account('local', 'Qwen4', [])
-    row.update(plan='원격', reason='원격 추론 서버 연결과 OMP 모델 등록 확인 필요')
+    row = _account('local', '원격 LLM', [])
+    row.update(plan='', reason='원격 추론 서버 연결과 OMP 모델 등록 확인 필요')
     if not cli or models == []:
         return row
     try:
@@ -386,7 +397,7 @@ def _local(cli, models):
 
 def unavailable():
     accounts = [_account(key, fields[1], []) for key,fields in _CLOUD.items()]
-    accounts.append(_account('local','Qwen4',[]))
+    accounts.append(_account('local','원격 LLM',[]))
     for row in accounts:
         row['reason'] = '유효한 개발환경 프로필 필요 · 외부 조회 안 함'
     return dict(accounts=accounts,at=int(time.time()))
@@ -397,9 +408,11 @@ def snapshot(local_only=False):
     groups = {key: [] for key in (*_CLOUD, 'local')}
     reports, auth = [], []
     agy = None
+    keys = set()
     if cli and not local_only:
         with ThreadPoolExecutor(max_workers=4) as pool:
             usage = pool.submit(_usage, cli)
+            checks = {key: pool.submit(_api_registered, cli, _CLOUD[key][0]) for key in CATALOG_ONLY}
             logins = pool.submit(_usage, cli, True)
             for model in lab_inference.catalog(cli)[0]:
                 key = provider_id(model['id'])
@@ -413,13 +426,14 @@ def snapshot(local_only=False):
                 quota = pool.submit(_agy_usage, cli, digest, pool)
             local = _local(cli, groups['local'])
             reports = usage.result()
+            keys = {key for key, check in checks.items() if check.result()}
             if quota:
                 agy = quota.result()
     else:
         local = _local(cli, None)
     now = int(time.time())
-    accounts = [_cloud(key, reports, auth, groups[key], now, agy) for key in _CLOUD]
+    accounts = [_cloud(key, reports, auth, groups[key], now, agy, key in keys) for key in _CLOUD]
     if local_only:
         for row in accounts:
-            row['reason'] = '원격 Qwen4 전용 · 조회 안 함'
+            row['reason'] = '원격 LLM 전용 · 조회 안 함'
     return dict(accounts=accounts + [local], at=now)

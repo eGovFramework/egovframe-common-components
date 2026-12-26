@@ -611,8 +611,16 @@ def panel(page):
             continue
         models = ", ".join(m["id"] for m in item["models"])
         page.row("omp · "+name,item["baseUrl"]+" · "+models)
+        page.rows[-1]["environment"] = "local" if transport(item["baseUrl"]) == "loopback" else "remote"
         page.action("unlink-"+name,"연결 제거","omp에서 이 주소의 등록 모델을 제거합니다. "+models,
                     lambda n=name:remove(n,raw),ops.digest(raw))
+
+
+def transport(base):
+    endpoint = urlsplit(base)
+    if endpoint.hostname != LOOP:
+        return "tailscale"
+    return "tunnel" if endpoint.port == 18765 else "loopback"
 
 
 def environments():
@@ -621,13 +629,7 @@ def environments():
         if not owned(name,item):
             continue
         base = item["baseUrl"]
-        if base == "http://127.0.0.1:18765/v1":
-            transport = "tunnel"
-        elif urlsplit(base).hostname == LOOP:
-            transport = "loopback"
-        else:
-            transport = "tailscale"
-        yield dict(base=base,transport=transport,models=[m["id"] for m in item["models"]])
+        yield dict(base=base,transport=transport(base),models=[m["id"] for m in item["models"]])
 
 
 def main(args):

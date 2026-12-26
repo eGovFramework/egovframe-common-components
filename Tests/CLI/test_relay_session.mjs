@@ -103,15 +103,13 @@ test('one bounded continuation switches providers without replaying the original
 	assert.equal(timers.length, 0);
 });
 
-test('handoff keeps the exact Muse subscription target for authorization', async t => {
-	const fallback = { provider: 'muse-code', id: 'muse-spark-1.3' };
-	const { emit, ctx, events, fail, timers } = await open(t, fallback);
-	await fail();
-	await timers.shift()();
-	assert.deepEqual(ctx.model, fallback);
-	await emit('before_provider_request');
-	const check = events().at(-1);
-	assert.deepEqual([check.event, check.provider, check.model], ['check', fallback.provider, fallback.id]);
+test('Meta Model API delegation requires consent and never adds an automatic fallback', async t => {
+	const { emit, ctx } = await open(t, { provider: 'meta', id: 'muse-spark-1.3' });
+	const request = { invocationKind: 'task', parentToolCallId: 't', agent: 'task' };
+	ctx.ui.confirm = async () => false;
+	assert.equal((await emit('before_subagent_spawn', request)).block, true);
+	ctx.ui.confirm = async () => true;
+	assert.deepEqual((await emit('before_subagent_spawn', request)).model, ['meta/muse-spark-1.3']);
 });
 
 test('native task roles bind read-only routes and paid delegation requires explicit confirmation', async t => {

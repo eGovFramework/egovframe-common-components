@@ -103,15 +103,62 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
         let route:Int
         let path:String?
         let repository:String?
+        let remote:Bool
     }
     @Published var previous:[Destination] = []
     @Published var upcoming:[Destination] = []
-    @Published var tab:Int? = 18
-    private var current:Destination { Destination(route:tab ?? 18,path:projectPath,repository:repository) }
+    @Published private(set) var tab:Int? = 18
+    private let defaults: UserDefaults?
+    @Published private(set) var remoteLLM = false
+    private var agentRoutes = [false:7, true:7]
+    var llmPage: WorkPage { remoteLLM ? .remoteLLM : .macLLM }
+    private static func agentKey(_ remote:Bool) -> String { remote ? "remoteAgentRoute" : "lastAgentRoute" }
+
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        guard let defaults else { return }
+        remoteLLM = defaults.bool(forKey:"remoteLLMSelected")
+        for remote in [false,true] {
+            let saved = defaults.integer(forKey:Self.agentKey(remote))
+            guard MenuGroup.agent.routes.contains(saved) else { continue }
+            agentRoutes[remote] = saved
+            if remote == remoteLLM && defaults.bool(forKey:"resumeAgent") { tab = saved }
+        }
+    }
+    func navigateMenu(_ id:Int) {
+        switch id {
+        case MenuGroup.agent.id: navigate(agentRoutes[remoteLLM] ?? 7)
+        case WorkPage.macLLM.rawValue: navigate(llmPage.rawValue)
+        default: navigate(id)
+        }
+    }
+    func selectEnvironment(_ page:WorkPage) {
+        guard page != llmPage else { return }
+        let remote = page == .remoteLLM
+        if let tab, MenuGroup.agent.routes.contains(tab) {
+            navigate(agentRoutes[remote] ?? 7,remote:remote)
+        } else {
+            navigate(page.rawValue)
+        }
+    }
+    private var current:Destination {
+        Destination(route:tab ?? 18,path:projectPath,repository:repository,remote:remoteLLM)
+    }
     private func present(_ target:Destination) {
         palette = false
         projectPath = target.path
         repository = target.repository
+        if remoteLLM != target.remote {
+            remoteLLM = target.remote
+            defaults?.set(remoteLLM,forKey:"remoteLLMSelected")
+        }
+        if MenuGroup.agent.routes.contains(target.route) {
+            agentRoutes[remoteLLM] = target.route
+            defaults?.set(target.route,forKey:Self.agentKey(remoteLLM))
+            defaults?.set(true,forKey:"resumeAgent")
+        } else if let tab, MenuGroup.agent.routes.contains(tab) {
+            defaults?.set(false,forKey:"resumeAgent")
+        }
         tab = target.route
     }
     func travel(back:Bool) {
@@ -119,7 +166,7 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
         if back { upcoming.append(current) } else { previous.append(current) }
         present(next)
     }
-    func navigate(_ route:Int, path:String? = nil, repository:String? = nil) {
+    func navigate(_ route:Int, path:String? = nil, repository:String? = nil, remote:Bool? = nil) {
         if route == 15 {
             navigate(18)
             creating = true
@@ -127,10 +174,14 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
         }
         // A contextual tool can hand the same project to the next screen. Global pages end the chain.
         let contextual = ProjectSection.contains(route) || ToolArea.containing(route) != nil ||
-            [7,20,23,26,27,61,62,WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue,
-             WorkPage.spaces.rawValue,WorkPage.permissions.rawValue,WorkPage.sprint.rawValue].contains(route)
+            MenuGroup.agent.routes.contains(route) || MenuGroup.expertRoutes.contains(route) || MenuGroup.knowledgeRoutes.contains(route) ||
+            [23,WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue,WorkPage.sprint.rawValue].contains(route)
+        let scope: Bool
+        if route == WorkPage.macLLM.rawValue { scope = false }
+        else if route == WorkPage.remoteLLM.rawValue || ToolArea.llm.routes.contains(route) { scope = true }
+        else { scope = remote ?? remoteLLM }
         let target = Destination(route:route,path:path ?? (contextual ? projectPath:nil),
-                                 repository:route == 5 ? repository:nil)
+                                 repository:route == 5 ? repository:nil,remote:scope)
         if target != current {
             if previous.count == 50 { previous.removeFirst() }
             previous.append(current)
@@ -146,7 +197,9 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
     // Recent destinations are kept in memory. Do not list private project paths.
     var searchRoutes:[Int] {
         if !searchScope.isEmpty {
-            return MenuGroup.matches(command).filter { MenuGroup.scope($0) == searchScope }
+            return MenuGroup.matches(command).filter {
+                searchScope == MenuGroup.agent.title ? MenuGroup.agent.routes.contains($0) : MenuGroup.scope($0) == searchScope
+            }
         }
         if !command.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
             return MenuGroup.results(command)
@@ -289,7 +342,9 @@ struct MenuGroup: Identifiable {
     let routes:[Int]
     let labels:[String]
     var id:Int {routes[0]}
-    init(_ title:String,_ symbol:String,_ routes:[Int],_ labels:[String]) {
+    let shortcut: Character?
+    init(_ title:String,_ symbol:String,_ routes:[Int],_ labels:[String], shortcut:Character? = nil) {
+        self.shortcut=shortcut
         self.title=title
         self.symbol=symbol
         self.routes=routes
@@ -313,26 +368,46 @@ struct MenuGroup: Identifiable {
                   ["모델 관리","구독 및 사용량","협업 및 자동 전환"]),
         MenuGroup("최적화와 평가","chart.bar",[26,27],["토큰 최적화","벤치마크"])
     ]
-    static let all:[MenuGroup] = {
+    static let agent = MenuGroup("에이전트","person.2",agentAreas.flatMap(\.routes),agentAreas.flatMap(\.labels),shortcut:"4")
+    static let knowledgeRoutes:[Int] = [WorkPage.knowledgeSearch,.knowledgeLibrary,.knowledgeSources,.knowledgeJobs].map(\.rawValue)
+    static let expertRoutes = [WorkPage.expert,.expertHistory,.expertRules].map(\.rawValue)
+    static let workspaces:[MenuGroup] = {
         let tools = ToolArea.tools.flatMap(\.routes)
-        let management = [WorkPage.management.rawValue,10,WorkPage.macPreferences.rawValue,5,28,WorkPage.app.rawValue]
         let labels = ToolArea.tools.flatMap { item in item.routes.map { item.title+" "+pages[$0] } }
+        let llm = [WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue] + ToolArea.llm.routes
+        let llmLabels = ["로컬 LLM","원격 LLM"] + ToolArea.llm.routes.map { ToolArea.llm.title+" "+pages[$0] }
         return [
-            .init("프로젝트","folder",[18,WorkPage.sprint.rawValue,WorkPage.remote.rawValue,6],["로컬 프로젝트","스프린트","원격 저장소","Git 계정"]),
-            .init("개발/운영도구","hammer",tools,labels),
-            .init("LLM 환경","cpu",[WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue] + ToolArea.llm.routes,
-                  ["로컬 LLM","원격 LLM"] + ToolArea.llm.routes.map { ToolArea.llm.title+" "+pages[$0] }),
-            .init("에이전트","person.2",agentAreas.flatMap(\.routes),agentAreas.flatMap(\.labels)),
-            .init("연결","network",[2,WorkPage.peers.rawValue,17,9,WorkPage.connectors.rawValue],["네트워크","WorkBench 기기","SSH 설정","업무 계정","외부 서비스"]),
-            .init("보안","lock.shield",[8,23,4,1,25],["보안","공급망","보고서","시스템",pages[25]]),
-            .init("관리","slider.horizontal.3",management,management.map { pages[$0] })
+            .init("프로젝트","folder",[18,WorkPage.sprint.rawValue,WorkPage.remote.rawValue,6],["로컬 프로젝트","스프린트","원격 저장소","Git 계정"],shortcut:"1"),
+            .init("개발/운영도구","hammer",tools,labels,shortcut:"2"),
+            .init("LLM 환경","cpu",llm + agent.routes,llmLabels + agent.labels,shortcut:"3"),
+            .init("전문가시스템","checkmark.seal",expertRoutes,expertRoutes.map { pages[$0] },shortcut:"9"),
+            .init("지식관리시스템","books.vertical",knowledgeRoutes,knowledgeRoutes.map { pages[$0] },shortcut:"8")
         ]
     }()
-    static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 인덱스 절감 통계",27:"내 문제 풀이 비교 근거 검색 코딩 자동 수정 Qwen4 JavaScript 측정 이력", 3:"Homebrew brew", 8:"ClamAV 예약 정기 검사 격리 치료 알림 LuLu KnockKnock BlockBlock OverSight", 9:"iCloud Google Exchange 메일 캘린더 연락처 미리알림 메모",
+    static let machine:[MenuGroup] = {
+        let management = [WorkPage.management.rawValue,10,WorkPage.macPreferences.rawValue,5,28,WorkPage.app.rawValue]
+        return [
+            .init("연결","network",[2,WorkPage.peers.rawValue,17,9,WorkPage.connectors.rawValue],["네트워크","WorkBench 기기","SSH 설정","업무 계정","외부 서비스"],shortcut:"5"),
+            .init("보안","lock.shield",[8,23,4,1,25],["보안","공급망","보고서","시스템",pages[25]],shortcut:"6"),
+            .init("관리","slider.horizontal.3",management,management.map { pages[$0] },shortcut:"7")
+        ]
+    }()
+    static let menu = workspaces + machine
+    static let shortcuts = menu + [agent]
+    static let all = menu
+    static func sidebarID(_ route:Int) -> Int { owner(of:route).id }
+    static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 인덱스 절감 통계",27:"내 문제 풀이 비교 근거 검색 코딩 자동 수정 원격 LLM JavaScript 측정 이력", 3:"Homebrew brew", 8:"ClamAV 예약 정기 검사 격리 치료 알림 LuLu KnockKnock BlockBlock OverSight", 9:"iCloud Google Exchange 메일 캘린더 연락처 미리알림 메모",
         1:"방화벽 FileVault Gatekeeper SIP XProtect", 23:"Syft Gitleaks Trivy SBOM", 4:"날짜 기간 경고 Markdown 마크다운",
         61:"플랜 잔여량 한도 비용 요금 Claude Copilot",62:"라우팅 대체 모델 인계 체크포인트 예비량 복구",
         WorkPage.macLLM.rawValue:"이 Mac 로컬 LLM 환경 Ollama LM Studio llama.cpp Splash 설치 모델 다운로드 GGUF 파일 추가 보관함",
         WorkPage.remoteLLM.rawValue:"원격 LLM 환경 등록 서버 Tailscale 터널",
+        WorkPage.expert.rawValue:"배포 준비 개발환경 네트워크 모델 실행 진단 판정 근거 재검사",
+        WorkPage.expertHistory.rawValue:"이전 판정 비교 기록",
+        WorkPage.expertRules.rawValue:"판정 규칙 버전 발행 유효 기간 필수 검사",
+        WorkPage.knowledgeSearch.rawValue:"문서 검색 인용 근거 바구니",
+        WorkPage.knowledgeLibrary.rawValue:"즐겨찾기 가상 컬렉션 태그 메모",
+        WorkPage.knowledgeSources.rawValue:"저장소 추가 외장 SSD NAS SMB 폴더 다시 연결",
+        WorkPage.knowledgeJobs.rawValue:"색인 시작 갱신 일시 정지 재시도",
         WorkPage.spaces.rawValue:"모바일 채팅 Tailscale PWA 자동완성 에이전트 공간 동기화 Spaces Agents 관리형 Herdr",
         WorkPage.permissions.rawValue:"자동 승인 전체 허용 개발 권한 읽기 전용 직접 승인 자동 완성 자동완성 추천",
         WorkPage.management.rawValue:"최근 변경 복구 기록 환경 구성 다시 확인",
@@ -341,7 +416,7 @@ struct MenuGroup: Identifiable {
         25:"조직 정책 관리 감사",28:"원격 서버 도구 복원 복구",19:"환경 기준 개발 도구",WorkPage.execution.rawValue:"환경 기준 eGovFrame WAS DB",WorkPage.operations.rawValue:"환경 기준",WorkPage.llm.rawValue:"환경 기준 원격 SSH",
         WorkPage.monitor.rawValue:"Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager",WorkPage.notify.rawValue:"Mattermost ntfy Slack Teams Discord Telegram Matrix Element",
         WorkPage.remote.rawValue:"GitHub GitLab Clone 복제 Sourcetree 브랜치 커밋",5:"필수 저장소 연결 maru-workbench agent-workbench chezmoi-dotfiles",17:"SSH 인증키 공개키 키체인 GitHub GitLab",WorkPage.app.rawValue:"앱 관리 업데이트 이전 버전 복원 성능 진단 제거",
-        11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 점검 환경 진단 체크리스트 eGovFrame Spring", 10:"설치 및 복원 이 Mac 제거 터미널 설정 백업 기준 구성 비교", 6:"로그인 인증 GitHub GitLab gh glab", 7:"Herdr OMP Muse Meta 뮤즈 ChatGPT dots Claude Duet AI 비서 연동 Codex Hermes Antigravity agy GitHub Copilot NVIDIA NIM", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM OMP 제공자",
+        11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 점검 환경 진단 체크리스트 eGovFrame Spring", 10:"설치 및 복원 이 Mac 제거 터미널 설정 백업 기준 구성 비교", 6:"로그인 인증 GitHub GitLab gh glab", 7:"Herdr OMP Muse Meta Model API 뮤즈 ChatGPT dots Claude Duet AI 비서 연동 Codex Hermes Antigravity agy GitHub Copilot NVIDIA NIM", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM OMP 제공자",
         WorkPage.sprint.rawValue:"오늘 홈 대시보드 예약 다음 작업 이어하기 시간표 주간 알림 계획서 빠른 메모 노트 자료함 LLM 개선안 제안 승인 휴지통 일괄 삭제 복원",
         WorkPage.macPreferences.rawValue:"macOS 시스템 설정 Finder 확장자 숨김 파일 Dock 자동 숨김 스크린샷 잠자기 전원 전체 디스크 손쉬운 사용 알림 프리셋 복원",
         WorkPage.connectors.rawValue:"캘린더 미리 알림 GitHub Jira Linear GitLab Slack Teams Notion Confluence Drive Graph 메일 연동 동기화",
@@ -350,7 +425,7 @@ struct MenuGroup: Identifiable {
         if let area = ToolArea.tools.first(where: { $0.routes.contains(route) }) { return area.title }
         return owner(of:route).title
     }
-    static let scopes = all.flatMap { group in
+    static let scopes = shortcuts.flatMap { group in
         group.id == ToolArea.development.overview ? ToolArea.tools.map(\.title) : [group.title]
     }
     static func results(_ input:String)->[Int] {
@@ -381,7 +456,9 @@ struct MenuGroup: Identifiable {
             for (route,label) in group.destinations {
                 let aliases = keywords[route] ?? EnvironmentTab.at(route)?.keywords ?? ""
                 let title = label + " " + pages[route]
-                entries.append((route,title,[group.title,title,aliases].joined(separator:" ")))
+                let area = agentAreas.first { $0.routes.contains(route) }
+                let path = area.map { group.title + " " + agent.title + " " + $0.title } ?? group.title
+                entries.append((route,title,[path,title,aliases].joined(separator:" ")))
             }
         }
         return entries
@@ -416,6 +493,7 @@ struct Board:View {
  @StateObject var assistants=AssistantModel()
  @StateObject var portfolio=Portfolio()
  @StateObject var sprint = SprintStore()
+ @StateObject private var expert = ExpertSession()
  @StateObject var runtimes=RuntimeModel()
  @StateObject var ops=Operations()
  @StateObject var office=OfficeModel()
@@ -427,6 +505,12 @@ struct Board:View {
  var tools:[[String]] {m.tools.components(separatedBy:"\n").map{$0.components(separatedBy:"\t")}.filter{$0.count == 2}}
  @ViewBuilder var content:some View {
     switch selected {
+    case WorkPage.expert.rawValue...WorkPage.expertRules.rawValue:
+        ExpertPanel(route:selected, session:expert, store:sprint, projects:portfolio.snapshot?.projects ?? [],
+                    initialPath:m.projectPath, navigate:jump)
+    case WorkPage.knowledgeSearch.rawValue...WorkPage.knowledgeJobs.rawValue:
+        KnowledgePanel(section:selected - WorkPage.knowledgeSearch.rawValue,store:sprint,
+                       projects:portfolio.snapshot?.projects ?? [],navigate:jump)
     case WorkPage.sprint.rawValue:
         SprintDashboard(store:sprint,projects:portfolio.snapshot?.projects ?? [],navigate:jump)
             .environmentObject(m)
@@ -456,18 +540,8 @@ struct Board:View {
         OrganizationPolicy(refresh:m.studioRefresh)
     case 12...17,20...26:
         if let page = StudioPage.at(selected) {
-            if selected == 20 {
-                Section {
-                    WBSectionTitle("모델 연결", symbol: "point.3.connected.trianglepath.dotted")
-                    Text("서버를 확인하고 모델을 선택해 OMP에 등록하세요. 실행 상태와 속도는 LLM 환경에서 확인할 수 있습니다.")
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    ViewThatFits(in:.horizontal) {
-                        HStack { modelLinks }
-                        VStack(alignment:.leading,spacing:8) { modelLinks }
-                    }
-                }
-            }
             StudioPanel(page:page,refresh:m.studioRefresh,initialFolder:m.projectPath,openReports:{jump(4)})
+                .environment(\.remoteModelRegistration,m.remoteLLM)
             if selected == 16 { TerminalDiagnostics() }
             if selected == 13 || selected == 14 {
                 ServiceCenter(profile:"personal",category:page.key)
@@ -478,7 +552,7 @@ struct Board:View {
     case 9: OfficePanel(office:office)
     case 8:
         AntivirusPanel(av:av){jump(3)}
-    case 7: AgentHub(w:agents,assistants:assistants,initialFolder:m.projectPath,navigate:openProject)
+    case 7: AgentHub(w:agents,assistants:assistants,initialFolder:m.projectPath,navigate:openProject,remote:m.remoteLLM)
         .disabled(packages.busy)
     case 3:
         ToolPanel(w:packages,m:m).disabled(agents.busy)
@@ -502,11 +576,6 @@ struct Board:View {
     default:
         SystemProtection(model:m)
     }
- }
- @ViewBuilder private var modelLinks: some View {
-    Button("로컬 LLM",systemImage:"desktopcomputer") { jump(WorkPage.macLLM.rawValue) }.fixedSize()
-    Button("원격 LLM",systemImage:"server.rack") { jump(WorkPage.remoteLLM.rawValue) }.fixedSize()
-    Button("에이전트 실행",systemImage:"play") { jump(7) }.fixedSize()
  }
  var group:MenuGroup { MenuGroup.owner(of:selected) }
  func jump(_ route:Int) {
@@ -548,6 +617,17 @@ struct Board:View {
         if !manual { runtimes.folder=m.projectPath }
         runtimes.load(force:manual)
     case 18: portfolio.refresh()
+    case WorkPage.expert.rawValue...WorkPage.expertRules.rawValue:
+        if manual || oldRoute.map(MenuGroup.expertRoutes.contains) != true {
+            expert.reload()
+            sprint.reload()
+            if manual || portfolio.snapshot == nil { portfolio.refresh() }
+        }
+    case WorkPage.knowledgeSearch.rawValue...WorkPage.knowledgeJobs.rawValue:
+        if manual || oldRoute.map(MenuGroup.knowledgeRoutes.contains) != true {
+            sprint.reload()
+            if manual || portfolio.snapshot == nil { portfolio.refresh() }
+        }
     case WorkPage.sprint.rawValue, WorkPage.connectors.rawValue, WorkPage.peers.rawValue:
         sprint.reload()
         if manual || portfolio.snapshot == nil { portfolio.refresh() }
@@ -594,11 +674,12 @@ struct Board:View {
                 WBRecovery(title:"Mac 점검 실패",detail:m.error){m.refresh()}.disabled(m.busy)
             }
             content
-        }.formStyle(.grouped).centeredLoading().environment(\.workbenchRefresh,m.studioRefresh).id(selected)
+        }.formStyle(.grouped).centeredLoading().environment(\.workbenchRefresh,m.studioRefresh)
+            .id(MenuGroup.agent.routes.contains(selected) && m.remoteLLM ? -selected : selected)
         }
         }.background(Color(nsColor:.windowBackgroundColor))
         .navigationTitle(pages[selected])
-        .navigationSubtitle(MenuGroup.context(selected))
+        .navigationSubtitle(MenuGroup.context(selected,remote:m.remoteLLM))
         .onChange(of:selected){old,page in
             PerformanceMonitor.shared.beginScreen(pages[page])
             reload(page,from:old)
@@ -611,6 +692,7 @@ struct Board:View {
                     .disabled(m.upcoming.isEmpty).help("다음 화면 (⌘])")
             }
             ToolbarItemGroup(placement:.primaryAction) {
+                WorkbenchFlow(model:m,expert:expert,sprint:sprint)
                 ActivityButton(open:openProject,ops:ops)
                 if !ProjectSection.contains(selected) || selected == 0 || m.projectPath == nil {
                     Button("새로고침",systemImage:"arrow.clockwise"){reload(selected,manual:true)}
@@ -641,6 +723,7 @@ struct Board:View {
     .tint(.indigo)
     .onAppear {
         NSApp.applicationIconImage = Self.artwork
+        KnowledgeStore.shared.start()
         PeerSync.shared.bind(sprint)
         PeerSync.shared.setProjects(portfolio.snapshot?.projects ?? [])
         locations.update()
@@ -676,7 +759,7 @@ struct Board:View {
     }
     SprintReminderHost.installDelegate()
  }
- @StateObject var m=Model()
+ @StateObject var m=Model(defaults:.standard)
  @StateObject var locations=Locations()
  @Environment(\.openWindow) var open
  private var presenting:Bool { m.creating || m.palette }
@@ -690,10 +773,12 @@ struct Board:View {
                 Divider()
                 Button("작업 검색…"){open(id:"main");m.showPalette()}.keyboardShortcut("k").disabled(presenting)
                 Divider()
-                ForEach(MenuGroup.all.indices,id:\.self) { index in
-                    let item = MenuGroup.all[index]
-                    Button(item.title){open(id:"main");m.navigate(item.id)}
-                        .keyboardShortcut(KeyEquivalent(Character(String(index+1)))).disabled(presenting)
+                ForEach(MenuGroup.shortcuts) { item in
+                    if let key = item.shortcut {
+                        Button(item.id == MenuGroup.agent.id ? "\(m.llmPage.title) 에이전트" : item.title) {
+                            open(id:"main"); m.navigateMenu(item.id)
+                        }.keyboardShortcut(KeyEquivalent(key)).disabled(presenting)
+                    }
                 }
             }
             CommandGroup(replacing:.newItem) {

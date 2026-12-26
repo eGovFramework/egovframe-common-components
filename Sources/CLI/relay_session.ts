@@ -17,9 +17,10 @@ const readOnlyTool = (name: string) => /^(read|grep|glob|find|wait|yield|submit_
 // eval is listed for the journal only; commitGate refuses everything except selective commits.
 const managedTool = (name: string) => readOnlyTool(name) || /^(edit|write|ast_edit|bash|task|ask|todo|eval)$/.test(name);
 const selector = (m?: Model) => m && `${m.provider}/${m.id}`;
+const paid = (model: string) => /^(meta|nvidia)\//.test(model);
 const valid = (s: unknown): s is string => typeof s === "string" &&
 	s.length <= 160 && !/contributor/i.test(s) &&
-	/^(?:(?:openai-codex|anthropic|github-copilot|muse-code|antigravity-cli)\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}|nvidia(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)+|maru-(?:\d{1,3}-){4}8080\/brain-uncensored)$/.test(s);
+	/^(?:(?:openai-codex|anthropic|github-copilot|meta|antigravity-cli)\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}|nvidia(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)+|maru-(?:\d{1,3}-){4}8080\/brain-uncensored)$/.test(s);
 const agentKey = (name: string) => createHash("sha256").update(name.toLowerCase()).digest("hex");
 
 function roleFor(name: string, modelRole?: string): Role {
@@ -259,16 +260,16 @@ export default function (pi: ExtensionAPI) {
 			const child = roleFor(event.agent, event.modelRole);
 			const r = await route("subagent", { role: child, agent: agentKey(event.agent) });
 			if (!policy.allowed.includes(r.model)) throw Error(stopped);
-			if (r.model.startsWith("nvidia/") && (!ctx.hasUI || !await ctx.ui.confirm("API 과금 확인",
+			if (paid(r.model) && (!ctx.hasUI || !await ctx.ui.confirm("API 과금 확인",
 				`${r.model}에 작업 내용을 전달합니다. 요청마다 과금될 수 있습니다. 위임할까요?`))) {
 				return { block: true, reason: "유료 API 위임을 승인하지 않았습니다." };
 			}
 			unsafe = true;
 			if (child === "review") reviewAsked = true;
 			const models = [r.model];
-			if (r.automatic && !r.model.startsWith("nvidia/")) {
+			if (r.automatic && !paid(r.model)) {
 				for (const next of r.priority) {
-					if (valid(next) && policy.allowed.includes(next) && !next.startsWith("nvidia/") && !models.includes(next)) models.push(next);
+					if (valid(next) && policy.allowed.includes(next) && !paid(next) && !models.includes(next)) models.push(next);
 				}
 			}
 			return { model: models, note: r.quiet ? undefined : r.notice };

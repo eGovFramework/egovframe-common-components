@@ -10,7 +10,14 @@ private struct AgentInventory: Decodable {
         let running: Bool?
         var isIDE: Bool { id == "antigravity-ide" }
     }
-    struct Choice: Decodable, Identifiable { let id, label: String }
+    struct Choice: Decodable, Identifiable {
+        enum Environment: String, Decodable { case local, remote, unknown }
+        let id, label: String
+        let environment: Environment
+
+        // A change of provenance must not restore a previously approved selection.
+        var key: String { environment.rawValue + ":" + id }
+    }
     let projects: [Project]
     let tools: [Tool]
     var models: [Choice]
@@ -55,7 +62,7 @@ private struct AgentApproval {
 
 @MainActor private final class AgentSession: ObservableObject {
     @Published var folder = ""
-    @Published var model = ""
+    private var selectionRevision = 0
     @Published var inventory: AgentInventory?
     @Published var loading = false
     @Published var inventoryIssue = ""
@@ -72,13 +79,13 @@ private struct AgentApproval {
         defaults.set(path,forKey:"agentProject")
     }
 
-    func selectModel(_ id: String) {
-        model = id
-        defaults.set(id,forKey:"agentModel")
+    func invalidateApproval() {
+        selectionRevision += 1
+        approval = nil
     }
 
     func refresh(_ initialFolder: String?) async {
-        approval = nil
+        invalidateApproval()
         loading = true
         inventoryIssue = ""
         error = ""
@@ -103,25 +110,29 @@ private struct AgentApproval {
                 try Task.checkCancellation()
             }
             inventory = result
-            let recentModel = defaults.string(forKey:"agentModel") ?? ""
-            model = result.models.contains { $0.id == recentModel } ? recentModel : ""
         } catch {
             guard !Task.isCancelled else { return }
             inventoryIssue = error.localizedDescription
         }
     }
 
-    func plan(_ tool: AgentInventory.Tool, terminal: LaunchTerminal?, w: Workspace) {
+    func plan(_ tool: AgentInventory.Tool, terminal: LaunchTerminal?, model: AgentInventory.Choice?, w: Workspace) {
         if tool.isIDE {
             run(.regular([tool.id, "app", folder]), w:w)
         } else if let terminal {
-            run(.regular(terminal.arguments(for:tool.id) + [folder] + (tool.id == "omp" ? [model] : [])), w:w)
+            var args = terminal.arguments(for:tool.id) + [folder]
+            if tool.id == "omp" {
+                guard let model else { return }
+                args += [model.id, model.environment.rawValue]
+            }
+            run(.regular(args), w:w)
         }
     }
 
     func run(_ launch: AgentLaunch, token: String? = nil, w: Workspace) {
         guard !w.busy, !unavailable else { return }
         let refresh = w.hubRefresh
+        let revision = selectionRevision
         notice = ""
         error = ""
         w.busy = true
@@ -135,7 +146,7 @@ private struct AgentApproval {
             do {
                 let reply = try await Task.detached { try launch.submit(token:token) }.value
                 if token == nil {
-                    guard refresh == w.hubRefresh, !loading else { return }
+                    guard revision == selectionRevision, refresh == w.hubRefresh, !loading else { return }
                     if case .managed(let project, let terminal) = launch {
                         guard project == folder, terminal.rawValue == defaults.string(forKey:"workspaceTerminal") else { return }
                     }
@@ -193,7 +204,7 @@ struct ManagedLaunchCard: View {
             WBIcon("person.2.fill", tint: .teal)
             VStack(alignment: .leading, spacing: 4) {
                 Text(recent ? "역할별 협업 · 최근 실행" : "역할별 협업").font(.headline)
-                Text("주 작업·탐색·구현·검토에 사용할 모델을 협업 설정에서 선택하세요.")
+                Text("로컬·원격 공통 협업 설정으로 시작합니다. 역할별 모델과 자동 전환을 확인하세요.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -208,6 +219,9 @@ struct AgentHub: View {
     @ObservedObject var assistants: AssistantModel
     let initialFolder: String?
     let navigate: (Int, String?) -> Void
+    let remote: Bool
+    @AppStorage("agentModel.local") private var localSelection = ""
+    @AppStorage("agentModel.remote") private var remoteSelection = ""
     @AppStorage("workspaceTerminal") private var terminalName: String?
     private var terminal: LaunchTerminal? { terminalName.flatMap(LaunchTerminal.init(rawValue:)) }
     @StateObject private var session = AgentSession()
@@ -219,13 +233,9 @@ struct AgentHub: View {
     @ViewState private var installedOnly = false
     private var project: String? { session.folder.isEmpty ? nil : session.folder }
 
-    private var modelLinks: some View {
-        Group {
-            Button("모델 관리", systemImage: "slider.horizontal.3") { navigate(20, project) }
-            Button("로컬 LLM", systemImage: "desktopcomputer") { navigate(WorkPage.macLLM.rawValue, nil) }
-            Button("원격 LLM", systemImage: "server.rack") { navigate(WorkPage.remoteLLM.rawValue, nil) }
-        }
-    }
+    private var selection: Binding<String> { remote ? $remoteSelection : $localSelection }
+    private var environment: AgentInventory.Choice.Environment { remote ? .remote : .local }
+    private var environmentLabel: String { remote ? "원격" : "로컬" }
 
     var body: some View {
         Section {
@@ -252,31 +262,41 @@ struct AgentHub: View {
     private var launchContext: some View {
         Section {
             if let inventory = session.inventory {
-                HStack(spacing: 12) {
-                    WBIcon("folder.fill")
-                    VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 12) {
                         Picker("프로젝트",selection:Binding(get:{ session.folder },set:session.selectProject)) {
                             Text("프로젝트 선택").tag("")
                             ForEach(inventory.projects,id:\.path) { Text($0.label).tag($0.path) }
-                        }.font(.headline).frame(maxWidth: .infinity, alignment: .leading)
-                        if !session.folder.isEmpty {
-                            Text(verbatim: session.folder).font(.caption.monospaced()).foregroundStyle(.secondary)
-                                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        if project != nil {
+                            Button("세션 권한", systemImage: "hand.raised") {
+                                navigate(WorkPage.permissions.rawValue, project)
+                            }.fixedSize()
                         } else {
-                            WBNotice(inventory.projects.isEmpty
-                                     ? "프로젝트 모음에서 프로젝트를 추가하거나 agent-workbench 저장소를 연결하세요."
-                                     : "실행할 프로젝트를 먼저 선택하세요.", tint: .orange)
+                            Button("프로젝트 모음", systemImage: "folder") { navigate(18, nil) }.fixedSize()
                         }
                     }
-                }
-                ManagedTerminalChoice(selection:$terminalName)
-                if !session.folder.isEmpty {
-                    Button("이 프로젝트의 세션 권한", systemImage: "hand.raised") {
-                        navigate(WorkPage.permissions.rawValue, project)
+                    if let project {
+                        Text(verbatim: project).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        WBNotice(inventory.projects.isEmpty
+                                 ? "프로젝트 모음에서 프로젝트를 추가하거나 agent-workbench 저장소를 연결하세요."
+                                 : "실행할 프로젝트를 먼저 선택하세요.", tint: .orange)
                     }
                 }
-                if inventory.projects.isEmpty {
-                    Button("프로젝트 모음", systemImage: "folder") { navigate(18, nil) }
+                HStack {
+                    ManagedTerminalChoice(selection:$terminalName)
+                    if mode == .direct && terminal != nil {
+                        Spacer()
+                        Button("공통 테마 적용", systemImage: "paintpalette") {
+                            session.error = ""; session.notice = ""
+                            do {
+                                try MaruTheme.apply()
+                                session.notice = "두 터미널의 새 창에 Maru 색상과 Menlo 14pt를 적용합니다."
+                            } catch { session.error = error.localizedDescription }
+                        }.help("터미널 선택과 테마는 패키지 관리와 공유합니다.")
+                    }
                 }
                 if !inventory.projectIssue.isEmpty {
                     WBRecovery(title: "일부 프로젝트를 읽지 못했습니다", detail: inventory.projectIssue) { w.hubRefresh += 1 }
@@ -294,15 +314,18 @@ struct AgentHub: View {
             if !session.error.isEmpty { Label(session.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled) }
             if !session.notice.isEmpty { WBNotice(session.notice, symbol: "checkmark.circle", tint: .teal).textSelection(.enabled) }
         } header: {
-            WBSectionTitle("실행 위치", symbol: "folder")
-        } footer: {
-            Text("기본 터미널은 관리형 실행, 일반 실행, 작업 이어서 하기에 함께 사용합니다.")
+            WBSectionTitle("프로젝트와 터미널 · 공통", symbol: "folder")
         }
         .disabled(session.loading || w.busy)
         .task(id:w.hubRefresh) { await session.refresh(initialFolder) }
-        .onChange(of:terminalName) { session.approval = nil }
-        .onChange(of:session.folder) { session.approval = nil }
-        .onChange(of:session.model) { session.approval = nil }
+        .onChange(of:terminalName) { session.invalidateApproval() }
+        .onChange(of:session.folder) { session.invalidateApproval() }
+        .onChange(of:selection.wrappedValue) { session.invalidateApproval() }
+        .onChange(of:remote) {
+            modelSearch = ""
+            session.invalidateApproval()
+        }
+        .onDisappear { session.invalidateApproval() }
         .onChange(of:initialFolder) { _, path in
             if let path { session.folder = session.inventory?.projects.contains { $0.path == path } == true ? path : "" }
         }
@@ -340,100 +363,143 @@ struct AgentHub: View {
     }
 
     @ViewBuilder private func directLaunch(_ inventory: AgentInventory) -> some View {
-            let installed = inventory.tools.filter { !$0.path.isEmpty }
+        let omp = inventory.tools.first { $0.id == "omp" }
+        let tools = inventory.tools.filter { $0.id != "omp" }
+        let installed = tools.filter { !$0.path.isEmpty }
+        if let omp, !omp.path.isEmpty || !installedOnly {
             Section {
+                if !omp.path.isEmpty && inventory.restriction.isEmpty {
+                    ompSelection(inventory, tool: omp)
+                } else {
+                    toolRow(omp, inventory: inventory)
+                }
+            } header: {
                 HStack {
-                    Text(terminal?.label ?? "위에서 기본 터미널을 선택하세요.")
+                    WBSectionTitle("OMP 직접 실행 · \(environmentLabel)", symbol: remote ? "server.rack" : "desktopcomputer")
                     Spacer()
-                    Button("공통 테마 적용") {
-                        session.error = ""; session.notice = ""
-                        do {
-                            try MaruTheme.apply()
-                            session.notice = "두 터미널의 새 창에 Maru 색상과 Menlo 14pt를 적용합니다."
-                        } catch { session.error = error.localizedDescription }
-                    }.help("터미널 선택과 테마는 패키지 관리와 공유합니다.")
+                    Button("모델 관리", systemImage: "slider.horizontal.3") { navigate(20, project) }
+                        .textCase(nil)
                 }
-                ViewThatFits(in: .horizontal) {
-                    HStack { modelLinks }.fixedSize()
-                    VStack(alignment: .leading, spacing: 8) { modelLinks }
-                }
-                if installed.contains(where: { $0.id == "omp" }) && inventory.restriction.isEmpty {
-                    Text("OMP는 아래에서 선택한 모델로 시작합니다. NVIDIA NIM은 모델 관리에서 먼저 연결하세요.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                if !inventory.models.isEmpty {
-                    let matches = modelSearch.isEmpty ? inventory.models : inventory.models.filter {
-                        $0.label.localizedCaseInsensitiveContains(modelSearch) || $0.id.localizedCaseInsensitiveContains(modelSearch)
-                    }
-                    HStack {
-                        TextField("OMP 모델 또는 제공자 검색", text:$modelSearch)
-                        if !modelSearch.isEmpty {
-                            Button("검색 지우기", systemImage: "xmark.circle.fill") { modelSearch = "" }
-                                .labelStyle(.iconOnly).buttonStyle(.plain)
-                        }
-                    }
-                    if matches.isEmpty {
-                        WBNotice("일치하는 모델이 없습니다. 검색어를 바꿔 보세요.", symbol: "magnifyingglass")
-                    }
-                    Picker("OMP 모델",selection:Binding(get:{ session.model },set:session.selectModel)) {
-                        Text("모델 선택").tag("")
-                        if !modelSearch.isEmpty, !session.model.isEmpty,
-                           !matches.contains(where: { $0.id == session.model }),
-                           let current = inventory.models.first(where: { $0.id == session.model }) {
-                            Text("현재 선택 · \(current.label)").tag(current.id)
-                        }
-                        ForEach(matches) { model in Text(model.label).tag(model.id) }
-                    }
-                    if !session.model.isEmpty {
-                        Text(verbatim: session.model).font(.caption.monospaced()).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                if !inventory.modelIssue.isEmpty {
-                    WBRecovery(title: "OMP 모델 목록 확인 필요", detail: inventory.modelIssue) { w.hubRefresh += 1 }
-                }
-            } header: {
-                WBSectionTitle("터미널과 OMP 모델", symbol: "slider.horizontal.3")
-            }.disabled(session.loading || w.busy)
-            Section {
-                Toggle("설치된 도구만 표시", isOn: $installedOnly).toggleStyle(.switch)
-                if installedOnly && installed.isEmpty {
-                    WBNotice("설치된 도구가 없습니다. 필터를 끄면 지원하는 도구를 확인할 수 있습니다.")
-                }
-                ForEach(installedOnly ? installed : inventory.tools) { tool in
-                    HStack(spacing: 12) {
-                        WBIcon(tool.isIDE ? "macwindow" : tool.id == "herdr" ? "rectangle.3.group" : "terminal", tint: tool.path.isEmpty ? .secondary : .indigo, size: 28)
-                        VStack(alignment:.leading,spacing:4) {
-                            Text(tool.label).font(.headline).fixedSize(horizontal: false, vertical: true)
-                            if tool.id == session.recentTool { Text("최근 실행").font(.caption).foregroundStyle(.secondary) }
-                            Text(tool.path.isEmpty ? "미설치" : tool.version.isEmpty ? "설치됨 · 버전 미확인" : tool.version)
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(2).help(tool.path)
-                            if tool.id == "omp" && !tool.path.isEmpty && inventory.restriction.isEmpty && session.model.isEmpty && !session.loading && inventory.modelIssue.isEmpty {
-                                WBNotice(inventory.models.isEmpty ? "선택할 모델이 없습니다." : "일반 실행용 모델을 선택하세요.", tint: .orange)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                        if !tool.path.isEmpty {
-                            WBBadge(tool.running.map { $0 ? "실행 중" : "미감지" } ?? "상태 미확인",
-                                    symbol: tool.running == true ? "play.fill" : nil,
-                                    tint: tool.running == true ? .teal : .secondary).fixedSize()
-                        }
-                        if session.pendingTool == tool.id {
-                            ProgressView(w.activity).controlSize(.small)
-                        } else {
-                            Button(tool.isIDE ? "열기…" : "실행…", systemImage: tool.isIDE ? "folder" : "play") {
-                                session.plan(tool,terminal:terminal,w:w)
-                            }
-                            .accessibilityLabel(tool.label+" 실행")
-                            .disabled(session.unavailable || (!tool.isIDE && terminal == nil) || session.folder.isEmpty || tool.path.isEmpty || (tool.id == "omp" && session.model.isEmpty) || (tool.id != "herdr" && !inventory.restriction.isEmpty))
-                        }
-                    }
-                }
-            } header: {
-                WBSectionTitle("직접 실행 · \(installed.count)/\(inventory.tools.count)개 설치됨", symbol: "terminal")
             } footer: {
-                Text("현재 사용자 프로세스 이름으로 확인하므로 스크립트로 실행한 도구는 감지되지 않을 수 있습니다.")
+                Text("직접 실행할 모델만 환경별로 기억합니다. OMP 기본 설정은 로컬·원격 공통이며 변경하지 않습니다.")
             }
             .disabled(session.loading || w.busy)
+        }
+        Section {
+            Toggle("설치된 도구만 표시", isOn: $installedOnly).toggleStyle(.switch)
+            if installedOnly && installed.isEmpty {
+                WBNotice("설치된 다른 도구가 없습니다. 필터를 끄면 지원하는 도구를 확인할 수 있습니다.")
+            }
+            ForEach(installedOnly ? installed : tools) { tool in
+                toolRow(tool, inventory: inventory)
+            }
+        } header: {
+            WBSectionTitle("다른 도구 · \(installed.count)/\(tools.count)개 설치됨", symbol: "terminal")
+        } footer: {
+            Text("각 도구의 자체 설정으로 실행합니다. 스크립트로 시작한 도구는 프로세스 이름으로 감지되지 않을 수 있습니다.")
+        }
+        .disabled(session.loading || w.busy)
+    }
+
+    @ViewBuilder private func ompSelection(_ inventory: AgentInventory, tool: AgentInventory.Tool) -> some View {
+        let scoped = inventory.models.filter { $0.environment == environment }
+        let unknown = inventory.models.filter { $0.environment == .unknown }
+        let saved = selection.wrappedValue
+        let savedID = saved.drop(while: { $0 != ":" }).dropFirst()
+        let current = inventory.models.first {
+            $0.id == savedID && ($0.environment == environment || $0.environment == .unknown) && $0.key == saved
+        }
+        if !inventory.modelIssue.isEmpty {
+            WBRecovery(title: "OMP 모델 목록 확인 필요", detail: inventory.modelIssue) { w.hubRefresh += 1 }
+        } else if scoped.isEmpty && !session.loading {
+            WBNotice("등록된 \(environmentLabel) 모델이 없습니다. 모델 관리에서 연결과 등록 상태를 확인하세요.", symbol: "tray")
+        }
+        if !scoped.isEmpty || !unknown.isEmpty {
+            modelPicker(scoped, unknown: unknown, current: current)
+        }
+        if let current {
+            Text(verbatim: current.id).font(.caption.monospaced()).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if current.environment == .unknown {
+                WBNotice("연결 환경을 확인할 수 없습니다. 외부 서비스로 전송될 수 있으니 실행 전에 제공자 설정을 확인하세요.",
+                         symbol: "exclamationmark.triangle", tint: .orange)
+            }
+        } else if !saved.isEmpty && !session.loading {
+            WBNotice("저장한 모델의 환경 또는 사용 가능 여부를 확인할 수 없습니다. 다른 모델로 자동 전환하지 않습니다.\n\(savedID)", tint: .orange)
+            Button("저장한 선택 지우기") { selection.wrappedValue = "" }
+        }
+        if remote {
+            Text("Meta Model API와 NVIDIA NIM은 OMP에 API 키를 등록한 후 선택하세요. 요청마다 과금될 수 있습니다.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        toolRow(tool, inventory: inventory, model: current)
+    }
+
+    @ViewBuilder private func modelPicker(_ scoped: [AgentInventory.Choice], unknown: [AgentInventory.Choice],
+                                          current: AgentInventory.Choice?) -> some View {
+        let matches = matching(scoped)
+        let other = matching(unknown)
+        HStack {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("OMP 모델 또는 제공자 검색", text:$modelSearch)
+            if !modelSearch.isEmpty {
+                Button("검색 지우기", systemImage: "xmark.circle.fill") { modelSearch = "" }
+                    .labelStyle(.iconOnly).buttonStyle(.plain)
+            }
+        }
+        if matches.isEmpty && other.isEmpty {
+            WBNotice("일치하는 모델이 없습니다. 검색어를 바꿔 보세요.", symbol: "magnifyingglass")
+        }
+        Picker("OMP 모델", selection: Binding(get: { current?.key ?? "" }, set: { selection.wrappedValue = $0 })) {
+            Text("모델 선택").tag("")
+            if !modelSearch.isEmpty, let current,
+               !matches.contains(where: { $0.id == current.id }), !other.contains(where: { $0.id == current.id }) {
+                Text("현재 선택 · \(current.label)").tag(current.key)
+            }
+            ForEach(matches) { model in Text(model.label).tag(model.key) }
+            if !other.isEmpty {
+                Divider()
+                ForEach(other) { model in Text("환경 미확인 · \(model.label)").tag(model.key) }
+            }
+        }
+    }
+
+    private func matching(_ models: [AgentInventory.Choice]) -> [AgentInventory.Choice] {
+        guard !modelSearch.isEmpty else { return models }
+        return models.filter {
+            $0.label.localizedCaseInsensitiveContains(modelSearch) || $0.id.localizedCaseInsensitiveContains(modelSearch)
+        }
+    }
+
+    private func toolRow(_ tool: AgentInventory.Tool, inventory: AgentInventory,
+                         model: AgentInventory.Choice? = nil) -> some View {
+        HStack(spacing: 12) {
+            WBIcon(tool.isIDE ? "macwindow" : tool.id == "herdr" ? "rectangle.3.group" : "terminal",
+                   tint: tool.path.isEmpty ? .secondary : .indigo, size: 28)
+            VStack(alignment:.leading,spacing:4) {
+                Text(tool.label).font(.headline).fixedSize(horizontal: false, vertical: true)
+                if tool.id == session.recentTool { Text("최근 실행").font(.caption).foregroundStyle(.secondary) }
+                Text(tool.path.isEmpty ? "미설치" : tool.version.isEmpty ? "설치됨 · 버전 미확인" : tool.version)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2).help(tool.path)
+            }
+            Spacer(minLength: 0)
+            if !tool.path.isEmpty {
+                WBBadge(tool.running.map { $0 ? "실행 중" : "미감지" } ?? "상태 미확인",
+                        symbol: tool.running == true ? "play.fill" : nil,
+                        tint: tool.running == true ? .teal : .secondary).fixedSize()
+            }
+            if session.pendingTool == tool.id {
+                ProgressView(w.activity).controlSize(.small)
+            } else {
+                Button(tool.isIDE ? "열기…" : "실행…", systemImage: tool.isIDE ? "folder" : "play") {
+                    session.plan(tool,terminal:terminal,model:model,w:w)
+                }
+                .fixedSize()
+                .accessibilityLabel(tool.label+" 실행")
+                .disabled(session.unavailable || (!tool.isIDE && terminal == nil) || session.folder.isEmpty
+                          || tool.path.isEmpty || (tool.id == "omp" && model == nil)
+                          || (tool.id != "herdr" && !inventory.restriction.isEmpty))
+            }
+        }
     }
 }

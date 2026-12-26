@@ -175,7 +175,7 @@ def _receipt(agent, row):
 def _kind(agent):
     name = (agent.get('agent') or '').lower()
     return {'claude code':'claude','oh my pi':'omp','oh-my-pi':'omp','github copilot':'copilot',
-            'antigravity':'agy','muse code':'muse'}.get(name,name)
+            'antigravity':'agy'}.get(name,name)
 
 
 def _cwd(agent):
@@ -322,14 +322,14 @@ def _omp_model(predictions):
     import lab_inference, relay_usage
     cfg = relay.settings()
     if cfg['enabled']:
-        require(cfg['mode']!='manual','Herdr에서는 수동 지정 모델을 자동으로 사용하지 않습니다. 협업에서 자동 선택 또는 로컬 모드를 선택하세요.')
+        require(cfg['mode']!='manual','Herdr에서는 수동 지정 모델을 자동으로 사용하지 않습니다. 협업에서 자동 선택 또는 원격 LLM 전용 모드를 선택하세요.')
         snap = relay.snapshot(relay.Journal(relay.ROOT/'sessions.sqlite3'),cfg)[0]
     else:
-        # No managed policy: consider verified subscriptions and registered local Qwen only.
+        # No managed policy: consider verified subscriptions and the registered remote LLM only.
         cfg = dict(relay.policy.defaults(),providers=list(relay.policy.PROVIDERS))
         snap = relay_usage.snapshot()
     choices = relay.routes(cfg,snap)
-    require(choices['lead'],'사용 가능한 OMP 구독 모델이나 로컬 Qwen을 확인하세요.')
+    require(choices['lead'],'사용 가능한 OMP 구독 모델이나 원격 LLM을 확인하세요.')
     model = choices['lead'][0]['model']
     require(relay_usage.provider_id(model)==choices['lead'][0]['id'],'허용된 OMP 모델을 확인하세요.')
     lab_inference.target(model)
@@ -341,7 +341,7 @@ def _arguments(kind,mode,predictions):
     flags = permissions.arguments(kind,mode,managed=True)
     if kind!='omp':
         return {'codex':'Codex','claude':'Claude Code','copilot':'GitHub Copilot',
-                'agy':'Antigravity','muse':'Muse Code'}[kind],flags
+                'agy':'Antigravity'}[kind],flags
     model,overlay = _omp_model(predictions)
     overlay['tools'] = dict(approvalMode=permissions.OMP[mode])
     key = f"{model}:{mode}:{overlay['composer']['predictions']}"

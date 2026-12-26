@@ -89,6 +89,24 @@ struct SprintToday: View {
             ForEach(upcoming.prefix(4)) { block in row(block,tasks[block.taskID]) }
             ForEach(blocks.filter { $0.end <= now && ["진행 중","일시 중지"].contains($0.status) }) { block in row(block,tasks[block.taskID]) }
         } header: { WBSectionTitle("다음 작업",symbol:"clock") }
+        if let links = data.expertLinks, !links.isEmpty {
+            Section {
+                ForEach(links.reversed().filter { tasks[$0.taskID] != nil }.prefix(4)) { link in
+                    if let task = tasks[link.taskID] {
+                        Button {
+                            store.selectedSprint = task.sprintID; store.selectedTask = task.id; store.section = .schedule
+                        } label: {
+                            HStack {
+                                Text(verbatim: task.title).lineLimit(1)
+                                Spacer()
+                                WBBadge(task.status, symbol: "checklist", tint: .blue)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }
+                Button("판정 기록 보기", systemImage: "clock.arrow.circlepath") { navigate(WorkPage.expertHistory.rawValue) }
+            } header: { WBSectionTitle("진단에서 연결한 작업", symbol: "checkmark.seal", tint: .green) }
+        }
         if !missed.isEmpty {
             Section("놓친 예약 · \(missed.count)") {
                 ForEach(missed.suffix(4)) { block in row(block,tasks[block.taskID]) }

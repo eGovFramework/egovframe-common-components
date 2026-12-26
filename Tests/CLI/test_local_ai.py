@@ -22,6 +22,11 @@ class Endpoints(unittest.TestCase):
         providers['third-party']={'apiKey':'never-export','baseUrl':bases[2]}
         with patch.object(ai,'catalog',return_value=('',{'providers':providers})), patch.object(ai,'listing') as listing, patch.object(ai,'key') as key:
             rows=ai.main(['environments'])
+            from studio import Page
+            page=Page('fleet')
+            ai.panel(page)
+            self.assertEqual([row['environment'] for row in page.rows],['local','remote','remote'])
+            self.assertEqual(ai.transport('https://127.0.0.1:18765/v1'),'tunnel')
             listing.assert_not_called()
             key.assert_not_called()
             self.assertEqual(rows,[dict(base=base,transport=kind,models=['vendor/a','vendor/b'])

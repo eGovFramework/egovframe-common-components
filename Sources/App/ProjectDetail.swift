@@ -74,6 +74,7 @@ struct ProjectHeader:View {
     }
 
     @ViewBuilder private var workspaceActions:some View {
+        Button("전문가 진단",systemImage:"checkmark.seal"){open(WorkPage.expert.rawValue)}.help("이 프로젝트 진단")
         Button("Herdr 공간",systemImage:"rectangle.3.group"){open(WorkPage.spaces.rawValue)}
             .help("이 프로젝트의 Herdr 공간과 에이전트 열기")
         Button("에이전트 실행",systemImage:"terminal"){open(7)}.help("에이전트 실행")

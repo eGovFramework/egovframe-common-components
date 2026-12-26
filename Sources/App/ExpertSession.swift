@@ -1,0 +1,148 @@
+import SwiftUI
+import Security
+
+struct ExpertInput: Equatable {
+    var domain = ExpertDomain.release
+    var path = ""
+    var commit = ""
+    var app = Bundle.main.bundleURL
+    var build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+    var environment = "개발환경"
+    var endpoint = ""
+
+    var project: URL { URL(fileURLWithPath: path.isEmpty ? "/" : path, isDirectory: true) }
+    var needsProject: Bool { domain == .development || domain == .release }
+    var ready: Bool {
+        switch domain {
+        case .network: return true
+        case .model: return !endpoint.isEmpty
+        case .development: return !path.isEmpty && !commit.isEmpty
+        case .release:
+            return !build.isEmpty && build.utf8.count <= 64 && build.allSatisfy { $0.isNumber || $0 == "." } &&
+                [40,64].contains(commit.count) && commit.allSatisfy(\.isHexDigit)
+        }
+    }
+
+    func target() throws -> ExpertTarget {
+        guard ready else { throw KnowledgeIssue("진단 대상과 빌드·커밋을 확인하세요.") }
+        let name = needsProject ? (path.isEmpty ? app.deletingPathExtension().lastPathComponent : project.lastPathComponent) : "이 Mac"
+        let identity: String
+        switch domain {
+        case .release:
+            var code: SecStaticCode?
+            var info: CFDictionary?
+            if SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code,
+               SecCodeCopySigningInformation(code, [], &info) == errSecSuccess,
+               let hash = (info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data {
+                identity = hash.base64EncodedString()
+            } else { identity = "unsigned" }
+        case .model: identity = ExpertTarget.digest(endpoint)
+        default: identity = ""
+        }
+        return ExpertTarget(domain: domain, project: name, projectID: needsProject && !path.isEmpty ? ExpertTarget.digest(path) : "",
+                            commit: needsProject ? commit.lowercased() : "", build: domain == .release ? build : "",
+                            environment: environment, artifact: identity)
+    }
+}
+
+@MainActor final class ExpertSession: ObservableObject {
+    @Published var input = ExpertInput() {
+        didSet {
+            if input != oldValue { active = nil; message = "" }
+        }
+    }
+    @Published var endpoints: [LLMEndpoint] = []
+    @Published var historySelection: UUID?
+    @Published private(set) var archive = ExpertArchive()
+    @Published private(set) var active: ExpertReport?
+    @Published var message = ""
+    @Published private(set) var loading = false
+    @Published private(set) var readError = ""
+    @Published var selectedEvidence: Set<String> = [] { didSet { if selectedEvidence != oldValue { active = nil } } }
+    private let file: ExpertArchiveFile
+    private var job: Task<Void,Never>?
+    private var generation = UUID()
+
+    init(directory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/MARU WorkBench/expert", isDirectory: true)) {
+        file = ExpertArchiveFile(directory: directory)
+    }
+
+    func reload() {
+        do {
+            let current = try file.read()
+            if current != archive { archive = current; active = nil }
+            readError = ""
+        } catch { readError = error.localizedDescription; active = nil }
+    }
+
+    func publish(_ proposal: ExpertRules) throws {
+        var next = archive
+        try next.publish(proposal)
+        try file.save(next, replacing: archive)
+        archive = next
+        if active?.target.domain == proposal.domain { active = nil }
+    }
+
+    func cancel() {
+        generation = UUID(); job?.cancel(); job = nil; loading = false
+    }
+
+    func perform(_ body: @escaping @MainActor () async throws -> Void) {
+        guard !loading else { return }
+        let token = UUID()
+        generation = token; loading = true; message = ""
+        job = Task {
+            defer { if generation == token { loading = false; job = nil } }
+            do { try await body() }
+            catch { if !Task.isCancelled { message = error.localizedDescription } }
+        }
+    }
+
+    func evaluate(_ snapshot: ExpertInput, items: [KnowledgeEvidence], library: KnowledgeStore) async throws {
+        let target = try snapshot.target()
+        let rules = archive.current(target.domain)
+        let previous = archive.reports.last { $0.target == target }
+        let endpoint = endpoints.first { $0.base == snapshot.endpoint }
+        if target.domain == .model && endpoint == nil { throw KnowledgeIssue("등록된 서버를 다시 선택하세요.") }
+        if target.domain == .release && !snapshot.path.isEmpty {
+            guard try await ExpertProbe.head(snapshot.project).lowercased() == target.commit else { throw KnowledgeIssue("프로젝트 커밋이 바뀌었습니다. HEAD를 다시 확인하세요.") }
+        }
+        var facts = try await ExpertProbe.run(target: target, project: snapshot.project, app: snapshot.app, endpoint: endpoint)
+        if target.domain == .release {
+            let stamp = Date()
+            for item in items {
+                let resolved = try await ExpertReference(item).resolve(in: library)
+                guard resolved == item else { throw KnowledgeIssue("근거가 변경되었습니다. 바구니에서 다시 선택하세요.") }
+                let imported = ExpertReceipt.facts(resolved, target: target, at: stamp)
+                guard !imported.isEmpty else { throw KnowledgeIssue("대상·판본·시각에 맞는 WB1 검사 기록이 없는 구절입니다. 근거 선택을 확인하세요.") }
+                facts += imported
+            }
+        }
+        try Task.checkCancellation()
+        guard input == snapshot, try input.target() == target, items.allSatisfy(library.evidence.contains) else {
+            throw KnowledgeIssue("검사 중 대상 또는 선택 근거가 바뀌었습니다.")
+        }
+        let report = ExpertEngine.evaluate(target: target, rules: rules, facts: facts, at: Date(), previous: previous?.id)
+        var next = archive
+        try next.append(report)
+        try file.save(next, replacing: archive)
+        archive = next; active = report; historySelection = report.id
+    }
+
+    func validate(_ report: ExpertReport, library: KnowledgeStore) async throws {
+        let changed = KnowledgeIssue("대상·규칙·근거가 변경되었거나 만료됐습니다. 다시 검사한 뒤 승인하세요.")
+        if report.target.domain == .release && !input.path.isEmpty {
+            guard try await ExpertProbe.head(input.project).lowercased() == report.target.commit else { throw changed }
+        }
+        if report.target.domain == .model {
+            guard let endpoint = endpoints.first(where: { $0.base == input.endpoint }),
+                  try await ExpertProbe.endpoints().contains(where: { $0.id == endpoint.id && $0.models == endpoint.models && $0.transport == endpoint.transport }) else { throw changed }
+        }
+        let facts = report.findings.flatMap(\.facts)
+        let checked = await ExpertReference.revalidated(facts, in: library)
+        let current = ExpertEngine.evaluate(target: report.target, rules: report.rules, facts: checked, at: Date(), previous: report.previous)
+        try Task.checkCancellation()
+        guard active?.id == report.id, try input.target() == report.target, checked == facts,
+              current.findings == report.findings, try file.read() == archive else { throw changed }
+    }
+}

@@ -33,6 +33,7 @@ struct SprintProposal: Identifiable, Codable, Equatable {
         var patch: Patch
         var status = Status.review
         var sprintID: UUID?
+        var creationID: UUID?
         var reference: UUID?
         var schedule = ""
         var id: Int { patch.id }
@@ -86,7 +87,7 @@ struct SprintProposal: Identifiable, Codable, Equatable {
 
     // Some compatible servers still frame the final answer in JSON mode.
     // Unwrap only whole envelopes; never search prose or reasoning for a patch.
-    private static func answerBytes(_ text: String) throws -> Data {
+    static func answerBytes(_ text: String) throws -> Data {
         guard text.utf8.count <= 65536 else { throw SprintIssue("응답 크기 초과") }
         var answer = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if answer.hasPrefix("<think>") {
