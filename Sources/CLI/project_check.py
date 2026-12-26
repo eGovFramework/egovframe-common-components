@@ -64,6 +64,36 @@ def _apple_tool(root, name):
     return None
 
 
+def swift_compiler_version(text):
+    if not text or len(text) > 4096 or re.search(r'dev|beta|snapshot|nightly|preview|prerelease|alpha|\brc\d*\b', text, re.I):
+        return ''
+    found = set(re.findall(r'(?<![\w-])Swift version (\S+)', text))
+    if len(found) != 1:
+        return ''
+    version = found.pop()
+    if not re.fullmatch(r'[0-9]{1,4}\.[0-9]{1,4}(?:\.[0-9]{1,4})?', version):
+        return ''
+    return version if all(tag == version for tag in re.findall(r'\(swift-([^)\s]*)-RELEASE\)', text)) else ''
+
+
+def _selected_swift(root):
+    # Never execute a repository shim or take compiler options from the user's shell.
+    if not root or not re.fullmatch(r'/Library/Developer/CommandLineTools|/Applications/Xcode[^/]*\.app/Contents/Developer', str(root)):
+        return ''
+    compiler = _apple_tool(root, 'swiftc')
+    if not compiler or root.resolve() != root or not compiler.resolve().is_relative_to(root):
+        return ''
+    try:
+        result = subprocess.run(['/usr/bin/swiftc', '--version'], cwd='/', timeout=3,
+                                env={'PATH':'/usr/bin:/bin', 'DEVELOPER_DIR':str(root)},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if result.returncode == 0:
+            return swift_compiler_version(result.stdout.decode('utf-8'))
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        pass
+    return ''
+
+
 def _mac_sdk(root):
     if not root:
         return False
@@ -88,6 +118,10 @@ def inspect(folder, active=None):
     def developer_dir():
         return _developer_dir()
 
+    @lru_cache(maxsize=1)
+    def selected_swift():
+        return _selected_swift(developer_dir())
+
     for module in inventory:
         relative = str(module.path.relative_to(folder))
         pins = {}
@@ -95,7 +129,7 @@ def inspect(folder, active=None):
             if ancestor in inherited:
                 pins = inherited[ancestor]
                 break
-        local, candidates, labels, declared, jvm = _inspect_module(module,relative,active,digest,developer_dir,pins,workspaces)
+        local, candidates, labels, declared, jvm = _inspect_module(module,relative,active,digest,developer_dir,selected_swift,pins,workspaces)
         inherited[module.path] = declared
         rows.extend(local)
         java |= jvm
@@ -124,7 +158,7 @@ def inspect(folder, active=None):
                 required=len(required),ready=sum(row['state']=='ready' for row in required))
 
 
-def _inspect_module(module,relative,active,digest,developer_dir,inherited,workspaces):
+def _inspect_module(module,relative,active,digest,developer_dir,selected_swift,inherited,workspaces):
     folder,files,xcode = module.path,module.files,module.xcode
     names = sorted(files)
     rows,commands,stack = [],[],[]
@@ -281,6 +315,11 @@ def _inspect_module(module,relative,active,digest,developer_dir,inherited,worksp
         if not current and sys.platform == 'darwin' and exe in ('swift','clang','make') and shutil.which(exe) == '/usr/bin/'+exe:
             if available:
                 detail = '선택된 Apple 개발 도구에서 실행 파일 확인'
+                if exe == 'swift' and specs:
+                    current = selected_swift()
+                    if current:
+                        detail = '선택된 Apple 개발 도구 · Swift ' + current
+                        digest.update(b'swiftc:' + current.encode())
             else:
                 state, detail = 'unknown', 'macOS 실행 경로만 확인 · 개발 도구 선택 확인 필요'
         elif not current and exe in ('java','javac','python3') and shutil.which(exe) == '/usr/bin/'+exe:
