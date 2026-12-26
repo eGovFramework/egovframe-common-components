@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import container_tools as ct
 import portfolio
 import project_languages
+import project_checkout
 import project_modules as modules
 import project_versions as versions
 import runtime
@@ -104,6 +105,11 @@ def inspect(folder, active=None):
             if relative!='.':
                 entry['kind'] = relative+' · '+entry['kind']
             commands.append(entry)
+    if not project_checkout.linked_stamp(folder, digest):
+        commands.clear()
+        rows.append(dict(label='워크트리 판본', source='.git', module='.', detail='원본 저장소와 작업 폴더 연결을 확인할 수 없어 실행을 차단했습니다.',
+                         state='unknown', required=True, route=0, action='워크트리 연결을 복구하고 다시 진단하세요.',
+                         evidence=[dict(file='.git', line=1)]))
     fingerprint = digest.digest()
     for entry in commands:
         entry['token'] = hashlib.sha256(fingerprint+json.dumps(entry).encode()).hexdigest()
@@ -308,7 +314,7 @@ def _inspect_module(module,relative,active,digest,developer_dir,inherited,worksp
         return result[1] if result else ''
 
     if relative=='.':
-        # Bind approval to local revision changes without running Git or following gitdir pointers.
+        # Linked checkouts are bound separately, after validating both registration directions.
         head = read('.git/HEAD').strip()
         if re.fullmatch(r'ref: refs/heads/[\w./-]+',head) and '..' not in head:
             read('.git/'+head[5:])
