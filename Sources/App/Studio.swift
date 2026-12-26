@@ -526,7 +526,14 @@ private struct StudioContent: View {
                 TextField(page.placeholder,text:$model.name,axis:.vertical)
                     .lineLimit(3...10).textFieldStyle(.roundedBorder)
                 Text("새 작업 목표는 500자 이내로 입력하세요.").font(.caption).foregroundStyle(.secondary)
-            } else if page.input && page.key != "fleet" && (page.key != "tokens" || model.tokenTab=="index") {
+            } else if page.key == "tokens" && model.tokenTab == "index" {
+                HStack {
+                    TextField(page.placeholder, text: $model.name).textFieldStyle(.roundedBorder)
+                    Button("문서 검색", systemImage: "magnifyingglass") { model.plan("qmd-search") }
+                        .disabled(model.busy || !model.canPlan("qmd-search") ||
+                                  !model.rows.contains { $0.buttons.contains { $0.id == "qmd-search" } })
+                }
+            } else if page.input && page.key != "fleet" && page.key != "tokens" {
                 TextField(page.placeholder,text:$model.name).textFieldStyle(.roundedBorder)
             }
             if page.key == "tokens" && (model.tokenTab == "solve" || model.tokenTab == "lab") {
@@ -667,7 +674,13 @@ private struct StudioContent: View {
 
     private func resultRow(_ row: StudioResult.Row) -> some View {
         VStack(alignment:.leading,spacing:6) {
-            if model.tokenTab == "repair" && row.title == "제출 코드" {
+            let isDocumentSearch = row.buttons.contains { $0.id == "qmd-search" }
+            if isDocumentSearch {
+                DisclosureGroup("터미널에서 문서 검색") {
+                    Text(row.detail).font(.callout).foregroundStyle(.secondary)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            } else if model.tokenTab == "repair" && row.title == "제출 코드" {
                 DisclosureGroup(row.title) {
                     Button("코드 복사",systemImage:"doc.on.doc") {
                         NSPasteboard.general.clearContents()
@@ -679,7 +692,7 @@ private struct StudioContent: View {
                 Text(row.title).font(.headline)
                 Text(row.detail).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
             }
-            if !row.buttons.isEmpty {
+            if !row.buttons.isEmpty && !isDocumentSearch {
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:140),alignment:.leading)],alignment:.leading) {
                     ForEach(row.buttons) { button in
                         if page.key != "fleet" || button.id != "ask" {

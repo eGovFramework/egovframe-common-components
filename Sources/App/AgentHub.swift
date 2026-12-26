@@ -63,6 +63,7 @@ private struct AgentApproval {
     @Published var error = ""
     @Published var notice = ""
     @Published var approval: AgentApproval?
+    @Published private(set) var pendingTool: String?
     private let defaults = UserDefaults.standard
     @Published private(set) var recentTool = UserDefaults.standard.string(forKey:"agentTool") ?? ""
 
@@ -124,9 +125,13 @@ private struct AgentApproval {
         notice = ""
         error = ""
         w.busy = true
-        w.activity = token == nil ? "실행 설정 확인 중…" : "실행 요청 중…"
+        w.activity = token == nil ? "실행 승인 준비 중…" : "실행 요청 중…"
+        switch launch {
+        case .regular(let selection): pendingTool = selection[0]
+        case .managed: pendingTool = "relay"
+        }
         Task {
-            defer { w.busy = false }
+            defer { pendingTool = nil; w.busy = false }
             do {
                 let reply = try await Task.detached { try launch.submit(token:token) }.value
                 if token == nil {
@@ -285,7 +290,7 @@ struct AgentHub: View {
                 WBLoading("프로젝트와 도구 확인 중…")
             } else if session.loading {
                 ProgressView("도구와 OMP 모델 확인 중…").controlSize(.small)
-            } else if w.busy { ProgressView(w.activity).controlSize(.small) }
+            } else if w.busy && session.pendingTool == nil { ProgressView(w.activity).controlSize(.small) }
             if !session.error.isEmpty { Label(session.error,systemImage:"exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled) }
             if !session.notice.isEmpty { WBNotice(session.notice, symbol: "checkmark.circle", tint: .teal).textSelection(.enabled) }
         } header: {
@@ -315,6 +320,7 @@ struct AgentHub: View {
                     && !w.busy && managed && inventory.restriction.isEmpty && installed) {
                     if let terminal { session.run(.managed(project:session.folder, terminal:terminal),w:w) }
                 }
+                if session.pendingTool == "relay" { WBInlineProgress(w.activity) }
                 HStack {
                     Button("협업 설정", systemImage: "slider.horizontal.3") { navigate(62, project) }
                     Button("구독 및 사용량", systemImage: "chart.bar") { navigate(61, project) }
@@ -412,11 +418,15 @@ struct AgentHub: View {
                                     symbol: tool.running == true ? "play.fill" : nil,
                                     tint: tool.running == true ? .teal : .secondary).fixedSize()
                         }
-                        Button(tool.isIDE ? "열기…" : "실행…", systemImage: tool.isIDE ? "folder" : "play") {
-                            session.plan(tool,terminal:terminal,w:w)
-                        }
+                        if session.pendingTool == tool.id {
+                            ProgressView(w.activity).controlSize(.small)
+                        } else {
+                            Button(tool.isIDE ? "열기…" : "실행…", systemImage: tool.isIDE ? "folder" : "play") {
+                                session.plan(tool,terminal:terminal,w:w)
+                            }
                             .accessibilityLabel(tool.label+" 실행")
                             .disabled(session.unavailable || (!tool.isIDE && terminal == nil) || session.folder.isEmpty || tool.path.isEmpty || (tool.id == "omp" && session.model.isEmpty) || (tool.id != "herdr" && !inventory.restriction.isEmpty))
+                        }
                     }
                 }
             } header: {

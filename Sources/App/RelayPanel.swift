@@ -131,7 +131,8 @@ struct RelayPanel: View {
     let project: String?
     let navigate: (Int) -> Void
     @ViewState private var status: RelayStatus?
-    @ViewState private var busy = false
+    @ViewState private var activity: String?
+    private var busy: Bool { activity != nil }
     @ViewState private var error = ""
     @ViewState private var readIssue = ""
     @ViewState private var notice = ""
@@ -207,17 +208,17 @@ struct RelayPanel: View {
     var body: some View {
         Group {
             Section {
-                if let status { overview(status) }
+                if let status, !busy { overview(status) }
                 ViewThatFits(in: .horizontal) {
                     HStack { links }.fixedSize()
                     VStack(alignment: .leading, spacing: 8) { links }
                 }
                 if status == nil && (busy || readIssue.isEmpty) {
                     WBLoading("협업 상태 확인 중…")
-                } else if busy {
-                    ProgressView("협업 상태 확인 중…").controlSize(.small)
+                } else if let activity {
+                    WBInlineProgress(activity)
                 }
-                if !notice.isEmpty { WBNotice(notice, symbol: "checkmark.circle", tint: .teal) }
+                if !busy && !notice.isEmpty { WBNotice(notice, symbol: "checkmark.circle", tint: .teal) }
                 if !readIssue.isEmpty {
                     WBRecovery(title: status == nil ? "협업 상태를 확인할 수 없습니다" : "새로고침 실패 · 이전 정보입니다",
                                detail: readIssue) { Task { await request("status") } }
@@ -241,11 +242,11 @@ struct RelayPanel: View {
                     usage(status)
                     checkpoints(status).disabled(!readIssue.isEmpty)
                 } else {
-                    RelayPolicyForm(saved: status.settings, accounts: status.snapshot.accounts) { settings in
+                    RelayPolicyForm(saved: status.settings, accounts: status.snapshot.accounts, activity: activity) { settings in
                         Task { await request("save", settings: settings) }
                     }.id(revision).disabled(!readIssue.isEmpty)
                 }
-                RelayPreview(status: status)
+                if !busy { RelayPreview(status: status) }
             }
         }
         .disabled(busy)
@@ -259,13 +260,13 @@ struct RelayPanel: View {
         }
         guard visible, terminal == nil || terminal == terminalName else { return }
         let started = appearance
-        busy = true
+        activity = action == "save" ? "협업 설정 저장 중…" : "협업 상태 확인 중…"
         confirmation = nil
         error = ""
         readIssue = ""
         notice = ""
         defer {
-            busy = false
+            activity = nil
             if forceRefresh {
                 forceRefresh = false
                 Task { await request("status") }
@@ -542,13 +543,15 @@ private struct RelayMetricView: View {
 struct RelayPolicyForm: View {
     let saved: RelaySettings
     let accounts: [RelayStatus.Account]
+    let activity: String?
     let save: (RelaySettings) -> Void
     @ViewState private var draft: RelaySettings
     @ViewState private var otherPolicy: RelaySettings?
     @ViewState private var feeInputs = [String: String]()
     @ViewState private var confirm = false
 
-    init(saved: RelaySettings, accounts: [RelayStatus.Account], save: @escaping (RelaySettings) -> Void) {
+    init(saved: RelaySettings, accounts: [RelayStatus.Account], activity: String? = nil, save: @escaping (RelaySettings) -> Void) {
+        self.activity = activity
         self.saved = saved
         self.accounts = accounts
         self.save = save
@@ -573,9 +576,21 @@ struct RelayPolicyForm: View {
     var body: some View {
         Section {
             Toggle("MARU에서 OMP 협업 실행", isOn: $draft.enabled)
-            Picker("운영 방식", selection: Binding(get: { draft.mode }, set: changeMode)) {
-                ForEach(relayModes, id: \.0) { mode in
-                    Text(mode.1).tag(mode.0)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("운영 방식").font(.headline)
+                // A menu picker can commit after the next Save action on macOS.
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 144))], spacing: 6) {
+                    ForEach(relayModes, id: \.0) { mode in
+                        let selected = draft.mode == mode.0
+                        Button { changeMode(mode.0) } label: {
+                            Label(mode.1, systemImage: selected ? "checkmark.circle.fill" : "circle")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(selected ? Color.accentColor : Color.secondary)
+                        .accessibilityLabel(mode.1)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
                 }
             }
             WBNotice(modeSummary, symbol: "arrow.triangle.branch")
@@ -753,10 +768,13 @@ struct RelayPolicyForm: View {
                 WBNotice("구독 한도 안에서만 사용하세요. MARU는 제공자의 초과 결제 설정을 확인하거나 변경할 수 없습니다.", symbol: "creditcard", tint: .orange)
             }
             HStack {
-                if invalidFees {
+                if let activity {
+                    WBInlineProgress(activity)
+                } else if invalidFees {
                     WBNotice("월 비용을 확인하세요.", tint: .orange)
                 } else if draft != saved {
-                    WBNotice("저장하지 않은 변경 사항", symbol: "pencil", tint: .orange)
+                    let mode = relayModes.first { $0.0 == draft.mode }?.1 ?? draft.mode
+                    WBNotice("저장 전 · \(mode)", symbol: "pencil", tint: .orange)
                 } else {
                     WBNotice("저장된 설정", symbol: "checkmark.circle", tint: .teal)
                 }
