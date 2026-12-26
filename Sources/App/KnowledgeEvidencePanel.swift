@@ -4,6 +4,8 @@ struct KnowledgeEvidencePanel: View {
     let evidence: [KnowledgeEvidence]
     @ObservedObject var store: SprintStore
     let projects: [Inventory.Project]
+    let intent: RetrievalIntent
+    let feedback: (KnowledgeEvidence, String, Bool) async throws -> Void
     let validate: ([KnowledgeEvidence]) async throws -> Void
     let remove: (String) -> Void
     let navigate: (Int) -> Void
@@ -11,6 +13,11 @@ struct KnowledgeEvidencePanel: View {
 
     @Environment(\.dismiss) private var dismiss
     @ViewState private var checked: [KnowledgeEvidence] = []
+    @ViewState private var pinned: Set<String> = []
+    @ViewState private var opened: KnowledgeEvidence?
+    private var selectedItems: [KnowledgeEvidence] {
+        pinned.isEmpty ? evidence : evidence.filter { pinned.contains($0.id) }
+    }
     @ViewState private var project = ""
     @ViewState private var question = ""
     @ViewState private var models: [SprintModelTarget] = []
@@ -44,6 +51,7 @@ struct KnowledgeEvidencePanel: View {
                     if let review { linkReview(review) }
                     else {
                         sources
+                        if intent == .compare || intent == .combine { comparison }
                         Section("프로젝트") {
                             Picker("대상", selection: $project) {
                                 Text("개인 수신함 · 이 Mac 전용").tag("")
@@ -82,6 +90,8 @@ struct KnowledgeEvidencePanel: View {
         .task(id: evidence) {
             job?.cancel()
             checked = []; review = nil; share = false; resetQuestion(); message = ""
+            pinned.formIntersection(evidence.map(\.id))
+            opened = nil
             guard !evidence.isEmpty else { return }
             do {
                 try await validate(evidence)
@@ -91,6 +101,15 @@ struct KnowledgeEvidencePanel: View {
                 if !Task.isCancelled { message = "원문을 확인할 수 없습니다. 저장소와 판본을 확인한 뒤 다시 담으세요." }
             }
         }
+        .sheet(item: $opened) { item in
+            VStack(alignment: .leading, spacing: 12) {
+                Text(verbatim: item.citation).font(.headline)
+                Text(RetrievalReview(item).summary).font(.caption)
+                ScrollView { Text(verbatim: item.hit.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                Button("닫기") { opened = nil }.keyboardShortcut(.cancelAction)
+            }.padding().frame(width: 520, height: 380)
+        }
+        .onChange(of: pinned) { resetQuestion(); share = false; review = nil }
         .onChange(of: project) { models = []; modelID = ""; share = false; resetQuestion() }
         .onChange(of: projectAllowed) { job?.cancel(); review = nil; resetQuestion() }
         .onChange(of: modelID) { resetQuestion() }
@@ -107,14 +126,18 @@ struct KnowledgeEvidencePanel: View {
 
     private var sources: some View {
         Section("선택한 구절 · 아래 내용만 근거로 사용합니다") {
+            if !pinned.isEmpty { Text("고정한 \(selectedItems.count)개만 질문·비교·작업에 사용합니다.").foregroundStyle(.secondary) }
             ForEach(evidence) { item in
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Text(verbatim: item.citation).font(.headline)
                         Spacer()
+                        Button(pinned.contains(item.id) ? "고정 해제" : "고정") {
+                            if !pinned.insert(item.id).inserted { pinned.remove(item.id) }
+                        }
                         Button("빼기") { remove(item.id) }.accessibilityLabel("\(item.citation) 빼기")
                     }
-                    Text(item.policy.rawValue).font(.caption)
+                    Text(item.policy.rawValue + " · " + RetrievalReview(item).summary).font(.caption)
                     Text(verbatim: item.hit.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     if let target, let reason = item.exclusion(for: target) {
                         Text("질문에서 제외 · \(reason)").foregroundStyle(.orange)
@@ -122,6 +145,50 @@ struct KnowledgeEvidencePanel: View {
                 }
             }
         }
+    }
+
+    private var comparison: some View {
+        Section(intent.rawValue + " · 이 Mac 전용 대조") {
+            if Set(selectedItems.map(\.hit.documentID)).count < 2 {
+                Text("비교할 판본을 각각 별도 문서로 보관하고 두 문서 이상을 선택하세요. 변경 전 캐시를 대신 인용하지 않습니다.")
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 16) {
+                        ForEach(selectedItems) { item in
+                            VStack(alignment: .leading, spacing: 8) {
+                                citation(item)
+                                Text(RetrievalReview(item).summary).font(.caption)
+                                Text(verbatim: item.hit.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            }.frame(width: 265, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func citation(_ item: KnowledgeEvidence) -> some View {
+        Button(item.citation) {
+            run {
+                try await validate([item])
+                try Task.checkCancellation()
+                opened = item
+            }
+        }.buttonStyle(.link)
+    }
+
+    private func request(for target: SprintModelTarget) throws -> KnowledgeEvidenceQuestion {
+        if !target.local, question.contains("패치") || question.localizedCaseInsensitiveContains("patch") {
+            throw KnowledgeIssue("설치 판본과 패치 대조는 이 Mac 모델을 선택하세요.")
+        }
+        let result = try KnowledgeEvidenceQuestion(selectedItems, question: question, target: target, project: project)
+        if intent == .combine || intent == .compare {
+            guard Set(result.evidence.map(\.hit.documentID)).count >= 2 else {
+                throw KnowledgeIssue("이 모델이 읽을 수 있는 서로 다른 문서 두 개 이상을 선택하세요.")
+            }
+            guard target.local else { throw KnowledgeIssue("판본 대조와 여러 문서 종합은 이 Mac 모델을 선택하세요.") }
+        }
+        return result
     }
 
     @ViewBuilder private var ask: some View {
@@ -143,6 +210,9 @@ struct KnowledgeEvidencePanel: View {
                 }
             }
             TextField("질문", text: $question, axis: .vertical).lineLimit(2...5)
+            if let decision = RetrievalReview.decision(selectedItems, question: question) {
+                WBNotice(decision, symbol: "exclamationmark.triangle", tint: .orange)
+            }
             if let target {
                 Text(verbatim: "\(target.location) · \(target.label) · \(target.id)").textSelection(.enabled)
                 promptPreview(target)
@@ -151,7 +221,7 @@ struct KnowledgeEvidencePanel: View {
     }
 
     @ViewBuilder private func promptPreview(_ target: SprintModelTarget) -> some View {
-        let result = Result { try KnowledgeEvidenceQuestion(evidence, question: question, target: target, project: project) }
+        let result = Result { try request(for: target) }
         switch result {
         case .failure(let error): Text(error.localizedDescription).foregroundStyle(.secondary)
         case .success(let request):
@@ -164,12 +234,27 @@ struct KnowledgeEvidencePanel: View {
             if let answered, answered.request == request {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("원문 인용 답변 · 문맥을 확인하세요").font(.headline)
-                    Text(verbatim: answered.result.answer).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    ForEach(answered.result.citations, id: \.self) { number in
-                        Text(verbatim: "#\(number) · \(request.evidence[number - 1].citation)").foregroundStyle(.secondary)
+                    ForEach(request.sentences(answered.result)) { sentence in
+                        Text(verbatim: sentence.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        ForEach(sentence.citations, id: \.self) { number in
+                            let item = request.evidence[number - 1]
+                            HStack {
+                                citation(item)
+                                Spacer()
+                                Button("맞는 근거") { rate(item, true) }
+                                Button("잘못된 근거") { rate(item, false) }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    private func rate(_ item: KnowledgeEvidence, _ correct: Bool) {
+        run {
+            try await feedback(item, question, correct)
+            message = "평가용으로만 저장했습니다. 원문·전문가 규칙은 변경하지 않았습니다."
         }
     }
 
@@ -182,13 +267,13 @@ struct KnowledgeEvidencePanel: View {
             TextField("새 작업 제목", text: $title)
             TextField("완료 조건", text: $criteria, axis: .vertical).lineLimit(2...5)
             Text("기본은 이 Mac에 출처·문서 ID·판본·위치만 저장합니다. 공유 스프린트에서는 작업 제목과 완료 조건이 동기화되므로 원문을 입력하지 마세요.").foregroundStyle(.secondary)
-            if sprintID != nil && evidence.allSatisfy({ $0.policy == .any }) {
+            if sprintID != nil && selectedItems.allSatisfy({ $0.policy == .any }) {
                 Toggle("별도 노트에 선택 구절을 복사하고 기기 공유 허용", isOn: $share)
                 if share { Text("기기별로 이 노트와 스프린트를 공유하도록 선택하면 해당 Mac에 발췌문 전체가 전송됩니다. 원본과 색인은 보내지 않습니다.").foregroundStyle(.orange) }
             }
             Button("자료함 제안 검토…") {
                 do {
-                    review = try KnowledgeEvidenceLink(evidence, project: project, sprintID: sprintID, title: title, criteria: criteria, share: share)
+                    review = try KnowledgeEvidenceLink(selectedItems, project: project, sprintID: sprintID, title: title, criteria: criteria, share: share)
                     selected = false; message = ""
                 } catch { message = error.localizedDescription }
             }
@@ -228,7 +313,7 @@ struct KnowledgeEvidencePanel: View {
 
     private func send(_ request: KnowledgeEvidenceQuestion) {
         guard projectAllowed, let target,
-              (try? KnowledgeEvidenceQuestion(evidence, question: question, target: target, project: project)) == request else { return }
+              (try? self.request(for: target)) == request else { return }
         answered = nil
         run {
             let reply = try await ProposalRequest(approved: request, validate: validate).send()
@@ -236,13 +321,21 @@ struct KnowledgeEvidencePanel: View {
             guard let text = reply.answer else { message = reply.message ?? "응답이 없습니다."; return }
             try await validate(request.evidence)
             try Task.checkCancellation()
-            do { answered = (request, try request.answer(text)) }
+            do {
+                let result = try request.answer(text)
+                if intent == .combine || intent == .compare {
+                    guard Set(result.citations.map { request.evidence[$0 - 1].hit.documentID }).count >= 2 else {
+                        throw KnowledgeIssue("보류 · 두 문서 이상의 근거가 확인되지 않았습니다.")
+                    }
+                }
+                answered = (request, result)
+            }
             catch let issue as KnowledgeIssue { message = issue.localizedDescription }
         }
     }
 
     private func commit(_ draft: KnowledgeEvidenceLink) {
-        guard selected, projectAllowed, draft.evidence == evidence else { return }
+        guard selected, projectAllowed, draft.evidence == selectedItems else { return }
         run {
             try await validate(draft.evidence)
             try Task.checkCancellation()

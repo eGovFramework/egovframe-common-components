@@ -24,8 +24,12 @@ struct KnowledgeCatalog: Codable, Equatable {
     var sources: [KnowledgeSource] = []
     var marks: [UUID: KnowledgeMark] = [:]
     var records: [UUID: KnowledgeRecord] = [:]
+    var retrievalFeedback: [UUID: [String: Bool]]?
 
     mutating func put(_ source: KnowledgeSource) throws {
+        guard source.retrieval != .hybrid || source.usesHybrid else {
+            throw KnowledgeIssue("혼합 검색에는 본문과 이 Mac 모델 이용 권한이 필요합니다.")
+        }
         guard !source.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               (1...100).contains(source.limitMB), source.intervalMinutes >= 0 else {
             throw KnowledgeIssue("표시 이름과 문서 크기 제한을 확인하세요.")
@@ -40,6 +44,7 @@ struct KnowledgeCatalog: Codable, Equatable {
     mutating func forget(_ id: UUID) {
         sources.removeAll { $0.id == id }
         records[id] = nil
+        retrievalFeedback?[id] = nil
         marks = marks.filter { $0.value.sourceID != id }
     }
 }
@@ -72,6 +77,8 @@ struct KnowledgeCatalogFile {
 }
 
 struct KnowledgeFilter: Equatable {
+    var intent: RetrievalIntent = .find
+    var modelScope: KnowledgePolicy?
     var query = ""
     var source: UUID?
     var format = ""

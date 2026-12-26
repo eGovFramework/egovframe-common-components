@@ -77,7 +77,7 @@ enum KnowledgeVolume {
     }
 
     static func resolve(_ folder: KnowledgeFolder) async throws -> KnowledgeRoot {
-        try await bounded { check in
+        let resolved = try await bounded { check in
             let url: URL
             if folder.network {
                 guard let share = folder.share, let subpath = folder.subpath, !excluded(subpath, rules: []) else { throw changed }
@@ -123,6 +123,8 @@ enum KnowledgeVolume {
                   root.birth == folder.birth else { throw changed }
             return KnowledgeRoot(url: root.url, device: root.info.st_dev, inode: root.info.st_ino, birth: root.info.st_birthtimespec)
         }
+        try await VolumeDeskAccess.check(resolved.path == folder.path ? [resolved.path] : [folder.path, resolved.path])
+        return resolved
     }
 
     private static func string<T>(_ tuple: inout T) -> String {

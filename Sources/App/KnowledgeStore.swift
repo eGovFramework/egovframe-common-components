@@ -1,6 +1,8 @@
 import AppKit
 import CoreServices
 import Network
+import CryptoKit
+import os
 
 @MainActor final class KnowledgeStore: ObservableObject {
     static let shared = KnowledgeStore()
@@ -13,6 +15,9 @@ import Network
     @Published private(set) var evidence: [KnowledgeEvidence] = []
     @Published private(set) var results: [UUID: [KnowledgeHit]] = [:]
     @Published private(set) var searching: Set<UUID> = []
+    @Published private(set) var retrievalStatus: [UUID: String] = [:]
+    @Published private(set) var evaluations: [UUID: RetrievalEvaluation] = [:]
+    private var measuring: [UUID: Task<Void, Never>] = [:]
     @Published private(set) var more: Set<UUID> = []
     @Published var searchFilter = KnowledgeFilter()
     @Published var collectionFilter = KnowledgeFilter()
@@ -110,11 +115,17 @@ import Network
         queries.removeValue(forKey: id)?.cancel()
         searching.remove(id)
         results[id] = nil
+        retrievalStatus[id] = nil
+        measuring.removeValue(forKey: id)?.cancel()
         more.remove(id)
     }
     private func invalidate(_ id: UUID) {
         stopQuery(id)
-        evidence.removeAll { $0.hit.sourceID == id }
+        evaluations[id] = nil
+        if evidence.contains(where: { $0.hit.sourceID == id }) {
+            error = "저장소 연결·권한 또는 판본 변경으로 기존 인용을 해제했습니다. 원문을 다시 확인하세요."
+            evidence.removeAll { $0.hit.sourceID == id }
+        }
         if preview?.sourceID == id { preview = nil }
     }
     private func disconnect(_ id: UUID, message: String) {
@@ -150,6 +161,7 @@ import Network
                 }
             }
             do {
+                try authorize(source)
                 let root = try await KnowledgeVolume.resolve(source.folder)
                 guard !Task.isCancelled, enabled, sources.contains(source) else { return }
                 if connected[id] != root.path {
@@ -257,6 +269,7 @@ import Network
         jobs[id] = Task { [self] in
             defer { busy.remove(id); jobs[id] = nil; progress[id] = nil }
             do {
+                try authorize(source)
                 let report = try await KnowledgeIndex.update(source) { [weak self] value in
                     Task { @MainActor in if self?.busy.contains(id) == true { self?.progress[id] = value } }
                 }
@@ -289,6 +302,45 @@ import Network
 
     func cancel(_ id: UUID) { jobs[id]?.cancel() }
 
+    private func authorize(_ source: KnowledgeSource, filter: KnowledgeFilter? = nil) throws {
+        let saved = try file.read()
+        guard enabled, saved.enabled, !source.paused, sources.contains(source), saved.sources.contains(source),
+              filter?.selection(in: saved, for: source) == filter?.selection(in: catalog, for: source) else {
+            throw KnowledgeIssue("저장소·프로젝트 권한이 변경되었습니다. 설정을 다시 불러오세요.")
+        }
+    }
+
+    func feedback(_ item: KnowledgeEvidence, question: String, correct: Bool) async throws {
+        try await validate([item])
+        let key = SHA256.hash(data: Data((item.id + ":" + question).utf8)).map { String(format: "%02x", $0) }.joined()
+        guard save({ next in
+            if next.retrievalFeedback == nil { next.retrievalFeedback = [:] }
+            next.retrievalFeedback?[item.hit.sourceID, default: [:]][key] = correct
+        }) else { throw KnowledgeIssue(error) }
+    }
+
+    func evaluate(_ source: KnowledgeSource, expected: KnowledgeHit?) {
+        let id = source.id
+        guard let filter = searched, connected[id] != nil, source.usesHybrid, results[id] != nil,
+              expected.map({ results[id]?.contains($0) == true }) ?? true else { return }
+        measuring[id]?.cancel()
+        let ids = filter.selection(in: catalog, for: source)
+        let since = filter.days == 0 ? nil : Calendar.current.date(byAdding: .day, value: -filter.days, to: Date())
+        measuring[id] = Task {
+            defer { if !Task.isCancelled { measuring[id] = nil } }
+            do {
+                try authorize(source, filter: filter)
+                let result = try await RetrievalEvaluation.measure(source, query: filter.query, expected: expected,
+                                                                   since: since, format: filter.format, ids: ids)
+                try Task.checkCancellation()
+                try authorize(source, filter: filter)
+                evaluations[id, default: RetrievalEvaluation()].record(result)
+            } catch {
+                if !Task.isCancelled { handleFailure(error, source: source) }
+            }
+        }
+    }
+
     func search(_ filter: KnowledgeFilter) {
         searched = filter
         for source in sources { search(source, matching: filter) }
@@ -304,6 +356,9 @@ import Network
         if !append { stopQuery(id) }
         guard enabled, connected[id] != nil, !source.paused, catalog.records[id] != nil,
               filter.source == nil || filter.source == id, !searching.contains(id) else { return }
+        if let scope = filter.modelScope {
+            guard !source.metadataOnly, source.policy != .blocked, scope == .local || source.policy == .any else { return }
+        }
         let ids = filter.selection(in: catalog, for: source)
         if ids?.isEmpty == true { return }
         let start = results[id]?.count ?? 0
@@ -312,9 +367,17 @@ import Network
         queries[id] = Task {
             defer { if !Task.isCancelled { searching.remove(id); queries[id] = nil } }
             do {
+                try authorize(source, filter: filter)
+                let fallback = OSAllocatedUnfairLock(initialState: false)
+                let began = ContinuousClock.now
                 let rows = try await KnowledgeIndex.search(source, query: filter.query, limit: 21, offset: start,
-                    since: since, format: filter.format, documentIDs: ids)
+                    since: since, format: filter.format, documentIDs: ids, fallback: { fallback.withLock { $0 = true } })
                 guard !Task.isCancelled, connected[id] != nil else { return }
+                try authorize(source, filter: filter)
+                let method = source.usesHybrid && !filter.query.allSatisfy(\.isWhitespace) && !RetrievalRanking.requiresLiteral(filter.query)
+                    ? (fallback.withLock { $0 } ? "임베딩 확인 필요 · 키워드 검색만 사용" : "혼합 검색 · 로컬 재정렬")
+                    : "기존 키워드"
+                retrievalStatus[id] = "\(method) · \(began.duration(to: .now).formatted(.units(allowed: [.milliseconds])))"
                 results[id, default: []].append(contentsOf: rows.prefix(20))
                 if rows.count > 20 { more.insert(id) } else { more.remove(id) }
             } catch {
@@ -350,6 +413,7 @@ import Network
                     handleFailure(error, source: source)
                     return
                 }
+                self.error = "판본 또는 원문을 확인하지 못해 기존 인용을 해제했습니다. 갱신 후 다시 선택하세요."
                 evidence.removeAll { $0.hit == hit }
                 if preview == hit { preview = nil }
             }
@@ -370,6 +434,7 @@ import Network
         guard enabled, let source = sources.first(where: { $0.id == hit.sourceID }), !source.paused, connected[source.id] != nil else {
             throw KnowledgeIssue("저장소를 다시 연결하세요.")
         }
+        try authorize(source)
         let url: URL
         do { url = try await KnowledgeIndex.validate(hit, source: source) }
         catch let issue as KnowledgeIssue where issue.timedOut && source.folder.network {
@@ -377,6 +442,7 @@ import Network
             throw issue
         }
         guard enabled, connected[source.id] != nil, sources.contains(source) else { throw KnowledgeIssue("저장소 설정이 변경되었습니다.") }
+        try authorize(source)
         return url
     }
     // Historical references are independent of the basket. A policy change in
@@ -403,7 +469,10 @@ import Network
                 throw error
             }
         }
-        guard items.allSatisfy(current) else { throw KnowledgeIssue("근거를 다시 확인하세요.") }
+        let saved = try evidenceSources()
+        guard items.allSatisfy({ item in current(item) && saved.contains { $0.id == item.hit.sourceID } }) else {
+            throw KnowledgeIssue("근거를 다시 확인하세요.")
+        }
     }
 }
 

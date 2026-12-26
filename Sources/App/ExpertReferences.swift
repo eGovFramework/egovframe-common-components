@@ -28,7 +28,10 @@ extension ExpertReference {
         guard try library.evidenceSources().contains(source) else {
             throw KnowledgeIssue("저장소 설정이 변경되었습니다. 근거를 다시 확인하세요.")
         }
-        return KnowledgeEvidence(hit: hit, sourceName: source.name, policy: source.policy)
+        let item = KnowledgeEvidence(hit: hit, sourceName: source.name, policy: source.policy)
+        let review = RetrievalReview(item)
+        guard !review.withdrawn && !review.corrected else { throw KnowledgeIssue("철회·정정된 근거입니다. 현재 판본으로 재검사하세요.") }
+        return item
     }
 
     @MainActor static func revalidated(_ facts: [ExpertFact], in library: KnowledgeStore) async -> [ExpertFact] {
@@ -47,10 +50,16 @@ extension ExpertReference {
                     continue
                 }
                 let item = KnowledgeEvidence(hit: hit, sourceName: source.name, policy: source.policy)
+                let review = RetrievalReview(item)
+                guard !review.withdrawn && !review.corrected else {
+                    checked[index] = fact.unavailable
+                    continue
+                }
                 verified[fact.target, default: [:]][reference] = ExpertReceipt.facts(item, target: fact.target, at: now)
             }
-            if fact.target.domain.trial || ["tests", "recovery"].contains(fact.ruleID) {
-                guard verified[fact.target]?[reference]?.contains(fact) == true else {
+            if fact.target.domain.trial || fact.target.domain.fieldReview || ["tests", "recovery"].contains(fact.ruleID) {
+                guard let receipts = verified[fact.target]?[reference], receipts.contains(fact),
+                      !receipts.contains(where: { $0.ruleID == fact.ruleID && $0.date == fact.date && $0.state != fact.state }) else {
                     checked[index] = fact.unavailable
                     continue
                 }

@@ -11,6 +11,7 @@ enum KnowledgeIndex {
                        progress: @escaping @Sendable (KnowledgeProgress) -> Void) async throws -> KnowledgeProgress {
         try Task.checkCancellation()
         guard !source.paused else { throw KnowledgeIssue("일시 정지된 저장소입니다.") }
+        guard source.retrieval != .hybrid || source.usesHybrid else { throw KnowledgeIssue("혼합 검색 권한을 확인하세요.") }
         guard let database = try KnowledgeIndexDatabase(source, writing: true) else {
             throw KnowledgeIssue("로컬 색인을 열 수 없습니다.")
         }
@@ -27,7 +28,8 @@ enum KnowledgeIndex {
             throw KnowledgeIssue("제외된 경로")
         }
         let info = try await KnowledgeVolume.statFile(root, relative: relative)
-        let file = KnowledgeIndexFile(relative, info: info, metadata: source.metadataOnly, snapshot: snapshot)
+        let extractor = source.usesHybrid && !source.usesLegacyIndex ? ":structure2" : ""
+        let file = KnowledgeIndexFile(relative, info: info, metadata: source.metadataOnly, snapshot: snapshot + extractor)
         guard source.metadataOnly || file.size <= byteLimit(source) else {
             throw KnowledgeIssue("파일 크기 \(source.limitMB) MB 초과")
         }
@@ -132,6 +134,7 @@ enum KnowledgeIndex {
                                    revision: legacyRevision(document.sha, excerpts), excerpts: excerpts)
                 result.extracted += 1
             }
+            if source.usesHybrid { try database.embed(candidate) }
             result.indexed += 1
         }
         let current = try await KnowledgeVolume.resolve(source.folder)
@@ -140,6 +143,7 @@ enum KnowledgeIndex {
         }
         if let database {
             try database.retireMissing()
+            try database.publish(source)
             try database.commit()
             result.bytes = try database.size()
         }
@@ -215,7 +219,7 @@ enum KnowledgeIndex {
                     let data: Data?, excerpts: [KnowledgeIndexExcerpt]
                     do {
                         data = try await read(candidate, source: source, root: root)
-                        excerpts = try KnowledgeIndexExcerpt.extract(data, format: ext)
+                        excerpts = try KnowledgeIndexExcerpt.extract(data, format: ext, structured: source.usesHybrid)
                     } catch {
                         try Task.checkCancellation()
                         if let issue = error as? KnowledgeIssue, issue.timedOut { throw issue }
@@ -224,10 +228,12 @@ enum KnowledgeIndex {
                         result.skip(relative, (error as? KnowledgeIssue)?.message ?? "읽기 실패 · 권한 확인 후 다시 갱신하세요.")
                         continue
                     }
+                    let sha = candidate.revision(data)
                     try database.store(candidate, sourceID: source.id, match: match,
-                                       revision: candidate.revision(data), excerpts: excerpts)
+                                       revision: source.usesHybrid ? legacyRevision(sha, excerpts) : sha, excerpts: excerpts)
                     if !source.metadataOnly { result.extracted += 1 }
                 }
+                if source.usesHybrid { try database.embed(candidate) }
                 result.indexed += 1
                 pending += 1
                 if pending == 64 {
@@ -245,6 +251,7 @@ enum KnowledgeIndex {
         result.finish()
         if let database {
             try database.retireMissing()
+            try database.publish(source)
             try database.commit()
             result.bytes = try database.size()
             progress(result)
@@ -253,13 +260,40 @@ enum KnowledgeIndex {
     }
 
     static func search(_ source: KnowledgeSource, query: String, limit: Int, offset: Int = 0,
-                       since: Date? = nil, format: String = "", documentIDs: Set<UUID>? = nil) async throws -> [KnowledgeHit] {
+                       since: Date? = nil, format: String = "", documentIDs: Set<UUID>? = nil,
+                       stage: RetrievalStage = .reranked, fallback: @Sendable () -> Void = {}) async throws -> [KnowledgeHit] {
         try Task.checkCancellation()
+        guard !source.paused else { throw KnowledgeIssue("일시 정지된 저장소입니다.") }
+        guard source.retrieval != .hybrid || source.usesHybrid else { throw KnowledgeIssue("혼합 검색 권한을 확인하세요.") }
         guard limit > 0, documentIDs?.isEmpty != true else { return [] }
         guard query.utf8.count <= 4096, !query.utf8.contains(0) else { throw KnowledgeIssue("검색어를 확인하세요.") }
         let root = try await KnowledgeVolume.resolve(source.folder)
         guard let database = try KnowledgeIndexDatabase(source, writing: false) else { return [] }
         let stamp = try await snapshot(source, root: root)
+        var allowed = documentIDs
+        var ranked: [KnowledgeIndexDatabase.Candidate]?
+        if source.usesHybrid, !query.allSatisfy(\.isWhitespace) {
+            // Freeze the generation while checking the filesystem. Never rank a
+            // cached vector (or expose its score) before checking the live ACL.
+            try database.readSnapshot()
+            let scope = try database.scope(since: since, format: format, documentIDs: documentIDs)
+            var ids = Set<UUID>()
+            for row in scope {
+                try Task.checkCancellation()
+                let live = try await file(row.relative, source: source, root: root, snapshot: stamp)
+                if live.identity == row.identity && live.stamp == row.stamp { ids.insert(row.id) }
+            }
+            guard !ids.isEmpty else { return [] }
+            allowed = ids
+            if stage != .lexical && !RetrievalRanking.requiresLiteral(query) {
+                let depth = max(80, min(max(0, offset), Int.max - limit) + limit)
+                if let semantic = try database.semantic(source, query: query, ids: ids, limit: depth) {
+                    let lexical = try database.candidates(source, query: query, since: since, format: format,
+                                                          documentIDs: ids, start: 0, count: depth)
+                    ranked = RetrievalRanking(lexical: lexical, semantic: semantic, query: query).ranked(rerank: stage == .reranked)
+                } else { fallback() }
+            }
+        }
         var hits: [KnowledgeHit] = []
         var skip = max(0, offset), start = 0
         // Stale entries must not consume a page slot. Only inspect metadata
@@ -267,8 +301,8 @@ enum KnowledgeIndex {
         let batch = min(128, max(16, limit))
         while hits.count < limit {
             try Task.checkCancellation()
-            let rows = try database.candidates(source, query: query, since: since, format: format,
-                                               documentIDs: documentIDs, start: start, count: batch)
+            let rows = try ranked ?? database.candidates(source, query: query, since: since, format: format,
+                                                         documentIDs: allowed, start: start, count: batch)
             for row in rows {
                 try Task.checkCancellation()
                 let current: KnowledgeIndexFile
@@ -285,7 +319,7 @@ enum KnowledgeIndex {
                 hits.append(row.hit)
                 if hits.count == limit { break }
             }
-            if rows.count < batch { break }
+            if ranked != nil || rows.count < batch { break }
             start += rows.count
         }
         try Task.checkCancellation()
@@ -299,7 +333,8 @@ enum KnowledgeIndex {
     static func validate(_ hit: KnowledgeHit, source: KnowledgeSource) async throws -> URL {
         try Task.checkCancellation()
         let changed = KnowledgeIssue("문서가 변경되었거나 원문이 없습니다. 저장소를 갱신한 뒤 다시 선택하세요.")
-        guard hit.sourceID == source.id, let database = try KnowledgeIndexDatabase(source, writing: false) else {
+        guard !source.paused, source.retrieval != .hybrid || source.usesHybrid,
+              hit.sourceID == source.id, let database = try KnowledgeIndexDatabase(source, writing: false) else {
             throw changed
         }
         let root = try await KnowledgeVolume.resolve(source.folder)
@@ -308,8 +343,15 @@ enum KnowledgeIndex {
         guard try database.contains(hit, file: current, snapshot: stamp) else { throw changed }
         let data = try await read(current, source: source, root: root, snapshot: stamp)
         let sha = current.revision(data)
-        guard source.usesLegacyIndex ? hit.revision.hasPrefix(sha + ":") : hit.revision == sha,
+        guard (source.usesLegacyIndex || source.usesHybrid) ? hit.revision.hasPrefix(sha + ":") : hit.revision == sha,
               try await snapshot(source, root: root) == stamp else { throw changed }
+        if source.usesHybrid && !source.usesLegacyIndex {
+            // The local cache cannot attest to its own contents. Reproduce the
+            // selected passage from the verified bytes before citing it.
+            let passages = try KnowledgeIndexExcerpt.extract(data, format: current.format, structured: true)
+            guard passages.indices.contains(hit.offset), passages[hit.offset].body == hit.text,
+                  passages[hit.offset].location == hit.location, legacyRevision(sha, passages) == hit.revision else { throw changed }
+        }
         try Task.checkCancellation()
         return root.url.appendingPathComponent(hit.relative)
     }

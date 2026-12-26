@@ -37,6 +37,8 @@ struct KnowledgeSource: Codable, Identifiable, Equatable, Sendable {
     var paused = false
     // Absent in catalogs made before existing indexes could be connected.
     var legacyIndex: Bool?
+    var retrieval: RetrievalMode?
+    var usesHybrid: Bool { retrieval == .hybrid && !metadataOnly && policy != .blocked }
     var usesLegacyIndex: Bool { legacyIndex == true && !metadataOnly }
 
     func needsRebuild(from old: Self) -> Bool {

@@ -72,6 +72,8 @@ struct KnowledgeSources: View {
     @ViewBuilder private func summary(_ source: KnowledgeSource) -> some View {
         let id = source.id
         if let status = library.status[id], status != "연결됨", !status.isEmpty { WBNotice(status) }
+        LabeledContent("검색 방식", value: (source.retrieval ?? .keyword).rawValue)
+        if source.retrieval == .vault { WBNotice(RetrievalMode.vaultContract) }
         if let report = library.progress[id] {
             HStack { ProgressView().controlSize(.small); Text("확인 \(report.scanned) · 색인 \(report.indexed) · 제외 \(report.skipped)"); Spacer(); Button("중단") { library.cancel(id) } }
         }
@@ -102,6 +104,13 @@ struct KnowledgeSources: View {
             Spacer()
             Menu("관리") {
                 Button("저장소 설정…") { editing = source }
+                if source.usesHybrid {
+                    Button("이전 키워드 색인으로 복귀") {
+                        var previous = source
+                        previous.retrieval = .keyword
+                        editing = previous
+                    }
+                }
                 Button("폴더 다시 승인…") { choose(source) }
                 Divider()
                 Button("색인 비우기…", role: .destructive) { remove = false; deleting = source }
@@ -163,6 +172,15 @@ private struct KnowledgeSourceEditor: View {
                         ForEach(KnowledgePolicy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }.disabled(draft.metadataOnly)
                     Toggle("민감한 폴더 · 파일명만 색인", isOn: $draft.metadataOnly)
+                    Picker("검색 방식", selection: Binding(get: { draft.retrieval ?? .keyword }, set: { draft.retrieval = $0 })) {
+                        ForEach(RetrievalMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    if draft.retrieval == .vault { WBNotice(RetrievalMode.vaultContract) }
+                    if draft.retrieval == .hybrid {
+                        if !draft.usesHybrid { WBNotice("혼합 검색에는 본문 색인과 이 Mac 모델 이용 권한이 필요합니다.") }
+                        Text("\(RetrievalEncoder.label) · 이 Mac에서만 처리 · 외부 반출 없음. 기존 키워드 색인은 보존하며 색인 비우기는 두 색인을 모두 삭제합니다.").font(.caption)
+                        Text("Markdown 절·표·코드 / PDF 텍스트(스캔 제외) · Office·HWPX·OCR은 기존 지식 색인의 추출문만 사용하며 표 구조와 인식 품질은 원문 대조 필요").font(.caption)
+                    }
                     Toggle("기존 지식 색인 · index/ks.db", isOn: Binding(
                         get: { draft.usesLegacyIndex },
                         set: { enabled in
@@ -192,6 +210,11 @@ private struct KnowledgeSourceEditor: View {
                     }
                     if let result {
                         Text("대상 \(result.indexed)개 · 제외 \(result.skipped)개 · 예상 공간 \(ByteCountFormatter.string(fromByteCount: result.bytes, countStyle: .file))").bold()
+                        if draft.usesHybrid {
+                            let chunks = max(Int64(result.indexed), result.bytes / 4000)
+                            let estimate = result.bytes + chunks * 8192
+                            Text("혼합 색인 예상 \(ByteCountFormatter.string(fromByteCount: estimate, countStyle: .file)) · 약 \(max(1, chunks / 10))초 (초당 10구간 가정, 네트워크 시간 별도)").font(.caption)
+                        }
                         ForEach(result.failures.indices, id: \.self) { i in Text(verbatim: result.failures[i]).font(.caption) }
                     }
                     if !message.isEmpty { Text(message).foregroundStyle(.red) }
@@ -201,8 +224,8 @@ private struct KnowledgeSourceEditor: View {
                 Button("취소") { task?.cancel(); dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
                 Spacer()
                 if task != nil { ProgressView().controlSize(.small) }
-                Button(result == nil ? "색인 범위 확인" : "저장 및 색인 시작") { submit() }
-                    .buttonStyle(.borderedProminent).disabled(task != nil || draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button(result == nil ? "색인 범위 확인" : (draft.usesHybrid ? "혼합 색인 승인 및 시작" : "저장 및 색인 시작")) { submit() }
+                    .buttonStyle(.borderedProminent).disabled(task != nil || (draft.retrieval == .hybrid && !draft.usesHybrid) || draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }.padding(20).frame(minWidth: 500, idealWidth: 560, minHeight: 470, idealHeight: 610)
         .onChange(of: draft) { result = nil; message = "" }

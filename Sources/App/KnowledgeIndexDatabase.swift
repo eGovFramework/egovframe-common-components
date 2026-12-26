@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 import SQLite3
 
@@ -5,6 +6,7 @@ import SQLite3
 // can retire unseen files; previously committed batches survive interruptions.
 final class KnowledgeIndexDatabase {
     private let handle: OpaquePointer
+    private lazy var encoder = RetrievalEncoder()
     private static let stride = 1_000_000
     private static let directory = "indexes"
     private static func folder(_ source: KnowledgeSource) -> URL {
@@ -19,7 +21,7 @@ final class KnowledgeIndexDatabase {
 
     init?(_ source: KnowledgeSource, writing: Bool) throws {
         var directory = Self.folder(source)
-        let file = directory.appendingPathComponent("search.sqlite")
+        let file = directory.appendingPathComponent(source.usesHybrid ? "hybrid.sqlite" : "search.sqlite")
         if writing {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
@@ -48,6 +50,11 @@ final class KnowledgeIndexDatabase {
                 );
                 CREATE INDEX IF NOT EXISTS identity_index ON files(identity);
                 CREATE VIRTUAL TABLE IF NOT EXISTS excerpts USING fts5(title,body,location UNINDEXED,tokenize='trigram');
+                CREATE TABLE IF NOT EXISTS embeddings(
+                    segment INTEGER NOT NULL, model TEXT NOT NULL, vector BLOB NOT NULL,
+                    PRIMARY KEY(segment,model)
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS ready(model TEXT PRIMARY KEY);
                 CREATE TEMP TABLE seen(n INTEGER PRIMARY KEY);
                 CREATE TEMP TABLE failures(relative TEXT PRIMARY KEY);
                 """)
@@ -91,6 +98,7 @@ final class KnowledgeIndexDatabase {
     }
 
     func begin() throws { try execute("BEGIN IMMEDIATE") }
+    func readSnapshot() throws { try execute("BEGIN") }
     func commit() throws {
         try Task.checkCancellation()
         try execute("COMMIT")
@@ -134,6 +142,7 @@ final class KnowledgeIndexDatabase {
 
     private func discardExcerpts(_ number: Int64) throws {
         let base = number * Int64(Self.stride)
+        try execute("DELETE FROM embeddings WHERE segment >= \(base) AND segment < \(base + Int64(Self.stride))")
         try execute("DELETE FROM excerpts WHERE rowid >= \(base) AND rowid < \(base + Int64(Self.stride))")
     }
 
@@ -160,6 +169,107 @@ final class KnowledgeIndexDatabase {
                       [title, excerpt.body, excerpt.location])
         }
         try mark(number)
+    }
+
+    // Embeddings share the FTS segment's transaction and source-scoped rowid.
+    // Replacement deletes every model's old segment, including interrupted builds.
+    func embed(_ file: KnowledgeIndexFile) throws {
+        let model = encoder.revision
+        try query("""
+            SELECT excerpts.rowid, body, location FROM files JOIN excerpts
+              ON excerpts.rowid BETWEEN n * \(Self.stride) AND (n+1)*\(Self.stride)-1
+            WHERE identity=? AND relative=? AND n IN seen AND metadata=0
+              AND NOT EXISTS (SELECT 1 FROM embeddings WHERE segment=excerpts.rowid AND model=?)
+            """, [file.identity, file.relative, model]) { row in
+            try Task.checkCancellation()
+            let vector = encoder.encode(text(row, 2) + "\n" + text(row, 1))
+            var statement: OpaquePointer?
+            try check(sqlite3_prepare_v2(handle, "INSERT INTO embeddings VALUES(?,?,?)", -1, &statement, nil))
+            defer { sqlite3_finalize(statement) }
+            try check(sqlite3_bind_int64(statement, 1, sqlite3_column_int64(row, 0)))
+            try check(sqlite3_bind_text(statement, 2, model, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)))
+            try vector.withUnsafeBytes { bytes in
+                defer { sqlite3_clear_bindings(statement) }
+                try check(sqlite3_bind_blob(statement, 3, bytes.baseAddress, Int32(bytes.count), nil))
+                let code = sqlite3_step(statement)
+                if code != SQLITE_DONE { try check(code) }
+            }
+            return true
+        }
+    }
+
+    func publish(_ source: KnowledgeSource) throws {
+        if source.usesHybrid {
+            try query("INSERT OR REPLACE INTO ready VALUES(?)", [encoder.revision])
+            try query("DELETE FROM ready WHERE model<>?", [encoder.revision])
+            try query("DELETE FROM embeddings WHERE model<>?", [encoder.revision])
+        } else {
+            try execute("DELETE FROM ready; DELETE FROM embeddings")
+        }
+    }
+
+    struct IndexedFile {
+        let id: UUID
+        let relative: String
+        let identity: String
+        let stamp: String
+    }
+
+    func scope(since: Date?, format: String, documentIDs: Set<UUID>?) throws -> [IndexedFile] {
+        var rows: [IndexedFile] = []
+        try query("SELECT id,relative,identity,stamp,modified,format FROM files WHERE metadata=0") { row in
+            guard let id = UUID(uuidString: text(row, 0)), documentIDs?.contains(id) != false,
+                  since.map({ sqlite3_column_double(row, 4) >= $0.timeIntervalSince1970 }) ?? true,
+                  format.isEmpty || text(row, 5) == KnowledgeIndexFile.format(format) else { return true }
+            rows.append(IndexedFile(id: id, relative: text(row, 1), identity: text(row, 2), stamp: text(row, 3)))
+            return true
+        }
+        return rows
+    }
+
+    // nil means no complete, compatible vector space. SQL/access failures
+    // propagate instead of silently widening the search.
+    func semantic(_ source: KnowledgeSource, query search: String, ids: Set<UUID>, limit: Int) throws -> [Candidate]? {
+        var available = false
+        try query("SELECT 1 FROM sqlite_master WHERE name='ready' AND type='table'") { _ in available = true; return false }
+        guard available else { return nil }
+        available = false
+        try query("SELECT 1 FROM ready WHERE model=?", [encoder.revision]) { _ in available = true; return false }
+        guard available else { return nil }
+        let vector = encoder.encode(search)
+        guard vector.contains(where: { $0 != 0 }) else { return nil }
+        var top: [(score: Float, segment: Int64)] = []
+        var corrupt = false
+        try query("""
+            SELECT segment, vector FROM files CROSS JOIN embeddings
+            WHERE id IN (SELECT value FROM json_each(?)) AND metadata=0 AND model=?
+              AND segment BETWEEN n * \(Self.stride) AND (n+1)*\(Self.stride)-1
+            """, [String(decoding: try JSONEncoder().encode(ids), as: UTF8.self), encoder.revision]) { row in
+            try Task.checkCancellation()
+            guard sqlite3_column_bytes(row, 1) == vector.count * MemoryLayout<Float>.size,
+                  let data = sqlite3_column_blob(row, 1) else { corrupt = true; return false }
+            var score: Float = 0
+            vDSP_dotpr(vector, 1, data.assumingMemoryBound(to: Float.self), 1, &score, vDSP_Length(vector.count))
+            guard score.isFinite, abs(score) < 1.001 else { corrupt = true; return false }
+            if score >= 0.24 && (top.count < limit || score > top.last!.score) {
+                let index = top.firstIndex { $0.score < score } ?? top.count
+                top.insert((score, sqlite3_column_int64(row, 0)), at: index)
+                if top.count > limit { top.removeLast() }
+            }
+            return true
+        }
+        guard !corrupt else { return nil }
+        var rows: [Candidate] = []
+        try query("""
+            SELECT files.id,relative,revision,location,body,excerpts.rowid % \(Self.stride),modified,identity,stamp
+            FROM json_each(?) AS ranked JOIN excerpts ON excerpts.rowid=ranked.value
+            JOIN files ON files.n=excerpts.rowid / \(Self.stride) ORDER BY ranked.key
+            """,
+            [String(decoding: try JSONEncoder().encode(top.map(\.segment)), as: UTF8.self)]) { row in
+            rows.append(try candidate(source, row))
+            return true
+        }
+        return rows
     }
 
     func retireMissing() throws {
@@ -222,14 +332,18 @@ final class KnowledgeIndexDatabase {
             FROM files JOIN excerpts ON \(join) WHERE \(predicates.joined(separator: " AND "))
             ORDER BY \(order) LIMIT \(count) OFFSET \(start)
             """, bindings) { row in
-            guard let id = UUID(uuidString: text(row, 0)) else { throw KnowledgeIssue("문서 ID가 손상되었습니다.") }
-            let hit = KnowledgeHit(sourceID: source.id, documentID: id, relative: text(row, 1), revision: text(row, 2),
-                                   location: text(row, 3), text: text(row, 4), offset: Int(sqlite3_column_int(row, 5)),
-                                   modified: Date(timeIntervalSince1970: sqlite3_column_double(row, 6)))
-            candidates.append(Candidate(hit: hit, identity: text(row, 7), stamp: text(row, 8)))
+            candidates.append(try candidate(source, row))
             return true
         }
         return candidates
+    }
+
+    private func candidate(_ source: KnowledgeSource, _ row: OpaquePointer) throws -> Candidate {
+        guard let id = UUID(uuidString: text(row, 0)) else { throw KnowledgeIssue("문서 ID가 손상되었습니다.") }
+        let hit = KnowledgeHit(sourceID: source.id, documentID: id, relative: text(row, 1), revision: text(row, 2),
+                               location: text(row, 3), text: text(row, 4), offset: Int(sqlite3_column_int(row, 5)),
+                               modified: Date(timeIntervalSince1970: sqlite3_column_double(row, 6)))
+        return Candidate(hit: hit, identity: text(row, 7), stamp: text(row, 8))
     }
 
     func passage(sourceID: UUID, documentID: UUID, revision: String, offset: Int, location: String) throws -> KnowledgeHit? {

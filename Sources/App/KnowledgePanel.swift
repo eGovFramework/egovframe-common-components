@@ -38,6 +38,7 @@ struct KnowledgePanel: View {
         }
         .sheet(isPresented: $basket) {
             KnowledgeEvidencePanel(evidence: library.evidence, store: store, projects: projects,
+                intent: library.searched?.intent ?? .question, feedback: library.feedback,
                 validate: library.validate, remove: library.removeEvidence, navigate: navigate, linked: library.link)
         }
         .sheet(item: $library.preview) { hit in
@@ -75,7 +76,7 @@ private struct KnowledgeSearch: View {
         var indexes: [String: Int] = [:]
         var result: [[KnowledgeHit]] = []
         for hit in rows {
-            let key = hit.text.isEmpty ? hit.id : "\(hit.revision):\(hit.offset)"
+            let key = hit.text.isEmpty ? hit.id : "\(hit.sourceID):\(hit.revision):\(hit.offset)"
             if let i = indexes[key] { result[i].append(hit) }
             else { indexes[key] = result.count; result.append([hit]) }
         }
@@ -84,11 +85,36 @@ private struct KnowledgeSearch: View {
     var body: some View {
         Section {
             HStack {
+                if !browsing {
+                    Picker("목적", selection: $filter.intent) {
+                        ForEach(RetrievalIntent.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.fixedSize()
+                }
                 TextField("문서 검색", text: $filter.query, prompt: Text("파일명 또는 본문")).onSubmit(search)
                 Button("검색", action: search).buttonStyle(.borderedProminent)
                 Button("초기화") { filter = KnowledgeFilter(); search() }
             }
             if browsing { filters } else { DisclosureGroup("검색 범위와 필터") { filters } }
+            if filter.intent != .find {
+                Text("구절을 근거 바구니에 담아 \(filter.intent.rawValue)을 진행하세요. 검색은 생성 모델을 호출하지 않습니다.").font(.caption)
+            }
+            ForEach(library.sources) { source in
+                if let status = library.retrievalStatus[source.id] { Text("\(source.name) · \(status)").font(.caption) }
+                if source.usesHybrid, library.results[source.id] != nil,
+                   let applied = library.searched, !applied.query.allSatisfy(\.isWhitespace) {
+                    DisclosureGroup("\(source.name) · 검색 품질 평가") {
+                        Text("검색 결과의 ‘정답으로 평가’ 또는 아래 무응답 기준으로 같은 판본을 세 번 검색합니다. 이번 연결 중 누적 · 생성 비용 없음.")
+                        Button("정답 없는 질문으로 평가") { library.evaluate(source, expected: nil) }
+                        if let report = library.evaluations[source.id] {
+                            ForEach(RetrievalStage.allCases, id: \.self) { stage in
+                                Text(report.summary(stage)).monospacedDigit()
+                            }
+                            Text("색인 \(ByteCountFormatter.string(fromByteCount: report.bytes, countStyle: .file)) · 앱 최대 메모리 \(ByteCountFormatter.string(fromByteCount: report.peakMemory, countStyle: .memory))")
+                            Text("정확 ID·짧은 검색의 품질이나 지연이 개선되지 않으면 저장소 관리에서 이전 키워드 색인으로 복귀하세요.")
+                        }
+                    }.font(.caption)
+                }
+            }
             if let applied = library.searched {
                 let labels = filterLabels(applied)
                 if !labels.isEmpty {
@@ -149,6 +175,7 @@ private struct KnowledgeSearch: View {
     private func filterLabels(_ value: KnowledgeFilter) -> [String] {
         var labels: [String] = []
         if let id = value.source { labels.append(library.sources.first { $0.id == id }?.name ?? "이전 저장소") }
+        if let scope = value.modelScope { labels.append(scope == .local ? "이 Mac 모델용" : "원격 승인 가능") }
         if !value.project.isEmpty { labels.append(projects.first { $0.path == value.project }?.name ?? "이전 프로젝트") }
         if let id = value.sprint { labels.append(store.data.sprints.first { $0.id == id }?.title ?? "이전 스프린트") }
         if !value.format.isEmpty { labels.append(value.format == "ocr" ? "이미지 OCR" : value.format.uppercased()) }
@@ -177,6 +204,11 @@ private struct KnowledgeSearch: View {
             ForEach(library.sources) { Text($0.name).tag(Optional($0.id)) }
         }
         KnowledgeLinks(projects: projects, sprints: store.data.sprints, project: $filter.project, sprint: $filter.sprint, filtering: true)
+        Picker("허용 범위", selection: $filter.modelScope) {
+            Text("직접 열람 · 이 Mac").tag(KnowledgePolicy?.none)
+            Text("이 Mac 모델용").tag(Optional(KnowledgePolicy.local))
+            Text("원격 승인 가능한 자료만").tag(Optional(KnowledgePolicy.any))
+        }
         Picker("파일 형식", selection: $filter.format) {
             Text("전체").tag(""); Text("PDF").tag("pdf"); Text("Markdown").tag("md"); Text("TXT").tag("txt")
             Text("DOCX").tag("docx"); Text("HWPX").tag("hwpx"); Text("PPTX").tag("pptx")
@@ -190,7 +222,7 @@ private struct KnowledgeSearch: View {
             Text("전체").tag("")
             ForEach(Set(library.catalog.marks.values.map(\.collection)).subtracting([""]).sorted(), id: \.self) { Text($0).tag($0) }
         }
-        TextField("저장소·문서 태그", text: $filter.tag).onSubmit(search)
+        TextField("전문 분야 · 저장소·문서 태그", text: $filter.tag).onSubmit(search)
         Toggle("즐겨찾기만", isOn: $filter.favorite)
         Button("필터 적용", action: search)
     }
@@ -215,6 +247,10 @@ private struct KnowledgeSearch: View {
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("미리보기·분류") { perform(hit) { _ in library.preview = hit } }
+                if let source = library.sources.first(where: { $0.id == hit.sourceID }), source.usesHybrid,
+                   let applied = library.searched, !applied.query.allSatisfy(\.isWhitespace) {
+                    Button("정답으로 평가") { library.evaluate(source, expected: hit) }
+                }
                 if !hit.text.isEmpty {
                     let added = library.evidence.contains { $0.id == hit.id }
                     Button(added ? "근거 빼기" : "근거 담기") {

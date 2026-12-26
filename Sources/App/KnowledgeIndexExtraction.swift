@@ -69,7 +69,7 @@ struct KnowledgeIndexExcerpt {
     let location: String
     let body: String
 
-    static func extract(_ data: Data?, format: String) throws -> [Self] {
+    static func extract(_ data: Data?, format: String, structured: Bool = false) throws -> [Self] {
         guard let data else { return [Self(location: "파일명", body: "")] }
         var excerpts: [Self] = []
         if format == "pdf" {
@@ -86,7 +86,8 @@ struct KnowledgeIndexExcerpt {
                     guard let text = item.string else { return }
                     remaining -= text.utf8.count
                     guard remaining >= 0 else { throw KnowledgeIssue("PDF 추출 본문 32 MB 초과") }
-                    try append(text, page: page + 1, to: &excerpts)
+                    if structured { try sections(text, page: page + 1, to: &excerpts) }
+                    else { try append(text, page: page + 1, to: &excerpts) }
                 }
             }
             guard !excerpts.isEmpty else { throw KnowledgeIssue("텍스트 없음 (스캔 PDF는 OCR 미지원)") }
@@ -94,19 +95,71 @@ struct KnowledgeIndexExcerpt {
             guard !data.contains(0), let text = String(data: data, encoding: .utf8) else {
                 throw KnowledgeIssue("UTF-8 텍스트 아님")
             }
-            try append(text, page: nil, to: &excerpts)
+            if structured { try sections(text, page: nil, to: &excerpts) }
+            else { try append(text, page: nil, to: &excerpts) }
             guard !excerpts.isEmpty else { throw KnowledgeIssue("빈 문서") }
         }
         return excerpts
     }
 
+    // Section labels are location metadata, not invented text inside quotes.
+    // Keep table captions, units and footnotes together, and never break fences.
+    private static func sections(_ text: String, page: Int?, to excerpts: inout [Self]) throws {
+        let normalized = text.precomposedStringWithCanonicalMapping
+        guard !normalized.utf8.contains(0) else { throw KnowledgeIssue("잘못된 텍스트") }
+        var heading = "", block = "", fence = ""
+        var first = 1, lineNumber = 0
+        var table = false
+        func flush() throws {
+            guard !block.isEmpty else { return }
+            defer { block = ""; table = false }
+            if table || !fence.isEmpty {
+                guard block.utf8.count <= 256 * 1024 else { throw KnowledgeIssue("표·코드 블록 256 KiB 초과") }
+                guard excerpts.count < 100_000 else { throw KnowledgeIssue("문서 발췌 구간 10만 개 초과") }
+                let prefix = page.map { "\($0)쪽 · " } ?? ""
+                excerpts.append(Self(location: prefix + heading + "\(first)행 · " + (table ? "표" : "코드"), body: block))
+            } else {
+                try append(block, page: page, to: &excerpts, first: first, heading: heading)
+            }
+        }
+        var start = normalized.startIndex
+        while start < normalized.endIndex {
+            try Task.checkCancellation()
+            let end = normalized[start...].firstIndex(where: \.isNewline).map { normalized.index(after: $0) } ?? normalized.endIndex
+            let line = normalized[start..<end]
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            lineNumber += 1
+            if !fence.isEmpty {
+                block += line
+                if trimmed.hasPrefix(fence) { try flush(); fence = "" }
+            } else {
+                let code = trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~")
+                let title = trimmed.hasPrefix("#") && trimmed.drop(while: { $0 == "#" }).first == " "
+                let row = trimmed.contains("|") || trimmed.contains("\t")
+                let footnote = trimmed.hasPrefix("[^") || trimmed.hasPrefix("※") || trimmed.hasPrefix("*") || trimmed.hasPrefix("단위")
+                if code || title || (trimmed.isEmpty && !table) || (table && !row && !footnote && !trimmed.isEmpty) {
+                    try flush()
+                }
+                if title { heading = String(trimmed.prefix(80)) + " · " }
+                if code { fence = String(trimmed.prefix(3)) }
+                if !trimmed.isEmpty || table {
+                    if block.isEmpty { first = lineNumber }
+                    table = table || (!code && row)
+                    block += line
+                }
+            }
+            start = end
+        }
+        try flush()
+    }
+
     // Prefer complete lines. Only long single lines get overlapping windows,
     // so an identifier split at the boundary can still be found and quoted.
-    private static func append(_ text: String, page: Int?, to excerpts: inout [Self]) throws {
+    private static func append(_ text: String, page: Int?, to excerpts: inout [Self], first: Int = 1, heading: String = "") throws {
         let normalized = text.precomposedStringWithCanonicalMapping
         guard !normalized.utf8.contains(0) else { throw KnowledgeIssue("잘못된 텍스트") }
         var start = normalized.startIndex
-        var firstLine = 1
+        var firstLine = first
         while start != normalized.endIndex {
             try Task.checkCancellation()
             let window = normalized.index(start, offsetBy: 600, limitedBy: normalized.endIndex) ?? normalized.endIndex
@@ -125,7 +178,8 @@ struct KnowledgeIndexExcerpt {
             if slice.contains(where: { !$0.isWhitespace }) {
                 guard excerpts.count < 100_000 else { throw KnowledgeIssue("문서 발췌 구간 10만 개 초과") }
                 let lines = firstLine == lastLine ? "\(firstLine)행" : "\(firstLine)–\(lastLine)행"
-                excerpts.append(Self(location: page.map { "\($0)쪽" } ?? lines, body: String(slice)))
+                let location = page.map { "\($0)쪽" + (heading.isEmpty && first == 1 ? "" : " · " + heading + lines) } ?? heading + lines
+                excerpts.append(Self(location: location, body: String(slice)))
             }
             firstLine += breaks
             start = next
