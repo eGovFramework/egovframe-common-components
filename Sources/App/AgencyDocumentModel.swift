@@ -162,9 +162,9 @@ struct AgencyDraft: Codable, Equatable, Identifiable {
     func checkFiles(_ files: [AgencyFile]) throws {
         let allowed = form?.extensions.lowercased().split(separator: ",").map { String($0).cleaned }
         guard files.allSatisfy({ $0.safe && (allowed?.contains($0.ext) ?? true) }),
-              Set(files.map { $0.name.precomposedStringWithCanonicalMapping.lowercased() }).count == files.count,
+              AgencyDeliveryCheck.collisions(files.map(\.name)).isEmpty,
               Set(files.map(\.hash)).count == files.count, files.reduce(0, { $0 + $1.size }) <= (form?.maxMB ?? 20) * 1024 * 1024 else {
-            throw AgencyError("붙임의 중복·파일명·허용 확장자와 총 용량을 확인하세요.")
+            throw AgencyError("붙임의 중복·예약된 파일명·허용 확장자와 총 용량을 확인하세요. 대소문자나 전각 문자만 다른 이름도 구분되지 않을 수 있습니다.")
         }
     }
 }
