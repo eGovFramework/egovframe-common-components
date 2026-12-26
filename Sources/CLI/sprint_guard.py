@@ -83,6 +83,13 @@ def main(action, data):
     require(root.is_absolute() and root.resolve() == root and root.is_dir() and
             root not in (relay.w.HOME, Path('/')) and project in agent_hub.projects()[0] and
             portfolio.personal_project(root), '등록된 개인 프로젝트 경로와 분류를 확인하세요.')
+    if action in ('timeline','focus-run'):
+        import relay_timeline
+        require(relay.ROOT.resolve() == relay.ROOT, '협업 기록 경로를 확인하세요.')
+        db = relay.Journal(relay.ROOT/'sessions.sqlite3')
+        if action == 'focus-run':
+            return relay_timeline.focus(db,project,data['execution'])
+        return relay_timeline.timeline(db,project)
     if action == 'checkpoints':
         return checkpoints(project)
     require(action in ('plan', 'launch', 'resume-plan', 'resume'), '스프린트 실행 요청을 확인하세요.')

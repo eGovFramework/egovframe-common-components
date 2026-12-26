@@ -21,6 +21,7 @@ struct SprintDashboard: View {
             SprintQuickNote(store:store,projects:projects)
             MacReadinessSummary(navigate:navigate)
             SprintReminderControls(store:store)
+            SprintWorkspaceSettings()
         case .schedule:
             SprintSchedulePanel(store:store,projects:projects,navigate:navigate)
                 .disclosureGroupStyle(WBDisclosureStyle())

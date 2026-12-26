@@ -36,6 +36,15 @@ class Lab(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'상태 변경'):
                     plan().execute('solve-ask',approval['token'])
 
+    def test_restricted_model_is_rejected_before_project_evidence_lookup(self):
+        page = studio.Page('tokens')
+        page.model_a = 'github-copilot/gpt-5.6-luna-free-auto'
+        page.models = [dict(id=page.model_a)]
+        page.request = 'solve-ask'
+        with patch.object(lab_search,'retrieve') as retrieve, self.assertRaisesRegex(ValueError,'협업 권한'):
+            lab.personal(page)
+        retrieve.assert_not_called()
+
     def test_fresh_catalog_and_distinct_pair_required(self):
         page = studio.Page('tokens')
         page.models = [dict(id='a/one'),dict(id='b/one')]

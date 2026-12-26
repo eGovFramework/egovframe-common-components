@@ -133,6 +133,9 @@ enum SprintSchedule {
                 throw SprintIssue("승인 중이거나 변경된 작업입니다. 최신 상태에서 다시 열어 주세요.")
             }
             if original.project != task.project {
+                guard data.links(for: original).isEmpty else {
+                    throw SprintIssue("프로젝트를 변경하기 전에 작업 공간 연결을 해제하세요.")
+                }
                 guard task.externalID == nil || task.externalID != original.externalID else {
                     throw SprintIssue("프로젝트를 바꾸기 전에 기존 작업 참조를 해제하세요.")
                 }

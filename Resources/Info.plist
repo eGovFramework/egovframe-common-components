@@ -5,11 +5,12 @@
 <key>CFBundleIconFile</key><string>MaruMoon.icns</string>
 <key>CFBundleName</key><string>MARU WorkBench</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>117</string>
-<key>CFBundleShortVersionString</key><string>11.12.1</string>
+<key>CFBundleVersion</key><string>118</string>
+<key>CFBundleShortVersionString</key><string>11.13.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>CFBundleDevelopmentRegion</key><string>ko</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSAppleEventsUsageDescription</key><string>요청한 협업 실행의 터미널 창과 탭을 찾아 앞으로 가져옵니다. 터미널 내용이나 키 입력을 전송하지 않습니다.</string>
 <key>NSCalendarsWriteOnlyAccessUsageDescription</key><string>선택하고 승인한 스프린트 일정을 캘린더에 추가합니다.</string>
 <key>NSCalendarsFullAccessUsageDescription</key><string>선택한 캘린더에서 스프린트 일정과 겹치는 시간을 확인합니다.</string>
 <key>NSRemindersFullAccessUsageDescription</key><string>승인한 작업을 선택한 미리 알림 목록에 추가하고 중복 등록을 확인합니다.</string>

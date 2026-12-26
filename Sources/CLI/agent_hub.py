@@ -94,7 +94,7 @@ def status(include_models=True):
             restriction = str(exc) or '개발환경 네트워크 프로필을 확인하세요.'
         else:
             if include_models and paths['omp']:
-                models, model_issue = lab_inference.catalog(paths['omp'])
+                models, model_issue = lab_inference.collaboration_catalog(paths['omp'])
         running = running_task.result()
         rows, project_issue = project_task.result()
     tools = [dict(id=name,label=TOOLS[name],path=path,version=versions[name].result() if path else '',
@@ -152,6 +152,7 @@ def launch(args, token=None):
         models, error = lab_inference.catalog(binary)
         model = next((row for row in models if row['id']==selector), None)
         require(model, error or '사용 가능한 OMP 모델을 다시 선택하세요.')
+        w.require_collaboration(selector)
         environment = model.get('environment', 'unknown')
         if len(args)==5:
             require(args[4]==environment, '모델 환경이 변경되었습니다. 새로고침 후 모델을 다시 선택하세요.')

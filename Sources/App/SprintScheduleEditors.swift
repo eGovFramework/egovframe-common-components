@@ -144,6 +144,13 @@ struct SprintTaskEditor: View {
                     Text("프로젝트를 바꾸면 기존 체크포인트 연결이 해제됩니다.").foregroundStyle(.secondary)
                 }
                 TextField("작업 목표", text: $draft.title)
+                TextField("담당자 · 이 Mac에서만", text: Binding(get: { draft.assignee ?? "" }, set: {
+                    draft.assignee = $0.isEmpty ? nil : $0
+                }))
+                if let original, original.project != draft.project, !store.data.links(for: original).isEmpty {
+                    Text("프로젝트를 변경하려면 작업 상세에서 출처·워크트리·실행 연결을 먼저 해제하세요.")
+                        .foregroundStyle(.secondary)
+                }
                 TextField("완료 조건", text: $draft.criteria, axis: .vertical).lineLimit(1...5)
                 TextField("다음 행동", text: $draft.next, axis: .vertical).lineLimit(1...5)
                 if SprintSchedule.imported(original?.externalID), draft.externalID == original?.externalID {

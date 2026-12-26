@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -16,8 +17,9 @@ from contextlib import contextmanager
 
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
+import model_access
 import workbench as w
-from workbench import require
+from workbench import require, require_collaboration
 import relay_policy as policy
 import session_permissions as permissions
 from relay_journal import Journal
@@ -119,8 +121,9 @@ def snapshot(db, cfg, dashboard=False, refresh=False):
         return available(snap), metrics
 
 
-def routes(cfg, snap):
-    return {role:policy.select(cfg,snap,role) for role in ROLES}
+def _require_access(selectors):
+    permitted = model_access.checker('collaboration')
+    require(all(map(permitted,selectors)), '모델 협업 권한이 변경되었습니다. 전송 대상을 다시 확인하세요.')
 
 
 def scope_for(project, cfg, choices):
@@ -132,8 +135,8 @@ def scope_for(project, cfg, choices):
             '등록된 개인 프로젝트만 지원합니다. 경로와 프로젝트 분류를 확인하세요.')
     if cfg['mode']=='manual':
         require(all(model=='off' or choices[role] for role,model in cfg['roles'].items()),
-                '직접 지정한 모델을 사용할 수 없습니다. 로그인·예비량을 확인하거나 해당 역할을 끄세요.')
-    require(choices['lead'], '예비량을 충족하는 허용 모델이 없습니다. 로그인과 원격 추론 서버 연결을 확인하세요.')
+                '직접 지정한 모델을 사용할 수 없습니다. 협업 권한·로그인·예비량을 확인하거나 해당 역할을 끄세요.')
+    require(choices['lead'], '예비량을 충족하는 허용 모델이 없습니다. 협업 권한·로그인·원격 추론 서버 연결을 확인하세요.')
     allowed = {item['model']:item['id'] for group in choices.values() for item in group}
     info = root.stat()
     prefs = permissions.load()
@@ -143,7 +146,7 @@ def scope_for(project, cfg, choices):
                 allowed=allowed, targets={model:lab_inference.target(model) for model in allowed})
 
 
-def launch(db, cfg, project, terminal, token=None, resume=None, *, sprint_project=None):
+def launch(db, cfg, project, terminal, token=None, resume=None, *, sprint_project=None, timeline=True):
     import agent_hub, studio
     require(isinstance(terminal,str) and terminal in TERMINALS,'실행 터미널을 선택하세요.')
     binary = TERMINALS[terminal]
@@ -155,9 +158,11 @@ def launch(db, cfg, project, terminal, token=None, resume=None, *, sprint_projec
     sprint = sprint_project is not None
     if sprint:
         require(project == sprint_project, '체크포인트 프로젝트가 다릅니다.')
-    choices = routes(cfg, snapshot(db,cfg,refresh=sprint)[0])
+    choices = policy.routes(cfg, snapshot(db,cfg,refresh=sprint)[0])
     scope = scope_for(project,cfg,choices)
     scope['omp'] = omp
+    require(type(timeline) is bool,'실행 기록 설정을 확인하세요.')
+    scope['timeline'] = timeline
     lead = choices['lead'][0]
     if resume:
         old = read(ROOT/resume['id']/'scope.json')
@@ -195,11 +200,13 @@ def launch(db, cfg, project, terminal, token=None, resume=None, *, sprint_projec
     if sprint:
         message += f"\n구독 예비량 · {cfg['reserve']}%\n{details}"
     session_id = None
+    execution = secrets.token_hex(16) if timeline else None
     page = studio.Page('relay', Path(project))
     page.row('협업',project)
 
     def open_session():
         nonlocal session_id
+        _require_access(scope['allowed'])
         session = resume or db.new(project, lead['id'], lead['model'], cfg['checkpoint'])
         if session['checkpoint']:
             session_id = session['id']
@@ -217,9 +224,10 @@ def launch(db, cfg, project, terminal, token=None, resume=None, *, sprint_projec
                     require(db.get(session['id'])==session,'체크포인트가 변경되었습니다. 다시 확인하세요.')
                 require(not ticket.exists() or read(ticket)['expires']<time.time(),'이미 터미널에서 시작을 기다리는 세션입니다.')
                 try:
+                    receipt = dict(scope, execution=execution, terminal=terminal)
                     if not resume:
-                        store(folder/'scope.json',scope)
-                    store(ticket, dict(expires=time.time()+90,terminal=terminal,scope=scope))
+                        store(folder/'scope.json',receipt)
+                    store(ticket, dict(expires=time.time()+90,terminal=terminal,scope=receipt))
                     command.unlink(missing_ok=True)
                     with command.open('x') as f:
                         os.fchmod(f.fileno(),0o700)
@@ -228,7 +236,8 @@ def launch(db, cfg, project, terminal, token=None, resume=None, *, sprint_projec
                         w.run('/usr/bin/open','-na',app,'--args','-e','/bin/sh',command)
                     else:
                         w.run('/usr/bin/open','-a',app,command)
-                    db.record(session['id'],{'event':'approval'},approved=True)
+                    db.record(session['id'],dict(event='approval',execution=execution,terminal=terminal,
+                                                 identity=scope['identity']),approved=True)
                     opened = True
                 finally:
                     if not opened:
@@ -244,9 +253,16 @@ def launch(db, cfg, project, terminal, token=None, resume=None, *, sprint_projec
 
     page.action('run','시작',message,open_session,[scope,terminal,resume])
     result = page.execute('run',token)
-    if sprint and token:
-        result['checkpoint'] = session_id
+    if token:
+        result['execution'] = execution
+        if sprint:
+            result['checkpoint'] = session_id
     return result
+
+
+def single_model(model, *, predictions=False):
+    """Pin auxiliary roles and disable cross-model retries outside managed sessions."""
+    return overlay(policy.defaults(),dict.fromkeys(ROLES,()),model,[model],predictions=predictions)
 
 
 def overlay(cfg, choices, model, allowed, *, predictions):
@@ -342,7 +358,7 @@ def attach(db, cfg, sid):
     with approved_session(db,folder,sid) as (session,scope):
         project = session['project']
         personal()
-        choices = routes(cfg,snapshot(db,cfg,refresh='sprint' in scope)[0])
+        choices = policy.routes(cfg,snapshot(db,cfg,refresh='sprint' in scope)[0])
         actual = scope_for(project,cfg,choices)
         if 'sprint' in scope:
             import sprint_guard
@@ -357,10 +373,15 @@ def attach(db, cfg, sid):
             model = choices['lead'][0]['model']
         binary = agent_hub.executable('omp')
         require(binary==scope['omp'] and os.access(binary,os.X_OK),'OMP 설치 상태를 확인하세요.')
+        scope.update(allowed=actual['allowed'], targets=actual['targets'])
+        if scope.get('execution') and os.isatty(0):
+            scope.update(tty=os.ttyname(0), owner=os.getpid())
         store(folder/'scope.json',scope)
         (folder/'delegations.json').unlink(missing_ok=True)
         env = {k:v for k,v in os.environ.items() if k in ('HOME','PATH','USER','LOGNAME','SHELL','TERM','TERM_PROGRAM','COLORTERM','TMPDIR','LANG','SSH_AUTH_SOCK','LC_CTYPE')}
         env.update(MARU_RELAY_ID=sid,MARU_RELAY_CLI=str(BASE/'maru'),MARU_RELAY_PROJECT=project)
+        if scope.get('execution'):
+            env['MARU_RELAY_EXECUTION'] = scope['execution']
         mode = scope['permission']
         env['MARU_RELAY_PERMISSION'] = mode
         if 'antigravity' in actual['allowed'].values():
@@ -376,6 +397,7 @@ def attach(db, cfg, sid):
                     '--no-judge','--no-spotlight','--no-title','--service-tier','none',*permissions.arguments('omp',mode,managed=True)]
             if set(actual['allowed'].values())=={'local'}:
                 args += ['--offline','--no-skills','--only-mcp','maru-local-none']
+            _require_access(actual['allowed'])
             code = subprocess.call(args,cwd=project,env=env)
         if session['checkpoint']:
             import sprint_guard
@@ -395,12 +417,23 @@ def clear_files(folder):
 
 
 def event(db,cfg,sid,data):
-    import ops
     folder = ROOT/sid
     session = db.get(sid)
     project = session['project']
     require(data['project']==project, '다른 프로젝트로 인계할 수 없습니다.')
     scope = read(folder/'scope.json')
+    if 'parent' in data:
+        from relay_timeline import active, observe
+        require(data['parent'] == scope.get('execution') and scope.get('execution') and active(folder),
+                '실행 승인이 변경되었습니다.')
+    reply = _route_event(db,cfg,sid,data,session,folder,project,scope)
+    if 'parent' in data:
+        observe(db,sid,folder,session,data,reply)
+    return reply
+
+
+def _route_event(db,cfg,sid,data,session,folder,project,scope):
+    import ops
     action = data['event']
     role = data.get('role','lead')
     require(role in ROLES,'지원하지 않는 역할입니다.')
@@ -423,7 +456,14 @@ def event(db,cfg,sid,data):
     require(root.resolve()==root and [info.st_dev,info.st_ino]==scope['identity'], '프로젝트 경로가 변경되었습니다.')
     if action in ('check','rejected'):
         import lab_inference
+        if action == 'check':
+            prefs = permissions.load()
+            require(permissions.effective(project,prefs) == scope.get('permission') and
+                    (not scope.get('predictions') or permissions.predictions_enabled(prefs)),
+                    '세션 권한 또는 자동 완성 설정이 변경되었습니다. 다시 승인하세요.')
         require(provider and lab_inference.target(selector)==scope['targets'][selector], '승인되지 않은 전송 대상입니다.')
+        if action=='check':
+            require_collaboration(selector)
         if role=='lead':
             require(selector==session['model'], '진행 중인 작업과 모델이 다릅니다.')
         else:
@@ -437,7 +477,7 @@ def event(db,cfg,sid,data):
                     require(re.fullmatch('[0-9a-f]{64}',key),'위임 ID 확인 필요')
                     assigned = bindings.get(data['definition'])
                     require(assigned and assigned['model']==selector,'위임 모델을 확인하세요.')
-                    bindings[key] = assigned
+                    bindings[key] = dict(assigned,runtime=True)
                     store(delegations,bindings)
                 require(assigned,'위임 기록을 확인하세요.')
                 if action=='check' and data.get('fallbackFrom'):
@@ -445,13 +485,12 @@ def event(db,cfg,sid,data):
                             selector in assigned['remaining'] and assigned['role']==role,
                             '승인된 대체 모델이 아닙니다.')
                     snap,_ = snapshot(db,cfg)
-                    require(any(row['model']==selector for row in policy.select(cfg,snap,role)),
+                    require(any(row['model']==selector for row in policy.select(cfg,snap,role,scope=scope['allowed'])),
                             '대체 모델의 잔여량과 연결을 확인하세요.')
                     # OMP can skip a provider in cooldown. Consume the whole prefix
                     # so no failed, skipped, or previously used model can be revisited.
                     chain = assigned['remaining']
-                    assigned = bindings[key] = dict(role=role,model=selector,
-                                                     remaining=chain[chain.index(selector)+1:])
+                    assigned = bindings[key] = dict(assigned,model=selector,remaining=chain[chain.index(selector)+1:])
                     store(delegations,bindings)
                 require(assigned['model']==selector, '위임한 모델과 실행 모델이 다릅니다.')
                 role = assigned['role']
@@ -477,7 +516,9 @@ def event(db,cfg,sid,data):
             excluded[provider]=now+(300 if data['kind']=='limit' else 60)
             store(cooldown,excluded)
         snap, _ = snapshot(db,cfg,refresh=action=='failure')
-        candidates = [r for r in policy.select(cfg,snap,role,exclude=list(excluded)) if r['model'] in scope['allowed']]
+        permitted = model_access.checker('collaboration')
+        allowed = {m:p for m,p in scope['allowed'].items() if permitted(m)}
+        candidates = policy.select(cfg,snap,role,exclude=excluded,scope=allowed)
         main = role=='lead' and action!='subagent'
         current = next((r for r in candidates if r['model']==session['model']),None)
         if main and current:
@@ -499,9 +540,9 @@ def event(db,cfg,sid,data):
             store(delegations,bindings)
         else:
             db.record(sid,data,route=picked if changing else None)
-        return dict(model=picked['model'], priority=[r['model'] for r in candidates],allowed=list(scope['allowed']),
+        return dict(model=picked['model'], priority=[r['model'] for r in candidates],allowed=list(allowed),
                     automatic=cfg['automatic'],quiet=cfg['quiet'],review=cfg['review'],context=context,
-                    localOnly=set(scope['allowed'].values())=={'local'},concurrency=cfg['concurrency'],
+                    localOnly=set(allowed.values())=={'local'},concurrency=cfg['concurrency'],
                     notice=('인계 · '+picked['model']+' · '+picked['reason']) if changing else '')
 
 
@@ -525,9 +566,13 @@ def main(action,data,*,sprint_project=None):
             personal()
         except (ValueError,OSError):
             snap, metrics = relay_usage.unavailable(), db.metrics()
+            local_only = True
         else:
             snap, metrics = snapshot(db,cfg,dashboard=True,refresh=action=='status')
-        return dict(settings=cfg,snapshot=snap,routes=routes(cfg,snap),metrics=metrics,sessions=db.sessions())
+            local_only = cfg['mode']=='local'
+        choices = policy.routes(cfg,snap,dashboard=True)
+        relay_usage.attach_usage(snap,local_only=local_only)
+        return dict(settings=cfg,snapshot=snap,routes=choices,metrics=metrics,sessions=db.sessions())
     token = None
     if action in ('launch','resume','attach'):
         sweep()
@@ -535,7 +580,8 @@ def main(action,data,*,sprint_project=None):
         token = data.get('token')
         require(isinstance(token,str) and token,'실행 승인이 필요합니다.')
     if action in ('plan','launch'):
-        return launch(db,cfg,data['project'],data.get('terminal'),token,sprint_project=sprint_project)
+        return launch(db,cfg,data['project'],data.get('terminal'),token,sprint_project=sprint_project,
+                      timeline=data.get('timeline',True))
     sid = data['id']
     require(re.fullmatch('[a-f0-9]{32}',sid),'작업 기록을 확인하세요.')
     if action=='event':
@@ -550,7 +596,8 @@ def main(action,data,*,sprint_project=None):
             require(not ticket.exists() or read(ticket)['expires']<time.time(),'이미 터미널에서 시작을 기다리는 세션입니다.')
             session = db.get(sid)
             require(session['state'] in ('interrupted','completed'),'종료된 체크포인트만 이어서 할 수 있습니다.')
-        return launch(db,cfg,session['project'],data.get('terminal'),token,resume=session,sprint_project=sprint_project)
+        return launch(db,cfg,session['project'],data.get('terminal'),token,resume=session,sprint_project=sprint_project,
+                      timeline=data.get('timeline',True))
     require(action=='clear','협업 명령을 확인하세요.')
     db.get(sid)
     folder = ROOT/sid

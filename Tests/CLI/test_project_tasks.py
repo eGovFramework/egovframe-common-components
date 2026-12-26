@@ -46,6 +46,25 @@ class ProjectTasks(unittest.TestCase):
         self.assertEqual(rows['상태 확인']['status'],'paused')
         self.assertEqual(rows['임시']['kind'],'TODO')
 
+    def test_source_versions_distinguish_movement_from_line_reuse(self):
+        path = self.folder/'main.py'
+        text = 'private = 1\n# TODO: verify\npass\n'
+        path.write_text(text)
+        def item():
+            return t.local_tasks(self.folder)['rows'][0]
+        first = item()
+        self.assertEqual(first, item())
+        path.write_text('\n'+text)
+        moved = item()
+        self.assertNotEqual(first['fileRevision'], moved['fileRevision'])
+        self.assertNotEqual(first['id'], moved['id'])
+        self.assertEqual(first['contextHash'], moved['contextHash'])
+        path.write_text(text.replace('private = 1', 'private = 2'))
+        reused = item()
+        self.assertEqual(first['id'], reused['id'])
+        self.assertNotEqual(first['contextHash'], reused['contextHash'])
+        self.assertNotIn('private', json.dumps(reused))
+
     def test_spec_tasks_exclude_bundles_and_nested_repositories(self):
         plan = self.folder/'specs/007-issue-7/tasks.md'
         plan.parent.mkdir(parents=True)

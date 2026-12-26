@@ -1,8 +1,10 @@
 import SwiftUI
 
-struct ProjectTaskRow: Decodable, Identifiable {
+struct ProjectTaskRow: Decodable, Identifiable, Equatable {
     let id, kind, source, title, status, detail: String
     let closed: Bool
+    var fileRevision: String?
+    var contextHash: String?
 
     func matches(_ query: String) -> Bool {
         query.isEmpty || source.localizedCaseInsensitiveContains(query) || title.localizedCaseInsensitiveContains(query)
@@ -36,6 +38,8 @@ private struct ProjectTaskPanel: View {
     @EnvironmentObject private var sprint: SprintStore
     let project: Inventory.Project
     let navigate: (Int, String?) -> Void
+    @AppStorage("workspaceSourcesEnabled") private var sourcesEnabled = true
+    @ViewState private var review: SprintSource?
     @ViewState private var local: ProjectTaskList?
     @ViewState private var remote: ProjectTaskList?
     @ViewState private var draft = ProjectTaskEdit(revision: "")
@@ -78,6 +82,12 @@ private struct ProjectTaskPanel: View {
             }
         }
         .sheet(isPresented:$editing) { editor }
+        .sheet(item: $review) { item in
+            SprintSourceReview(store: sprint, source: item, baseline: sprint.data) { fresh in
+                local = fresh
+                if remote?.repo != fresh.repo { remote = nil }
+            }
+        }
         if let local {
             Section {
                 taskList(remote.map { local.rows + $0.rows } ?? local.rows)
@@ -216,6 +226,10 @@ private struct ProjectTaskPanel: View {
                             Text(verbatim:row.status).foregroundStyle(row.closed ? Color.teal : .indigo)
                         }.font(.caption)
                         if !row.detail.isEmpty { Text(verbatim:row.detail).font(.caption).foregroundStyle(.secondary) }
+                        if sourcesEnabled, let list = row.isGitHub ? remote : local {
+                            let item = SprintSource(project: project.path, row: row, list: list)
+                            SprintSourceBadge(store: sprint, source: item) { review = item }
+                        }
                     }.textSelection(.enabled)
                     Spacer()
                     Button("자료함에 추가", systemImage:"tray.and.arrow.down") {

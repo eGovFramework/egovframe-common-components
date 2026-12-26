@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lab_inference as lab
+import model_access
 import local_ai as ai
 import ops
 import network
@@ -40,11 +41,14 @@ def external_allowed(selector, config):
                         for key, value in os.environ.items()))
 
 
-def models(knowledge_project=None):
+def models(knowledge_project=None, *, expert=False, manage=False):
     # Registered servers do not need OMP installed. In particular, never send
     # local-only evidence through an agent with configurable provider routing.
     scope, external = knowledge_scope(knowledge_project) if knowledge_project is not None else (None, True)
-    choices, message = lab.catalog() if external else ([], '')
+    if manage:
+        choices, message = lab.catalog(include_public=True)
+    else:
+        choices, message = lab.catalog() if external else ([], '')
     result = []
     config = ai.catalog()[1]
     for name, item in config['providers'].items():
@@ -56,13 +60,22 @@ def models(knowledge_project=None):
             continue
         for model in item['models']:
             selector = name + '/' + model['id']
+            if not manage and model_access.restricted(selector, model.get('name', '')):
+                continue
             result.append(dict(id=selector, label=model['id'] + ' · ' + base,
                                location='이 Mac' if local else '원격 추론 서버',
                                approval=ops.digest([selector, item])))
+            if manage and model_access.restricted(selector, model.get('name', '')):
+                result[-1]['publicOnly'] = True
     for choice in choices:
         if not choice['id'].startswith('maru-') and (scope is None or external_allowed(choice['id'], config)):
             location = '외부 API · 요청별 과금 가능' if choice['id'].startswith(('meta/', 'nvidia/')) else '외부 구독 모델'
             result.append(dict(choice, location=location, approval=lab.target(choice['id'])))
+    if manage:
+        return dict(models=result, message=message)
+    area = 'sprint' if scope is None else ('expert' if expert else 'knowledge')
+    allowed = model_access.checker(area)
+    result = [row for row in result if allowed(row['id'])]
     if scope is not None:
         for row in result:
             row['approval'] = ops.digest([scope, row['approval']])
@@ -149,6 +162,13 @@ def generate(request):
     target = request['target']
     selector = target['id']
     provider, model = selector.split('/', 1)
+    area = 'sprint' if not knowledge else ('expert' if prompt.startswith(EXPLANATION_PREFIX) else 'knowledge')
+
+    def check_access():
+        if not model_access.permits(selector, area):
+            raise ai.ModelUnavailable('이 모델의 접근이 제한되었습니다. 모델 접근에서 허용 영역을 확인하세요.')
+
+    check_access()
     if knowledge:
         scope, external = knowledge_scope(project)
         require(target['location'] == '이 Mac' or external, '외부 모델 전송 권한 없음')
@@ -161,12 +181,14 @@ def generate(request):
     if provider.startswith('maru-'):
         item = ai.catalog()[1]['providers'][provider]
         approval = ops.digest([selector, item])
-        require(ai.owned(provider, item) and model in [m['id'] for m in item['models']] and
+        require(ai.owned(provider, item) and any(m['id'] == model and not model_access.restricted(selector, m.get('name', ''))
+                                                 for m in item['models']) and
                 target['approval'] == (ops.digest([scope, approval]) if knowledge else approval), '모델 설정 변경')
         base = item['baseUrl']
         local = urlsplit(base).hostname == ai.LOOP and urlsplit(base).port != 18765
         require(target['location'] == ('이 Mac' if local else '원격 추론 서버') and
                 (local or (project and request['localOnly'] is False)), '전송 범위 확인 필요')
+        check_access()
         answer = complete(base, model, item['apiKey'] != 'maru-local', prompt,
                           has_plan=request.get('hasPlan') is True, has_task=local and request.get('hasTask') is True)
     else:
@@ -184,6 +206,7 @@ def generate(request):
         else:
             require(target in models()['models'], '모델 또는 권한 변경')
             approval = target['approval']
+        check_access()
         answer = lab.Model(selector, approval).ask(prompt)[0]
     require(isinstance(answer, str) and len(answer.encode()) <= 65536, '응답 크기 초과')
     return dict(answer=answer)
@@ -199,10 +222,13 @@ def main():
     signal.alarm(130)
     try:
         request = json.loads(sys.stdin.buffer.read(131073))
-        if request == {'catalog': True}:
+        if 'access' in request:
+            import public_tasks
+            result = public_tasks.handle(request, lambda: models(manage=True))
+        elif request == {'catalog': True}:
             result = models()
         elif request.get('knowledge') is True and request.get('catalog') is True:
-            result = models(request['project'])
+            result = models(request['project'], expert=request.get('expert') is True)
         else:
             result = generate(request)
     except ai.ModelUnavailable as error:

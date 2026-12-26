@@ -1,8 +1,8 @@
 """One ephemeral OMP process per answer. Only approved excerpts enter the tool workspace."""
 import asyncio
+import fcntl
 import http.client
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -72,20 +72,22 @@ def nim_models():
         client.close()
 
 
-def choices(items):
+def choices(items, *, include_public=False):
+    import model_access
     result = {}
     registered = None
     for item in items:
         provider, model = item['provider'],item['id']
-        if (provider == 'muse-code' or (provider == 'meta' and not meta_chat(model))
+        if (provider == 'muse-code' or (provider == 'meta' and not meta_chat(re.sub(r'-contributor$', '', model)))
                 or (provider == 'nvidia' and not nim_chat(model))):
             continue
         selector = provider+'/'+model
         name = item.get('name') or model
+        public_only = model_access.restricted(selector, name)
         if (item.get('kind','chat')!='chat' or 'text' not in item.get('input',['text'])
                 or not re.fullmatch(r'[\w.-]+/[\w][\w./:+-]*',selector)
                 or item.get('selector',selector)!=selector or not name.isprintable()
-                or re.search(r'contributor|\(c\)$',selector+' '+name,re.I)):
+                or (public_only and not include_public)):
             continue
         # Splash advertises the same weights under two IDs.
         if provider.startswith('maru-') and model=='local/brain-uncensored':
@@ -97,10 +99,12 @@ def choices(items):
                 registered = registered_environments()
             environment = registered.get((provider, model), 'unknown')
         result[selector] = dict(id=selector,label=f'{name} · {label}',environment=environment)
+        if public_only:
+            result[selector]['publicOnly'] = True
     return list(result.values())
 
 
-def catalog(cli=None):
+def catalog(cli=None, *, include_public=False):
     if cli is None:
         cli = executable()
     if not cli:
@@ -110,7 +114,7 @@ def catalog(cli=None):
             run = subprocess.run([cli,'models','ls','--no-extensions','--json'],cwd=tmp,
                                  stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                                  timeout=15,check=True,stdin=subprocess.DEVNULL)
-        models = choices(json.loads(run.stdout)['models'])
+        models = choices(json.loads(run.stdout)['models'], include_public=include_public)
     except (OSError,subprocess.SubprocessError,KeyError,TypeError,AttributeError,ValueError):
         return [],'OMP 모델 조회 실패 · omp models ls --no-extensions --json과 로그인을 확인하세요.'
     if any(row['id'].startswith('nvidia/') for row in models):
@@ -154,14 +158,62 @@ def provider_failure(provider, message):
     }.get(status, '공급자 서버 상태를 확인하세요.' if status.startswith('5') else '요청 조건을 확인하세요.')
     if status == '404' and provider == 'nvidia' and 'not found for account' in message['errorMessage'].lower():
         hint = '현재 계정에 제공되지 않는 모델입니다. 다른 NIM 모델을 선택하세요.'
+    elif status == '404' and provider == 'meta':
+        hint = '등록 목록에 있어도 모델이 없거나 현재 API 키에 접근 권한이 없을 수 있습니다. Meta의 사용 가능 모델을 확인하세요.'
     return ai.ModelUnavailable(f'{name} · HTTP {status} · {hint}')
+
+
+# Only numeric, per-provider aggregates. No prompts, selectors or account identifiers.
+def _meter_path(provider):
+    return Path.home()/'Library/Application Support/MARU WorkBench/inference-usage'/f'{provider}.json'
+
+
+def recorded_usage(provider):
+    if provider not in ('meta', 'nvidia'):
+        return None
+    path = _meter_path(provider)
+    try:
+        if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+            return None
+        data = json.loads(path.read_bytes())
+        if not isinstance(data, dict):
+            return None
+        fields = ('requests', 'answers', 'input', 'output', 'cost', 'inputs', 'outputs', 'priced')
+        totals = {key: data[key] for key in fields}
+        if all((type(n) is int or (key == 'cost' and type(n) is float)) and 0 <= n < 2**63
+               for key, n in totals.items()) and 0 < totals['answers'] <= totals['requests'] and all(
+                totals[key] <= totals['requests'] for key in ('inputs', 'outputs', 'priced')):
+            return totals
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def _record(provider, usage):
+    if provider not in ('meta', 'nvidia'):
+        return
+    path = _meter_path(provider)
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if path.parent.is_symlink() or path.parent.stat().st_mode & 0o077:
+            return
+        # Writers lock a stable inode; readers see either complete atomic snapshot.
+        fd = os.open(path.with_suffix('.lock'), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            totals = recorded_usage(provider) if path.exists() else {}
+            if totals is not None:
+                ops.save(path, {key: totals.get(key, 0) + value for key, value in usage.items()})
+    except OSError:
+        # Never retry an inference or discard its answer because metering failed.
+        pass
 
 
 def response(stream, selector, guided, metrics=None):
     provider,model = selector.split('/',1)
     last = None
     read = False
-    tokens = output = cost = 0
+    totals = dict(requests=0, answers=1, input=0, output=0, cost=0, inputs=0, outputs=0, priced=0)
     for line in stream.splitlines():
         if not line.startswith(b'{'):
             continue
@@ -176,27 +228,36 @@ def response(stream, selector, guided, metrics=None):
             continue
         require(message.get('provider')==provider and message.get('model')==model,
                 'OMP 응답이 선택한 모델과 다릅니다. 대체 모델 설정을 확인하세요.')
-        usage = message.get('usage') or {}
+        totals['requests'] += 1
+        usage = message.get('usage')
+        if not isinstance(usage, dict):
+            usage = {}
         counts = [usage.get('input'), usage.get('cacheRead',0), usage.get('cacheWrite',0)]
-        if tokens is not None:
-            tokens = tokens + sum(counts) if all(type(n) is int and n >= 0 for n in counts) else None
+        if all(type(n) is int and 0 <= n <= 2**53 for n in counts) and (prompt := sum(counts)):
+            totals['input'] += prompt
+            totals['inputs'] += 1
         count = usage.get('output')
-        if output is not None:
-            output = output + count if type(count) is int and count >= 0 else None
+        if type(count) is int and 0 < count <= 2**53:
+            totals['output'] += count
+            totals['outputs'] += 1
         prices = usage.get('cost')
         amount = prices.get('total') if isinstance(prices,dict) else None
-        if cost is not None:
-            cost = cost + amount if type(amount) in (int,float) and math.isfinite(amount) and amount >= 0 else None
+        if type(amount) in (int,float) and 0 < amount <= 2**53:
+            totals['cost'] += amount
+            totals['priced'] += 1
         last = message
     if last and last.get('stopReason') == 'error':
         raise provider_failure(provider, last)
     require(last and last.get('stopReason')=='stop','OMP 응답이 완료되지 않았습니다. 모델 연결과 사용 한도를 확인하세요.')
     answer = ''.join(part['text'] for part in last['content'] if part['type']=='text').strip()
     require(answer,'OMP가 빈 답변을 반환했습니다.')
+    # Keep partial sums for the meter, but never report partial measurements as
+    # whole-answer benchmarks. OMP uses zero defaults for unknown usage/pricing.
+    requests = totals['requests']
     if metrics is not None:
-        # OMP also emits all-zero defaults for providers without usage/pricing.
-        metrics.update(output=output or None, cost=cost or None)
-    return answer,tokens or None,read
+        metrics.update(output=totals['output'] if totals['outputs'] == requests else None,
+                       cost=totals['cost'] if totals['priced'] == requests else None, totals=totals)
+    return answer,totals['input'] if totals['inputs'] == requests else None,read
 
 
 async def request(args, folder, question, limit, metrics):
@@ -239,6 +300,17 @@ async def request(args, folder, question, limit, metrics):
             await proc.communicate()
 
 
+def collaboration_catalog(cli=None):
+    """Shared project pickers. Recheck access independently at dispatch."""
+    import model_access
+    models,error = catalog(cli)
+    permitted = model_access.checker('collaboration')
+    choices = [m for m in models if permitted(m['id'])]
+    if models and not choices:
+        error = '프로젝트 협업을 허용한 모델이 없습니다. 모델 접근 설정을 확인하세요.'
+    return choices,error
+
+
 class Model:
     def __init__(self, name, approval):
         self.name = name
@@ -253,6 +325,10 @@ class Model:
             args.extend(['--thinking',thinking])
         system = 'Follow the requested answer format exactly. Do not execute any code.'
         with tempfile.TemporaryDirectory() as tmp:
+            import relay
+            config = Path(tmp)/'session.yml'
+            relay.store(config,relay.single_model(self.name))
+            args.extend(['--config',str(config)])
             if evidence:
                 (Path(tmp)/'evidence.txt').write_text(evidence)
                 args += ['--trusted-extension',str(TOOL),'--tools','read_evidence','--only-mcp',secrets.token_hex(16),'--no-lsp']
@@ -266,4 +342,5 @@ class Model:
                 raise ai.ModelUnavailable('OMP 응답 시간 초과 · 연결과 공급자 상태를 확인하세요.') from None
         answer,tokens,read = response(stream,self.name,bool(evidence),self.usage)
         require(code==0,f'{self.name} · OMP 실행 실패 · 인증, 사용 한도와 {limit}초 제한을 확인하세요.')
+        _record(self.name.partition('/')[0], self.usage.pop('totals'))
         return answer,tokens,elapsed,read

@@ -27,6 +27,24 @@ import Testing
         try png.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
     }
 
+    @Test func collaborationRequiresModelAccessEvenWithReportedUsage() throws {
+        let account = try JSONDecoder().decode(RelayStatus.Account.self, from: Data("""
+        {"id":"meta","name":"Meta Model API","plan":"","reason":"","manual":true,"ready":false,
+         "catalogOnly":true,"models":["meta/muse-ember-1.1","meta/muse-wonder-1.0"],"windows":[],
+         "collaborationModels":["meta/muse-ember-1.1"],"publicModels":["meta/muse-spark-1.3-contributor"],
+         "workbenchUsage":{"answers":1,"requests":2,"input":10,"output":8,"cost":null,"priced":0}}
+        """.utf8))
+        var settings = RelaySettings(mode:"manual", enabled:true, automatic:false, localHelp:false, resetPriority:false,
+            checkpoint:true, review:false, quiet:true, reserve:10, concurrency:3, providers:["meta"],
+            roles:["lead":account.models[1]], fees:[:])
+        #expect(settings.availableForAssignment(account, model: account.models[0]))
+        #expect(!settings.availableForAssignment(account, model: account.models[1]))
+        #expect(!settings.availableForAssignment(account, model: "meta/muse-spark-1.3-contributor"))
+        #expect(settings.providerIssue([account]) != nil)
+        settings.mode = "balanced"
+        #expect(!settings.permits(account))
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MARU_UI_REVIEW"] == "1"))
     func review() async throws {
         _ = NSApplication.shared
@@ -138,13 +156,15 @@ import Testing
             roles:assignments, fees:[:])
         let accounts = try [("codex","Codex","lead"),("copilot","GitHub Copilot","worker"),("claude","Claude","review")].map { id,name,role in
             let data = try JSONSerialization.data(withJSONObject:["id":id,"name":name,"plan":"", "reason":"한도 미제공",
-                "ready":false,"manual":true,"windows":[],"models":[try #require(assignments[role])]] as [String:Any])
+                "ready":false,"manual":true,"windows":[],"models":[try #require(assignments[role])],
+                "collaborationModels":[try #require(assignments[role])]] as [String:Any])
             return try JSONDecoder().decode(RelayStatus.Account.self,from:data)
         }
         let quota = try JSONDecoder().decode(RelayStatus.Account.self, from: Data("""
         {"id":"antigravity","name":"Antigravity CLI","plan":"Google AI Pro","ready":true,
          "reason":"모델별 구독 잔여량 확인","remaining":80,"reset":1800000000,
          "models":["antigravity-cli/gemini-3.8-flash","antigravity-cli/claude-opus-5-5"],
+         "collaborationModels":["antigravity-cli/gemini-3.8-flash","antigravity-cli/claude-opus-5-5"],
          "windows":[{"model":"antigravity-cli/gemini-3.8-flash","label":"Gemini","unit":"percent","remaining":80},
                     {"model":"antigravity-cli/claude-opus-5-5","label":"Claude","unit":"percent","remaining":10}]}
         """.utf8))

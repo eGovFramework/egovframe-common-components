@@ -32,6 +32,8 @@ class ManagedSession(unittest.TestCase):
             target.touch(mode=0o700)
             binaries[key] = target
         for obj,key,value in [(relay,'ROOT',root/"state '$(false);"),(relay,'DEFAULTS',root/'missing'),
+                              (relay.model_access,'PATH',root/'access.json'),
+                              (relay_usage,'attach_usage',lambda snap,local_only:None),
                               (relay.w,'STATE',root/'state/packages'),
                               (relay,'TERMINALS',binaries),(relay,'BASE',root/"앱 '$(false);"),
                               (lab_inference,'executable',lambda:'/bin/sh'),
@@ -228,6 +230,38 @@ class ManagedSession(unittest.TestCase):
             self.assertTrue((relay.ROOT/self.sid/'ticket.json').exists())
             relay.main('dashboard',{})
             self.assertEqual(probe.call_count,5)
+
+    def test_cached_models_do_not_override_live_access_or_stale_launch_approval(self):
+        relay.main('save',dict(self.config,providers=['codex']))
+        request = dict(project=self.project,terminal='terminal')
+        plan = relay.main('plan',request)
+        relay.store(relay.model_access.PATH,dict(version=1,rules={
+            ASTRA:dict(publicOnly=False,areas=['knowledge','expert'])}))
+        report = relay.main('dashboard',{})
+        row = next(a for a in report['snapshot']['accounts'] if a['id']=='codex')
+        self.assertEqual(row['models'],[ASTRA])
+        self.assertEqual(row['collaborationModels'],[])
+        self.assertFalse(any(report['routes'].values()))
+        with self.assertRaises(ValueError):
+            relay.main('launch',dict(request,token=plan['token']))
+        self.assertEqual(self.db.sessions(),[])
+
+    def test_revoked_child_and_corrupt_policy_stop_inflight_dispatch(self):
+        self.start()
+        agent = 'a'*64
+        child = self.send('subagent',role='scout',agent=agent)['model']
+        relay.store(relay.model_access.PATH,dict(version=1,rules={
+            child:dict(publicOnly=True,areas=['public'])}))
+        with self.assertRaisesRegex(ValueError,'협업 권한'):
+            self.send('check',child,role='scout',agent=agent)
+        self.assertNotIn(child,self.send('turn')['allowed'])
+        relay.model_access.PATH.write_text('{')
+        self.assertIn('blocked',self.send('start'))
+        with self.assertRaises(ValueError):
+            self.send('check',ASTRA)
+        with patch.object(relay.subprocess,'call') as run, self.assertRaises(ValueError):
+            relay.main('attach',dict(id=self.sid))
+        run.assert_not_called()
 
     def test_limit_to_another_subscription_then_qwen_and_recovery(self):
         self.assertEqual(self.start(),ASTRA)

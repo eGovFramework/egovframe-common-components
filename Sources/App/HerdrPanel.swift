@@ -2,9 +2,21 @@ import SwiftUI
 import AppKit
 import CoreImage.CIFilterBuiltins
 
-private struct SpaceList: Decodable, Equatable {
+struct SpaceList: Decodable, Equatable {
+    struct Space: Decodable, Identifiable, Equatable {
+        let id,session,workspace,label,project,reason,manual,ticket:String
+        let paths,registered:[String]
+        let managed:Bool
+        let agents:[Agent]
+        var stale:Date?
+        var title:String { "\(session) · \(label == workspace ? workspace : label + " · " + workspace)" }
+        var available:Bool { managed && stale == nil }
+    }
+    var spaces:[Space]
+    let failed:[String]
     struct Agent: Decodable, Identifiable, Equatable {
         let id, name, kind, state:String
+        let model,ticket:String?
         var ready: Bool { state == "idle" || state == "done" }
         var status: String {
             switch state {
@@ -35,23 +47,26 @@ private struct SpaceList: Decodable, Equatable {
 
 @MainActor final class HerdrModel:ObservableObject {
     static let shared = HerdrModel()
-    @Published fileprivate var list:SpaceList?
+    @Published private(set) var list:SpaceList?
     @Published private(set) var activity = ""
     @Published private(set) var issue = ""
     private var reading = false
-    fileprivate private(set) var readError = false
+    @Published private(set) var readError = false
     @Published fileprivate private(set) var refreshing = false
     private var generation = 0
     private var counts = [String:(Int,Int)]()
-    private var lastRead = Date.distantPast
+    private(set) var lastRead = Date.distantPast
     func count(_ path:String) -> (Int,Int)? { readError ? nil : counts[path] }
     func observe(list:Bool = false) async {
         // Keep cold startup free of Herdr subprocesses until the feature is opened.
         if list && !UserDefaults.standard.bool(forKey:"herdrTracking") { return }
+        if Date().timeIntervalSince(lastRead)>0.5 { await load(["list"]) }
         while !Task.isCancelled {
+            do { try await Task.sleep(for:.seconds(3)) } catch { return }
+            guard self.list?.spaces.contains(where:{space in
+                space.agents.contains { $0.state == "working" || $0.state == "blocked" }
+            }) == true || self.list?.projects.contains(where:{$0.working>0}) == true else { continue }
             if Date().timeIntervalSince(lastRead)>2 { await load(["list"]) }
-            let interval = ProcessInfo.processInfo.isLowPowerModeEnabled ? 30 : (list ? 12:6)
-            do { try await Task.sleep(for:.seconds(interval)) } catch { return }
         }
     }
     func update(_ args:[String] = ["list"]) {
@@ -69,10 +84,16 @@ private struct SpaceList: Decodable, Equatable {
         generation += 1
         let version = generation
         do {
-            let value = try await Task.detached(priority:.utility) {
+            var value = try await Task.detached(priority:.utility) {
                 try JSONDecoder().decode(SpaceList.self,from:queryData("spaces",args))
             }.value
             guard version == generation else { return }
+            if !value.failed.isEmpty, let previous = list {
+                for var space in previous.spaces where value.failed.contains(space.session) {
+                    space.stale = space.stale ?? lastRead
+                    value.spaces.append(space)
+                }
+            }
             lastRead = Date()
             if value != list {
                 counts.removeAll(keepingCapacity:true)
@@ -83,7 +104,7 @@ private struct SpaceList: Decodable, Equatable {
         } catch {
             guard version == generation else { return }
             // Keep the selected project and unsent chat intact through polling failures.
-            readError = read
+            if read { readError = true }
             issue = error.localizedDescription
         }
     }
@@ -292,7 +313,7 @@ struct ManagedHerdr:View {
     }
 }
 
-private struct HerdrIssue: View {
+struct HerdrIssue: View {
     @ObservedObject var model: HerdrModel
 
     var body: some View {
@@ -320,7 +341,7 @@ struct HerdrLaunchControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            WBNotice(space.isEmpty ? "실행 시 공간을 만듭니다." : "공간 \(space) · \(working)개 작업 중",
+            WBNotice(space.isEmpty ? "관리형 실행 시 별도 셸 공간을 만듭니다." : "관리형 실행 대상 \(space) · \(working)개 작업 중",
                      symbol: "rectangle.3.group", tint: space.isEmpty ? .secondary : .teal)
             ViewThatFits(in: .horizontal) {
                 HStack { buttons }.fixedSize()
@@ -348,6 +369,7 @@ struct HerdrPanel:View {
     @ObservedObject private var model = HerdrModel.shared
     @AppStorage("workspaceTerminal") private var terminal:String?
     @AppStorage("herdrTracking") private var tracking = true
+    @AppStorage("workspaceSpacesEnabled") private var spacesEnabled = true
     @ViewState private var selection = ""
     @ViewState private var action:[String] = []
     private var projects:[SpaceList.Project] { model.list?.projects ?? [] }
@@ -434,12 +456,14 @@ struct HerdrPanel:View {
                 Picker("저장소",selection:$selection) {
                     Text("프로젝트 선택").tag("")
                     ForEach(projects) { p in
-                        Text("\(p.label) · \(p.space.isEmpty ? "미연결" : "연결됨") · \(p.running)개 실행").tag(p.path)
+                        let connected = spacesEnabled ? model.list?.spaces.contains { $0.project == p.id } == true : !p.space.isEmpty
+                        Text("\(p.label) · \(connected ? "연결됨" : "미연결") · \(p.running)개 실행").tag(p.path)
                     }
                 }.font(.headline)
             }
             if let p = selected {
                 Text(verbatim:p.path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                if spacesEnabled { WorkspacePanel(project:p).disabled(model.readError) }
                 ManagedTerminalChoice(selection:$terminal)
                 HerdrLaunchControls(space:p.space, working:p.working, personal:p.personalAllowed,
                                     ready:terminal.flatMap { LaunchTerminal(rawValue: $0) } != nil && !model.readError) {
@@ -447,7 +471,7 @@ struct HerdrPanel:View {
                 } openOMP: {
                     if let terminal { action=["start",p.id,"omp",p.permission,p.predictions ? "on":"off",terminal] }
                 }
-                SpaceAgents(project:p)
+                if !spacesEnabled { SpaceAgents(project:p) }
                 if !p.personalAllowed {
                     WBNotice("채팅용 에이전트와 작업 기억은 개인 프로젝트에서만 사용할 수 있습니다.", symbol: "lock")
                 }
@@ -463,7 +487,6 @@ struct HerdrPanel:View {
     var body:some View {
         overview
         .task(id:phase) {
-            if model.list == nil && phase != .active { model.update() }
             if UserDefaults.standard.object(forKey:"herdrTracking")==nil { tracking=true; UserDefaults.standard.set(true,forKey:"herdrTracking") }
             if phase == .active { await model.observe() }
         }

@@ -194,7 +194,7 @@ private extension KnowledgeEvidenceQuestion {
                 Button("설명 모델 목록 조회") {
                     reset()
                     run {
-                        let reply = try await ProposalRequest(knowledgeProject: project).send()
+                        let reply = try await ProposalRequest(knowledgeProject: project, expert: true).send()
                         try Task.checkCancellation()
                         models = reply.models ?? []
                         message = reply.message ?? ""
@@ -290,7 +290,7 @@ private extension KnowledgeEvidenceQuestion {
         preview = nil
         run {
             answer = try await request.respond(approved: approved, catalog: {
-                try await ProposalRequest(knowledgeProject: $0).send().models ?? []
+                try await ProposalRequest(knowledgeProject: $0, expert: true).send().models ?? []
             }, recheck: { try await check(request) }, send: { try await $0.send() })
         }
     }

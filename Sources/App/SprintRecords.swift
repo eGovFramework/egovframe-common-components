@@ -15,6 +15,7 @@ struct SprintTask: Codable, Identifiable, Equatable {
     var project: String // absolute registered project path, empty for inbox
     var title: String
     var criteria = ""
+    var assignee: String?
     var next = ""
     var status = "대기"
     var checkpoint: String?
@@ -71,6 +72,7 @@ struct SprintData: Codable, Equatable {
     var peer: PeerLedger?
     // Local approval receipts survive task edits and deletion. Older snapshots omit them.
     var expertLinks: [ExpertTaskLink]?
+    var workspaceLinks: [SprintWorkspaceLink]?
 
     @discardableResult
     mutating func cancelRemainingBlocks(for taskIDs: Set<UUID>) -> Bool {

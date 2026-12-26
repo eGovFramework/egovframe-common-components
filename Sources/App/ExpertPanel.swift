@@ -50,6 +50,7 @@ struct ExpertPanel: View {
             } else if route == WorkPage.expertHistory.rawValue {
                 ExpertHistoryPanel(session: session, projects: projects, navigate: navigate, open: open)
             } else {
+                ModelAccessButton()
                 diagnosis
             }
             if !session.message.isEmpty { WBNotice(session.message, symbol: "exclamationmark.triangle", tint: .orange) }

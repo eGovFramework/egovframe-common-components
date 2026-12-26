@@ -282,6 +282,46 @@ class SubscriptionUsage(unittest.TestCase):
             result['auth'] = False
             self.assertFalse(usage.snapshot(local_only=True)['accounts'][-1]['ready'])
 
+    def test_public_models_are_visible_but_cannot_enable_manual_assignment(self):
+        selector = 'meta/muse-spark-1.3-contributor'
+        with patch.object(usage.lab_inference, 'executable', return_value='omp'), \
+             patch.object(usage.lab_inference, 'catalog', return_value=([dict(id=selector, publicOnly=True)], '')), \
+             patch.object(usage, '_usage', return_value=[]), patch.object(usage, '_api_registered', return_value=True):
+            meta = next(row for row in usage.snapshot()['accounts'] if row['id'] == 'meta')
+        self.assertEqual(meta['publicModels'], [selector])
+        self.assertEqual(meta['models'], [])
+        self.assertFalse(meta['manual'])
+        self.assertFalse(meta['ready'])
+
+    def test_usage_scopes_never_change_access_or_expose_omp_metadata(self):
+        row = dict(provider='meta', model='private-model', totalRequests=3, totalInputTokens=10,
+                   totalCacheReadTokens=2, totalCacheWriteTokens=1, totalOutputTokens=5,
+                   totalCost=.375, unpricedRequests=1)
+        stats = dict(byModel=[row, dict(row, model='private-other', totalCost=0, unpricedRequests=3),
+                              dict(row, provider='nvidia', totalCost=0)],
+                     overall=row, byFolder=[dict(row, folder='private-home')])
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home), \
+             patch.object(usage.lab_inference, 'executable', return_value='omp'), \
+             patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(stats))) as run:
+            usage.lab_inference._record('meta', dict(answers=1, requests=1, input=0, output=0, inputs=0,
+                                                      outputs=0, priced=0, cost=0))
+            snap = usage.unavailable()
+            usage.attach_usage(snap, local_only=True)
+            run.assert_not_called()
+            meta = next(row for row in snap['accounts'] if row['id'] == 'meta')
+            self.assertNotIn('ompUsage', meta)
+            self.assertIsNone(meta['workbenchUsage']['input'])
+            self.assertIsNone(meta['workbenchUsage']['cost'])
+            usage.attach_usage(snap, local_only=False)
+            self.assertEqual(meta['ompUsage'], dict(requests=6, input=26, output=10, cost=.375, priced=2))
+            self.assertEqual(meta['workbenchUsage']['requests'], 1)
+            self.assertIsNone(meta['remaining'])
+            self.assertFalse(meta['manual'] or meta['ready'])
+            nim = next(row for row in snap['accounts'] if row['id'] == 'nvidia')
+            self.assertIsNone(nim['ompUsage']['cost'])
+            self.assertNotIn('private', json.dumps(snap, allow_nan=False))
+            self.assertEqual(usage._omp_totals([row, row]), {})
+
     def test_selector_rejects_other_providers_and_contributor(self):
         for selector in ['openai/gpt-6', 'github-copilot/copilot-search-a', 'anthropic/gpt-6',
                          'muse-code/muse-spark-1.3', 'meta/muse-wonder-1.0-contributor', 'meta/muse-video-2.0', 'meta/muse-realtime-voice-1.0',

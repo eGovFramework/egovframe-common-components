@@ -5,6 +5,7 @@ from lab_runner_case import LabRunnerCase
 from unittest.mock import patch
 
 import lab_repair as repair
+import model_access
 import studio
 
 
@@ -13,6 +14,9 @@ class RepairTests(LabRunnerCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name).resolve()/'repair.json'
+        access = patch.object(model_access,'PATH',self.path.with_name('access.json'))
+        access.start()
+        self.addCleanup(access.stop)
         locations = patch.object(repair,'REPORT',self.path)
         locations.start()
         self.addCleanup(locations.stop)
@@ -71,6 +75,16 @@ class RepairTests(LabRunnerCase):
         self.assertEqual(self.record()['failure']['index'],1)
         self.assertNotIn(action,self.panel().actions)
         self.assertEqual(self.record()['steps'][-1]['model'],'cloud/a')
+
+    def test_policy_revocation_stops_before_resending_failed_code(self):
+        def revoke(*args,**kwargs):
+            model_access.PATH.write_text(json.dumps(dict(version=1,rules={
+                self.local.name:dict(publicOnly=False,areas=['knowledge'])})))
+            return self.one,1,2,False
+        with patch.object(self.local,'ask',side_effect=revoke) as ask, self.assertRaisesRegex(ValueError,'협업 권한'):
+            repair.execute(self.local,self.data)
+        self.assertEqual(ask.call_count,1)
+        self.assertEqual(self.record()['source'],self.one)
 
     def test_no_escalation_on_connection_failure(self):
         with patch.object(self.local,'ask',side_effect=[(self.one,1,2,False),ValueError('offline')]):

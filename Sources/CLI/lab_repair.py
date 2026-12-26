@@ -14,7 +14,7 @@ import local_ai
 import ops
 import runtime
 import splash_auth
-from workbench import require
+from workbench import require, require_collaboration
 
 REPORT = ops.ROOT/'problem-lab'/'repair.json'
 REPAIRS = 3
@@ -105,6 +105,7 @@ def prompt(data,previous):
 def submit(model,data,report,label):
     start = perf_counter()
     request = prompt(data,report)
+    require_collaboration(model.name)
     answer,tokens,ms,_ = model.ask(request,limit=LIMIT,thinking='medium' if label!='위임' else None)
     blocks = re.findall(r'^```(?:javascript|js)?[ \t]*\n(.*?)^```[ \t]*$',answer,re.I|re.M|re.S)
     code = (blocks[0] if len(blocks)==1 else answer).strip()
@@ -158,7 +159,7 @@ def primary(models):
 
 
 def panel(page):
-    models,error = inference.catalog()
+    models,error = inference.collaboration_catalog()
     page.models = [m for m in models if not m['id'].startswith(('apple/','maru-','ollama/','local/'))]
     require(REPORT.parent.resolve()==REPORT.parent and not REPORT.is_symlink(),'결과 저장 경로를 확인하세요.')
     raw = runtime.read(REPORT)
@@ -196,5 +197,6 @@ def action(page,key,label,name,state,previous=None):
             message = (f'원격 전송 대상: {name} · medium\n최초 생성 및 최대 3회 수정 · 회당 최대 900초. '
                        '문제부터 보내고, 실패 시 생성 코드와 첫 실패 사례(입력·기대값·실제 결과)를 보냅니다. '
                        '제출 코드는 격리 실행하고 최근 코드·판정과 실패 사례를 이 Mac에 저장합니다. 외부 위임은 별도 승인합니다.\n\n'+encode(data))
+        require_collaboration(name)
         model = inference.Model(name,inference.target(name))
     page.action(key,label,message,lambda:execute(model,data,previous),[state,model.approval if model else None])

@@ -651,7 +651,7 @@ def main(args):
     if a.catalog:
         require(a.page=="fleet" and a.verb=="status","모델 목록은 모델 관리에서만 조회할 수 있습니다.")
         import lab_inference
-        models,error = lab_inference.catalog()
+        models,error = lab_inference.collaboration_catalog()
         return dict(models=models,message=error)
     if a.verb=="status":
         PAGES[a.page](page)

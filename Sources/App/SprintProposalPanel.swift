@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ProposalRequest: Encodable {
     let knowledge: Bool?
+    private(set) var expert: Bool?
     let catalog: Bool?
     let target: SprintModelTarget?
     let project, prompt: String?
@@ -20,8 +21,9 @@ struct ProposalRequest: Encodable {
         hasTask = context.map { $0.task != nil }
     }
 
-    init(knowledgeProject: String) {
+    init(knowledgeProject: String, expert: Bool = false) {
         self.init(knowledgeProject: knowledgeProject, approved: nil)
+        if expert { self.expert = true }
     }
 
     init(approved: KnowledgeEvidenceQuestion, validate: ([KnowledgeEvidence]) async throws -> Void) async throws {

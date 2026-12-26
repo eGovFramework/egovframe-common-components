@@ -50,6 +50,12 @@ private final class SprintDatabase {
         }
         // Older clients reject unknown record kinds. Keep local receipts in a side table.
         try exec("CREATE TABLE IF NOT EXISTS expert_links (kind TEXT, id TEXT PRIMARY KEY, position INTEGER, payload BLOB NOT NULL)")
+        try exec("""
+        CREATE TABLE IF NOT EXISTS workspace_links (kind TEXT, id TEXT PRIMARY KEY, position INTEGER, payload BLOB NOT NULL);
+        CREATE UNIQUE INDEX IF NOT EXISTS workspace_target ON workspace_links(
+            json_extract(CAST(payload AS TEXT),'$.taskID'), json_extract(CAST(payload AS TEXT),'$.kind'),
+            json_extract(CAST(payload AS TEXT),'$.key'));
+        """)
     }
     deinit { sqlite3_close(db) }
     private var failure: SprintIssue { SprintIssue("스프린트 저장 실패 · 저장 공간과 다른 창의 작업을 확인하세요. (\(sqlite3_errcode(db)))") }
@@ -86,7 +92,11 @@ private final class SprintDatabase {
     func read() throws -> SprintData {
         try transaction(write:false) {
             var state = SprintData()
-            try statement("SELECT kind,id,payload,position FROM records UNION ALL SELECT kind,id,payload,position FROM expert_links ORDER BY kind,position") { stmt in
+            try statement("""
+            SELECT kind,id,payload,position FROM records
+            UNION ALL SELECT kind,id,payload,position FROM expert_links
+            UNION ALL SELECT 'workspaceLink',id,payload,position FROM workspace_links ORDER BY kind,position
+            """) { stmt in
                 let decoder = JSONDecoder()
                 func append<T: Decodable & Identifiable>(_ rows: inout [T], _ raw: Data, _ id: String) throws where T.ID == UUID {
                     let item = try decoder.decode(T.self, from:raw)
@@ -102,6 +112,9 @@ private final class SprintDatabase {
                     switch String(cString:sqlite3_column_text(stmt,0)) {
                     case "sprint": try append(&state.sprints,raw,id)
                     case "task": try append(&state.tasks,raw,id)
+                    case "workspaceLink":
+                        if state.workspaceLinks == nil { state.workspaceLinks = [] }
+                        try append(&state.workspaceLinks!,raw,id)
                     case "expertLink":
                         if state.expertLinks == nil { state.expertLinks = [] }
                         try append(&state.expertLinks!,raw,id)
@@ -134,23 +147,29 @@ private final class SprintDatabase {
             guard before != after else { return }
             var index = Dictionary(uniqueKeysWithValues: before.indices.map { (before[$0].id,$0) })
             var seen = Set<UUID>()
-            let table = kind == "expertLink" ? "expert_links" : "records"
+            let table = switch kind {
+            case "expertLink": "expert_links"
+            case "workspaceLink": "workspace_links"
+            default: "records"
+            }
             try statement("INSERT OR REPLACE INTO \(table)(kind,id,position,payload) VALUES(?,?,?,?)") { stmt in
                 for (i,item) in after.enumerated() {
                     guard seen.insert(item.id).inserted else { throw SprintIssue("중복된 항목은 저장할 수 없습니다.") }
                     if index.removeValue(forKey:item.id) == i && before[i] == item { continue }
                     let payload = try encoder.encode(item)
                     sqlite3_reset(stmt)
-                    guard sqlite3_bind_text(stmt,1,kind,-1,Self.transient) == SQLITE_OK,
+                    let rowKind = (item as? SprintWorkspaceLink)?.kind ?? kind
+                    guard sqlite3_bind_text(stmt,1,rowKind,-1,Self.transient) == SQLITE_OK,
                           sqlite3_bind_text(stmt,2,item.id.uuidString,-1,Self.transient) == SQLITE_OK,
                           sqlite3_bind_int64(stmt,3,Int64(i)) == SQLITE_OK,
                           payload.withUnsafeBytes({ sqlite3_bind_blob(stmt,4,$0.baseAddress,Int32($0.count),Self.transient) }) == SQLITE_OK,
                           sqlite3_step(stmt) == SQLITE_DONE else { throw failure }
                 }
             }
-            for id in index.keys {
+            for (id, position) in index {
                 try statement("DELETE FROM \(table) WHERE kind=? AND id=?") { stmt in
-                    guard sqlite3_bind_text(stmt,1,kind,-1,Self.transient) == SQLITE_OK,
+                    let rowKind = (before[position] as? SprintWorkspaceLink)?.kind ?? kind
+                    guard sqlite3_bind_text(stmt,1,rowKind,-1,Self.transient) == SQLITE_OK,
                           sqlite3_bind_text(stmt,2,id.uuidString,-1,Self.transient) == SQLITE_OK,
                           sqlite3_step(stmt) == SQLITE_DONE else { throw failure }
                 }
@@ -160,6 +179,7 @@ private final class SprintDatabase {
             try sync("sprint",old.sprints,state.sprints)
             try sync("task",old.tasks,state.tasks)
             try sync("expertLink",old.expertLinks ?? [],state.expertLinks ?? [])
+            try sync("workspaceLink",old.workspaceLinks ?? [],state.workspaceLinks ?? [])
             try sync("block",old.blocks,state.blocks)
             try sync("note",old.notes,state.notes)
             try sync("draft",old.drafts,state.drafts)
@@ -188,6 +208,12 @@ private final class SprintDatabase {
 
 extension SprintData {
     func validate() throws {
+        if let links = workspaceLinks {
+            var targets = Set<SprintWorkspaceLink.Target>()
+            guard links.allSatisfy({ targets.insert($0.target).inserted }) else {
+                throw SprintIssue("같은 작업에 연결 대상이 중복됩니다. 다시 확인하세요.")
+            }
+        }
         guard notes.allSatisfy({ !$0.revisions.isEmpty }) else { throw SprintIssue("본문 버전이 없는 자료입니다.") }
         let ids = Set(tasks.map(\.id))
         guard blocks.allSatisfy({ ids.contains($0.taskID) && $0.end > $0.start && TimeZone(identifier:$0.zone) != nil }) else {
@@ -221,7 +247,9 @@ extension SprintData {
             let completed = Set(stored.tasks.lazy.filter { $0.status == "완료" }.map(\.id))
             let now = Date()
             loaded.trash.removeAll { $0.expires <= now }
-            if loaded.cancelRemainingBlocks(for: completed) || loaded.trash.count != stored.trash.count {
+            loaded.pruneWorkspaceLinks()
+            if loaded.cancelRemainingBlocks(for: completed) || loaded.trash.count != stored.trash.count ||
+                loaded.workspaceLinks != stored.workspaceLinks {
                 try db.save(loaded, replacing: stored)
             }
             database = db
@@ -234,6 +262,7 @@ extension SprintData {
         do {
             var change = data
             try body(&change)
+            change.pruneWorkspaceLinks()
             try change.validate()
             if change != data {
                 if var ledger = change.peer, change.sprints != data.sprints || change.tasks != data.tasks ||
@@ -261,6 +290,7 @@ extension SprintData {
                 var change = old
                 let result = try edit(&journal,&change)
                 if journal == old.peer && change == old { return (result,old,nil) }
+                change.pruneWorkspaceLinks()
                 try change.validate()
                 try journal.capture(change,replacing:old)
                 change.peer = journal

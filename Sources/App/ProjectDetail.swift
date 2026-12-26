@@ -258,6 +258,7 @@ private struct ProjectOverview:View {
                 if !Task.isCancelled {summary=result}
             } catch { if !Task.isCancelled {self.error=error.localizedDescription} }
         }
+        ProjectWorkspaceSummary(project:project) { open(WorkPage.spaces.rawValue) }
         if let pending=summary?.pending,!pending.isEmpty {
             Section {
                 ForEach(pending.indices,id:\.self){i in

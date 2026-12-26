@@ -91,6 +91,69 @@ def _usage(cli, accounts=False):
     return []
 
 
+def _omp_totals(rows):
+    # byModel is one partition of the OMP statistics. The other partitions
+    # (folders, agents, time series) overlap it and can contain private names.
+    if not isinstance(rows, list):
+        return {}
+    totals = {}
+    seen = set()
+    invalid = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        provider, model = row.get('provider'), row.get('model')
+        if not isinstance(provider, str) or provider not in ALIASES:
+            continue
+        key = ALIASES[provider]
+        requests = row.get('totalRequests')
+        if (type(requests) is not int or not 0 <= requests <= 2**53 or not isinstance(model, str)
+                or not model or (provider, model) in seen):
+            invalid.add(key)
+            continue
+        if not requests:
+            continue
+        seen.add((provider, model))
+        usage = totals.setdefault(key, dict(requests=0, input=0, output=0, cost=0, priced=0))
+        usage['requests'] += requests
+        for field, names in (('input', ('totalInputTokens', 'totalCacheReadTokens', 'totalCacheWriteTokens')),
+                             ('output', ('totalOutputTokens',))):
+            counts = [row.get(name) for name in names]
+            if all(type(n) is int and 0 <= n <= 2**53 for n in counts):
+                usage[field] += sum(counts)
+        cost = _number(row.get('totalCost'))
+        unpriced = row.get('unpricedRequests')
+        if cost and type(unpriced) is int and 0 <= unpriced < requests:
+            usage['cost'] += cost
+            usage['priced'] += requests - unpriced
+    return {key: value for key, value in totals.items() if key not in invalid}
+
+
+def _omp_stats(cli):
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run([cli, 'stats', '--json'], cwd=tmp, check=True,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=6)
+        return _omp_totals(json.loads(result.stdout)['byModel'])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def attach_usage(snapshot, *, local_only):
+    """Dashboard only. These overlapping local measurements never feed routing."""
+    cli = None if local_only else lab_inference.executable()
+    stats = _omp_stats(cli) if cli else {}
+    for account in snapshot['accounts']:
+        key = account['id']
+        for field, totals in (('ompUsage', stats.get(key)),
+                              ('workbenchUsage', lab_inference.recorded_usage(key) if key in CATALOG_ONLY else None)):
+            if totals:
+                for name in ('input', 'output', 'cost'):
+                    totals[name] = totals[name] or None
+                account[field] = totals
+
+
 def _agy_account_key(cli, subject):
     with tempfile.TemporaryDirectory() as tmp:
         label = subprocess.check_output([cli, 'token', 'antigravity-cli', '--list'], cwd=tmp,
@@ -406,6 +469,7 @@ def unavailable():
 def snapshot(local_only=False):
     cli = lab_inference.executable()
     groups = {key: [] for key in (*_CLOUD, 'local')}
+    public = {}
     reports, auth = [], []
     agy = None
     keys = set()
@@ -414,7 +478,12 @@ def snapshot(local_only=False):
             usage = pool.submit(_usage, cli)
             checks = {key: pool.submit(_api_registered, cli, _CLOUD[key][0]) for key in CATALOG_ONLY}
             logins = pool.submit(_usage, cli, True)
-            for model in lab_inference.catalog(cli)[0]:
+            for model in lab_inference.catalog(cli, include_public=True)[0]:
+                if model.get('publicOnly'):
+                    key = ALIASES.get(model['id'].partition('/')[0])
+                    if key:
+                        public.setdefault(key, []).append(model['id'])
+                    continue
                 key = provider_id(model['id'])
                 if key:
                     groups[key].append(model['id'])
@@ -433,6 +502,9 @@ def snapshot(local_only=False):
         local = _local(cli, None)
     now = int(time.time())
     accounts = [_cloud(key, reports, auth, groups[key], now, agy, key in keys) for key in _CLOUD]
+    for row in accounts:
+        if row['id'] in public:
+            row['publicModels'] = public[row['id']]
     if local_only:
         for row in accounts:
             row['reason'] = '원격 LLM 전용 · 조회 안 함'

@@ -1,0 +1,114 @@
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import relay
+import relay_timeline
+import sprint_guard
+import test_relay
+
+
+class RelayTimeline(unittest.TestCase):
+    def setUp(self):
+        test_relay.ManagedSession.setUp(self)
+        self.request = dict(project=self.project,terminal='terminal')
+
+    def launch(self, resume=False):
+        request = dict(self.request,id=self.sid) if resume else self.request
+        token = relay.main('resume-plan' if resume else 'plan',request)['token']
+        reply = relay.main('resume' if resume else 'launch',dict(request,token=token))
+        self.parent = reply['execution']
+        self.sid = self.db.timeline(self.project)[0]['session']
+        return self.parent
+
+    def emit(self,event,sequence,**fields):
+        with relay.lock(relay.ROOT/self.sid/'active'):
+            return relay.main('event',dict(id=self.sid,project=self.project,event=event,parent=self.parent,
+                                          sequence=sequence,assignment=fields.get('agent',self.parent),**fields))
+
+    def runs(self):
+        return sprint_guard.main('timeline',self.request)
+
+    def test_parallel_delegations_keep_independent_clocks_and_no_private_payload(self):
+        self.launch()
+        self.emit('start',1)
+        name = 'a'*64
+        child = self.emit('subagent',2,role='worker',agent=name)['model']
+        provider,model = child.split('/',1)
+        for key in ('b'*64,'c'*64):
+            self.emit('check',1,role='worker',agent=key,definition=name,provider=provider,model=model)
+        self.emit('tool',5,role='worker',agent='b'*64,name='ask',phase='before',ref='private-path')
+        self.emit('tool',5,role='worker',agent='b'*64,name='write',phase='after')
+        self.emit('tool',3,role='worker',agent='b'*64,name='write',phase='after')
+        self.emit('finish',2,role='worker',agent='c'*64,state='completed')
+        rows = self.runs()
+        lead,first,second = rows[0]['agents']
+        self.assertEqual((lead['assignment'],lead['stage']),(self.parent,'ready'))
+        self.assertEqual((first['stage'],first['role'],first['model']),('question','worker',child))
+        self.assertEqual([s['sequence'] for s in first['steps']],[5,1])
+        self.assertEqual(second['status'],'reported')
+        for private in (self.sid,self.project,'private-path','goal','summary','tty'):
+            self.assertNotIn(private,json.dumps(rows,ensure_ascii=False))
+
+    def test_resume_has_fresh_execution_and_old_events_cannot_retarget_it(self):
+        old = self.launch()
+        self.emit('start',1)
+        self.emit('finish',2,state='completed')
+        with patch.object(relay.subprocess,'call',return_value=0):
+            relay.main('attach',dict(id=self.sid))
+        self.assertNotEqual(old,self.launch(resume=True))
+        with patch.object(relay.subprocess,'call',return_value=0):
+            relay.main('attach',dict(id=self.sid))
+        with self.assertRaises(ValueError):
+            relay.main('event',dict(self.request,id=self.sid,parent=old,assignment=old,sequence=3,event='start'))
+        self.assertEqual([r['id'] for r in self.runs()],[self.parent,old])
+        self.assertEqual(self.runs()[1]['agents'][0]['status'],'reported')
+        relay.main('clear',dict(id=self.sid))
+        self.assertEqual(self.runs(),[])
+
+    def test_disabled_timeline_preserves_checkpoint_without_assignments(self):
+        request = dict(self.request,timeline=False)
+        token = relay.main('plan',request)['token']
+        with self.assertRaises(ValueError):
+            relay.main('launch',dict(self.request,token=token))
+        self.assertIsNone(relay.main('launch',dict(request,token=token))['execution'])
+        self.assertTrue(self.db.sessions())
+        self.assertEqual(self.runs(),[])
+
+    def test_checkpoint_off_only_has_live_receipt(self):
+        relay.main('save',dict(self.config,checkpoint=False))
+        self.launch()
+        self.assertEqual(self.runs()[0]['id'],self.parent)
+        self.assertEqual(self.db.sessions(),[])
+        with patch.object(relay.subprocess,'call',return_value=0) as omp:
+            relay.main('attach',dict(id=self.sid))
+        self.assertEqual(omp.call_args.kwargs['env']['MARU_RELAY_EXECUTION'],self.parent)
+        self.assertEqual(self.runs(),[])
+
+    def test_lock_loss_revocation_and_replaced_project_never_focus_or_report_completion(self):
+        self.launch()
+        self.emit('start',1)
+        folder = relay.ROOT/self.sid
+        path = folder/'scope.json'
+        relay.store(path,dict(relay.read(path),tty='/dev/ttys009',owner=2345))
+        with relay.lock(folder/'active'):
+            self.assertTrue(self.runs()[0]['focusable'])
+            with patch.object(relay_timeline.subprocess,'run') as process:
+                process.return_value.returncode = 0
+                process.return_value.stdout = 'ttys010\\n'
+                with self.assertRaises(ValueError):
+                    relay_timeline.focus(self.db,self.project,self.parent)
+                self.assertEqual([c.args[0][0] for c in process.call_args_list],['/bin/ps'])
+            with patch.object(relay.model_access,'checker',return_value=lambda _:False):
+                self.assertFalse(self.runs()[0]['focusable'])
+                with self.assertRaises(ValueError):
+                    relay_timeline.focus(self.db,self.project,self.parent)
+        self.assertEqual(self.runs()[0]['agents'][0]['status'],'disconnected')
+        with patch.object(relay_timeline.subprocess,'run') as script, self.assertRaises(ValueError):
+            relay_timeline.focus(self.db,self.project,self.parent)
+        script.assert_not_called()
+        root = Path(self.project)
+        root.rename(root.with_name('moved'))
+        root.mkdir()
+        self.assertEqual(self.runs(),[])

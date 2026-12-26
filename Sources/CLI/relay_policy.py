@@ -1,6 +1,7 @@
 """Rank only live, approved OMP selectors. Launch and handoff consent belong to relay."""
 import re
 
+import model_access
 from relay_usage import CATALOG_ONLY, PROVIDERS, provider_id
 
 
@@ -79,7 +80,15 @@ def _tier(model):
     return 2
 
 
-def _model(account, target):
+def _candidates(snapshot, scope=None):
+    permitted = model_access.checker('collaboration')
+    for account in snapshot['accounts']:
+        models = [m for m in account['models'] if (scope is None or m in scope)
+                  and provider_id(m) == account['id'] and permitted(m)]
+        yield account, models
+
+
+def _model(models, target):
     # Context sizes and dated snapshots aren't model versions. Prefer a standard
     # chat selector over a provider-specific routing or context variant.
     def rank(selector):
@@ -89,11 +98,10 @@ def _model(account, target):
         version = tuple(map(int, re.findall(r'\d+', base)))
         return -abs(target - tier), tier, base == name, version, selector
 
-    candidates = (m for m in account['models'] if provider_id(m) == account['id'])
-    return max(candidates, key=rank, default=None)
+    return max(models, key=rank, default=None)
 
 
-def _rank(settings, account, role, now, meter=None):
+def _rank(settings, account, models, role, now, meter=None):
     mode = settings['mode']
     provider = account['id']
     local = provider == 'local'
@@ -117,9 +125,7 @@ def _rank(settings, account, role, now, meter=None):
             return None
         reasons.append(f'잔여 {remaining:g}%')
 
-    model = meter['model'] if meter else _model(account, target)
-    if not model:
-        return None
+    model = meter['model'] if meter else _model(models, target)
     tier = 0 if local else _tier(model)
     if not local:
         reasons.append(('경량', '일반', '고성능')[tier])
@@ -148,22 +154,35 @@ def _rank(settings, account, role, now, meter=None):
     return (*priority, score, provider), dict(id=provider, model=model, reason=' · '.join(reasons))
 
 
-def select(settings, snapshot, role, exclude=()):
-    """Return each provider's best exact selector in handoff order, also for previews."""
+def select(settings, snapshot, role, exclude=(), *, scope=None):
+    """Intersect current permissions and any session consent before comparing models."""
+    return _select(settings, snapshot['at'], role, exclude, _candidates(snapshot, scope))
+
+
+def routes(settings, snapshot, *, dashboard=False):
+    # One policy read per preview; never trust or cache dashboard permission fields.
+    candidates = list(_candidates(snapshot))
+    if dashboard:
+        for account, models in candidates:
+            account['collaborationModels'] = models
+    return {role:_select(settings, snapshot['at'], role, (), candidates) for role in ROLES}
+
+
+def _select(settings, now, role, exclude, candidates):
     if not isinstance(role, str) or role not in ROLES:
         raise ValueError('지원하지 않는 협업 역할입니다.')
     ranked = []
-    for account in snapshot['accounts']:
+    for account, models in candidates:
         provider = account['id']
-        if provider not in settings['providers'] or provider in exclude:
+        if provider not in settings['providers'] or provider in exclude or not models:
             continue
         if settings['mode'] == 'manual':
             model = settings['roles'][role]
-            if model not in account['models'] or provider_id(model) != provider:
+            if model not in models:
                 continue
             if provider == 'antigravity' and account.get('windows'):
                 meter = next((w for w in account['windows'] if w['model'] == model), None)
-                if meter and meter.get('expires', meter['reset']) <= snapshot['at']:
+                if meter and meter.get('expires', meter['reset']) <= now:
                     continue
                 remaining = meter['remaining'] if meter else None
             else:
@@ -186,12 +205,11 @@ def select(settings, snapshot, role, exclude=()):
         if provider == 'antigravity':
             # The account maximum is for display only. Score each measured model
             # separately, retaining one approved candidate per provider and role.
-            options = (_rank(settings, account, role, snapshot['at'], w)
-                       for w in account.get('windows', []) if w['model'] in account['models']
-                       and provider_id(w['model']) == provider)
+            options = (_rank(settings, account, models, role, now, w)
+                       for w in account.get('windows', []) if w['model'] in models)
             choice = max(filter(None, options), key=lambda item: item[0], default=None)
         else:
-            choice = _rank(settings, account, role, snapshot['at'])
+            choice = _rank(settings, account, models, role, now)
         if choice:
             ranked.append(choice)
     ranked.sort(key=lambda pair: pair[0], reverse=True)

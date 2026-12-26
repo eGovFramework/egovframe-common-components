@@ -11,6 +11,47 @@ import herdr_spaces as h
 import relay_usage
 
 
+class HerdrSocket(unittest.TestCase):
+    def test_agent_waiting_for_login_keeps_the_original_pane_without_retrying_start(self):
+        waiting = h.subprocess.CompletedProcess([],1,'',json.dumps(dict(error=dict(code='agent_not_ready'))))
+        agent = dict(name='test-agent',pane_id='w1:p1',terminal_id='test-terminal')
+        retained = h.subprocess.CompletedProcess([],0,json.dumps(dict(result=dict(agent=agent))),'')
+        with patch.object(h.subprocess,'run',side_effect=[waiting,retained]) as run:
+            self.assertEqual(h._api('agent','start',agent['name'],'--kind','codex')['agent'],agent)
+            self.assertEqual(run.call_args_list[-1].args[0][-3:],['agent','get',agent['name']])
+
+    def test_snapshot_rpc_uses_bound_server_and_rejects_a_replacement(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as root, socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as server:
+            path = str(Path(root)/'session.sock')
+            server.bind(path)
+            server.listen(1)
+            server.settimeout(2)
+            snapshot = dict(workspaces=[],agents=[],panes=[dict(cwd=root)])
+
+            def serve():
+                with server.accept()[0] as peer,peer.makefile('rb') as stream:
+                    peer.settimeout(2)
+                    request = json.loads(stream.readline())
+                    response = dict(id=request['id'],result=dict(snapshot=snapshot))
+                    peer.sendall(json.dumps(response).encode()+b'\n')
+                    return request['method']
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                received = pool.submit(serve)
+                stamp,actual = h.mapping.inspect_session(path)
+                self.assertEqual(received.result(),'session.snapshot')
+                self.assertEqual(actual,snapshot)
+            Path(path).unlink()
+            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as replacement:
+                replacement.bind(path)
+                replacement.listen(1)
+                replacement.setblocking(False)
+                with self.assertRaises(ValueError):
+                    h.mapping.rpc(path,stamp,'workspace.focus',dict(workspace_id='reused'))
+                with self.assertRaises(BlockingIOError):
+                    replacement.accept()
+
+
 class HerdrSpaces(unittest.TestCase):
     def test_personal_display_does_not_grant_mobile_access_in_a_work_folder(self):
         self.rows[1].update(group='personal',storageGroup='si')
@@ -35,8 +76,15 @@ class HerdrSpaces(unittest.TestCase):
         self.patch(patch.object(h,'ROOT',home/'receipts'))
         self.patch(patch.object(h.w,'STATE',home/'state/packages'))
         self.patch(patch.object(h.w,'HOME',home))
+        self.patch(patch.object(h.relay.model_access,'PATH',home/'access.json'))
         self.patch(patch.object(h.relay,'personal'))
-        self.patch(patch.object(h,'_sessions',return_value={h.SESSION}))
+        self.server = socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+        self.addCleanup(self.server.close)
+        self.server.bind(str(home/'herdr.sock'))
+        self.sessions = {h.SESSION:self.server.getsockname()}
+        self.patch(patch.object(h,'_sessions',return_value=self.sessions))
+        self.patch(patch.object(h,'_birth',return_value='launch'))
+        self.requests = self.patch(patch.object(h.mapping,'rpc',side_effect=self.rpc))
         self.patch(patch.object(h.shutil,'which',return_value='/local/bin/codex'))
         self.run_cli = self.patch(patch.object(h,'_run',side_effect=self.cli))
         self.projects = list(h._projects()[0])
@@ -53,12 +101,29 @@ class HerdrSpaces(unittest.TestCase):
         self.addCleanup(target.stop)
         return target.start()
 
+    def rpc(self,path,stamp,method,params):
+        if method=='session.snapshot':
+            if path==self.server.getsockname():
+                return dict(snapshot=self.snapshot)
+            return dict(snapshot=dict(agents=self.session_agents,workspaces=[dict(workspace_id='w1')],
+                                      panes=[dict(workspace_id='w1',cwd=str(self.folder))]))
+        if method=='pane.process_info':
+            return self.cli('--session',h.SESSION,'pane','process-info')['result']
+        if method in ('agent.focus','workspace.focus'):
+            self.focused = params.get('target') or params.get('workspace_id')
+            return {}
+        self.fail(method)
+
+    def other_session(self):
+        server = socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+        self.addCleanup(server.close)
+        server.bind(str(h.w.HOME/'other.sock'))
+        self.sessions['other'] = server.getsockname()
+
     def cli(self,*args,**kwargs):
         self.assertEqual(args[0],'--session')
         action = args[2:4]
-        if args[1]!=h.SESSION:
-            self.assertEqual(action,('agent','list'))
-            return dict(result=dict(agents=self.session_agents))
+        self.assertEqual(args[1],h.SESSION)
         if action==('api','snapshot'):
             return dict(result=dict(snapshot=self.snapshot))
         if action==('workspace','create'):
@@ -103,7 +168,7 @@ class HerdrSpaces(unittest.TestCase):
         self.fail(action)
 
     def test_offline_inventory_is_complete_and_does_not_start_server(self):
-        with patch.object(h,'_sessions',return_value=set()), patch.object(h.subprocess,'Popen') as spawn:
+        with patch.object(h,'_sessions',return_value={}), patch.object(h.subprocess,'Popen') as spawn:
             result = h.inventory()
             self.assertFalse(result['online'])
             self.assertEqual([r['path'] for r in result['projects']],[r['path'] for r in self.rows])
@@ -113,8 +178,8 @@ class HerdrSpaces(unittest.TestCase):
         with self.assertRaises(ValueError):
             h.personal_path(self.projects[1])
 
-    def test_focus_then_sync_keeps_existing_workspaces_after_shell_changes_directory(self):
-        row = h.focus(self.projects[0])['projects'][0]
+    def test_open_then_sync_keeps_existing_workspaces_after_shell_changes_directory(self):
+        row = h.open_shell(self.projects[0])['projects'][0]
         self.assertEqual(self.focused,row['space'])
         self.assertEqual(self.snapshot['panes'][1]['cwd'],str(self.folder))
         self.snapshot['panes'][1]['cwd'] = '/'
@@ -147,7 +212,7 @@ class HerdrSpaces(unittest.TestCase):
         local.touch(mode=0o700)
         with patch.dict(h.os.environ,PATH='/usr/bin:/bin',PROVIDER_KEY='unrelated-provider-value'), \
                 patch.dict(h.relay.TERMINALS,terminal=local):
-            row = h.focus(self.projects[0])['projects'][0]
+            row = h.open_shell(self.projects[0])['projects'][0]
             self.kind = 'omp'
             self.terminal = 'terminal-2'
             args = ['start',row['id'],'omp',row['permission'],'on' if row['predictions'] else 'off','terminal']
@@ -211,9 +276,92 @@ class HerdrSpaces(unittest.TestCase):
                      workspace_id='w1',cwd=str(self.tree/'subdir'))
         self.snapshot['agents'] = [agent,agent]
         self.session_agents = [dict(agent,agent_status='idle',cwd=str(self.folder))]
-        with patch.object(h,'_sessions',return_value={h.SESSION,'other'}):
-            rows = h.inventory()['projects']
+        self.other_session()
+        rows = h.inventory()['projects']
         self.assertEqual([(r['running'],r['working'],r['agents']) for r in rows],[(2,1,[]),(0,0,[])])
+
+    def test_workspace_choices_use_exact_roots_and_never_enter_another_session(self):
+        import spaces
+        self.tree.mkdir(parents=True)
+        self.other_session()
+        first,second = self.projects
+        for wid,path in (('w1',self.folder),('w2',self.tree),('ambiguous',self.folder),('token',self.folder)):
+            self.snapshot['workspaces'].append(dict(workspace_id=wid,label=self.folder.name))
+            self.snapshot['panes'].append(dict(workspace_id=wid,cwd=str(path),pane_id=wid,terminal_id='terminal-'+wid))
+        self.snapshot['workspaces'][-1]['tokens'] = dict(maru_project=second)
+        self.snapshot['panes'].append(dict(workspace_id='ambiguous',cwd=self.rows[1]['path']))
+        result = spaces.command(['list'])
+        rows = {s['workspace']:s for s in result['spaces'] if s['managed']}
+        self.assertEqual({wid for wid,s in rows.items() if s['project']==first},{'w1','w2'})
+        self.assertEqual(rows['w2']['registered'],[str(self.tree)])
+        self.assertEqual(rows['unrelated']['project'],'')
+        self.assertEqual(rows['ambiguous']['reason'],'충돌')
+        self.assertEqual(rows['token']['reason'],'충돌')
+        self.assertEqual(result['projects'][1]['space'],'')
+        foreign, = [s for s in result['spaces'] if not s['managed']]
+        self.assertNotEqual(foreign['id'],rows['w1']['id'])
+        for action in ('focus','link','focus-agent'):
+            with self.assertRaises(ValueError):
+                spaces.command([action,first,foreign['id'],foreign['ticket']])
+        chosen = rows['w2']
+        spaces.command(['focus',first,chosen['id'],chosen['ticket']])
+        self.assertEqual(self.focused,'w2')
+        self.run_cli.assert_not_called()
+        self.assertEqual([c.args[2] for c in self.requests.call_args_list if c.args[2]!='session.snapshot'],['workspace.focus'])
+
+    def test_manual_mapping_is_local_and_must_be_reviewed_after_pane_move(self):
+        row, = h.inventory()['spaces']
+        project = self.projects[0]
+        result = h.select('link',project,row['id'],row['ticket'])
+        attached, = result['spaces']
+        self.assertEqual(attached['project'],project)
+        self.assertEqual(result['projects'][0]['space'],'')
+        self.assertEqual(result['projects'][0]['agents'],[])
+        self.assertEqual(h.inventory()['spaces'][0]['reason'],'수동')
+        self.snapshot['panes'][0]['tab_id'] = 'moved'
+        with self.assertRaises(ValueError):
+            h.select('focus',project,row['id'],attached['ticket'])
+        stale, = h.inventory()['spaces']
+        self.assertEqual(stale['project'],'')
+        self.assertEqual(stale['reason'],'재확인 필요')
+        self.sessions.clear()
+        offline, = h.inventory()['spaces']
+        self.assertFalse(offline['managed'])
+        self.assertEqual(h.select('unlink',project,offline['id'],offline['ticket'])['spaces'],[])
+        self.assertIsNone(self.focused)
+        self.run_cli.assert_not_called()
+
+    def test_reused_workspace_and_terminal_ids_do_not_authorize_focus(self):
+        project,name = self.launch()
+        result = h.inventory()
+        row, = [r for r in result['spaces'] if r['project']==project]
+        agent, = row['agents']
+        h.select('focus-agent',project,row['id'],agent['ticket'])
+        self.assertEqual(self.focused,name)
+        self.focused = None
+        with patch.object(h,'_birth',return_value='different process'):
+            with self.assertRaises(ValueError):
+                h.select('focus-agent',project,row['id'],agent['ticket'])
+        with patch.dict(self.snapshot['agents'][0],pane_id='moved'):
+            with self.assertRaises(ValueError):
+                h.select('focus-agent',project,row['id'],agent['ticket'])
+        with patch.object(h.mapping,'incarnation',return_value='new session'):
+            for action,ticket in [('focus',row['ticket']),('focus-agent',agent['ticket'])]:
+                with self.assertRaises(ValueError):
+                    h.select(action,project,row['id'],ticket)
+        self.sessions.clear()
+        with self.assertRaises(ValueError):
+            h.select('focus',project,row['id'],row['ticket'])
+        self.assertIsNone(self.focused)
+
+    def test_partial_session_error_keeps_healthy_result_but_blocks_cleanup(self):
+        self.sessions['offline'] = str(h.w.HOME/'gone.sock')
+        result = h.inventory()
+        self.assertTrue(result['online'])
+        self.assertEqual(result['failed'],['offline'])
+        with self.assertRaises(ValueError):
+            h.live_snapshots()
+        self.run_cli.assert_not_called()
 
     def test_native_sessions_do_not_silently_downgrade_project_permissions(self):
         for kind,label in [('copilot','GitHub Copilot'),('agy','Antigravity')]:
@@ -310,13 +458,12 @@ class HerdrSpaces(unittest.TestCase):
     def dispatch_target(self,kind):
         self.kind = kind
         self.patch(patch.object(h,'_channel',return_value=h.ROOT/'reply'))
-        with patch.object(h,'_arguments',return_value=(kind,[])):
+        args = ['--model','openai-codex/gpt-6.3-astra'] if kind=='omp' else []
+        with patch.object(h,'_arguments',return_value=(kind,args)):
             result = h.start(self.projects[0],kind)
         name = result['projects'][0]['agents'][0]['id']
         h.space_memory.status(self.folder,'enable')
-        listener = socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
-        self.addCleanup(listener.close)
-        listener.bind(str(h.ROOT/'test.sock'))
+        listener = self.server
         listener.listen(1)
         listener.settimeout(2)
         return self.projects[0],name,listener
@@ -350,6 +497,15 @@ class HerdrSpaces(unittest.TestCase):
 
     def test_permission_change_before_socket_write_sends_nothing(self):
         self.refused_write('codex')
+
+    def test_omp_revocation_blocks_mobile_prompt_on_existing_session(self):
+        project,name,_ = self.dispatch_target('omp')
+        model = h.relay.read(h.ROOT/(name+'.json'))['model']
+        h.relay.store(h.relay.model_access.PATH,dict(version=1,rules={
+            model:dict(publicOnly=False,areas=['sprint'])}))
+        with self.assertRaisesRegex(h.PromptError,'협업 권한') as failure:
+            h.prompt(project,name,'프로젝트를 검토해줘')
+        self.assertEqual(failure.exception.delivery,'not_sent')
 
     def test_omp_permission_change_preserves_previous_offer_and_history(self):
         self.refused_write('omp')

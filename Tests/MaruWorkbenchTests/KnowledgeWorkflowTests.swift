@@ -67,6 +67,49 @@ struct KnowledgeWorkflowTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MARU_KNOWLEDGE_DISK"] == "1"))
+    func fullIndexVolumeAndLostReadPermissionRecover() async throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let mount = base.appendingPathComponent("mount")
+        let docs = base.appendingPathComponent("docs")
+        try fm.createDirectory(at: docs, withIntermediateDirectories: true)
+        let image = base.appendingPathComponent("small.dmg")
+        try disk("create", "-quiet", "-size", "128m", "-fs", "APFS", "-volname", "WBIndexTest", image.path)
+        try disk("attach", "-quiet", "-nobrowse", "-mountpoint", mount.path, image.path)
+        defer {
+            if (try? disk("detach", "-quiet", mount.path)) != nil { try? fm.removeItem(at: base) }
+        }
+        let file = docs.appendingPathComponent("readme.txt")
+        try Data("권한 확인".utf8).write(to: file)
+        let source = KnowledgeSource(name: "권한 복구", folder: try await KnowledgeVolume.register(docs))
+        try await KnowledgePaths.$overrideRoot.withValue(mount.appendingPathComponent("local")) {
+            _ = try await KnowledgeIndex.update(source) { _ in }
+            let hits = try await KnowledgeIndex.search(source, query: "권한", limit: 1)
+            let hit = try #require(hits.first)
+            try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+            defer { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+            await #expect(throws: (any Error).self) { try await KnowledgeIndex.validate(hit, source: source) }
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            #expect(try await KnowledgeIndex.validate(hit, source: source).lastPathComponent == file.lastPathComponent)
+            let filler = mount.appendingPathComponent("pressure")
+            try Data().write(to: filler)
+            let handle = try FileHandle(forWritingTo: filler)
+            let block = Data(repeating: 65, count: 65536)
+            do {
+                for _ in 0..<2048 { try handle.write(contentsOf: block) }
+                Issue.record("테스트 볼륨 용량 제한 미도달")
+            } catch { #expect((error as NSError).code == NSFileWriteOutOfSpaceError || (error as NSError).code == 28) }
+            try handle.close()
+            try Data(String(repeating: "복구 확인\n", count: 32000).utf8).write(to: file)
+            await #expect(throws: (any Error).self) { try await KnowledgeIndex.update(source) { _ in } }
+            try fm.removeItem(at: filler)
+            let report = try await KnowledgeIndex.update(source) { _ in }
+            #expect(report.indexed == 1)
+            #expect(try await !KnowledgeIndex.search(source, query: "복구", limit: 1).isEmpty)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MARU_KNOWLEDGE_DISK"] == "1"))
     func diskImageRemovalReplacementAndReturn() async throws {
         let fm = FileManager.default
         let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

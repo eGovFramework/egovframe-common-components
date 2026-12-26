@@ -144,7 +144,8 @@ def branch_tasks(folder):
 
 def _matches(text, markdown):
     fence = ''
-    for number, line in enumerate(text.splitlines(), 1):
+    lines = text.splitlines()
+    for number, line in enumerate(lines, 1):
         if markdown:
             delim = FENCE.match(line)
             if delim:
@@ -167,7 +168,9 @@ def _matches(text, markdown):
             closed = False
             source = match[1].upper()
             title = line[match.end():].strip(' :\t').removesuffix('*/').removesuffix('-->').strip() or source
-        yield [number, source, title[:300], closed]
+        # Hash the full match and its neighbours, never cache neighbouring source text.
+        context = '\n'.join(lines[max(0, number-2):number+1])
+        yield [number, source, title[:300], closed, hashlib.sha256(context.encode()).hexdigest()]
 
 
 _INDEX_LIMIT = 5*1024*1024
@@ -273,15 +276,16 @@ def _parse(file, rel, name, markdown):
     if len(data) > 1024*1024:
         raise OSError
     if b'\0' in data:
-        return None, []
+        return None, [], None
     try:
         text = data.decode('utf-8-sig').replace('\r\n','\n')
     except UnicodeDecodeError:
-        return None, None
+        return None, None, None
     task = None
     if len(rel.parts) == 2 and rel.parts[0] == 'tasks' and name == 'README.md':
         task = task_row(rel.name, text)
-    return task, list(itertools.islice(_matches(text, markdown), 2500))
+    matches = list(itertools.islice(_matches(text, markdown), 2500))
+    return task, matches, hashlib.sha256(data).hexdigest() if matches else None
 
 
 def scan(folder, notes):
@@ -291,7 +295,7 @@ def scan(folder, notes):
         return _scan(folder, notes, {}, {})
     try:
         # Bump the key version for changes to parsing or cached record format.
-        name = hashlib.sha256(('v2:'+portfolio.path_key(folder)).encode()).hexdigest()+'.json'
+        name = hashlib.sha256(('v3:'+portfolio.path_key(folder)).encode()).hexdigest()+'.json'
         previous = _read_index(fd, name)
         current = {}
         result = _scan(folder, notes, previous, current)
@@ -359,17 +363,17 @@ def _scan(folder, notes, previous, current):
                         skipped += 1
                         continue
                     current[key] = cached
-                    _, task, matches = cached
+                    _, task, matches, revision = cached
                 else:
                     with os.fdopen(os.open(name, _READ, dir_fd=directory), 'rb') as file:
                         if _stamp(os.fstat(file.fileno())) != stamp:
                             skipped += 1
                             continue
-                        task, matches = _parse(file, rel, name, markdown)
+                        task, matches, revision = _parse(file, rel, name, markdown)
                         if _stamp(os.fstat(file.fileno())) != stamp:
                             skipped += 1
                             continue
-                    current[key] = [stamp, task, matches]
+                    current[key] = [stamp, task, matches, revision]
             except (OSError, UnicodeError):
                 skipped += 1
                 continue
@@ -378,12 +382,13 @@ def _scan(folder, notes, previous, current):
                 continue
             if task:
                 tasks.setdefault(rel.name, task)
-            for number, source, title, closed in matches:
+            for number, source, title, closed, context in matches:
                 if len(rows)+len(tasks) >= 2500:
                     break
                 location = f'{path}:{number}'
                 rows.append(row('line:'+location, 'Spec Kit' if spec else source, title,
                                 '완료' if closed else '미완료', location, closed, '작업' if spec else 'TODO'))
+                rows[-1].update(fileRevision=revision, contextHash=context)
                 if len(rows)+len(tasks) >= 2500:
                     notes.append('작업·TODO 2,500개까지 표시')
                     return list(tasks.values())+rows

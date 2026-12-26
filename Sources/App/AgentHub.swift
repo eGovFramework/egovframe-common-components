@@ -46,9 +46,10 @@ private enum AgentLaunch {
             let args = (token.map { ["apply", $0] } ?? ["plan"]) + selection
             data = try queryData("agent-hub",args)
         case .managed(let project, let terminal):
-            var payload = ["project":project, "terminal":terminal.rawValue]
-            payload["token"] = token
-            let input = try JSONEncoder().encode(payload)
+            var payload: [String:Any] = ["project":project, "terminal":terminal.rawValue,
+                                         "timeline":ManagedRun.recordingEnabled]
+            if let token { payload["token"] = token }
+            let input = try JSONSerialization.data(withJSONObject: payload)
             data = try queryData("relay",[token == nil ? "plan" : "launch"],input:String(decoding:input,as:UTF8.self))
         }
         return try JSONDecoder().decode(AgentReply.self,from:data)
@@ -220,6 +221,8 @@ struct AgentHub: View {
     let initialFolder: String?
     let navigate: (Int, String?) -> Void
     let remote: Bool
+    @AppStorage("workspaceTimelineEnabled") private var timeline = true
+    @AppStorage("workspaceSpacesEnabled") private var spaces = true
     @AppStorage("agentModel.local") private var localSelection = ""
     @AppStorage("agentModel.remote") private var remoteSelection = ""
     @AppStorage("workspaceTerminal") private var terminalName: String?
@@ -358,6 +361,10 @@ struct AgentHub: View {
             } header: {
                 WBSectionTitle("관리형 OMP", symbol: "point.3.connected.trianglepath.dotted")
             }
+            if timeline {
+                ManagedExecutionTimeline(project: session.folder, refresh: w.hubRefresh)
+            }
+            if spaces { WorkspaceObservedAgents() }
             ManagedHerdr(path:session.folder,terminal:terminal?.rawValue) { navigate(WorkPage.spaces.rawValue, $0) }
                 .disabled(session.unavailable || w.busy)
     }

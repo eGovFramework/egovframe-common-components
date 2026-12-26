@@ -34,6 +34,14 @@ def require(ok, message):
         raise ValueError(message)
 
 
+COLLABORATION_DENIED = '이 모델은 프로젝트 협업 권한이 없습니다. 모델 접근 설정을 확인하세요.'
+
+
+def require_collaboration(selector):
+    import model_access
+    require(model_access.permits(selector,'collaboration'), COLLABORATION_DENIED)
+
+
 @contextmanager
 def package_change(timeout=8):
     """Serialize writers across all MARU processes, including older bundles."""
@@ -427,7 +435,12 @@ def launch_terminal(name, terminal, root, binary, selector=None, *, spaces=False
         require(name=="herdr","Herdr 전용 실행 옵션입니다.")
         command.extend(["--session","maru-spaces"])
     elif selector:
-        command.extend(["--offline","--model",selector])
+        import relay
+        require_collaboration(selector)
+        folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+        config = folder/('omp-'+hashlib.sha256(selector.encode()).hexdigest()+'.yml')
+        relay.store(config,relay.single_model(selector))
+        command.extend(["--offline","--model",selector,"--config",str(config)])
     if name in SESSION_TOOLS:
         import session_permissions as permissions
         command.extend(permissions.arguments(name,permission or permissions.effective(root)))

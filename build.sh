@@ -72,7 +72,7 @@ for helper in MaruLabRunner MaruKeyStore MaruDocPDF MaruNextTask; do
     codesign --force --options runtime --sign "$identity" "$c/Helpers/$helper"
 done
 swift_build Sources/App/*.swift -o "$c/MacOS/MaruWorkbench"
-codesign --force "${app_sign[@]}" "$app"
+codesign --force "${app_sign[@]}" --entitlements Resources/Workbench.entitlements "$app"
 codesign --verify --deep --strict "$app"
 if [[ -n "${requirement:-}" ]]; then
     codesign --verify -R="$requirement" "$app"

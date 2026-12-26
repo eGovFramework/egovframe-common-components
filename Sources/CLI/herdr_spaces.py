@@ -13,6 +13,7 @@ import time
 import unicodedata
 
 import portfolio
+import workspace_map as mapping
 import space_memory
 import session_permissions as permissions
 import relay
@@ -40,7 +41,7 @@ class PromptError(ValueError):
             super().__init__(UNCERTAIN)
         else:
             # Never relay raw filesystem, policy or backend errors to the browser.
-            if reason not in (DENIED,NOT_READY,PERMISSION_CHANGED,INVALID_TEXT,QUESTION_ONLY,CHECK):
+            if reason not in (DENIED,NOT_READY,PERMISSION_CHANGED,INVALID_TEXT,QUESTION_ONLY,CHECK,w.COLLABORATION_DENIED):
                 reason = 'Mac에서 Herdr 연결과 프로젝트 권한을 확인한 뒤 새로고침하세요.'
             super().__init__('전송하지 않았습니다. '+reason)
 
@@ -98,7 +99,7 @@ def _run(*args, timeout=6, raw=False):
         if proc.returncode:
             if response.get('error', {}).get('code')=='agent_not_ready' and args[2:4]==('agent','start'):
                 # Trust/login dialogs retain the name. Never send a key to dismiss one.
-                return _api('agent','get',args[4])
+                return _run('--session',SESSION,'agent','get',args[4])
             raise ValueError(CHECK)
         return response
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
@@ -114,7 +115,13 @@ def _snapshot():
 
 
 def _sessions():
-    return {s['name']:s['socket_path'] for s in _run('session','list','--json')['sessions'] if s['running']}
+    sessions = {}
+    for entry in _run('session','list','--json')['sessions']:
+        if entry['running']:
+            name,path = entry['name'],entry['socket_path']
+            require(name and name not in sessions and path and os.path.isabs(path),CHECK)
+            sessions[name] = path
+    return sessions
 
 
 def _ensure():
@@ -137,23 +144,52 @@ def _ensure():
     raise ValueError(CHECK)
 
 
-def _spaces(snapshot, projects):
-    spaces = {}
-    assigned = set()
-    for space in snapshot['workspaces']:
-        uid = space.get('tokens',{}).get('maru_project')
-        if uid:
-            assigned.add(space['workspace_id'])
-            spaces.setdefault(uid,space['workspace_id'])
-    # Also reuse existing, untagged workspaces, but never on label alone.
-    by_path = {portfolio.path_key(p['path']):p['id'] for p in projects.values()}
-    for pane in snapshot['panes']:
-        uid = by_path.get(portfolio.path_key(pane.get('cwd')))
-        wid = pane['workspace_id']
-        if uid and wid not in assigned and uid not in spaces:
-            spaces[uid] = wid
-            assigned.add(wid)
-    return spaces
+def live_snapshots():
+    """Strict read for destructive callers: a partial list is never a negative answer."""
+    try:
+        sessions = _sessions()
+        observed = [mapping.inspect_session(path) for path in sessions.values()]
+        require(_sessions()==sessions and all(mapping.incarnation(path)==stamp
+                for path,(stamp,_) in zip(sessions.values(),observed)),CHECK)
+        return [snapshot for _,snapshot in observed]
+    except (OSError,KeyError,TypeError,ValueError):
+        raise ValueError(CHECK) from None
+
+
+def _links():
+    path = ROOT/'workspace-links.json'
+    return relay.read(path) if path.exists() else {}
+
+
+def _birth(pid):
+    try:
+        return w.run('/bin/ps','-p',str(int(pid)),'-o','lstart=')
+    except (OSError,ValueError):
+        return ''
+
+
+class _Observation:
+    """Cache foreground checks only within a single snapshot of the pinned server."""
+    def __init__(self,path,stamp):
+        self.path,self.stamp = path,stamp
+        self.pids = {}
+
+    def foreground(self,agent,kind):
+        key = agent['pane_id'],kind
+        if key not in self.pids:
+            info = mapping.rpc(self.path,self.stamp,'pane.process_info',dict(pane_id=key[0]))['process_info']
+            self.pids[key] = _foreground_pid(info,kind)
+        return self.pids[key]
+
+    def receipt(self,agent,row):
+        try:
+            record = _authorized_receipt(agent,row)
+            if (record.get('session')==self.stamp and record.get('birth')
+                    and self.foreground(agent,record['kind'])==record['pid']
+                    and _birth(record['pid'])==record['birth']):
+                return record
+        except (OSError,ValueError):
+            return None
 
 
 def _receipt(agent, row):
@@ -166,6 +202,8 @@ def _receipt(agent, row):
     except (ValueError,OSError):
         return None
     if (record['project']==row['id'] and record['identity']==[info.st_dev,info.st_ino]
+            and ('pane' not in record or record['pane']==agent.get('pane_id'))
+            and ('workspace' not in record or record['workspace']==agent.get('workspace_id'))
             and record['terminal']==agent['terminal_id'] and record['kind'] in KINDS
             and _kind(agent)==record['kind'] and _cwd(agent)==portfolio.path_key(row['path'])):
         return record
@@ -182,7 +220,7 @@ def _cwd(agent):
     return portfolio.path_key(agent.get('foreground_cwd') or agent.get('cwd') or '')
 
 
-def _count(agents, roots, dedicated):
+def _count(agents, roots, dedicated, observation):
     seen = set()
     for agent in agents:
         terminal = agent['terminal_id']
@@ -200,6 +238,8 @@ def _count(agents, roots, dedicated):
         row['working'] += int(state=='working')
         if dedicated and row['space']==agent['workspace_id']:
             record = _receipt(agent,row)
+            if record and record.get('session',observation.stamp)!=observation.stamp:
+                record = None
             if record and record['kind']=='omp' and state in READY and _channel(record['pid']).is_dir():
                 state = 'working'
                 row['working'] += 1
@@ -209,7 +249,7 @@ def _count(agents, roots, dedicated):
             if record:
                 if state in READY:
                     try:
-                        if _foreground(agent,record['kind'])!=record['pid']:
+                        if observation.foreground(agent,record['kind'])!=record['pid']:
                             continue
                     except ValueError:
                         continue
@@ -222,33 +262,91 @@ def _count(agents, roots, dedicated):
                     row['agents'].append(dict(id=agent['name'],name=label,state=state,kind=record['kind']))
 
 
-def _inventory(projects, roots, message=''):
+def _inventory(projects, roots, message='', *, observed=None):
     online = False
-    partial = False
+    spaces,failed = [],[]
+    links = _links()
     try:
         sessions = _sessions()
-        if SESSION in sessions:
-            snapshot = _snapshot()
-            online = True
-            for uid,wid in _spaces(snapshot,projects).items():
-                if uid in projects:
-                    projects[uid]['space'] = wid
-            _count(snapshot['agents'], roots, True)
-        for name in sessions:
-            if name==SESSION:
-                continue
-            try:
-                result = _run('--session',name,'agent','list',timeout=2)['result']
-                _count(result['agents'],roots,False)
-            except ValueError:
-                partial = True
-    except ValueError:
-        message = CHECK
+    except (OSError,KeyError,TypeError,ValueError):
+        raise ValueError(CHECK) from None
+    for name,path in sessions.items():
+        try:
+            managed = name==SESSION
+            stamp,snapshot = observed if managed and observed else mapping.inspect_session(path)
+            require(mapping.incarnation(path)==stamp,mapping.CHANGED)
+            observation = _Observation(path,stamp)
+            rows = mapping.describe(name,stamp,snapshot,projects,roots,links,managed,observation.receipt)
+            if managed:
+                for uid,wid in mapping.automatic(snapshot,roots).items():
+                    if uid in projects:
+                        projects[uid]['space'] = wid
+            _count(snapshot['agents'],roots,managed,observation)
+            spaces.extend(rows)
+            online |= managed
+        except (OSError,KeyError,TypeError,ValueError):
+            failed.append(name)
+    present = {s['id'] for s in spaces}
+    for key,link in links.items():
+        if key not in present and SESSION not in failed:
+            spaces.append(dict(id=key,session=SESSION,workspace=link['workspace'],label=link['workspace'],
+                               project='',manual=link['project'],reason='오프라인',paths=[],managed=False,
+                               ticket=mapping.digest('offline',link),registered=[],agents=[]))
     if not message:
-        message = 'Herdr 전용 세션 연결됨' if online else OFFLINE
-    if partial:
-        message += ' · 다른 세션 일부는 집계하지 못했습니다.'
-    return dict(projects=list(projects.values()),online=online,message=message)
+        message = CHECK if SESSION in failed else 'Herdr 전용 세션 연결됨' if online else OFFLINE
+    if failed:
+        message += ' · 확인 실패: '+', '.join(failed)
+    return dict(projects=list(projects.values()),online=online,message=message,spaces=spaces,failed=failed)
+
+
+def select(action,project_id,key,ticket):
+    """Local desktop operations only. Neither launch authorization nor input rights change."""
+    with _lock():
+        projects,roots = _projects()
+        project = _project(projects,project_id,False)
+        links = _links()
+        path = _sessions().get(SESSION)
+        stamp = None
+        rows = []
+        if path:
+            stamp,snapshot = mapping.inspect_session(path)
+            observation = _Observation(path,stamp)
+            rows = mapping.describe(SESSION,stamp,snapshot,projects,roots,links,True,observation.receipt)
+        space = next((s for s in rows if s['id']==key),None)
+        if action=='unlink':
+            link = links.get(key)
+            require(link and link['project']==project_id and
+                    ticket==(space['ticket'] if space else mapping.digest('offline',link)),mapping.CHANGED)
+            del links[key]
+            relay.store(ROOT/'workspace-links.json',links)
+        else:
+            require(space,mapping.CHANGED)
+            if action=='link':
+                require(space['ticket']==ticket and not space['manual'],mapping.CHANGED)
+                # Bind the association to this server and the exact pane set reviewed.
+                links[key] = dict(project=project_id,workspace=space['workspace'],
+                                  revision=space['revision'],identity=mapping.identity(project['path']))
+                relay.store(ROOT/'workspace-links.json',links)
+            else:
+                require(space['project']==project_id,mapping.CHANGED)
+                if action=='focus':
+                    require(space['ticket']==ticket,mapping.CHANGED)
+                    mapping.rpc(path,stamp,'workspace.focus',dict(workspace_id=space['workspace']))
+                else:
+                    agent = next((a for a in space['agents'] if ticket and a['ticket']==ticket),None)
+                    require(action=='focus-agent' and agent,mapping.CHANGED)
+                    mapping.rpc(path,stamp,'agent.focus',dict(target=agent['name']))
+    message = '기존 창으로 이동했습니다.' if action.startswith('focus') else '로컬 연결을 변경했습니다.'
+    return _inventory(projects,roots,message,observed=(stamp,snapshot) if path else None)
+
+
+def create(project_id):
+    projects,roots = _projects()
+    with _lock():
+        row = _project(projects,project_id,False)
+        _ensure()
+        _create(row)
+    return _inventory(projects,roots,'새 공간을 만들었습니다.')
 
 
 def inventory():
@@ -275,7 +373,7 @@ def sync():
     projects,roots = _projects()
     made = skipped = 0
     with _lock():
-        existing = _spaces(_ensure(),projects)
+        existing = mapping.automatic(_ensure(),roots)
         # Each workspace owns a PTY. Only explicit sync creates all; allocate serially,
         # stop on resource errors and leave existing workspaces and user tabs alone.
         for uid in projects:
@@ -297,12 +395,12 @@ def sync():
     return _inventory(projects,roots,message)
 
 
-def focus(project_id):
+def open_shell(project_id):
     projects,roots = _projects()
     row = _project(projects,project_id,False)
     with _lock():
         snapshot = _ensure()
-        wid = _spaces(snapshot,projects).get(project_id)
+        wid = mapping.automatic(snapshot,roots).get(project_id)
         created = None
         if not wid:
             created = _create(row)
@@ -328,12 +426,12 @@ def _omp_model(predictions):
         # No managed policy: consider verified subscriptions and the registered remote LLM only.
         cfg = dict(relay.policy.defaults(),providers=list(relay.policy.PROVIDERS))
         snap = relay_usage.snapshot()
-    choices = relay.routes(cfg,snap)
+    choices = relay.policy.routes(cfg,snap)
     require(choices['lead'],'사용 가능한 OMP 구독 모델이나 원격 LLM을 확인하세요.')
     model = choices['lead'][0]['model']
     require(relay_usage.provider_id(model)==choices['lead'][0]['id'],'허용된 OMP 모델을 확인하세요.')
     lab_inference.target(model)
-    return model,relay.overlay(cfg,choices,model,[model],predictions=predictions)
+    return model,relay.single_model(model,predictions=predictions)
 
 
 def _arguments(kind,mode,predictions):
@@ -356,6 +454,10 @@ def _arguments(kind,mode,predictions):
 def _foreground(agent,kind):
     # Herdr retains the name of a suspended agent. Never target its foreground shell.
     info = _api('pane','process-info','--pane',agent['pane_id'])['process_info']
+    return _foreground_pid(info,kind)
+
+
+def _foreground_pid(info,kind):
     pid = info.get('foreground_process_group_id')
     require(pid and pid!=info.get('shell_pid'),NOT_READY)
     for proc in info.get('foreground_processes',[]):
@@ -382,8 +484,9 @@ def start(project_id,kind,expected=None,predictions=None,*,focus_agent=False):
             require(isinstance(expected,str) and unicodedata.normalize('NFC',expected)==row['permission']
                     and predictions is row['predictions'],changed)
         label,args = _arguments(kind,mode,row['predictions'])
+        model = args[args.index('--model')+1] if kind=='omp' else None
         snapshot = _ensure()
-        wid = _spaces(snapshot,projects).get(project_id)
+        wid = mapping.automatic(snapshot,roots).get(project_id)
         if wid:
             pane = _api('tab','create','--workspace',wid,'--cwd',row['path'],'--label',kind,
                         '--env','PATH='+w.herdr_path(),'--no-focus')['root_pane']
@@ -396,11 +499,20 @@ def start(project_id,kind,expected=None,predictions=None,*,focus_agent=False):
             current = permissions.load()
             require(permissions.effective(row['path'],current)==mode and
                     permissions.predictions_enabled(current)==row['predictions'],changed)
+            if kind=='omp':
+                w.require_collaboration(model)
             agent = _api('agent','start',name,'--kind',kind,'--pane',pane['pane_id'],'--',*args,timeout=36)['agent']
         require(agent.get('name')==name and agent['terminal_id']==pane['terminal_id'] and _kind(agent)==kind
                 and _cwd(agent)==portfolio.path_key(row['path']),DENIED)
         record = dict(project=project_id, identity=[info.st_dev,info.st_ino],terminal=agent['terminal_id'],
-                      pid=_foreground(agent,kind),kind=kind,label=label,mode=mode)
+                      pid=_foreground(agent,kind),kind=kind,label=label,mode=mode,model=model)
+        try:
+            stamp = mapping.incarnation(_sessions()[SESSION])
+            record.update(session=stamp,pane=agent['pane_id'],workspace=wid or pane['workspace_id'],
+                          birth=_birth(record['pid']))
+        except (OSError,KeyError,ValueError):
+            # A vanished server must not produce a focus ticket.
+            pass
         relay.store(ROOT/(name+'.json'),record)
         if focus_agent:
             _api('agent','focus',name)
@@ -423,6 +535,8 @@ def _live(row,name):
     agent = _api('agent','get',name)['agent']
     record = _receipt(agent,row)
     require(record and agent.get('name')==name and row['space']==agent['workspace_id'],DENIED)
+    if record.get('birth'):
+        require(_birth(record['pid'])==record['birth'],DENIED)
     require(agent['agent_status'] in READY and not agent.get('launch_pending') and
             agent.get('interactive_ready',True) and _foreground(agent,record['kind'])==record['pid'],NOT_READY)
     return agent
@@ -437,6 +551,9 @@ def _authorized_receipt(agent,row):
     record = _receipt(agent,row)
     require(record and record.get('mode')==permissions.effective(row['path']),
             PERMISSION_CHANGED)
+    if record['kind']=='omp':
+        require(record.get('model'),'모델 확인을 위해 OMP를 다시 시작하세요.')
+        w.require_collaboration(record['model'])
     return record
 
 
@@ -464,7 +581,9 @@ class _Dispatch:
             try:
                 # Serialize only the final policy check and write, never storage or the response wait.
                 with permissions.preference_lock():
-                    _authorized_receipt(agent,row)
+                    record = _authorized_receipt(agent,row)
+                    if 'session' in record:
+                        require(mapping.incarnation(path)==record['session'],DENIED)
                     self.attempted = True
                     sock.sendall(payload)
                     written = True
@@ -546,12 +665,12 @@ def prompt(project_id,agent_id,text):
 def _prompt(project_id,agent_id,text,dispatch):
     question = _question(text)
     require(isinstance(agent_id,str) and re.fullmatch('maru-[0-9a-f]{24}',agent_id),DENIED)
-    projects,_ = _projects()
+    projects,roots = _projects()
     row = _project(projects,project_id)
     relay.personal()
     require(ROOT.is_dir() and ROOT.resolve()==ROOT,DENIED)
     with relay.lock(ROOT/(agent_id+'.lock')):
-        row['space'] = _spaces(_snapshot(),projects).get(project_id)
+        row['space'] = mapping.automatic(_snapshot(),roots).get(project_id)
         agent = _live(row,agent_id)
         record = _authorized_receipt(agent,row)
         if _kind(agent)=='omp':

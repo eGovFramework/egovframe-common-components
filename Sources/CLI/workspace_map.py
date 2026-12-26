@@ -1,0 +1,147 @@
+"""Device-local Herdr observations. No launch, attach, terminal read or input commands."""
+from collections import Counter, defaultdict
+import hashlib
+import json
+import os
+import socket
+import stat
+
+import portfolio
+from workbench import require
+
+CHANGED = 'Herdr 세션 또는 창이 변경되었습니다. 새로고침 후 다시 선택하세요.'
+
+
+def digest(*values):
+    return hashlib.sha256(json.dumps(values,sort_keys=True).encode()).hexdigest()
+
+
+def identity(path):
+    info = os.lstat(path)
+    return [info.st_dev,info.st_ino,getattr(info,'st_birthtime',None)]
+
+
+def incarnation(path):
+    info = os.lstat(path)
+    require(stat.S_ISSOCK(info.st_mode) and info.st_uid==os.getuid(),CHANGED)
+    return digest(path,info.st_dev,info.st_ino,info.st_ctime_ns,getattr(info,'st_birthtime',None))
+
+
+def rpc(path,stamp,method,params):
+    # Pin the server before sending. Never resolve a session name again for a focus operation.
+    require(method in ('session.snapshot','pane.process_info','workspace.focus','agent.focus'),CHANGED)
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
+        sock.settimeout(3)
+        require(incarnation(path)==stamp,CHANGED)
+        sock.connect(path)
+        require(incarnation(path)==stamp,CHANGED)
+        request = dict(id='maru',method=method,params=params)
+        sock.sendall(json.dumps(request).encode()+b'\n')
+        with sock.makefile('rb') as stream:
+            response = json.loads(stream.readline(16*1024*1024))
+        require(isinstance(response,dict) and response.get('id')=='maru' and 'result' in response,CHANGED)
+        return response['result']
+
+
+def inspect_session(path):
+    stamp = incarnation(path)
+    snapshot = rpc(path,stamp,'session.snapshot',{})['snapshot']
+    require(all(isinstance(snapshot[k],list) for k in ('workspaces','panes','agents'))
+            and incarnation(path)==stamp,CHANGED)
+    return stamp,snapshot
+
+
+def canonical(path):
+    if not path or not os.path.isabs(path):
+        return ''
+    return portfolio.path_key(os.path.realpath(path))
+
+
+def matches(snapshot,roots):
+    """Return every workspace, including ambiguous and unregistered candidates."""
+    panes = defaultdict(list)
+    for pane in snapshot['panes']:
+        panes[pane['workspace_id']].append(pane)
+    for space in snapshot['workspaces']:
+        wid = space['workspace_id']
+        token = (space.get('tokens') or {}).get('maru_project','')
+        windows = panes[wid]
+        paths = sorted({canonical(p.get(k)) for p in windows for k in ('cwd','foreground_cwd')} - {''})
+        candidates = {roots[p]['id'] for p in paths if p in roots}
+        if token:
+            candidates.add(token)
+        if candidates:
+            # A nested directory cannot establish an association, but it can contradict one.
+            for path in paths:
+                while path not in roots and path!=os.path.dirname(path):
+                    path = os.path.dirname(path)
+                if path in roots:
+                    candidates.add(roots[path]['id'])
+        owner = next(iter(candidates)) if len(candidates)==1 else ''
+        reason = '충돌' if len(candidates)>1 else '프로젝트 토큰' if token else '경로' if owner else '미연결'
+        yield space,windows,paths,owner,reason
+
+
+def automatic(snapshot,roots):
+    # Legacy launch/chat policy does not consult display-only manual links.
+    mapping = {}
+    for space,_,_,owner,reason in matches(snapshot,roots):
+        if owner:
+            wid = space['workspace_id']
+            if owner not in mapping or reason=='프로젝트 토큰' and not mapping[owner][1]:
+                mapping[owner] = wid,reason=='프로젝트 토큰'
+    return {owner:value[0] for owner,value in mapping.items()}
+
+
+def describe(name,stamp,snapshot,projects,roots,links,managed,verify):
+    agents = defaultdict(list)
+    names = Counter(a.get('name') for a in snapshot['agents'])
+    terminals = Counter(a['terminal_id'] for a in snapshot['agents'])
+    seen = set()
+    for agent in snapshot['agents']:
+        terminal = agent['terminal_id']
+        if agent.get('agent') and terminal not in seen:
+            seen.add(terminal)
+            agents[agent['workspace_id']].append(agent)
+    rows = []
+    for space,panes,paths,owner,reason in matches(snapshot,roots):
+        wid = space['workspace_id']
+        key = digest(name,wid)
+        windows = sorted((p.get('pane_id',''),p.get('terminal_id',''),p.get('tab_id','')) for p in panes)
+        token = (space.get('tokens') or {}).get('maru_project')
+        registered = [p for p in paths if p in roots]
+        try:
+            identities = [identity(p) for p in registered]
+            if owner in projects:
+                identities.append(identity(projects[owner]['path']))
+        except OSError:
+            owner,reason,identities = '','경로 확인 필요',[]
+        revision = digest(stamp,key,windows,paths,token,identities)
+        manual = links.get(key)
+        if manual:
+            row = projects.get(manual['project'])
+            try:
+                valid = row and manual['revision']==revision and identity(row['path'])==manual['identity']
+            except OSError:
+                valid = False
+            owner,reason = (manual['project'],'수동') if valid else ('','재확인 필요')
+        elif owner and owner not in projects:
+            owner,reason = '','알 수 없는 토큰'
+        ticket = digest(revision,owner,reason,manual)
+        result = dict(id=key,session=name,workspace=wid,label=space.get('label') or wid,
+                      project=owner,reason=reason,paths=paths,managed=managed,ticket=ticket,revision=revision,
+                      registered=[p for p in registered if roots[p]['id']==owner],
+                      manual=manual['project'] if manual else '',agents=[])
+        for agent in agents[wid]:
+            terminal = agent['terminal_id']
+            label = agent.get('name') or str(terminal)
+            entry = dict(id=str(terminal),name=label,kind=agent['agent'],state=agent['agent_status'],
+                         model='',ticket='')
+            pane = (agent.get('pane_id'),terminal,agent.get('tab_id'))
+            if (managed and owner and names[label]==1 and terminals[terminal]==1 and windows.count(pane)==1):
+                record = verify(agent,projects[owner])
+                if record:
+                    entry.update(model=record.get('model') or '',ticket=digest(ticket,pane,label,record))
+            result['agents'].append(entry)
+        rows.append(result)
+    return rows

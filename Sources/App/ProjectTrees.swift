@@ -8,8 +8,8 @@ private struct TreeSnapshot: Decodable {
             let active: Bool
         }
         let task: LinkedTask?
-        let commit, remote, protected: String
-        let conflicts, count: Int
+        let commit, protected: String
+        let code: SprintTreeCode
         let files: [String]
     }
     let trees: [Inventory.Worktree]
@@ -46,6 +46,8 @@ struct ProjectTrees: View {
 private struct TreeManager: View {
     let root: String
     let navigate: (Int,String?) -> Void
+    @EnvironmentObject private var store: SprintStore
+    @AppStorage("workspaceTreesEnabled") private var treesEnabled = true
     @ViewState private var snapshot: TreeSnapshot?
     @ViewState private var branch = ""
     @ViewState private var busy = false
@@ -94,6 +96,12 @@ private struct TreeManager: View {
         if let snapshot {
             if let tree = snapshot.current, let detail = snapshot.detail {
                 Section { review(tree,detail) }.disabled(busy)
+                if treesEnabled {
+                    Section("스프린트 연결") {
+                        TreeSprintEditor(store:store,project:root,code:detail.code)
+                            .id(detail.code.path)
+                    }.disabled(busy)
+                }
             }
             Section {
                 DisclosureGroup("새 브랜치와 워크트리 만들기") {
@@ -105,10 +113,12 @@ private struct TreeManager: View {
                     }
                 }
                 if let tree = snapshot.current, let detail = snapshot.detail {
-                    if detail.protected.isEmpty {
-                        Button("워크트리 삭제 검토…",role:.destructive) { plan("remove",tree.path) }
-                    } else {
+                    if !detail.protected.isEmpty {
                         WBNotice("삭제 보호 · \(detail.protected)",symbol:"lock")
+                    } else if store.data.workspaceLinks?.contains(where:detail.code.concerns) == true {
+                        WBNotice("삭제 보호 · 스프린트 연결을 검토하고 해제하세요.",symbol:"lock")
+                    } else {
+                        Button("워크트리 삭제 검토…",role:.destructive) { plan("remove",tree.path) }
                     }
                 }
             }.disabled(busy)
@@ -147,24 +157,25 @@ private struct TreeManager: View {
     }
 
     @ViewBuilder private func review(_ tree:Inventory.Worktree,_ detail:TreeSnapshot.Detail) -> some View {
+        let state = detail.code
         HStack(spacing:16) {
-            WBMetric("커밋 전 변경",value:"\(detail.count)개",symbol:"doc.on.doc")
-            WBMetric("충돌",value:"\(detail.conflicts)개",symbol:"arrow.triangle.branch",
-                     tint:detail.conflicts > 0 ? .orange : .secondary)
+            WBMetric("커밋 전 변경",value:"\(state.count)개",symbol:"doc.on.doc")
+            WBMetric("충돌",value:"\(state.conflicts)개",symbol:"arrow.triangle.branch",
+                     tint:state.conflicts > 0 ? .orange : .secondary)
             Spacer(minLength:0)
             Button(patch.isEmpty ? "diff 보기" : "diff 닫기") {
                 if patch.isEmpty { request(["diff",root,tree.path]) { patch = $0.message } }
                 else { patch = "" }
             }.accessibilityLabel("\(tree.branch) 변경 비교 " + (patch.isEmpty ? "보기" : "닫기"))
         }
-        if detail.conflicts > 0 {
+        if state.conflicts > 0 {
             WBNotice("변경 목록에서 충돌 파일을 확인하고 병합 전에 해결하세요.",symbol:"exclamationmark.triangle",tint:.orange)
         }
         LabeledContent("최근 커밋") { Text(verbatim:detail.commit).textSelection(.enabled) }
-        LabeledContent("추적 브랜치 · 로컬 기준",value:detail.remote).textSelection(.enabled)
+        LabeledContent("추적 브랜치 · 로컬 기준",value:state.remote).textSelection(.enabled)
         if !detail.files.isEmpty {
             DisclosureGroup("변경 목록 · 인덱스 / 작업 폴더 (?? 미추적)") {
-                if detail.count > detail.files.count {
+                if state.count > detail.files.count {
                     WBNotice("처음 \(detail.files.count)개만 표시합니다.",tint:.orange)
                 }
                 code(detail.files.joined(separator:"\n"))

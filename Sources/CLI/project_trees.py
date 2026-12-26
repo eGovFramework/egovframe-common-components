@@ -1,8 +1,10 @@
 """Project worktrees: local inspection and approval-bound actions."""
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 
@@ -31,6 +33,76 @@ def checkout(root,row):
     require(common.samefile(root/'.git') and Path(git(path,'rev-parse','--show-toplevel')).samefile(path),
             '선택한 프로젝트와 연결되지 않은 경로입니다.')
     return path
+
+
+def registration(root,path):
+    # Git may reuse both a path and its worktrees/<id> after a prune. Bind the
+    # registration to the actual directories, not their names or mutable HEAD.
+    common = root/'.git'
+    admin = Path(git(path,'rev-parse','--absolute-git-dir'))
+    if path.samefile(root):
+        require(admin.samefile(common),'기본 워크트리 관리 경로 확인 필요')
+        name = 'main'
+    else:
+        require(not admin.is_symlink() and not (common/'worktrees').is_symlink() and
+                admin.parent.samefile(common/'worktrees') and not (admin/'gitdir').is_symlink() and
+                (admin/runtime.read(admin/'gitdir').rstrip('\n')).samefile(path/'.git'),
+                '워크트리 관리 경로 확인 필요')
+        name = 'worktrees/'+admin.name
+
+    def stamp(folder):
+        st = folder.stat()
+        return [st.st_dev,st.st_ino,getattr(st,'st_birthtime',None)]
+    return ops.digest([portfolio.path_key(common),stamp(common),name,stamp(admin),stamp(path)])
+
+
+@contextmanager
+def sprint_guard(path,key):
+    # Keep the read transaction open through removal. A pre-link database
+    # legitimately has no workspace_links table. Unreadable data is not empty.
+    db = w.STATE.parent/'sprints/workspace.sqlite3'
+    issue = '스프린트 연결을 확인할 수 없습니다. 저장소를 확인하세요.'
+    require(not db.parent.is_symlink() and not db.is_symlink(),issue)
+    try:
+        db.stat()
+    except FileNotFoundError:
+        yield
+        return
+    try:
+        with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True,timeout=0.25)) as connection:
+            connection.execute('BEGIN')
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_links'").fetchone():
+                for payload, in connection.execute("SELECT payload FROM workspace_links WHERE kind='tree'"):
+                    link = json.loads(payload)
+                    require(isinstance(link,dict) and link.get('kind')=='tree' and
+                            isinstance(link.get('path'),str) and Path(link['path']).is_absolute() and
+                            isinstance(link.get('key'),str) and link['key'],issue)
+                    require(link['key']!=key and portfolio.path_key(link['path'])!=portfolio.path_key(path),
+                            '스프린트 연결을 검토하고 해제한 뒤 삭제하세요.')
+            yield
+    except (sqlite3.Error,json.JSONDecodeError,UnicodeError,TypeError) as error:
+        raise ValueError(issue) from error
+
+
+def check_panes(path):
+    import herdr_spaces
+    for snapshot in herdr_spaces.live_snapshots():
+        for group in ('panes','agents'):
+            for item in snapshot[group]:
+                known = False
+                for field in ('cwd','foreground_cwd'):
+                    cwd = item.get(field)
+                    if not cwd or not Path(cwd).is_absolute():
+                        continue
+                    known = True
+                    target = Path(cwd).resolve()
+                    # Compare the ancestor at the tree's depth, including aliases
+                    # due to case or Unicode normalization on the same volume.
+                    if len(target.parts)>=len(path.parts):
+                        ancestor = Path(*target.parts[:len(path.parts)])
+                        require(not ancestor.exists() or not ancestor.samefile(path),
+                                '사용 중인 Herdr 패널에서 작업 위치를 옮긴 뒤 삭제하세요.')
+                require(known or group=='agents','Herdr 패널의 작업 위치를 확인할 수 없습니다.')
 
 
 def changes(path,ignored=False):
@@ -95,8 +167,6 @@ def protection(root,path,row,files,linked):
     if not git(root,'branch','--show-current'):
         return '기본 브랜치 확인 필요'
     admin = Path(git(path,'rev-parse','--absolute-git-dir'))
-    if admin.parent.resolve()!=(root/'.git/worktrees').resolve() or not Path(runtime.read(admin/'gitdir').strip()).samefile(path/'.git'):
-        return '워크트리 관리 경로 확인 필요'
     if any((admin/name).exists() for name in ('index.lock','HEAD.lock','MERGE_HEAD','CHERRY_PICK_HEAD',
             'REVERT_HEAD','rebase-merge','rebase-apply','sequencer','BISECT_START','locked')):
         return 'Git 작업 진행 중'
@@ -105,18 +175,44 @@ def protection(root,path,row,files,linked):
     return ''
 
 
-def detail(root,row):
-    path = checkout(root,row)
+def code_state(root,row,path):
+    key = registration(root,path)
+    branch = git(path,'branch','--show-current')
+    revision = git(path,'rev-parse','--verify','HEAD') if row['commit'] else ''
+    require((not branch or branch==row['branch']) and revision.startswith(row['commit']),
+            '브랜치가 변경되었습니다. 다시 확인하세요.')
     files,conflicts,count = changes(path)
-    linked = task(root,path,row)
     upstream = portfolio.local_git(path,'rev-parse','--abbrev-ref','--symbolic-full-name','@{upstream}')
     remote = '추적 브랜치 없음 또는 조회 불가'
     if not upstream.returncode:
         ahead,behind = git(path,'rev-list','--left-right','--count','HEAD...@{upstream}').split()
         remote = f'{upstream.stdout.strip()} · 앞섬 {ahead} · 뒤처짐 {behind}'
+    return dict(path=str(path),key=key,revision=revision,branch=branch,count=count,
+                conflicts=conflicts,remote=remote),files
+
+
+def detail(root,row):
+    path = checkout(root,row)
+    code,files = code_state(root,row,path)
+    linked = task(root,path,row)
     commit = git(path,'log','-1','--format=%h · %an · %cs%n%s') if row['commit'] else '첫 커밋 전'
-    return dict(commit=commit,files=files,count=count,conflicts=conflicts,remote=remote,task=linked,
+    return dict(commit=commit,files=files,code=code,task=linked,
                 protected=protection(root,path,row,files,linked))
+
+
+def related(root,rows,paths):
+    selected = {portfolio.path_key(path) for path in paths}
+    result = []
+    for row in rows:
+        if portfolio.path_key(row['path']) not in selected:
+            continue
+        try:
+            code,_ = code_state(root,row,checkout(root,row))
+            result.append(code)
+        except (OSError,ValueError,subprocess.TimeoutExpired):
+            # A stale registration must not fall back to the primary checkout.
+            continue
+    return result
 
 
 def diff(root,path,row):
@@ -173,7 +269,8 @@ def action(root,rows,key,value,token):
         row = next((r for r in rows if r['path']==value),None)
         require(row,'등록된 워크트리를 선택하세요.')
         path = checkout(root,row)
-        state = [path.stat().st_ino,row]
+        identity = registration(root,path)
+        state = [identity,row]
         if key=='remove':
             files,_,_ = changes(path,ignored=True)
             require(not files,'변경·미추적·무시된 파일이 있어 삭제할 수 없습니다.')
@@ -184,9 +281,15 @@ def action(root,rows,key,value,token):
             head = git(path,'rev-parse','HEAD')
             origin = git(root,'rev-parse','HEAD')
             def remove():
+                require(registration(root,path)==identity and git(path,'rev-parse','HEAD')==head and
+                        git(root,'rev-parse','HEAD')==origin and git(path,'branch','--show-current')==row['branch'] and
+                        not changes(path,ignored=True)[0],'워크트리 상태가 변경되었습니다. 다시 확인하세요.')
                 agents.git(root,'worktree','remove','--',str(path))
                 return '워크트리 삭제 완료 · 브랜치는 유지했습니다.'
             page.action(key,'삭제',f"{row['branch']} · {head}\n{path}\n기본 HEAD {origin}에 병합됨\n작업 폴더만 삭제하고 브랜치는 유지합니다.",remove,[state,head,origin])
+            check_panes(path)
+            with sprint_guard(path,identity):
+                return page.execute(key,token)
         else:
             require(key in ('herdr','omp','terminal'),'실행 옵션을 확인하세요.')
             binary = shutil.which(key) if key!='terminal' else '/usr/bin/open'
@@ -204,7 +307,7 @@ def action(root,rows,key,value,token):
 
 
 def main(args):
-    require(len(args)>=2,'project-trees status/diff/plan/apply <프로젝트 경로>')
+    require(len(args)>=2,'project-trees status/related/diff/plan/apply <프로젝트 경로>')
     verb,folder,*params = args
     root = Path(folder)
     require(root.is_absolute() and root.resolve()==root and not root.name.startswith('.') and
@@ -215,6 +318,8 @@ def main(args):
         with w.package_change():
             return action(root,portfolio.worktrees(root),*params)
     rows = portfolio.worktrees(root)
+    if verb=='related':
+        return related(root,rows,params)
     if verb=='plan' and len(params)==2:
         return action(root,rows,*params,None)
     require(verb in ('status','diff') and len(params)<=1,'조회 옵션을 확인하세요.')

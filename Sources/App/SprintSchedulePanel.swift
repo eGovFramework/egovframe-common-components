@@ -47,7 +47,8 @@ struct SprintSchedulePanel: View {
             (store.selectedSprint == nil || store.selectedSprint == item.sprintID) &&
             (project == nil || project == item.project) &&
             (query.isEmpty || item.title.localizedStandardContains(query) || item.next.localizedStandardContains(query)
-                || item.criteria.localizedStandardContains(query) || item.externalID?.localizedStandardContains(query) == true)
+                || item.criteria.localizedStandardContains(query) || item.assignee?.localizedStandardContains(query) == true
+                || item.externalID?.localizedStandardContains(query) == true)
         }
     }
 
@@ -185,6 +186,7 @@ struct SprintSchedulePanel: View {
 
     @ViewBuilder private func detail(_ task: SprintTask) -> some View {
         Text("\(projectName(task.project)) · \(task.status)").foregroundStyle(.secondary)
+        if let assignee = task.assignee { Text("담당자 · \(assignee)") }
         Text("다음 행동 · \(task.next.isEmpty ? "미지정" : task.next)").textSelection(.enabled)
         if !task.criteria.isEmpty { Text("완료 조건 · \(task.criteria)").textSelection(.enabled) }
         if let ref = task.externalID {
@@ -195,6 +197,9 @@ struct SprintSchedulePanel: View {
             else { Text("참조 · \(ref)").textSelection(.enabled) }
         }
         if let checkpoint = task.checkpoint { Text("체크포인트 · \(checkpoint)").textSelection(.enabled) }
+        if !task.project.isEmpty {
+            SprintWorkspaceDetail(store: store, task: task).id(task.id)
+        }
         let approvals = store.data.proposals.flatMap(\.history).filter { approval in
             approval.tasks.contains { $0.after.id == task.id }
         }

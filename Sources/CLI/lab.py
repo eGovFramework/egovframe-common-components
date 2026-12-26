@@ -16,7 +16,7 @@ import lab_search
 import ops
 import portfolio
 import runtime
-from workbench import require
+from workbench import require, require_collaboration
 
 REPORT = ops.ROOT/'problem-lab'/'last.json'
 
@@ -48,6 +48,7 @@ def task_prompt(case, notes):
 
 def exercise(model, case, notes, reverse=False):
     def evaluate(selected):
+        require_collaboration(model.name)
         answer,tokens,ms,read = model.ask(task_prompt(case,[]),prompt('',selected))
         passed,why = case.check(answer)
         if selected and not read:
@@ -118,7 +119,7 @@ def render(report, sources):
 
 
 def panel(page):
-    page.models,error = lab_inference.catalog()
+    page.models,error = lab_inference.collaboration_catalog()
     if error:
         page.row('OMP 연결 확인',error)
     if page.tab=='lab':
@@ -129,8 +130,9 @@ def panel(page):
 
 def selection(page, pair=False):
     names = [page.model_a,page.model_b] if pair else [page.model_a]
-    require(all(name in {m['id'] for m in page.models} for name in names),
-            '목록에서 현재 사용할 수 있는 OMP 모델을 선택하세요.')
+    for name in names:
+        require(any(name==m['id'] for m in page.models),'목록에서 현재 사용할 수 있는 OMP 모델을 선택하세요.')
+        require_collaboration(name)
     require(len(set(names))==len(names),'서로 다른 두 모델을 선택하세요.')
     return {name:lab_inference.target(name) for name in names}
 
@@ -175,6 +177,7 @@ def solve(model, question, notes):
     start = perf_counter()
     for count in sorted({min(2,len(notes)),len(notes)}):
         selected = notes[:count]
+        require_collaboration(model.name)
         answer,tokens,ms,read = model.ask(instruction+question,prompt('',selected))
         trials.append(lab_history.trial(model,tokens,ms))
         ok = read and cited(answer,selected)

@@ -1,0 +1,157 @@
+"""Local projections of verified relay events; never inspect terminal contents."""
+import fcntl
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+import relay
+from workbench import require
+
+
+def observe(db, sid, folder, session, event, reply):
+    kind = event['event']
+    if kind in ('subagent','memo'):
+        return  # A definition is not a running child.
+    parent, assignment = event['parent'], event['assignment']
+    role = reply.get('role',event.get('role','lead'))
+    if assignment == parent:
+        require(role == 'lead', '총괄 실행을 확인하세요.')
+        model = reply.get('model',session['model'])
+    else:
+        bindings = relay.read(folder/'delegations.json')
+        bound = bindings.get(assignment)
+        require(bound and bound.get('runtime') and role == bound['role'] and role != 'lead' and
+                event.get('agent',assignment) == assignment, '승인된 위임을 확인하세요.')
+        model = bound['model']
+    if 'blocked' in reply or event.get('blocked') or kind == 'rejected':
+        stage = 'failed'
+    elif kind == 'finish':
+        stage = 'reported' if event.get('state') == 'completed' else 'disconnected'
+    elif kind == 'record':
+        stage = ('answered' if event.get('done') is True else
+                 'working' if event.get('summary') == '도구 작업 진행 중' else 'failed')
+    elif kind == 'tool' and event.get('phase') == 'before':
+        stage = {'ask':'question','task':'delegating'}.get(event.get('name'),'tool')
+    elif kind == 'tool' and event.get('phase') == 'failed':
+        stage = 'failed'
+    elif kind == 'check' and not (event.get('definition') or event.get('fallbackFrom')):
+        return
+    else:
+        stage = {'start':'ready','failure':'retry'}.get(kind,'working')
+    db.advance(sid,parent,assignment,event['sequence'],stage,role,model)
+
+
+def active(folder):
+    with os.fdopen(os.open(folder/'active',os.O_RDONLY | os.O_NOFOLLOW)) as handle:
+        try:
+            fcntl.flock(handle,fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+
+def _live(run, project, agents):
+    import ops
+    folder = relay.ROOT/run['session']
+    try:
+        if folder.resolve() != folder or not active(folder):
+            return None
+        scope = relay.read(folder/'scope.json')
+        if (scope.get('execution') != run['id'] or scope.get('terminal') != run['terminal'] or
+                scope.get('project') != project or scope.get('identity') != [run['device'],run['inode']]):
+            return None
+        relay.personal()
+        prefs = relay.permissions.load()
+        if (scope['policy'] != ops.digest(relay.settings()) or
+                scope['permission'] != relay.permissions.effective(project,prefs) or
+                (scope.get('predictions') and not relay.permissions.predictions_enabled(prefs))):
+            return None
+        permitted = relay.model_access.checker('collaboration')
+        if not all(a['model'] in scope['allowed'] and permitted(a['model']) for a in agents
+                   if a['stage'] not in ('reported','disconnected')):
+            return None
+        return scope
+    except (OSError,ValueError,KeyError,TypeError):
+        return None
+
+
+def _has_tty(scope):
+    return (scope is not None and type(scope.get('owner')) is int and scope['owner'] > 1 and
+            bool(re.fullmatch('/dev/ttys[0-9]+',scope.get('tty',''))))
+
+
+def timeline(db, project):
+    info = Path(project).stat()
+    result = []
+    for run in db.timeline(project):
+        if (run['device'],run['inode']) != (info.st_dev,info.st_ino):
+            continue
+        agents = run['agents']
+        lead = agents[0]
+        closed = lead['stage'] in ('reported','disconnected')
+        scope = None if closed else _live(run,project,agents)
+        pending = lead['stage'] == 'approved' and time.time() < lead['started'] + 90
+        for agent in agents:
+            stage = agent['stage']
+            if stage in ('reported','failed','disconnected'):
+                agent['status'] = stage
+            elif scope is None:
+                agent['status'] = 'unknown' if pending else 'disconnected'
+            elif stage in ('question','ready','answered'):
+                agent['status'] = 'waiting'
+            else:
+                agent['status'] = 'running'
+        result.append(dict(id=run['id'],terminal=run['terminal'],agents=agents,
+                           active=scope is not None or pending,focusable=_has_tty(scope)))
+    return result
+
+
+# Use the controlling tty, not the project, title, PID alone, or the frontmost tab.
+# Never launch a terminal or open a new window when the receipt is stale.
+_FOCUS = {
+    'terminal': '''if application "Terminal" is not running then error
+        tell application "Terminal"
+            repeat with w in windows
+                repeat with t in tabs of w
+                    if tty of t is targetTTY then
+                        set selected tab of w to t
+                        set index of w to 1
+                        activate
+                        return "focused"
+                    end if
+                end repeat
+            end repeat
+        end tell''',
+    'ghostty': '''if application "Ghostty" is not running then error
+        tell application "Ghostty"
+            repeat with w in windows
+                repeat with t in tabs of w
+                    repeat with pane in terminals of t
+                        if tty of pane is targetTTY then
+                            focus pane
+                            return "focused"
+                        end if
+                    end repeat
+                end repeat
+            end repeat
+        end tell''',
+}
+
+
+def focus(db, project, execution):
+    issue = '승인된 터미널이 연결되지 않았습니다. 실행 및 자동화 권한을 확인하세요.'
+    info = Path(project).stat()
+    run = next((r for r in db.timeline(project) if r['id'] == execution),None)
+    require(run and (run['device'],run['inode']) == (info.st_dev,info.st_ino) and
+            run['agents'][0]['stage'] not in ('reported','disconnected'),issue)
+    scope = _live(run,project,run['agents'])
+    require(_has_tty(scope) and run['terminal'] in _FOCUS,issue)
+    owner = subprocess.run(['/bin/ps','-p',str(scope['owner']),'-o','tty='],capture_output=True,text=True,timeout=2)
+    require(not owner.returncode and '/dev/'+owner.stdout.strip() == scope['tty'] and
+            _live(run,project,run['agents']) == scope,issue)
+    script = 'on run argv\nset targetTTY to item 1 of argv\n' + _FOCUS[run['terminal']] + '\nend run'
+    result = subprocess.run(['/usr/bin/osascript','-e',script,scope['tty']],capture_output=True,text=True,timeout=8)
+    require(not result.returncode and result.stdout.strip() == 'focused',issue)
+    return {'ok':True}

@@ -259,6 +259,63 @@ import Testing
         #expect(store.data.peer?.links.isEmpty == true)
     }
 
+    @Test func localWorkspaceSurvivesConcurrentTaskEditsWithoutCrossingTheWire() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (a, left) = try endpoint(root.appendingPathComponent("a"))
+        let (b, right) = try endpoint(root.appendingPathComponent("b"))
+        defer { a.stop(); b.stop() }
+        try await until(a,b) { a.port != nil && b.port != nil }
+        let x = a.localID, y = b.localID
+        a.connect(host:"127.0.0.1",port:try #require(b.port))
+        try await until(a,b) { a.pairing[y] != nil && b.pairing[x] != nil }
+        a.approve(y); b.approve(x)
+        try await until(a,b) { a.connected.contains(y) && b.connected.contains(x) }
+
+        let sprint = Sprint(title:"연결 검토",goal:"상태 비교",start:Date(),end:Date().addingTimeInterval(86400))
+        let project = UUID()
+        let task = SprintTask(sprintID:sprint.id,project:"/private/localA",title:"확인",assignee:"private-owner")
+        try #require(left.update { data in
+            data.sprints.append(sprint)
+            data.tasks.append(task)
+            for kind in ["source","tree","run"] {
+                try data.linkWorkspace(.init(taskID:task.id,project:task.project,kind:kind,key:"private-receipt",
+                                             revision:"private-hash",label:"private-text",path:"/private/socket"))
+            }
+        })
+        var outbound = try #require(a.peers.first), inbound = try #require(b.peers.first)
+        func projectAt(_ path: String) -> Inventory.Project {
+            Inventory.Project(worktrees: [], worktreeError: false, id: path, group: "personal", name: "api",
+                              path: path, branch: "main", stack: [], notes: [], stackKey: nil, attention: false)
+        }
+        a.setProjects([projectAt(task.project)])
+        b.setProjects([projectAt("/other/localB")])
+        outbound.scope = PeerScope(sprints:[sprint.id],projects:[project:task.project])
+        inbound.scope = PeerScope(sprints:[sprint.id],projects:[project:"/other/localB"])
+        outbound.automaticReceive = true
+        inbound.automaticReceive = true
+        let wire = try JSONEncoder().encode(PeerMerge.export(left.data,scope:outbound.scope))
+        #expect(!String(decoding:wire,as:UTF8.self).contains("private"))
+        try b.save(inbound); try a.save(outbound)
+        a.synchronize(y)
+        try await until(a,b) { right.data.tasks.first?.id == task.id && a.pending[y] == 0 }
+        let received = try #require(right.data.tasks.first)
+        #expect(received.project == "/other/localB" && received.assignee == nil)
+        #expect(right.data.workspaceLinks == nil)
+        try #require(right.update { data in
+            try data.linkWorkspace(.init(taskID:task.id,project:received.project,kind:"tree",key:"other",revision:"v1",label:"localB"))
+            data.tasks[0].title = "수신 편집"
+        })
+        try #require(left.update { $0.tasks[0].title = "송신 편집" })
+        a.synchronize(y)
+        try await until(a,b) { !b.conflicts.isEmpty }
+        #expect(right.data.tasks.first?.title == "수신 편집")
+        try b.resolve(try #require(b.conflicts.first),choice:.remote)
+        #expect(right.data.tasks.first?.title == "송신 편집")
+        #expect(right.data.links(for:received).map(\.key) == ["other"])
+        #expect(left.data.links(for:task).count == 3)
+    }
+
     @Test func pairOfferSyncConflictAndRevoke() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

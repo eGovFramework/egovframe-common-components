@@ -21,6 +21,7 @@ struct KnowledgePanel: View {
                     Label("연결 \(library.connected.count) / \(library.sources.count)", systemImage: "externaldrive")
                 }
                 Spacer()
+                ModelAccessButton()
                 if library.enabled {
                     if !library.busy.isEmpty && section != 3 {
                         Button("작업 \(library.busy.count)개") { navigate(MenuGroup.knowledgeRoutes[3]) }

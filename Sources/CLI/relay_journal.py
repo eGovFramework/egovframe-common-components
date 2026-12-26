@@ -38,6 +38,22 @@ CREATE TABLE IF NOT EXISTS models(
 CREATE TABLE IF NOT EXISTS history(id TEXT, at REAL, remaining REAL, PRIMARY KEY(id,at));
 '''
 
+# A checkpoint can be resumed many times. Never reuse its ID as a launch receipt.
+TIMELINE = '''
+CREATE TABLE IF NOT EXISTS executions(
+ id TEXT PRIMARY KEY, session TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+ terminal TEXT NOT NULL, device INTEGER NOT NULL, inode INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS execution_session ON executions(session);
+CREATE TABLE IF NOT EXISTS assignments(
+ parent TEXT REFERENCES executions(id) ON DELETE CASCADE, assignment TEXT,
+ role TEXT, model TEXT, started REAL, updated REAL, stage TEXT, sequence INTEGER,
+ PRIMARY KEY(parent,assignment));
+CREATE TABLE IF NOT EXISTS stages(
+ parent TEXT, assignment TEXT, sequence INTEGER, stage TEXT, at REAL,
+ PRIMARY KEY(parent,assignment,sequence),
+ FOREIGN KEY(parent,assignment) REFERENCES assignments(parent,assignment) ON DELETE CASCADE);
+'''
+
 # Discard a suspected secret's entire field, not just a potentially incomplete match.
 PRIVATE = re.compile(
     r'(?i)-----BEGIN|://|@|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|AIza|eyJ)|'
@@ -154,10 +170,10 @@ class Journal:
             os.close(fd)
         with self._db() as db:
             version = db.execute('PRAGMA user_version').fetchone()[0]
-            if version < 3:
-                db.executescript('BEGIN IMMEDIATE;' + (SCHEMA if not version else ''))
+            if version < 4:
+                db.executescript('BEGIN IMMEDIATE;' + (SCHEMA if not version else '') + TIMELINE)
                 db.executemany('INSERT OR IGNORE INTO totals(id) VALUES (?)', ((p,) for p in PROVIDERS))
-                db.execute('PRAGMA user_version=3')
+                db.execute('PRAGMA user_version=4')
 
     @contextmanager
     def _db(self, write=False):
@@ -301,6 +317,13 @@ class Journal:
                 db.execute('INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                            (sid, now, kind, role, provider, model, s['model'], reason, tool, phase,
                             _ref(event.get('ref')), bool(approved), bool(blocked), json.dumps(usage)))
+            if kind == 'approval' and approved and event.get('execution'):
+                execution = event['execution']
+                db.execute('INSERT INTO executions VALUES(?,?,?,?,?)',
+                           (execution,sid,event['terminal'],*event['identity']))
+                db.execute('INSERT INTO assignments VALUES(?,?,?,?,?,?,?,?)',
+                           (execution,execution,'lead',s['model'],now,now,'approved',0))
+                db.execute('INSERT INTO stages VALUES(?,?,?,?,?)', (execution,execution,0,'approved',now))
             s['updated'] = now
             if kind == 'finish' and lead and not s['checkpoint']:
                 db.execute('DELETE FROM sessions WHERE id=?', (sid,))
@@ -310,6 +333,48 @@ class Journal:
                     memoGoal=:memoGoal, memoSummary=:memoSummary,
                     blocked=:blocked, outage=:outage, source=:source, repo=:repo WHERE id=:id''', s)
             return _public(s)
+
+    def advance(self, sid, parent, assignment, sequence, stage, role, model):
+        """One monotonic clock per runtime, independent of concurrent delegations."""
+        if (not re.fullmatch('[a-f0-9]{32}', parent) or
+                (assignment != parent and not re.fullmatch('[a-f0-9]{64}', assignment)) or
+                (role == 'lead') != (assignment == parent) or role not in ('lead','worker','scout','review') or
+                type(sequence) is not int or not 0 < sequence < 2**53 or
+                stage not in ('ready','working','tool','question','delegating','retry','answered',
+                              'reported','failed','disconnected')):
+            raise ValueError('실행 단계와 위임 정보를 확인하세요.')
+        with self._db(True) as db:
+            if not db.execute('SELECT 1 FROM executions WHERE session=? AND id=?', (sid,parent)).fetchone():
+                return
+            now = time.time()
+            changed = db.execute('''INSERT INTO assignments VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(parent,assignment) DO UPDATE SET model=excluded.model, updated=excluded.updated,
+                stage=excluded.stage,sequence=excluded.sequence
+                WHERE assignments.sequence < excluded.sequence AND assignments.role=excluded.role
+                AND assignments.stage NOT IN ('reported','disconnected')''',
+                (parent,assignment,role,model,now,now,stage,sequence)).rowcount
+            if changed:
+                db.execute('INSERT INTO stages VALUES(?,?,?,?,?)', (parent,assignment,sequence,stage,now))
+                db.execute('''DELETE FROM stages WHERE parent=? AND assignment=? AND sequence <
+                    (SELECT sequence FROM stages WHERE parent=? AND assignment=?
+                     ORDER BY sequence DESC LIMIT 1 OFFSET 23)''', (parent,assignment,parent,assignment))
+
+    def timeline(self, project):
+        with self._db() as db:
+            db.execute('BEGIN')
+            runs = {}
+            for row in db.execute('''SELECT e.*, a.assignment, a.role, a.model, a.stage, a.started,
+                    a.updated, a.sequence FROM executions e JOIN sessions s ON s.id=e.session
+                    JOIN assignments a ON e.id=a.parent WHERE s.project=?
+                    ORDER BY e.rowid DESC, a.rowid''', (project,)):
+                item = dict(row)
+                agent = {k:item.pop(k) for k in ('assignment','role','model','stage','started','updated','sequence')}
+                run = runs.setdefault(item['id'], dict(item, agents=[]))
+                agent['steps'] = [dict(step) for step in db.execute('''SELECT sequence,stage,at
+                    FROM stages WHERE parent=? AND assignment=? ORDER BY sequence DESC''',
+                    (item['id'],agent['assignment']))]
+                run['agents'].append(agent)
+            return list(runs.values())
 
     def context(self, sid):
         with self._db() as db:

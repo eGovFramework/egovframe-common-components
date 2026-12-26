@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
@@ -71,6 +71,8 @@ export default function (pi: ExtensionAPI) {
 	if (!cli && !project && !id) return;
 	let role: Role = "lead";
 	let agent: string | undefined;
+	const parent = process.env.MARU_RELAY_EXECUTION;
+	let sequence = 0;
 	let policy: Route | undefined;
 	let expected: string | undefined;
 	let halted = false, finished = false, active = false, completed = false;
@@ -78,7 +80,7 @@ export default function (pi: ExtensionAPI) {
 	let started = 0, generation = 0;
 	const attempted = new Set<string>();
 	let unsafe = false, changed = false, reviewAsked = false, recovering = false;
-	let childRetry = false, childUsedTools = false;
+	let childRetry = false, childUsedTools = false, childAuthorized = false;
 	let rejection: Promise<unknown> | undefined;
 	let failure: "limit" | "network" | undefined;
 	const tools = new Map<string, { name: string; ref: string; unsafe: boolean; mayEdit: boolean }>();
@@ -111,7 +113,8 @@ export default function (pi: ExtensionAPI) {
 			cwd: project, encoding: "utf8", timeout: event === "finish" ? 1400 : event === "check" ? 10000 : 24000,
 			maxBuffer: 65536, killSignal: "SIGKILL",
 		}, (error, stdout) => error ? reject(error) : accept(stdout));
-		child.stdin!.on("error", reject).end(JSON.stringify({ id, project, event, role, ...fields }));
+		const receipt = parent ? { parent, assignment: agent ?? parent, sequence: ++sequence } : {};
+		child.stdin!.on("error", reject).end(JSON.stringify({ id, project, event, role, ...fields, ...receipt }));
 		const reply = JSON.parse(await promise);
 		if (!reply || typeof reply !== "object" || Array.isArray(reply) || "blocked" in reply || "error" in reply || reply.ok === false) throw Error(stopped);
 		if (["tool", "record", "finish"].includes(event) && reply.ok !== true) throw Error(stopped);
@@ -163,11 +166,13 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		try {
 			if (ctx.agent.kind === "sub") {
-				agent = agentKey(`session:${ctx.agent.id}`);
+				// OMP may recycle a runtime id; a replacement must rebind on its first check.
+				agent = agentKey(`session:${ctx.agent.id}:${randomUUID()}`);
 				role = roleFor(ctx.agent.name);
 				expected = selector(ctx.model);
 				if (expected) attempted.add(expected);
 				await authorize(ctx, true);
+				childAuthorized = true;
 			} else {
 				if (!project || realpathSync.native(ctx.cwd) !== realpathSync.native(project)) throw Error(stopped);
 				const r = await route("start");
@@ -394,6 +399,8 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", async () => {
 		finished = true;
-		if (role === "lead" && policy) await send("finish", { state: completed && !halted && !active ? "completed" : "interrupted" });
+		if ((role === "lead" && policy) || (childAuthorized && parent)) {
+			await send("finish", { state: completed && !halted && !active ? "completed" : "interrupted" });
+		}
 	});
 }

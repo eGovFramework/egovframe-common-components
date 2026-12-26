@@ -10,19 +10,20 @@ struct RelaySettings: Codable, Equatable {
     var fees: [String:Int]
 
     func permits(_ account: RelayStatus.Account) -> Bool {
-        guard (mode == "manual" || account.catalogOnly != true), providers.contains(account.id) else { return false }
+        guard !account.collaborationModels.isEmpty, mode == "manual" || account.catalogOnly != true,
+              providers.contains(account.id) else { return false }
         return account.id == "local" ? mode == "local" || localHelp : mode != "local"
     }
 
     func availableForAssignment(_ account: RelayStatus.Account, model: String) -> Bool {
-        guard permits(account), account.models.contains(model) else { return false }
+        guard permits(account), account.collaborationModels.contains(model) else { return false }
         if account.id == "antigravity", !account.windows.isEmpty {
             guard let meter = account.windows.first(where: { $0.model == model }) else { return mode == "manual" }
             return (meter.remaining ?? 0) > Double(reserve)
         }
         if account.id == "local" { return account.ready }
         if let remaining = account.remaining { return account.ready && remaining > Double(reserve) }
-        return account.manual == true
+        return mode == "manual" && account.manual == true
     }
 
     func providerIssue(_ accounts: [RelayStatus.Account]) -> String? {
@@ -31,7 +32,7 @@ struct RelaySettings: Codable, Equatable {
             for (key, label) in relayRoles {
                 if let model = roles[key], model != "off",
                    !accounts.contains(where: { availableForAssignment($0, model: model) }) {
-                    return "\(label) 모델을 사용할 수 없습니다. 로그인·예비량과 제공자 허용 상태를 확인하세요."
+                    return "\(label) 모델을 사용할 수 없습니다. 모델 접근 권한·로그인·예비량과 제공자 허용 상태를 확인하세요."
                 }
             }
             return nil
@@ -64,6 +65,14 @@ struct RelayStatus: Decodable {
         let remaining, reset: Double?
         let windows: [Window]
         let models: [String]
+        let collaborationModels: Set<String>
+        let publicModels: [String]?
+        struct LocalUsage: Decodable {
+            let requests, priced: Int
+            let answers, input, output, inputs, outputs: Int?
+            let cost: Double?
+        }
+        let workbenchUsage, ompUsage: LocalUsage?
     }
     struct Candidate: Decodable { let id, model, reason: String }
     struct Metric: Decodable {
@@ -107,6 +116,10 @@ private let relayModes = [("balanced", "균형"), ("economy", "절약"), ("perfo
                           ("custom", "사용자 지정"), ("manual", "모델 직접 지정")]
 
 private extension RelayStatus.Account {
+    var allModelsRestricted: Bool {
+        collaborationModels.isEmpty && (!models.isEmpty || publicModels?.isEmpty == false)
+    }
+
     func quotaWarning(reserve: Int) -> String? {
         if id == "antigravity", !windows.isEmpty {
             let low = windows.lazy.filter { ($0.remaining ?? .infinity) <= Double(reserve) }.count
@@ -114,6 +127,78 @@ private extension RelayStatus.Account {
         }
         guard let remaining, remaining <= Double(reserve) else { return nil }
         return "예비량 이하 · 배정 제외"
+    }
+}
+
+private let relayAccessNotice = "공개 자료 전용 모델은 프로젝트 협업에 배정하지 않습니다. 제한 협업은 지식관리시스템 → 모델 접근에서 설정하세요."
+
+private func relayCost(_ value: Double?) -> String {
+    guard let value, value > 0 else { return "미제공" }
+    if value < 0.000001 { return "US$0.000001 미만" }
+    return value.formatted(.currency(code: "USD").precision(.fractionLength(2...6)))
+}
+
+private struct RelayUsageLines: View {
+    let account: RelayStatus.Account
+
+    var body: some View {
+        if account.catalogOnly == true {
+            Text("잔여량 미제공 · 예비량 적용 불가 · 자동 배정 제외 · 호출별 과금 가능")
+                .font(.caption).foregroundStyle(.secondary)
+            if let usage = account.workbenchUsage {
+                reading("MARU 추론", usage)
+            } else {
+                Text("이 Mac의 MARU 추론 기록 없음 또는 확인 불가").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if let usage = account.ompUsage {
+            reading("OMP 전체", usage)
+        }
+    }
+
+    private func reading(_ label: String, _ usage: RelayStatus.Account.LocalUsage) -> some View {
+        let answers = usage.answers.map { " · 완료 답변 \($0.formatted())개" } ?? ""
+        let cost = relayCost(usage.cost) + coverage(usage.priced, usage)
+        let input = (usage.input?.formatted() ?? "미제공") + coverage(usage.inputs, usage)
+        let output = (usage.output?.formatted() ?? "미제공") + coverage(usage.outputs, usage)
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("\(label) · 요청 \(usage.requests.formatted())회\(answers)")
+                .fontWeight(.medium)
+            Text("보고 토큰 · 입력 \(input) · 출력 \(output) · 추정액 \(cost)")
+                .foregroundStyle(.secondary)
+        }.font(.caption).monospacedDigit().accessibilityElement(children: .combine)
+    }
+
+    private func coverage(_ count: Int?, _ usage: RelayStatus.Account.LocalUsage) -> String {
+        guard let count, count > 0, count < usage.requests else { return "" }
+        return " (\(count.formatted())회분)"
+    }
+}
+
+private struct RelayModelAccess: View {
+    let account: RelayStatus.Account
+    let settings: RelaySettings
+
+    var body: some View {
+        let allowed = account.collaborationModels.count
+        let restricted = account.models.count - allowed
+        let publicCount = account.publicModels?.count ?? 0
+        if !account.models.isEmpty || publicCount > 0 {
+            DisclosureGroup {
+                ForEach(account.models, id: \.self) { model in
+                    let accessible = account.collaborationModels.contains(model)
+                    let available = settings.availableForAssignment(account, model: model)
+                    let status = accessible ? (available ? "배정 가능" : "현재 배정 제외") : "모델 접근에서 협업 제외"
+                    Text(verbatim: "\(model) · \(status)").textSelection(.enabled)
+                }
+                ForEach(account.publicModels ?? [], id: \.self) { model in
+                    Text(verbatim: "\(model) · 공개 자료 전용").textSelection(.enabled)
+                }
+            } label: {
+                Text("협업 권한 \(allowed)개 · 권한 제외 \(restricted)개 · 공개 자료 전용 \(publicCount)개")
+            }
+            .font(.caption)
+        }
     }
 }
 
@@ -237,6 +322,9 @@ struct RelayPanel: View {
             }
             .onChange(of: terminalName) { confirmation = nil }
             .onWorkbenchRefresh { Task { await request("status") } }
+            .onReceive(NotificationCenter.default.publisher(for: .modelAccessChanged)) { _ in
+                Task { await request("status") }
+            }
             if let status {
                 if route == 61 {
                     usage(status)
@@ -314,6 +402,7 @@ struct RelayPanel: View {
     @ViewBuilder private func usage(_ status: RelayStatus) -> some View {
         Section {
             WBNotice("제공자를 펼쳐 한도와 모델, 이 Mac의 사용 기록을 확인하세요. 허용 여부와 월 비용은 협업 설정에서 변경합니다.")
+            WBNotice(relayAccessNotice)
             if status.snapshot.accounts.isEmpty {
                 WBNotice("조회된 제공자가 없습니다. 새로고침으로 다시 확인하세요.", symbol: "exclamationmark.triangle", tint: .orange)
             }
@@ -321,6 +410,7 @@ struct RelayPanel: View {
             WBSectionTitle("구독과 사용량 · 읽기 전용", symbol: "chart.bar")
         } footer: {
             Text("대화 한도 중 최저 잔여율을 표시합니다. Antigravity는 모델별 최댓값입니다. 초기화는 이 Mac 시각 기준이며 결제 갱신일과 다릅니다. 모델 등록만으로 로그인이나 잔여량을 확인할 수 없습니다.")
+            Text("이 Mac의 OMP 전체 통계, MARU 추론(완료 답변의 도구 왕복 포함), 협업 기록은 서로 겹칠 수 있어 합산하지 않습니다. 입력은 캐시를 포함하며 보고된 토큰과 추정액은 계정 전체 사용량이나 청구액이 아닙니다.")
         }
         ForEach([true, false], id: \.self) { allowed in
             let accounts = status.snapshot.accounts.filter { status.settings.permits($0) == allowed }
@@ -420,22 +510,19 @@ struct RelayAccountSection: View {
     var body: some View {
         DisclosureGroup {
             LabeledContent("협업 대상", value: settings.permits(account) ? "허용" : "제외")
-            LabeledContent("월 비용", value: "\(settings.fees[account.id, default: 0].formatted())원")
+            LabeledContent("월 비용 직접 입력값", value: settings.fees[account.id].map { "\($0.formatted())원" } ?? "미입력")
             ForEach(account.windows.indices, id: \.self) { index in
                 window(account.windows[index])
             }
-            if !account.models.isEmpty {
-                DisclosureGroup("등록 모델") {
-                    ForEach(account.models, id: \.self) { Text($0).font(.callout.monospaced()).textSelection(.enabled) }
-                }
-            }
+            RelayModelAccess(account: account, settings: settings)
             if let metric { RelayMetricView(metric: metric) }
         } label: {
             HStack(alignment: .top, spacing: 12) {
-                let manual = account.manual == true
-                WBIcon(account.ready ? "checkmark.circle.fill" : manual ? "person.crop.circle.badge.checkmark" : "exclamationmark.triangle",
-                       tint: account.ready ? .teal : manual ? .blue : .orange, size: 28)
-                    .accessibilityLabel(account.ready ? "연결 가능" : manual ? "직접 지정 가능" : "연결 확인 필요")
+                let manual = account.manual == true && !account.collaborationModels.isEmpty
+                let ready = account.ready && !account.collaborationModels.isEmpty
+                WBIcon(ready ? "checkmark.circle.fill" : manual ? "person.crop.circle.badge.checkmark" : "exclamationmark.triangle",
+                       tint: ready ? .teal : manual ? .blue : .orange, size: 28)
+                    .accessibilityLabel(ready ? "연결 가능" : manual ? "직접 지정 가능" : "협업 조건 확인 필요")
                 VStack(alignment: .leading, spacing: 4) {
                     Text(account.plan.isEmpty ? account.name : account.name + " · " + account.plan).font(.headline)
                     if !account.reason.isEmpty {
@@ -447,6 +534,10 @@ struct RelayAccountSection: View {
                     }
                     if let reset = account.reset {
                         Text("\(relayDate(reset)) 초기화").font(.caption).foregroundStyle(.secondary)
+                    }
+                    RelayUsageLines(account: account)
+                    if account.allModelsRestricted {
+                        Text("프로젝트 협업 권한이 있는 모델 없음").font(.caption).foregroundStyle(.orange)
                     }
                     if manual {
                         Text("자동 배정 제외 · 모델 직접 지정에서만 선택 가능").font(.caption).foregroundStyle(.secondary)
@@ -515,18 +606,18 @@ private struct RelayMetricView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: row.model).font(.callout.monospaced()).textSelection(.enabled)
                     Text("완료 \(row.completed) / \(row.runs)회 · \(relayNumber(row.seconds))초")
-                    if row.completed > 0 {
+                    if row.completed > 0 && row.input + row.output + row.cacheRead > 0 {
                         let mean = (row.input + row.output + row.cacheRead) / Double(row.completed)
                         Text("완료당 \(relayNumber(mean))토큰 · 캐시 읽기 포함")
                     }
                 }.monospacedDigit()
             }
-            if metric.input + metric.cacheRead > 0 {
+            if metric.input > 0 && metric.cacheRead > 0 {
                 LabeledContent("입력 중 캐시 읽기", value: (metric.cacheRead / (metric.input + metric.cacheRead)).formatted(.percent.precision(.fractionLength(1))))
             }
-            LabeledContent("입력 토큰", value: metric.input.formatted())
-            LabeledContent("출력 토큰", value: metric.output.formatted())
-            LabeledContent("캐시 읽기 토큰", value: metric.cacheRead.formatted())
+            LabeledContent("입력 토큰", value: metric.input > 0 ? metric.input.formatted() : "미제공")
+            LabeledContent("출력 토큰", value: metric.output > 0 ? metric.output.formatted() : "미제공")
+            LabeledContent("캐시 읽기 토큰", value: metric.cacheRead > 0 ? metric.cacheRead.formatted() : "미제공")
             LabeledContent("작업 시간", value: "\(relayNumber(metric.seconds))초")
             LabeledContent("인계 / 재시도", value: "\(metric.transfers) / \(metric.retries)")
             LabeledContent("중단 / 복구", value: "\(metric.interruptions) / \(metric.recovered)")
@@ -535,7 +626,7 @@ private struct RelayMetricView: View {
             }
             LabeledContent("복구까지 누적 시간", value: "\(relayNumber(metric.downtime))초")
             LabeledContent("검토", value: "\(metric.reviewed)회")
-            LabeledContent("API 환산 추정액", value: metric.estimated.map { $0.formatted(.currency(code: "USD").precision(.fractionLength(2...4))) } ?? "미제공")
+            LabeledContent("API 환산 추정액", value: relayCost(metric.estimated))
             Text("환산액은 실제 청구액이나 절감액이 아닙니다.").font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -633,15 +724,26 @@ struct RelayPolicyForm: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle(account.name, isOn: allowed(account.id)).toggleStyle(.checkbox)
                         .accessibilityLabel("\(account.name) 협업 허용")
-                        .disabled(draft.mode != "manual" && account.catalogOnly == true && !draft.providers.contains(account.id))
+                        .disabled(!draft.providers.contains(account.id) &&
+                                  (account.allModelsRestricted ||
+                                   (draft.mode != "manual" && account.catalogOnly == true)))
+                    RelayUsageLines(account: account)
+                    RelayModelAccess(account: account, settings: draft)
+                    if let remaining = account.remaining {
+                        Text("\(account.id == "antigravity" ? "최대 " : "")잔여율 \(relayNumber(remaining))% · 예비량 \(draft.reserve)%")
+                            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    }
                     if draft.mode == "local" && account.id != "local" {
                         Text("원격 LLM 전용에서는 배정 제외").font(.caption).foregroundStyle(.secondary)
                     } else if account.id == "local" && draft.mode != "local" && !draft.localHelp {
                         Text(draft.mode == "manual" ? "다시 허용하면 직접 지정할 수 있습니다." : "보조 허용이 꺼져 있어 배정 제외")
                             .font(.caption).foregroundStyle(.secondary)
-                    } else if draft.mode != "manual" && account.catalogOnly == true {
+                    } else if account.allModelsRestricted {
+                        Text("프로젝트 협업 권한이 있는 모델 없음 · 모델 접근 확인").font(.caption).foregroundStyle(.orange)
+                    } else if draft.mode != "manual" && (account.catalogOnly == true || account.manual == true) {
                         Text("모델 직접 지정 전용 · 자동 배정 제외").font(.caption).foregroundStyle(.secondary)
-                    } else if !account.ready && !account.reason.isEmpty {
+                    }
+                    if !account.ready && !account.reason.isEmpty {
                         Text(account.reason).font(.caption).foregroundStyle(.secondary)
                     }
                     if let warning = account.quotaWarning(reserve: draft.reserve) {
@@ -653,9 +755,15 @@ struct RelayPolicyForm: View {
                 }.fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            WBSectionTitle("허용할 제공자와 예비량", symbol: "checkmark.circle")
+            HStack {
+                WBSectionTitle("허용할 제공자와 예비량", symbol: "checkmark.circle")
+                Spacer()
+                ModelAccessButton()
+            }
         } footer: {
             Text("허용을 해제하면 해당 제공자의 역할 지정도 해제됩니다. 실제 배정은 연결과 한도에 따라 달라집니다.")
+            Text(relayAccessNotice)
+            Text("이 Mac의 OMP 전체와 MARU 완료 답변 통계는 중복될 수 있습니다. 입력은 캐시 포함이며 토큰과 추정액은 보고된 값만 표시합니다. 한도나 청구액이 아닙니다.")
         }
     }
 

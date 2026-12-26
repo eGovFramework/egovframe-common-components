@@ -1,4 +1,7 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import os
+import tempfile
 import sys
 import lab_history
 import json
@@ -114,6 +117,43 @@ class InferenceSafety(unittest.TestCase):
         partial = lab_history.summarize('one/shared',[trial,{'ms':300}],1,1,1,1)
         self.assertIsNone(partial['first'])
         self.assertIsNone(partial['rate'])
+
+    def test_successful_answers_meter_each_omp_turn_once_without_content(self):
+        def event(stop, usage):
+            row = json.loads(self.turn('nvidia', stop))
+            row['message']['usage'] = usage
+            return json.dumps(row).encode()+b'\n'
+
+        stream = (event('toolUse', dict(input=11, cacheRead=3, cacheWrite=2, output=7, cost=dict(total=.125)))
+                  + b'{"type":"tool_execution_end","toolName":"read_evidence","isError":false}\n'
+                  + event('stop', dict(input=2, output=0, cost=dict(total=0))))
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home), \
+             patch.object(lab, 'target', return_value='approved'), patch.object(lab, 'executable', return_value='omp'), \
+             patch.object(lab, 'request', return_value=(0, stream, 42)) as request:
+            model = lab.Model('nvidia/shared', 'approved')
+            self.assertEqual(model.ask('private prompt', 'private evidence'), ('answer',18,42,True))
+            self.assertIsNone(model.usage['cost'])
+            self.assertIsNone(model.usage['output'])
+            request.return_value = (1, stream, 42)
+            with self.assertRaises(ValueError):
+                model.ask('private', 'evidence')
+            self.assertEqual(lab.recorded_usage('nvidia'),
+                             dict(answers=1, requests=2, input=18, output=7, inputs=2, outputs=1, cost=.125, priced=1))
+            path = lab._meter_path('nvidia')
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+            for secret in ('private', 'shared', 'evidence', 'not public'):
+                self.assertNotIn(secret, path.read_text())
+
+    def test_usage_writers_serialize_without_lost_updates(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home):
+            totals = dict(answers=1, requests=1, input=12, output=3, inputs=1, outputs=1, cost=.25, priced=1)
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futures = [pool.submit(lab._record, 'meta', totals) for _ in range(12)]
+                for future in futures:
+                    future.result()
+            self.assertEqual(lab.recorded_usage('meta'), {key: 12 * value for key,value in totals.items()})
+            self.assertIsNone(lab.recorded_usage('nvidia'))
 
     def test_fallback_and_partial_response_never_count(self):
         for stream in (self.turn('two')+self.turn(), self.turn('two'), self.turn(stop='error'), self.turn(stop='toolUse')):

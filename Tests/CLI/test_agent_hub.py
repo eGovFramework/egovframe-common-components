@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 import agent_hub as hub
 import assistants
+import model_access
 
 
 class AgentHub(unittest.TestCase):
@@ -22,6 +24,7 @@ class AgentHub(unittest.TestCase):
         self.binary.chmod(0o700)
         self.args = ['omp','terminal',str(self.project),'provider/test']
         self.patch(patch.multiple(hub.w, HOME=home, STATE=home/'state/packages'))
+        self.patch(patch.object(model_access,'PATH',home/'access.json'))
         self.patch(patch.dict(os.environ, PATH=str(home)))
         self.patch(patch.object(hub.studio,'policy',return_value={'projects':['personal']}))
         self.patch(patch.object(hub.w,'repo',side_effect=ValueError('unconnected')))
@@ -50,6 +53,17 @@ class AgentHub(unittest.TestCase):
             hub.main(['apply',approval,*self.args])
         self.opened.assert_not_called()
 
+    def test_collaboration_revocation_invalidates_project_launch(self):
+        approval = hub.main(['plan',*self.args])['token']
+        model_access.PATH.write_text(json.dumps(dict(version=1,rules={
+            self.args[3]:dict(publicOnly=False,areas=['expert'])})))
+        self.catalog.return_value = ([dict(id=self.args[3]),dict(id='provider/allowed')],'')
+        catalog = hub.studio.main(['fleet','status','--catalog'])
+        self.assertEqual([m['id'] for m in catalog['models']],['provider/allowed'])
+        with self.assertRaisesRegex(ValueError,'협업 권한'):
+            hub.main(['apply',approval,*self.args])
+        self.opened.assert_not_called()
+
     def test_preview_then_quoted_terminal_command(self):
         preview = hub.main(['plan',*self.args])
         self.opened.assert_not_called()
@@ -57,9 +71,15 @@ class AgentHub(unittest.TestCase):
         self.assertIn('provider/test',preview['message'])
         hub.main(['apply',preview['token'],*self.args])
         command = self.opened.call_args.args[-1].read_text().splitlines()[1]
-        self.assertEqual(shlex.split(command),['exec','/usr/bin/env','-C',str(self.project),
+        args = shlex.split(command)
+        config = args[args.index('--config')+1]
+        self.assertEqual(args,['exec','/usr/bin/env','-C',str(self.project),
                          'PATH='+os.environ['PATH'],str(self.binary),'--offline','--model','provider/test',
-                         '--approval-mode','always-ask-cached'])
+                         '--config',config,'--approval-mode','always-ask-cached'])
+        overlay = json.loads(Path(config).read_text())
+        self.assertEqual(overlay['enabledModels'],['provider/test'])
+        self.assertEqual(set(overlay['modelRoles'].values()),{'provider/test'})
+        self.assertFalse(overlay['retry']['modelFallback'])
 
     def test_herdr_previews_and_exports_local_omp_without_starting_it(self):
         herdr = hub.w.HOME/'herdr'

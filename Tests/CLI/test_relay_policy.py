@@ -22,6 +22,12 @@ def account(provider, *models, remaining=75, reset=None, ready=True):
 
 class RelayPolicy(unittest.TestCase):
     def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.access = Path(tmp.name)/'access.json'
+        access = patch.object(policy.model_access,'PATH',self.access)
+        access.start()
+        self.addCleanup(access.stop)
         self.settings = policy.defaults()
         self.settings['providers'] = ['codex', 'claude', 'copilot', 'local']
         self.codex = account('codex', MINI, ASTRA)
@@ -86,6 +92,31 @@ class RelayPolicy(unittest.TestCase):
         self.assertEqual(self.routes(mode='local', localHelp=False), routes)
         self.local['ready'] = False
         self.assertEqual(self.routes(mode='local'), [])
+
+    def test_public_only_model_cannot_displace_a_permitted_model_or_be_pinned(self):
+        free = 'github-copilot/gpt-9-luna-free-auto-1m'
+        self.copilot['models'].append(free)
+        self.assertEqual(self.routes(providers=['copilot'])[0]['model'], LUNA)
+        self.copilot['models'] = [free]
+        self.assertEqual(self.routes(enabled=True,providers=['copilot']), [])
+        self.assertEqual(self.routes(enabled=True,mode='manual',providers=['copilot'],
+                                     automatic=False,review=False,
+                                     roles=dict(lead=free,scout='off',worker='off',review='off')), [])
+
+    def test_filtered_meter_and_manual_unknown_quota_cannot_restore_access(self):
+        fast = 'antigravity-cli/gemini-3.8-flash'
+        other = 'antigravity-cli/gemini-4-neon'
+        row = account('antigravity',fast,other)
+        row['windows'] = [dict(model=fast,remaining=99,reset=NOW+60),
+                          dict(model=other,remaining=40,reset=NOW+60)]
+        self.snapshot['accounts'] = [row]
+        self.settings.update(enabled=True,providers=['antigravity'])
+        rule = dict(publicOnly=False,areas=['knowledge'])
+        relay.store(self.access,dict(version=1,rules={fast:rule}))
+        self.assertEqual(self.routes(mode='economy')[0]['model'],other)
+        row.update(windows=[],manual=True,ready=False,remaining=None)
+        self.assertEqual(self.routes(mode='manual',automatic=False,review=False,
+                                     roles=dict(lead=fast,scout='off',worker='off',review='off')), [])
 
     def test_context_size_and_snapshot_dates_do_not_outrank_standard_models(self):
         base='github-copilot/gpt-6-luna'

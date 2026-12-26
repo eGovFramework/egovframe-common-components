@@ -54,6 +54,7 @@ private struct SprintSessionRequest: Encodable {
     var terminal: String?
     var id: String?
     var token: String?
+    var timeline = ManagedRun.recordingEnabled
 
     func send<T: Decodable>(_ action: String) async throws -> T {
         try await Task.detached {
@@ -65,7 +66,7 @@ private struct SprintSessionRequest: Encodable {
 
 private struct SprintSessionReply: Decodable {
     let message: String
-    let token, checkpoint: String?
+    let token, checkpoint, execution: String?
 }
 
 @MainActor
@@ -81,7 +82,13 @@ private final class SprintApprovals: ObservableObject {
             defer { pending.remove(block.id) }
             do {
                 let reply: SprintSessionReply = try await request.send(request.id == nil ? "launch" : "resume")
-                store.update { try SprintTransition.start.apply(claimed, task: task, to: &$0, next: next, checkpoint: reply.checkpoint) }
+                store.update { data in
+                    try SprintTransition.start.apply(claimed, task: task, to: &data, next: next, checkpoint: reply.checkpoint)
+                    if request.timeline, let execution = reply.execution {
+                        try data.linkWorkspace(SprintWorkspaceLink(taskID: task.id, project: task.project, kind: "run",
+                            key: execution, revision: execution, label: "관리형 OMP"))
+                    }
+                }
             } catch {
                 if store.update({ try SprintTransition.release.apply(claimed, task: task, to: &$0) }) {
                     store.error = error.localizedDescription + "\n터미널을 확인한 뒤 다시 승인하세요. 기존 기록은 유지됩니다."
