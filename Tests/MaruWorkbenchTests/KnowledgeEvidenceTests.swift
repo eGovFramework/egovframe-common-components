@@ -44,14 +44,23 @@ struct KnowledgeEvidenceTests {
         }
     }
 
-    @Test func answerRejectsInventedAndExcludedCitations() throws {
-        let request = try KnowledgeEvidenceQuestion([item(.blocked, "숨김"), item(.any, "근거")], question: "내용은?", target: local, project: "")
-        let patch = SprintProposal.Patch(id: 1, kind: .create, target: 0, before: "", after: "답변", criteria: "검증", citations: [1],
-                                         reason: "이유", effect: "효과", risk: "한계", question: "확인", dependencies: [])
-        let response = String(decoding: try JSONEncoder().encode(["changes": [patch]]), as: UTF8.self)
-        #expect(try request.answer(response).first?.patch == patch)
-        #expect(throws: SprintIssue.self) { try request.answer(response.replacingOccurrences(of: "[1]", with: "[2]")) }
-        #expect(try request.answer(response.replacingOccurrences(of: "[1]", with: "[]")).first?.patch.citations == [])
+    @Test func answerRequiresCitedContentFromTheApprovedPassages() throws {
+        let items = [item(.blocked, "숨김"), item(.any, "# 인증서 갱신\n갱신 검토일은 금요일입니다.\n")]
+        let request = try KnowledgeEvidenceQuestion(items, question: "갱신 검토일은 무슨 요일인가요?", target: local, project: "")
+        #expect(request.prompt.hasPrefix("지식관리시스템 · 선택 근거로 질문\n"))
+        #expect(!request.prompt.contains(#""답변""#))
+        let result = try request.answer("<think>검토 중</think>\n```json\n{\"answer\":\"금요일입니다.\",\"citations\":[1]}\n```")
+        #expect(result.answer == "금요일입니다.")
+        #expect(result.citations == [1])
+        for ids in ["[]", "[0]", "[2]", "[1,1]", "[true]", "[1.5]"] {
+            #expect(throws: KnowledgeIssue.self) { try request.answer(#"{"answer":"금요일","citations":\#(ids)}"#) }
+        }
+        for invalid in [#"{"answer":" 답변 ","citations":[1]}"#, #"{"answer":" ","citations":[1]}"#,
+                        #"{"answer":"","citations":[]}"#, #"{"changes":[]}"#,
+                        #"{"answer":"Monday","citations":[1]}"#, #"{"answer":"금요일\n월요일","citations":[1]}"#,
+                        #"{"answer":"금요일","citations":[1],"changes":[]}"#, "금요일"] {
+            #expect(throws: KnowledgeIssue.self) { try request.answer(invalid) }
+        }
     }
 
     @Test func staleSprintLeavesNoDraftAndRetryAfterReloadCreatesOneTask() throws {

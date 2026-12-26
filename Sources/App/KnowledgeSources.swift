@@ -21,7 +21,7 @@ struct KnowledgeSources: View {
             }
             if choosing { ProgressView("폴더 접근 확인 중…").controlSize(.small) }
             if !jobs {
-                WBNotice("외장 드라이브를 연결하거나 Finder에서 ⌘K로 SMB 공유를 연결한 뒤, 읽을 하위 폴더만 선택하세요. 원본은 변경하지 않습니다.")
+                WBNotice("문서 폴더를 선택하세요. 기존 지식 색인은 index/ks.db와 raw·wiki가 있는 상위 폴더를 선택한 뒤 ‘기존 지식 색인’을 켜세요. 원본은 변경하지 않습니다.")
                 HStack {
                     TextField("마운트된 폴더 경로", text: $folderPath, prompt: Text("/Volumes/공유/문서"))
                         .textFieldStyle(.roundedBorder)
@@ -44,6 +44,9 @@ struct KnowledgeSources: View {
                 if !jobs {
                     Text(library.connected[source.id] ?? source.folder.path).font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
                     Text([source.tags, source.metadataOnly ? "파일명만" : source.policy.rawValue, source.intervalMinutes == 0 ? "수동 갱신" : "변경분 확인 · \(source.intervalMinutes)분"].filter { !$0.isEmpty }.joined(separator: " · ")).font(.callout)
+                }
+                if source.usesLegacyIndex {
+                    Label("기존 지식 색인 · index/ks.db · 읽기 전용", systemImage: "externaldrive.badge.checkmark")
                 }
                 summary(source)
                 controls(source)
@@ -149,8 +152,23 @@ private struct KnowledgeSourceEditor: View {
                         ForEach(KnowledgePolicy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }.disabled(draft.metadataOnly)
                     Toggle("민감한 폴더 · 파일명만 색인", isOn: $draft.metadataOnly)
+                    Toggle("기존 지식 색인 · index/ks.db", isOn: Binding(
+                        get: { draft.usesLegacyIndex },
+                        set: { enabled in
+                            draft.legacyIndex = enabled
+                            if enabled { draft.policy = .blocked }
+                        }
+                    )).disabled(draft.metadataOnly)
+                    if draft.usesLegacyIndex {
+                        Text("범위 확인 시 기존 DB를 읽습니다. 저장하면 raw·wiki 원본의 해시가 일치하는 문서만 기존 추출문으로 검색합니다. DOCX·HWPX·PPTX·OCR 포함.").font(.caption)
+                    }
                     TextField("제외 폴더", text: Binding(get: { draft.exclusions.joined(separator: ",") }, set: { draft.exclusions = $0.components(separatedBy: ",") }), prompt: Text("보관, 임시"))
-                    Stepper("파일당 최대 \(draft.limitMB) MB", value: $draft.limitMB, in: 1...100)
+                    HStack {
+                        Stepper("파일당 최대 \(draft.limitMB) MB", value: $draft.limitMB, in: 1...100)
+                        if draft.usesLegacyIndex && draft.limitMB < 32 {
+                            Button("32 MB로 확대") { draft.limitMB = 32 }
+                        }
+                    }
                     Picker("갱신", selection: $draft.intervalMinutes) {
                         Text("수동").tag(0)
                         ForEach([15, 60, 360, 1440], id: \.self) { Text("\($0)분마다").tag($0) }
@@ -158,7 +176,7 @@ private struct KnowledgeSourceEditor: View {
                 }.disabled(task != nil)
                 Section {
                     WBNotice(draft.metadataOnly ? "파일명과 판본 정보를 이 Mac에 저장합니다. 본문은 읽지 않습니다." : "텍스트와 검색 색인이 이 Mac에 남습니다. 원본 폴더에는 쓰지 않습니다. 검색과 모델 전송은 별도입니다.")
-                    if let old = library.sources.first(where: { $0.id == draft.id }), old.folder != draft.folder || old.metadataOnly != draft.metadataOnly || old.exclusions != draft.exclusions || old.limitMB != draft.limitMB {
+                    if let old = library.sources.first(where: { $0.id == draft.id }), draft.needsRebuild(from: old) {
                         WBNotice("기존 색인을 비운 뒤 선택한 범위로 다시 만듭니다. 원본과 스프린트 기록은 유지합니다.", symbol: "exclamationmark.triangle", tint: .orange)
                     }
                     if let result {
@@ -184,7 +202,7 @@ private struct KnowledgeSourceEditor: View {
         var source = draft
         source.paused = false
         source.exclusions = source.exclusions.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        if source.metadataOnly { source.policy = .blocked }
+        if source.metadataOnly { source.policy = .blocked; source.legacyIndex = nil }
         task = Task {
             defer { task = nil; saving = false }
             do {

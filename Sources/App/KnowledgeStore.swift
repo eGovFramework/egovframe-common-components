@@ -170,7 +170,7 @@ import CoreServices
         if let old = sources.first(where: { $0.id == source.id }), old != source {
             guard !busy.contains(old.id) else { throw KnowledgeIssue("색인 작업이 진행 중입니다.") }
             disconnect(old.id, message: "설정 변경 중")
-            if old.folder != source.folder || old.exclusions != source.exclusions || old.metadataOnly != source.metadataOnly || old.limitMB != source.limitMB {
+            if source.needsRebuild(from: old) {
                 busy.insert(old.id)
                 defer { busy.remove(old.id) }
                 try await KnowledgeIndex.clear(old)

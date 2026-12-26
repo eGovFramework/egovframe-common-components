@@ -51,6 +51,32 @@ class ProposalTransport(unittest.TestCase):
 
 
 class KnowledgeTransport(unittest.TestCase):
+    def test_knowledge_and_expert_use_distinct_non_mutating_schemas(self):
+        base = 'http://127.0.0.1:8080/v1'
+        providers = {proposal.ai.provider(base): proposal.ai.entry(base, ['demo'], False)}
+        with patch.object(proposal.ai, 'catalog', return_value=(None, dict(providers=providers))), \
+             patch.object(proposal.ai, 'allowed'), patch.object(proposal.ai, 'HTTPConnection') as http:
+            target, = proposal.models('')['models']
+            request = dict(confirmed=True, knowledge=True, project='', target=target, localOnly=True)
+            client = http.return_value
+            response = client.getresponse.return_value
+            response.status = 200
+            for prefix, field in [('지식관리시스템 · 선택 근거로 질문\n', 'answer'), ('전문가시스템 · 판정 설명\n', 'explanation')]:
+                content = json.dumps({field: '금요일입니다.', 'citations': [1]})
+                response.read.return_value = json.dumps(dict(
+                    model='demo', choices=[dict(finish_reason='stop', message=dict(content=content))])).encode()
+                self.assertEqual(proposal.generate(dict(request, prompt=prefix + '검토일은?'))['answer'], content)
+                schema = json.loads(client.request.call_args.args[2])['response_format']['json_schema']['schema']
+                self.assertEqual(set(schema['required']), {field, 'citations'})
+                self.assertEqual(set(schema['properties']), {field, 'citations'})
+                self.assertFalse(schema['additionalProperties'])
+                self.assertEqual(schema['properties']['citations']['items']['minimum'], 1)
+            with self.assertRaises(ValueError):
+                proposal.generate(dict(request, prompt='스프린트 개선안'))
+            with self.assertRaises(ValueError):
+                proposal.generate(dict(request, knowledge=False, prompt=proposal.QUESTION_PREFIX))
+            self.assertEqual(client.request.call_count, 2)
+
     def test_inbox_catalog_is_local_and_approval_pins_registration(self):
         base = 'http://127.0.0.1:8080/v1'
         forwarded = 'http://127.0.0.1:18765/v1'
@@ -61,7 +87,7 @@ class KnowledgeTransport(unittest.TestCase):
             model, = proposal.models('')['models']
             external.assert_not_called()
             self.assertEqual(model['location'], '이 Mac')
-            request = dict(knowledge=True, project='', target=model, prompt='스프린트 개선안', localOnly=True)
+            request = dict(knowledge=True, project='', target=model, prompt=proposal.QUESTION_PREFIX, localOnly=True)
             with self.assertRaises(ValueError):
                 proposal.generate(request)
             providers[proposal.ai.provider(base)] = proposal.ai.entry(base, ['demo', 'changed'], False)
@@ -82,7 +108,7 @@ class KnowledgeTransport(unittest.TestCase):
              patch.object(proposal.lab, 'Model') as model:
             target, = proposal.models('/project')['models']
             request = dict(knowledge=True, confirmed=True, project='/project', target=target,
-                           prompt='스프린트 개선안', localOnly=False)
+                           prompt=proposal.QUESTION_PREFIX, localOnly=False)
             scope.return_value = ('changed', False)
             with self.assertRaises(ValueError):
                 proposal.generate(request)

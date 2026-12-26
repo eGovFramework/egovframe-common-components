@@ -148,6 +148,8 @@ private struct KnowledgeSearch: View {
         KnowledgeLinks(projects: projects, sprints: store.data.sprints, project: $library.filter.project, sprint: $library.filter.sprint, filtering: true)
         Picker("파일 형식", selection: $library.filter.format) {
             Text("전체").tag(""); Text("PDF").tag("pdf"); Text("Markdown").tag("md"); Text("TXT").tag("txt")
+            Text("DOCX").tag("docx"); Text("HWPX").tag("hwpx"); Text("PPTX").tag("pptx")
+            Text("이미지 OCR").tag("ocr")
         }
         Picker("수정일", selection: $library.filter.days) {
             Text("전체 기간").tag(0)

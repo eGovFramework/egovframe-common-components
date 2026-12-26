@@ -11,6 +11,7 @@ struct KnowledgeFolder: Codable, Equatable, Sendable {
     fileprivate let subpath: String?
     fileprivate let volume: String
     fileprivate let inode: ino_t
+    fileprivate let birth: String?
     fileprivate let ancestors: [ino_t]
 }
 
@@ -24,10 +25,20 @@ struct KnowledgeRoot: Sendable {
 }
 
 enum KnowledgeVolume {
+    struct PermissionDenied: Error {}
+
+    private static let expired = KnowledgeIssue("이 SMB 공유의 승인은 연결이 유지되는 동안만 유효합니다. 폴더를 다시 선택해 승인하세요.")
     private static let unavailable = KnowledgeIssue("저장소 연결과 읽기 권한을 확인한 뒤 다시 시도하세요.")
     private static let changed = KnowledgeIssue("저장소 식별 정보가 달라졌습니다. 폴더를 다시 선택해 승인하세요.")
     private static let unsafe = KnowledgeIssue("허용된 폴더 안의 일반 문서만 읽을 수 있습니다.")
-    private static let session = UUID().uuidString
+    private static let localSession = UUID().uuidString
+    private static let bootSession: UUID? = {
+        var buffer = [CChar](repeating: 0, count: 64)
+        var size = buffer.count
+        guard sysctlbyname("kern.bootsessionuuid", &buffer, &size, nil, 0) == 0,
+              size > 0, size <= buffer.count, buffer[size - 1] == 0 else { return nil }
+        return UUID(uuidString: String(cString: buffer))
+    }()
     private static let flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY
 
     static func overlaps(_ lhs: KnowledgeFolder, _ rhs: KnowledgeFolder) -> Bool {
@@ -60,7 +71,7 @@ enum KnowledgeVolume {
             }
             return KnowledgeFolder(path: root.url.path, network: root.share != nil, bookmark: bookmark,
                                    share: root.share, subpath: root.subpath, volume: root.volume,
-                                   inode: root.info.st_ino, ancestors: ancestors)
+                                   inode: root.info.st_ino, birth: root.birth, ancestors: ancestors)
         }
     }
 
@@ -104,8 +115,11 @@ enum KnowledgeVolume {
             }
             try check()
             let root = try inspect(url)
+            guard root.share == folder.share, root.subpath == folder.subpath else { throw changed }
+            if folder.network, root.volume != folder.volume,
+               root.birth != nil || folder.volume.contains(":") { throw expired }
             guard root.volume == folder.volume, root.info.st_ino == folder.inode,
-                  root.share == folder.share, root.subpath == folder.subpath else { throw changed }
+                  root.birth == folder.birth else { throw changed }
             return KnowledgeRoot(url: root.url, device: root.info.st_dev, inode: root.info.st_ino, birth: root.info.st_birthtimespec)
         }
     }
@@ -122,7 +136,16 @@ enum KnowledgeVolume {
         return Data(SHA256.hash(data: Data(id.utf8)))
     }
 
-    private static func inspect(_ url: URL) throws -> (url: URL, info: stat, volume: String, share: Data?, subpath: String?) {
+    // Darwin assigns an fsid to the live SMB mount. Scope it to this boot and mount point;
+    // only the credential-free share digest, never f_mntfromname, participates in the ID.
+    static func smbMountID(boot: UUID, fsid: fsid_t, share: Data, mountPath: String) -> String {
+        var hash = SHA256()
+        hash.update(data: share)
+        hash.update(data: Data(mountPath.utf8))
+        return "smb:\(boot.uuidString):\(fsid.val.0):\(fsid.val.1):\(Data(hash.finalize()).base64EncodedString())"
+    }
+
+    private static func inspect(_ url: URL) throws -> (url: URL, info: stat, volume: String, birth: String?, share: Data?, subpath: String?) {
         // macOS exposes these system directories through aliases. Do not resolve user symlinks.
         var path = url.path
         if path.hasPrefix("/var/") || path.hasPrefix("/tmp/") { path = "/private" + path }
@@ -150,13 +173,17 @@ enum KnowledgeVolume {
             subpath = String(path.dropFirst(mountPath.count + 1))
         }
         let volume: String
+        var birth: String?
         if let uuid = values.volumeUUIDString, !uuid.isEmpty, values.volumeSupportsPersistentIDs == true {
             volume = uuid
+        } else if let share {
+            guard let bootSession else { throw unavailable }
+            volume = smbMountID(boot: bootSession, fsid: mount.f_fsid, share: share, mountPath: mountPath)
+            birth = "\(info.st_birthtimespec.tv_sec):\(info.st_birthtimespec.tv_nsec)"
         } else {
-            // A transient identifier must never authorize another mount or another launch.
-            volume = "\(session):\(mount.f_fsid.val.0):\(mount.f_fsid.val.1)"
+            volume = "\(localSession):\(mount.f_fsid.val.0):\(mount.f_fsid.val.1)"
         }
-        return (directory, info, volume, share, subpath)
+        return (directory, info, volume, birth, share, subpath)
     }
 
     private static let restricted: Set<String> = ["pem", "der", "crt", "cer", "p7b", "p7c", "p12", "pfx", "key",
@@ -182,6 +209,15 @@ enum KnowledgeVolume {
         }
     }
 
+    private static func denied(_ code: Int32) -> Bool {
+        code == EACCES || code == EPERM
+    }
+
+    private static func listingError(_ code: Int32, relative: String) -> any Error {
+        if !relative.isEmpty, denied(code) { return PermissionDenied() }
+        return unavailable
+    }
+
     private static func directory(_ root: KnowledgeRoot, relative: String, check: () throws -> Void) throws -> Int32 {
         var fd = open(root.path, flags | O_DIRECTORY)
         guard fd >= 0 else { throw unavailable }
@@ -197,11 +233,12 @@ enum KnowledgeVolume {
                 try check()
                 let name = String(component)
                 let next = openat(fd, name, flags | O_DIRECTORY)
-                guard next >= 0 else { throw unavailable }
+                guard next >= 0 else { throw listingError(errno, relative: relative) }
                 close(fd)
                 fd = next
                 url.appendPathComponent(name, isDirectory: true)
-                guard fstat(fd, &info) == 0, info.st_dev == root.device, info.st_flags & UInt32(UF_HIDDEN) == 0,
+                guard fstat(fd, &info) == 0 else { throw listingError(errno, relative: relative) }
+                guard info.st_dev == root.device, info.st_flags & UInt32(UF_HIDDEN) == 0,
                       try !hidden(url) else { throw unsafe }
             }
             return fd
@@ -212,42 +249,87 @@ enum KnowledgeVolume {
     }
 
     private static func hidden(_ url: URL) throws -> Bool {
-        let values = try url.resourceValues(forKeys: [.isHiddenKey, .isPackageKey])
-        return values.isHidden == true || values.isPackage == true
+        do {
+            let values = try url.resourceValues(forKeys: [.isHiddenKey, .isPackageKey])
+            return values.isHidden == true || values.isPackage == true
+        } catch {
+            let failure = error as NSError
+            let cause = failure.userInfo[NSUnderlyingErrorKey] as? NSError ?? failure
+            if cause.domain == NSPOSIXErrorDomain {
+                guard cause.code == Int(EACCES) || cause.code == Int(EPERM) else { throw unavailable }
+                throw PermissionDenied()
+            }
+            if failure.domain == NSCocoaErrorDomain && failure.code == NSFileReadNoPermissionError {
+                throw PermissionDenied()
+            }
+            // Foundation can discard the underlying SMB error. Confirm denial without following links.
+            let fd = open(url.path, flags | O_DIRECTORY)
+            if fd >= 0 {
+                defer { close(fd) }
+                if faccessat(fd, ".", X_OK, 0) != 0, denied(errno) { throw PermissionDenied() }
+            } else if denied(errno) {
+                throw PermissionDenied()
+            }
+            throw unavailable
+        }
     }
 
+    // Callers that cannot preserve denied entries must not receive a partial directory.
     static func list(_ root: KnowledgeRoot, relative: String = "") async throws -> [(name: String, directory: Bool)] {
-        try await bounded { check in
+        let result = try await listing(root, relative: relative)
+        guard result.denied.isEmpty else { throw PermissionDenied() }
+        return result.entries
+    }
+
+    static func listing(_ root: KnowledgeRoot, relative: String = "") async throws
+        -> (entries: [(name: String, directory: Bool)], denied: [String]) {
+        try await bounded(reportDenial: true) { check in
             let fd = try directory(root, relative: relative, check: check)
-            guard let stream = fdopendir(fd) else { close(fd); throw unavailable }
+            guard let stream = fdopendir(fd) else {
+                let failure = listingError(errno, relative: relative)
+                close(fd)
+                throw failure
+            }
             defer { closedir(stream) }
             var before = stat()
-            guard fstat(fd, &before) == 0 else { throw unavailable }
+            guard fstat(fd, &before) == 0 else { throw listingError(errno, relative: relative) }
             var entries = [(name: String, directory: Bool)]()
+            var inaccessible = [String]()
             let parent = root.url.appendingPathComponent(relative, isDirectory: true)
             while true {
                 try check()
                 errno = 0
                 guard let entry = readdir(stream) else {
-                    guard errno == 0 else { throw unavailable }
+                    guard errno == 0 else { throw listingError(errno, relative: relative) }
                     // Never publish a partial walk as a successful, possibly empty directory.
                     let current = try directory(root, relative: relative, check: check)
                     defer { close(current) }
                     var after = stat()
-                    guard fstat(current, &after) == 0, before.st_ino == after.st_ino,
+                    guard fstat(current, &after) == 0 else { throw listingError(errno, relative: relative) }
+                    guard before.st_ino == after.st_ino,
                           before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
                           before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec else { throw unavailable }
-                    return entries
+                    return (entries, inaccessible)
                 }
                 let name = string(&entry.pointee.d_name)
                 if excluded(name, rules: []) { continue }
                 var info = stat()
-                guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw unavailable }
+                guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+                    guard denied(errno) else { throw unavailable }
+                    guard faccessat(fd, ".", X_OK, 0) == 0 else { throw listingError(errno, relative: relative) }
+                    inaccessible.append(name)
+                    continue
+                }
                 let kind = info.st_mode & Darwin.S_IFMT
                 guard info.st_dev == root.device, info.st_flags & UInt32(UF_HIDDEN) == 0,
                       kind == Darwin.S_IFDIR || kind == Darwin.S_IFREG else { continue }
                 let isDirectory = kind == Darwin.S_IFDIR
-                if isDirectory, try hidden(parent.appendingPathComponent(name, isDirectory: true)) { continue }
+                do {
+                    if isDirectory, try hidden(parent.appendingPathComponent(name, isDirectory: true)) { continue }
+                } catch is PermissionDenied {
+                    inaccessible.append(name)
+                    continue
+                }
                 entries.append((name, isDirectory))
             }
         }
@@ -275,6 +357,27 @@ enum KnowledgeVolume {
 
     static func statFile(_ root: KnowledgeRoot, relative: String) async throws -> Darwin.stat {
         try await bounded { check in try withFile(root, relative: relative, check: check) { _, info in info } }
+    }
+
+    // A read-only SQLite client can leave an empty WAL open. Probe by
+    // descriptor, not a directory listing that may already be stale over SMB.
+    static func checkLegacyJournals(_ root: KnowledgeRoot) async throws {
+        try await bounded { check in
+            let fd = try directory(root, relative: "index", check: check)
+            defer { close(fd) }
+            for name in ["ks.db-wal", "ks.db-journal"] {
+                try check()
+                var info = stat()
+                if fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) != 0 {
+                    if errno == ENOENT { continue }
+                    throw unavailable
+                }
+                guard info.st_mode & Darwin.S_IFMT == Darwin.S_IFREG, info.st_dev == root.device,
+                      info.st_size == 0 else {
+                    throw KnowledgeIssue("기존 DB의 쓰기 작업을 마치고 체크포인트가 완료된 뒤 다시 시도하세요.")
+                }
+            }
+        }
     }
 
     static func verify(_ root: KnowledgeRoot, relative: String) async throws {
@@ -309,7 +412,8 @@ enum KnowledgeVolume {
 
     // A blocked SMB syscall cannot be interrupted by Swift task cancellation. Never wait for it
     // on the cooperative executor; discard its result and stop at the next descriptor operation.
-    private static func bounded<T: Sendable>(_ work: @escaping @Sendable (() throws -> Void) throws -> T) async throws -> T {
+    private static func bounded<T: Sendable>(reportDenial: Bool = false,
+                                             _ work: @escaping @Sendable (() throws -> Void) throws -> T) async throws -> T {
         try Task.checkCancellation()
         let stopped = OSAllocatedUnfairLock(initialState: false)
         let (stream, continuation) = AsyncThrowingStream<T, Error>.makeStream()
@@ -330,6 +434,8 @@ enum KnowledgeVolume {
                 continuation.yield(try work(check))
                 continuation.finish()
             } catch let error as KnowledgeIssue {
+                continuation.finish(throwing: error)
+            } catch let error as PermissionDenied where reportDenial {
                 continuation.finish(throwing: error)
             } catch {
                 continuation.finish(throwing: unavailable)

@@ -31,6 +31,14 @@ struct KnowledgeSource: Codable, Identifiable, Equatable, Sendable {
     var limitMB = 20
     var intervalMinutes = 0
     var paused = false
+    // Absent in catalogs made before existing indexes could be connected.
+    var legacyIndex: Bool?
+    var usesLegacyIndex: Bool { legacyIndex == true && !metadataOnly }
+
+    func needsRebuild(from old: Self) -> Bool {
+        folder != old.folder || exclusions != old.exclusions || metadataOnly != old.metadataOnly ||
+            limitMB != old.limitMB || usesLegacyIndex != old.usesLegacyIndex
+    }
 }
 
 struct KnowledgeHit: Codable, Identifiable, Hashable, Sendable {

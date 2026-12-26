@@ -1,3 +1,5 @@
+import CryptoKit
+import Darwin
 import Foundation
 
 enum KnowledgeIndex {
@@ -20,12 +22,12 @@ enum KnowledgeIndex {
     }
 
     private static func file(_ relative: String, source: KnowledgeSource,
-                             root: KnowledgeRoot) async throws -> KnowledgeIndexFile {
+                             root: KnowledgeRoot, snapshot: String = "") async throws -> KnowledgeIndexFile {
         guard !KnowledgeVolume.excluded(relative, rules: source.exclusions) else {
             throw KnowledgeIssue("제외된 경로")
         }
         let info = try await KnowledgeVolume.statFile(root, relative: relative)
-        let file = KnowledgeIndexFile(relative, info: info, metadata: source.metadataOnly)
+        let file = KnowledgeIndexFile(relative, info: info, metadata: source.metadataOnly, snapshot: snapshot)
         guard source.metadataOnly || file.size <= byteLimit(source) else {
             throw KnowledgeIssue("파일 크기 \(source.limitMB) MB 초과")
         }
@@ -37,35 +39,141 @@ enum KnowledgeIndex {
     }
 
     private static func read(_ original: KnowledgeIndexFile, source: KnowledgeSource,
-                             root: KnowledgeRoot) async throws -> Data? {
+                             root: KnowledgeRoot, snapshot: String = "") async throws -> Data? {
         if original.metadata { return nil }
         let data = try await KnowledgeVolume.read(root, relative: original.relative, limit: byteLimit(source))
-        let current = try await file(original.relative, source: source, root: root)
+        let current = try await file(original.relative, source: source, root: root, snapshot: snapshot)
         guard data.count == original.size, current.matches(original) else {
             throw KnowledgeIssue("읽는 중 문서가 변경되었습니다. 다시 갱신하세요.")
         }
         return data
     }
 
+    private static let legacyPath = "index/ks.db"
+
+    private static func snapshot(_ source: KnowledgeSource, root: KnowledgeRoot) async throws -> String {
+        guard source.usesLegacyIndex else { return "" }
+        guard !KnowledgeVolume.excluded(legacyPath, rules: source.exclusions) else {
+            throw KnowledgeIssue("기존 지식 색인이 제외 경로에 있습니다.")
+        }
+        try await KnowledgeVolume.checkLegacyJournals(root)
+        let info: Darwin.stat
+        do { info = try await KnowledgeVolume.statFile(root, relative: legacyPath) }
+        catch {
+            try Task.checkCancellation()
+            throw KnowledgeIssue("선택한 폴더에서 index/ks.db를 읽을 수 없습니다. 지식 색인의 상위 폴더와 권한을 확인하세요.")
+        }
+        let file = KnowledgeIndexFile(legacyPath, info: info, metadata: false)
+        return ":ks:\(file.identity):\(file.stamp)"
+    }
+
+    // A receipt must not silently move to new extraction text when only the
+    // upstream parser changed. Keep the original hash for live byte checks.
+    private static func legacyRevision(_ sha: String, _ excerpts: [KnowledgeIndexExcerpt]) -> String {
+        var hash = SHA256()
+        for excerpt in excerpts {
+            for field in [excerpt.location, excerpt.body] {
+                withUnsafeBytes(of: UInt64(field.utf8.count).bigEndian) { hash.update(bufferPointer: $0) }
+                hash.update(data: Data(field.utf8))
+            }
+        }
+        return sha + ":" + hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func scanLegacy(_ source: KnowledgeSource, root: KnowledgeRoot,
+                                   database: KnowledgeIndexDatabase?,
+                                   progress: @Sendable (KnowledgeProgress) -> Void) async throws -> KnowledgeProgress {
+        let stamp = try await snapshot(source, root: root)
+        let archive = try KnowledgeLegacy(data: await KnowledgeVolume.read(root, relative: legacyPath, limit: 128 * 1_048_576))
+        try await KnowledgeVolume.checkLegacyJournals(root)
+        var result = KnowledgeProgress()
+        // Publish one coherent snapshot, never a mix of two database generations.
+        try database?.begin()
+        for document in archive.documents {
+            try Task.checkCancellation()
+            result.scanned += 1
+            defer { if result.scanned.isMultiple(of: 16) { progress(result) } }
+            let relative = document.relative
+            let candidate: KnowledgeIndexFile
+            do {
+                candidate = try await file(relative, source: source, root: root, snapshot: stamp)
+                guard candidate.size == document.size else { throw KnowledgeIssue("원본 크기 변경") }
+            } catch {
+                try Task.checkCancellation()
+                _ = try await KnowledgeVolume.resolve(source.folder)
+                result.skip(relative, (error as? KnowledgeIssue)?.message ?? "원본 접근 권한 없음")
+                continue
+            }
+            guard let database else {
+                result.indexed += 1
+                result.bytes += 1024 + candidate.size * 4
+                continue
+            }
+            let match = try database.match(candidate)
+            if let match, match.unchanged {
+                try database.mark(match.number)
+            } else {
+                let excerpts: [KnowledgeIndexExcerpt]
+                do {
+                    let bytes = try await read(candidate, source: source, root: root, snapshot: stamp)
+                    guard candidate.revision(bytes) == document.sha else {
+                        throw KnowledgeIssue("원본 해시 불일치 · 기존 지식 색인을 갱신하세요.")
+                    }
+                    excerpts = try archive.excerpts(document)
+                } catch {
+                    try Task.checkCancellation()
+                    result.skip(relative, (error as? KnowledgeIssue)?.message ?? "기존 추출문 확인 실패")
+                    continue
+                }
+                try database.store(candidate, sourceID: source.id, match: match,
+                                   revision: legacyRevision(document.sha, excerpts), excerpts: excerpts)
+                result.extracted += 1
+            }
+            result.indexed += 1
+        }
+        let current = try await KnowledgeVolume.resolve(source.folder)
+        guard try await snapshot(source, root: current) == stamp else {
+            throw KnowledgeIssue("기존 지식 색인이 변경되었습니다. 다시 갱신하세요.")
+        }
+        if let database {
+            try database.retireMissing()
+            try database.commit()
+            result.bytes = try database.size()
+        }
+        result.finish()
+        progress(result)
+        return result
+    }
+
     private static func scan(_ source: KnowledgeSource, database: KnowledgeIndexDatabase?,
                              progress: @Sendable (KnowledgeProgress) -> Void) async throws -> KnowledgeProgress {
         let root = try await KnowledgeVolume.resolve(source.folder)
+        if source.usesLegacyIndex {
+            return try await scanLegacy(source, root: root, database: database, progress: progress)
+        }
         var result = KnowledgeProgress()
         var directories = [""]
         var pending = 0
-        func skip(_ relative: String, _ reason: String) {
-            result.skipped += 1
-            if result.failures.count < 50 { result.failures.append("\(relative): \(reason)") }
-        }
         try database?.begin()
         while let parent = directories.popLast() {
             try Task.checkCancellation()
-            let entries = try await KnowledgeVolume.list(root, relative: parent)
+            let entries: [(name: String, directory: Bool)]
+            do {
+                let listing = try await KnowledgeVolume.listing(root, relative: parent)
+                entries = listing.entries
+                for name in listing.denied {
+                    result.skip(parent.isEmpty ? name : parent + "/" + name, "읽기 권한 없음")
+                }
+            } catch is KnowledgeVolume.PermissionDenied where !parent.isEmpty {
+                _ = try await KnowledgeVolume.resolve(source.folder)
+                result.skip(parent, "하위 폴더 읽기 권한 없음")
+                continue
+            }
             for entry in entries {
                 try Task.checkCancellation()
                 let relative = parent.isEmpty ? entry.name : parent + "/" + entry.name
                 if KnowledgeVolume.excluded(relative, rules: source.exclusions) {
-                    skip(relative, "사용자 제외 경로")
+                    result.skip(relative, "사용자 제외 경로")
                     continue
                 }
                 if entry.directory {
@@ -75,7 +183,7 @@ enum KnowledgeIndex {
                 result.scanned += 1
                 let ext = KnowledgeIndexFile.format((entry.name as NSString).pathExtension)
                 guard ["txt", "md", "pdf"].contains(ext) else {
-                    skip(relative, "지원하지 않는 형식")
+                    result.skip(relative, "지원하지 않는 형식")
                     continue
                 }
                 let candidate: KnowledgeIndexFile
@@ -87,7 +195,7 @@ enum KnowledgeIndex {
                     // before trying the remaining paths on an unresponsive NAS.
                     _ = try await KnowledgeVolume.resolve(source.folder)
                     try database?.preserve(relative)
-                    skip(relative, (error as? KnowledgeIssue)?.message ?? "파일 접근 실패")
+                    result.skip(relative, (error as? KnowledgeIssue)?.message ?? "파일 접근 실패")
                     continue
                 }
                 guard let database else {
@@ -108,7 +216,7 @@ enum KnowledgeIndex {
                         try Task.checkCancellation()
                         if let match { try database.mark(match.number) }
                         try database.preserve(relative)
-                        skip(relative, (error as? KnowledgeIssue)?.message ?? "읽기 실패 · 권한 확인 후 다시 갱신하세요.")
+                        result.skip(relative, (error as? KnowledgeIssue)?.message ?? "읽기 실패 · 권한 확인 후 다시 갱신하세요.")
                         continue
                     }
                     try database.store(candidate, sourceID: source.id, match: match,
@@ -129,9 +237,7 @@ enum KnowledgeIndex {
         }
         try Task.checkCancellation()
         _ = try await KnowledgeVolume.resolve(source.folder)
-        if result.skipped > result.failures.count {
-            result.failures.append("그 외 \(result.skipped - result.failures.count)건 건너뜀")
-        }
+        result.finish()
         if let database {
             try database.retireMissing()
             try database.commit()
@@ -148,6 +254,7 @@ enum KnowledgeIndex {
         guard query.utf8.count <= 4096, !query.utf8.contains(0) else { throw KnowledgeIssue("검색어를 확인하세요.") }
         let root = try await KnowledgeVolume.resolve(source.folder)
         guard let database = try KnowledgeIndexDatabase(source, writing: false) else { return [] }
+        let stamp = try await snapshot(source, root: root)
         var hits: [KnowledgeHit] = []
         var skip = max(0, offset), start = 0
         // Stale entries must not consume a page slot. Only inspect metadata
@@ -161,7 +268,7 @@ enum KnowledgeIndex {
                 try Task.checkCancellation()
                 let current: KnowledgeIndexFile
                 do {
-                    current = try await file(row.hit.relative, source: source, root: root)
+                    current = try await file(row.hit.relative, source: source, root: root, snapshot: stamp)
                 } catch {
                     try Task.checkCancellation()
                     _ = try await KnowledgeVolume.resolve(source.folder)
@@ -176,7 +283,10 @@ enum KnowledgeIndex {
             start += rows.count
         }
         try Task.checkCancellation()
-        _ = try await KnowledgeVolume.resolve(source.folder)
+        let current = try await KnowledgeVolume.resolve(source.folder)
+        guard try await snapshot(source, root: current) == stamp else {
+            throw KnowledgeIssue("기존 지식 색인이 변경되었습니다. 다시 갱신하세요.")
+        }
         return hits
     }
 
@@ -187,11 +297,25 @@ enum KnowledgeIndex {
             throw changed
         }
         let root = try await KnowledgeVolume.resolve(source.folder)
-        let current = try await file(hit.relative, source: source, root: root)
-        guard try database.contains(hit, file: current) else { throw changed }
-        let data = try await read(current, source: source, root: root)
-        guard current.revision(data) == hit.revision else { throw changed }
+        let stamp = try await snapshot(source, root: root)
+        let current = try await file(hit.relative, source: source, root: root, snapshot: stamp)
+        guard try database.contains(hit, file: current, snapshot: stamp) else { throw changed }
+        let data = try await read(current, source: source, root: root, snapshot: stamp)
+        let sha = current.revision(data)
+        guard source.usesLegacyIndex ? hit.revision.hasPrefix(sha + ":") : hit.revision == sha,
+              try await snapshot(source, root: root) == stamp else { throw changed }
         try Task.checkCancellation()
         return root.url.appendingPathComponent(hit.relative)
+    }
+}
+
+private extension KnowledgeProgress {
+    mutating func skip(_ relative: String, _ reason: String) {
+        skipped += 1
+        if failures.count < 50 { failures.append("\(relative): \(reason)") }
+    }
+
+    mutating func finish() {
+        if skipped > failures.count { failures.append("그 외 \(skipped - failures.count)건 건너뜀") }
     }
 }

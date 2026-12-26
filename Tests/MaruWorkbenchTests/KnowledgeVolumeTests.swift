@@ -67,9 +67,10 @@ struct KnowledgeVolumeTests {
         try files.createDirectory(at: docs.appendingPathComponent("Example.app"), withIntermediateDirectories: false)
         try files.createSymbolicLink(at: docs.appendingPathComponent("alias"), withDestinationURL: base)
         try #require(mkfifo(docs.appendingPathComponent("pipe.txt").path, 0o600) == 0)
-        let listing = try await KnowledgeVolume.list(root)
-        #expect(listing.map(\.name) == ["하위"])
-        #expect(listing.first?.directory == true)
+        let listing = try await KnowledgeVolume.listing(root)
+        #expect(listing.entries.map(\.name) == ["하위"])
+        #expect(listing.entries.first?.directory == true)
+        #expect(listing.denied.isEmpty)
         let info = try await KnowledgeVolume.statFile(root, relative: path)
         #expect(info.st_size == bytes.count)
         let contents = try await KnowledgeVolume.read(root, relative: path, limit: bytes.count)
@@ -77,6 +78,40 @@ struct KnowledgeVolumeTests {
         await #expect(throws: KnowledgeIssue.self) { try await KnowledgeVolume.read(root, relative: path, limit: bytes.count - 1) }
         await #expect(throws: KnowledgeIssue.self) { try await KnowledgeVolume.verify(root, relative: "pipe.txt") }
         await #expect(throws: KnowledgeIssue.self) { try await KnowledgeVolume.verify(root, relative: ".env.txt") }
+    }
+
+    @Test func smbApprovalIsScopedToOneMountWithinOneBoot() {
+        let boot = UUID()
+        var fsid = fsid_t()
+        fsid.val = (101, 22)
+        let share = Data("share-a".utf8)
+        let path = "/Volumes/Team"
+        let approved = KnowledgeVolume.smbMountID(boot: boot, fsid: fsid, share: share, mountPath: path)
+        #expect(approved == KnowledgeVolume.smbMountID(boot: boot, fsid: fsid, share: share, mountPath: path))
+        #expect(approved != KnowledgeVolume.smbMountID(boot: UUID(), fsid: fsid, share: share, mountPath: path))
+        #expect(approved != KnowledgeVolume.smbMountID(boot: boot, fsid: fsid, share: Data("share-b".utf8), mountPath: path))
+        #expect(approved != KnowledgeVolume.smbMountID(boot: boot, fsid: fsid, share: share, mountPath: path + "-1"))
+        fsid.val.0 += 1
+        #expect(approved != KnowledgeVolume.smbMountID(boot: boot, fsid: fsid, share: share, mountPath: path))
+    }
+
+    @Test func onlySubtreeDenialIsRecoverable() async throws {
+        guard geteuid() != 0 else { return }
+        let base = try fixture()
+        defer { try? files.removeItem(at: base) }
+        let docs = base.appendingPathComponent("docs")
+        let child = docs.appendingPathComponent("하위")
+        let folder = try await KnowledgeVolume.register(docs)
+        let root = try await KnowledgeVolume.resolve(folder)
+        try #require(chmod(child.path, 0) == 0)
+        defer { chmod(child.path, 0o700) }
+        await #expect(throws: KnowledgeVolume.PermissionDenied.self) {
+            try await KnowledgeVolume.list(root, relative: "하위")
+        }
+        await #expect(throws: KnowledgeIssue.self) { try await KnowledgeVolume.listing(root, relative: "missing") }
+        try #require(chmod(docs.path, 0) == 0)
+        defer { chmod(docs.path, 0o700) }
+        await #expect(throws: KnowledgeIssue.self) { try await KnowledgeVolume.listing(root, relative: "하위") }
     }
 
     @Test func excludesUnsafeComponentsAndMatchesWholeFolderNames() {

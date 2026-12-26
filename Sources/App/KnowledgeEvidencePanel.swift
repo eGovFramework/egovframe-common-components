@@ -16,8 +16,7 @@ struct KnowledgeEvidencePanel: View {
     @ViewState private var models: [SprintModelTarget] = []
     @ViewState private var modelID = ""
     @ViewState private var approval: KnowledgeEvidenceQuestion?
-    @ViewState private var answered: KnowledgeEvidenceQuestion?
-    @ViewState private var answer: [SprintProposal.Change] = []
+    @ViewState private var answered: (request: KnowledgeEvidenceQuestion, result: KnowledgeEvidenceQuestion.Answer)?
     @ViewState private var sprintID: UUID?
     @ViewState private var title = ""
     @ViewState private var criteria = ""
@@ -162,16 +161,12 @@ struct KnowledgeEvidencePanel: View {
             }
             DisclosureGroup("실제 요청 전문 · 출처 이름과 경로는 제외") { Text(verbatim: request.prompt).textSelection(.enabled) }
             Button("질문 전송 확인…") { approval = request }.buttonStyle(.borderedProminent)
-            ForEach(answered == request ? answer : []) { change in
-                let patch = change.patch
+            if let answered, answered.request == request {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(patch.citations.isEmpty ? "제안 · 직접 인용 없음" : "답변 · 인용 확인 필요").font(.headline)
-                    Text(verbatim: patch.after).textSelection(.enabled)
-                    ForEach(patch.citations, id: \.self) { number in
+                    Text("원문 인용 답변 · 문맥을 확인하세요").font(.headline)
+                    Text(verbatim: answered.result.answer).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    ForEach(answered.result.citations, id: \.self) { number in
                         Text(verbatim: "#\(number) · \(request.evidence[number - 1].citation)").foregroundStyle(.secondary)
-                    }
-                    DisclosureGroup("모델 제안 · 검증과 한계") {
-                        Text(verbatim: [patch.reason, patch.criteria, patch.effect, patch.risk, patch.question].joined(separator: "\n")).textSelection(.enabled)
                     }
                 }
             }
@@ -219,7 +214,7 @@ struct KnowledgeEvidencePanel: View {
         }
     }
 
-    private func resetQuestion() { approval = nil; answered = nil; answer = [] }
+    private func resetQuestion() { approval = nil; answered = nil }
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
         guard job == nil else { return }
@@ -234,15 +229,15 @@ struct KnowledgeEvidencePanel: View {
     private func send(_ request: KnowledgeEvidenceQuestion) {
         guard projectAllowed, let target,
               (try? KnowledgeEvidenceQuestion(evidence, question: question, target: target, project: project)) == request else { return }
-        answer = []
+        answered = nil
         run {
             let reply = try await ProposalRequest(approved: request, validate: validate).send()
             try Task.checkCancellation()
             guard let text = reply.answer else { message = reply.message ?? "응답이 없습니다."; return }
             try await validate(request.evidence)
             try Task.checkCancellation()
-            answer = try request.answer(text)
-            answered = request
+            do { answered = (request, try request.answer(text)) }
+            catch let issue as KnowledgeIssue { message = issue.localizedDescription }
         }
     }
 

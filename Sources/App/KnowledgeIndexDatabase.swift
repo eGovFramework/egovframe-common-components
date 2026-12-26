@@ -247,14 +247,18 @@ final class KnowledgeIndexDatabase {
         return hit
     }
 
-    func contains(_ hit: KnowledgeHit, file: KnowledgeIndexFile) throws -> Bool {
+    func contains(_ hit: KnowledgeHit, file: KnowledgeIndexFile, snapshot: String) throws -> Bool {
         guard (0..<Self.stride).contains(hit.offset) else { return false }
         var valid = false
         try query("""
-            SELECT 1 FROM files JOIN excerpts ON excerpts.rowid = n * \(Self.stride) + \(hit.offset)
+            SELECT stamp FROM files JOIN excerpts ON excerpts.rowid = n * \(Self.stride) + \(hit.offset)
             WHERE id=? AND identity=? AND relative=? AND revision=? AND location=? AND body=? AND metadata=?
             """, [hit.documentID.uuidString, file.identity, hit.relative, hit.revision, hit.location, hit.text,
-                  file.metadata ? "1" : "0"]) { _ in valid = true; return false }
+                  file.metadata ? "1" : "0"]) { row in
+            // Permission changes affect ctime, not the original bytes checked by validate.
+            valid = snapshot.isEmpty || text(row, 0).hasSuffix(snapshot)
+            return false
+        }
         return valid
     }
 }

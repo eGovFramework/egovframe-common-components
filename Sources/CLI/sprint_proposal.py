@@ -91,13 +91,19 @@ def proposal_format(has_plan, has_task):
 
 
 EXPLANATION_PREFIX = '전문가시스템 · 판정 설명\n'
+QUESTION_PREFIX = '지식관리시스템 · 선택 근거로 질문\n'
 
 
-def explanation_format():
-    fields = dict(explanation={'type': 'string', 'minLength': 1},
-                  citations={'type': 'array', 'items': {'type': 'integer', 'minimum': 1}})
+def response_format(prompt, has_plan, has_task):
+    if prompt.startswith(QUESTION_PREFIX):
+        name, fields = 'knowledge_answer', dict(answer={'type': 'string'})
+    elif prompt.startswith(EXPLANATION_PREFIX):
+        name, fields = 'expert_explanation', dict(explanation={'type': 'string', 'minLength': 1})
+    else:
+        return proposal_format(has_plan, has_task)
+    fields['citations'] = {'type': 'array', 'items': {'type': 'integer', 'minimum': 1}}
     schema = dict(type='object', properties=fields, required=list(fields), additionalProperties=False)
-    return dict(type='json_schema', json_schema=dict(name='expert_explanation', strict=True, schema=schema))
+    return dict(type='json_schema', json_schema=dict(name=name, strict=True, schema=schema))
 
 
 def complete(base, model, auth, prompt, *, has_plan=False, has_task=False):
@@ -111,8 +117,7 @@ def complete(base, model, auth, prompt, *, has_plan=False, has_task=False):
     client = (ai.HTTPSConnection if url.scheme == 'https' else ai.HTTPConnection)(url.hostname, url.port, timeout=90)
     try:
         body = dict(model=model, messages=[dict(role='user', content=prompt)], stream=False, max_tokens=4096,
-                    response_format=explanation_format() if prompt.startswith(EXPLANATION_PREFIX)
-                    else proposal_format(has_plan, has_task), temperature=0)
+                    response_format=response_format(prompt, has_plan, has_task), temperature=0)
         client.request('POST', '/v1/chat/completions', json.dumps(body).encode(), headers)
         response = client.getresponse()
         ai.check_loading(response)
@@ -139,13 +144,13 @@ def complete(base, model, auth, prompt, *, has_plan=False, has_task=False):
 
 def generate(request):
     prompt, project = request['prompt'], request['project']
-    explanation = request.get('knowledge') is True and prompt.startswith(EXPLANATION_PREFIX)
-    require(request.get('confirmed') is True and (explanation or prompt.startswith('스프린트 개선안'))
+    knowledge = request.get('knowledge') is True
+    prefixes = (QUESTION_PREFIX, EXPLANATION_PREFIX) if knowledge else ('스프린트 개선안',)
+    require(request.get('confirmed') is True and prompt.startswith(prefixes)
             and len(prompt.encode()) <= 32768, '요청 확인 필요')
     target = request['target']
     selector = target['id']
     provider, model = selector.split('/', 1)
-    knowledge = request.get('knowledge') is True
     if knowledge:
         scope, external = knowledge_scope(project)
         require(target['location'] == '이 Mac' or external, '외부 모델 전송 권한 없음')

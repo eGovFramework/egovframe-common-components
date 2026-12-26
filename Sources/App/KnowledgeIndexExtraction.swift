@@ -18,16 +18,17 @@ struct KnowledgeIndexFile {
         return value == "markdown" ? "md" : value
     }
 
-    init(_ relative: String, info: Darwin.stat, metadata: Bool) {
+    init(_ relative: String, info: Darwin.stat, metadata: Bool, snapshot: String = "") {
         self.relative = relative
         self.metadata = metadata
-        format = Self.format((relative as NSString).pathExtension)
+        let ext = Self.format((relative as NSString).pathExtension)
+        format = !snapshot.isEmpty && ["jpg", "jpeg", "png", "webp", "tif", "tiff", "heic", "bmp"].contains(ext) ? "ocr" : ext
         size = info.st_size
         multipleLinks = info.st_nlink > 1
         let birth = info.st_birthtimespec, write = info.st_mtimespec, change = info.st_ctimespec
         // Device numbers can change across mounts. The registered folder
         // supplies the volume identity; birth time guards against inode reuse.
-        stamp = "\(size):\(write.tv_sec):\(write.tv_nsec):\(change.tv_sec):\(change.tv_nsec)"
+        stamp = "\(size):\(write.tv_sec):\(write.tv_nsec):\(change.tv_sec):\(change.tv_nsec)" + snapshot
         identity = info.st_ino == 0 ? "unstable:\(stamp):\(relative)" : "\(info.st_ino):\(birth.tv_sec):\(birth.tv_nsec)"
         modified = Double(write.tv_sec) + Double(write.tv_nsec) / 1_000_000_000
     }
