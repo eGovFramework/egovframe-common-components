@@ -72,6 +72,36 @@ struct KnowledgeLegacyTests {
         }
     }
 
+    @Test func deniedPathsAreReportedAndRecoverAfterAccessIsRestored() async throws {
+        guard geteuid() != 0 else { return }
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("shared")
+        let folder = root.appendingPathComponent("raw/private")
+        let file = folder.appendingPathComponent("note.md")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("index"), withIntermediateDirectories: true)
+        let content = Data("note".utf8)
+        try content.write(to: file)
+        let digest = SHA256.hash(data: content).map { String(format: "%02x", $0) }.joined()
+        try fixture("""
+            INSERT INTO docs(id,path,parser,sha,size) VALUES (1,'private/note.md','md','\(digest)',4);
+            INSERT INTO chunks(doc_id,ord,body) VALUES (1,0,'note');
+            """).write(to: root.appendingPathComponent("index/ks.db"))
+        let source = KnowledgeSource(name: "공유", folder: try await KnowledgeVolume.register(root), legacyIndex: true)
+        try await KnowledgePaths.$overrideRoot.withValue(base.appendingPathComponent("local")) {
+            for (url, mode) in [(folder, mode_t(0o400)), (file, mode_t(0))] {
+                try #require(chmod(url.path, mode) == 0)
+                defer { chmod(url.path, 0o700) }
+                let report = try await KnowledgeIndex.update(source) { _ in }
+                #expect(report.skipped == 1 && report.indexed == 0)
+                #expect(report.failures.first?.contains("읽기 권한") == true)
+            }
+            let restored = try await KnowledgeIndex.update(source) { _ in }
+            #expect(restored.indexed == 1 && restored.skipped == 0)
+        }
+    }
+
     @Test func preservesSourceAndChunkOrderAcrossNativeTextWindows() throws {
         let long = String(repeating: "가", count: 700)
         let reader = try KnowledgeLegacy(data: fixture("""

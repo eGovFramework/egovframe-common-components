@@ -31,6 +31,7 @@ enum KnowledgeVolume {
     private static let unavailable = KnowledgeIssue("저장소 연결과 읽기 권한을 확인한 뒤 다시 시도하세요.")
     private static let changed = KnowledgeIssue("저장소 식별 정보가 달라졌습니다. 폴더를 다시 선택해 승인하세요.")
     private static let unsafe = KnowledgeIssue("허용된 폴더 안의 일반 문서만 읽을 수 있습니다.")
+    private static let unreadable = KnowledgeIssue("원본 파일 또는 상위 폴더의 읽기 권한이 없습니다.")
     private static let localSession = UUID().uuidString
     private static let bootSession: UUID? = {
         var buffer = [CChar](repeating: 0, count: 64)
@@ -341,14 +342,18 @@ enum KnowledgeVolume {
         let slash = relative.lastIndex(of: "/")
         let parent = slash.map { String(relative[..<$0]) } ?? ""
         let name = slash.map { String(relative[relative.index(after: $0)...]) } ?? relative
-        let dir = try directory(root, relative: parent, check: check)
+        let dir: Int32
+        do { dir = try directory(root, relative: parent, check: check) }
+        catch is PermissionDenied { throw unreadable }
         defer { close(dir) }
         try check()
         var before = stat(), info = stat()
-        guard fstatat(dir, name, &before, AT_SYMLINK_NOFOLLOW) == 0,
-              before.st_mode & Darwin.S_IFMT == Darwin.S_IFREG, before.st_dev == root.device else { throw unsafe }
+        guard fstatat(dir, name, &before, AT_SYMLINK_NOFOLLOW) == 0 else {
+            throw denied(errno) ? unreadable : unavailable
+        }
+        guard before.st_mode & Darwin.S_IFMT == Darwin.S_IFREG, before.st_dev == root.device else { throw unsafe }
         let fd = openat(dir, name, flags)
-        guard fd >= 0 else { throw unavailable }
+        guard fd >= 0 else { throw denied(errno) ? unreadable : unavailable }
         defer { close(fd) }
         guard fstat(fd, &info) == 0, info.st_mode & Darwin.S_IFMT == Darwin.S_IFREG, info.st_dev == root.device,
               info.st_ino == before.st_ino, info.st_flags & UInt32(UF_HIDDEN) == 0 else { throw unsafe }
