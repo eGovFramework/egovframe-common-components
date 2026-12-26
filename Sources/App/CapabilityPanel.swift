@@ -13,6 +13,8 @@ struct CapabilityPanel: View {
     @ViewState private var issue = ""
     @ViewState private var search = ""
     @ViewState private var kind = "전체"
+    @ViewState private var clients = false
+    @ViewState private var scope = "모든 출처"
     @ViewState private var revision = 0
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -29,8 +31,24 @@ struct CapabilityPanel: View {
                 Picker("구분", selection: $kind) { ForEach(["전체", "MCP", "스킬"], id: \.self) { Text($0) } }
                     .labelsHidden().pickerStyle(.segmented).fixedSize()
             }
+            HStack {
+                Toggle("이 Mac의 에이전트 설정도 읽기", isOn: $clients)
+                    .onChange(of: clients) { scope = "모든 출처"; revision += 1 }
+                Spacer()
+                if let inventory {
+                    Picker("출처", selection: $scope) {
+                        Text("모든 출처").tag("모든 출처")
+                        ForEach(Set(inventory.items.map(\.scope)).sorted(), id: \.self) { Text($0) }
+                    }.fixedSize()
+                }
+            }
+            if clients {
+                Text("설정과 실행은 다릅니다. 관리형 Herdr 답변과 로컬 전용 협업에서는 일반 MCP와 스킬을 불러오지 않습니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if let inventory {
                 let items = inventory.items.filter { item in
+                    (scope == "모든 출처" || item.scope == scope) &&
                     (kind == "전체" || kind == item.kind) && (search.isEmpty || ([item.id] + item.modes).contains { $0.localizedStandardContains(search) })
                 }
                 Table(items) {
@@ -52,7 +70,7 @@ struct CapabilityPanel: View {
         .task(id: revision) {
             inventory = nil; issue = ""
             do {
-                let args = project.map { [$0] } ?? []
+                let args = (clients ? ["--clients"] : []) + (project.map { [$0] } ?? [])
                 let value = try await Task.detached(priority: .utility) {
                     try JSONDecoder().decode(Inventory.self, from: queryData("capabilities", args))
                 }.value

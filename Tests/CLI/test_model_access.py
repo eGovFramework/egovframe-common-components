@@ -52,12 +52,27 @@ class ModelAccessTests(unittest.TestCase):
             access.save(self.selector, dict(publicOnly=False, areas=['expert']), access.revision({}))
             self.assertEqual(proposal.models('/repo')['models'], [])
             self.assertEqual(proposal.models()['models'], [])
-            self.assertEqual(proposal.models('/repo', expert=True)['models'], [target])
+            expert, = proposal.models('/repo', expert=True)['models']
+            self.assertEqual(expert['id'], target['id'])
+            self.assertNotEqual(expert['approval'], target['approval'])
             with self.assertRaises(ValueError):
                 access.save(self.selector, dict(publicOnly=False, areas=['knowledge']), access.revision({}))
             with self.assertRaises(public.ai.ModelUnavailable):
                 proposal.generate(dict(prompt=proposal.QUESTION_PREFIX+'private', confirmed=True, project='/repo',
                                        knowledge=True, target=target, localOnly=False))
+            transport.assert_not_called()
+
+    def test_same_area_needs_new_approval_after_scope_edit(self):
+        base = public.ai.address('localhost')
+        provider = public.ai.provider(base)
+        selector = provider + '/demo'
+        with patch.object(public.ai, 'catalog', return_value=(None, {'providers': {provider: public.ai.entry(base, ['demo'], False)}})), \
+             patch.object(proposal, 'complete') as transport:
+            row, = proposal.models('')['models']
+            access.save(selector, dict(publicOnly=False, areas=['knowledge']), access.revision({}))
+            with self.assertRaises(ValueError):
+                proposal.generate(dict(prompt=proposal.QUESTION_PREFIX+'private', confirmed=True, project='',
+                                       knowledge=True, target=row, localOnly=True))
             transport.assert_not_called()
 
     def test_corrupt_settings_block_delivery(self):

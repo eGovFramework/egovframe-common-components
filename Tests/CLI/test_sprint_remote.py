@@ -62,6 +62,10 @@ class KnowledgeTransport(unittest.TestCase):
             response = client.getresponse.return_value
             response.status = 200
             for prefix, field in [('지식관리시스템 · 선택 근거로 질문\n', 'answer'), ('전문가시스템 · 판정 설명\n', 'explanation')]:
+                if field == 'explanation':
+                    with self.assertRaises(ValueError):
+                        proposal.generate(dict(request, prompt=prefix + '검토일은?'))
+                    request['target'], = proposal.models('', expert=True)['models']
                 content = json.dumps({field: '금요일입니다.', 'citations': [1]})
                 response.read.return_value = json.dumps(dict(
                     model='demo', choices=[dict(finish_reason='stop', message=dict(content=content))])).encode()
@@ -105,7 +109,7 @@ class KnowledgeTransport(unittest.TestCase):
              patch.object(proposal.lab, 'catalog', return_value=(choices, '')), \
              patch.object(proposal.ai, 'catalog', return_value=(None, dict(providers={}))), \
              patch.object(proposal.lab, 'Model') as model:
-            targets = proposal.models('/project')['models']
+            targets = proposal.models('/project', expert=True)['models']
             self.assertEqual([t['id'] for t in targets], [c['id'] for c in choices])
             for target in targets:
                 self.assertIn('과금', target['location'])

@@ -74,13 +74,15 @@ def models(knowledge_project=None, *, expert=False, manage=False):
     if manage:
         return dict(models=result, message=message)
     area = 'sprint' if scope is None else ('expert' if expert else 'knowledge')
-    allowed = model_access.checker(area)
-    result = [row for row in result if allowed(row['id'])]
-    if scope is not None:
-        for row in result:
-            row['approval'] = ops.digest([scope, row['approval']])
-        if not external:
-            message = '개인 수신함·읽기 전용 세션·제한 환경에서는 이 Mac의 모델만 사용할 수 있습니다.'
+    try:
+        rules = model_access.load()
+    except (OSError, ValueError, RecursionError):
+        return dict(models=[], message='모델 접근 정책을 확인하세요.')
+    result = [row for row in result if model_access.valid(row['id']) and area in model_access.effective(rules, row['id'])['areas']]
+    for row in result:
+        row['approval'] = ops.digest([area, scope, rules.get(row['id']), row['approval']])
+    if scope is not None and not external:
+        message = '개인 수신함·읽기 전용 세션·제한 환경에서는 이 Mac의 모델만 사용할 수 있습니다.'
     return dict(models=result, message=message)
 
 
@@ -165,10 +167,22 @@ def generate(request):
     area = 'sprint' if not knowledge else ('expert' if prompt.startswith(EXPLANATION_PREFIX) else 'knowledge')
 
     def check_access():
-        if not model_access.permits(selector, area):
+        try:
+            rules = model_access.load()
+        except (OSError, ValueError, RecursionError):
+            raise ai.ModelUnavailable('모델 접근 정책을 확인하세요.') from None
+        if not model_access.valid(selector) or area not in model_access.effective(rules, selector)['areas']:
             raise ai.ModelUnavailable('이 모델의 접근이 제한되었습니다. 모델 접근에서 허용 영역을 확인하세요.')
+        return rules.get(selector)
 
-    check_access()
+    policy = check_access()
+    scope = None
+
+    def verify_approval(identity):
+        require(target.get('approval') == ops.digest([area, scope, policy, identity]) and check_access() == policy,
+                '모델 또는 권한 변경 · 대상과 전송 범위를 다시 승인하세요.')
+        if knowledge:
+            require(knowledge_scope(project) == (scope, external), '전송 범위가 바뀌었습니다.')
     if knowledge:
         scope, external = knowledge_scope(project)
         require(target['location'] == '이 Mac' or external, '외부 모델 전송 권한 없음')
@@ -183,12 +197,12 @@ def generate(request):
         approval = ops.digest([selector, item])
         require(ai.owned(provider, item) and any(m['id'] == model and not model_access.restricted(selector, m.get('name', ''))
                                                  for m in item['models']) and
-                target['approval'] == (ops.digest([scope, approval]) if knowledge else approval), '모델 설정 변경')
+                target.get('approval'), '모델 설정 변경')
         base = item['baseUrl']
         local = urlsplit(base).hostname == ai.LOOP and urlsplit(base).port != 18765
         require(target['location'] == ('이 Mac' if local else '원격 추론 서버') and
                 (local or (project and request['localOnly'] is False)), '전송 범위 확인 필요')
-        check_access()
+        verify_approval(approval)
         answer = complete(base, model, item['apiKey'] != 'maru-local', prompt,
                           has_plan=request.get('hasPlan') is True, has_task=local and request.get('hasTask') is True)
     else:
@@ -200,13 +214,11 @@ def generate(request):
                 available, _ = lab.catalog()
                 if not any(row['id'] == selector for row in available):
                     raise ai.ModelUnavailable('현재 사용할 수 없는 API 모델입니다. 목록을 갱신하세요.')
-            approval = lab.target(selector)
-            require(target['approval'] == ops.digest([scope, approval]), '모델 또는 권한 변경')
             ai.require_online()
         else:
             require(target in models()['models'], '모델 또는 권한 변경')
-            approval = target['approval']
-        check_access()
+        approval = lab.target(selector)
+        verify_approval(approval)
         answer = lab.Model(selector, approval).ask(prompt)[0]
     require(isinstance(answer, str) and len(answer.encode()) <= 65536, '응답 크기 초과')
     return dict(answer=answer)

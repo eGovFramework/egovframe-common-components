@@ -238,6 +238,7 @@ struct CloudConnections: View {
                     Button("유료 응답 시험…") { confirm = .test }.disabled(credits == nil || (credits?.available ?? 0) <= Decimal(reserve))
                 }
                 Text("조회할 때는 모델 목록과 잔액만 요청합니다. 프로젝트 파일이나 대화를 보내지 않습니다.").foregroundStyle(.secondary)
+                Text("앱에서만 사용합니다. OMP·Herdr에 단기 권한을 안전하게 전달하는 경로가 검증되지 않아 키를 공유하지 않습니다.").font(.caption).foregroundStyle(.secondary)
                 if !status.isEmpty { Text(verbatim: status).textSelection(.enabled) }
             }.formStyle(.grouped).disabled(pending != nil)
             HStack {

@@ -8,6 +8,7 @@ import stat
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import graph_clients
 import portfolio
 import workbench as w
 
@@ -50,7 +51,38 @@ def shared_names(text):
     return entries
 
 
-def inventory(roots):
+def client_inventory():
+    items, issues = [], []
+    for scope, path in graph_clients.clients():
+        paths = [path, path.with_name('.mcp.json')] if scope.startswith('OMP') else [path]
+        for file in paths:
+            try:
+                body = document(file)
+                if file.suffix == '.toml':
+                    # Read explicit table headers only; never parse values or execute a client.
+                    servers = {name: {} for name in re.findall(r'(?m)^\[mcp_servers\.([\w-]{1,96})\]\s*$', body)}
+                else:
+                    servers = json.loads(body).get('mcpServers', {})
+                if not isinstance(servers, dict) or len(servers) > 256:
+                    raise ValueError('format')
+                for name, settings in servers.items():
+                    if not NAME.fullmatch(name) or not isinstance(settings, dict):
+                        raise ValueError('format')
+                    disabled = settings.get('disabled') is True or settings.get('enabled') is False
+                    items.append(dict(scope=scope, source=file.name, kind='MCP', name=name,
+                                      state='비활성' if disabled else '설정됨', modes=[]))
+            except FileNotFoundError:
+                continue
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+                issues.append(scope + ' · ' + file.name + ' · 읽기 제한 또는 미지원 형식')
+        if scope.startswith('OMP'):
+            found = inventory([(scope, path.parent)], skills_only=True)
+            items.extend(found['items'])
+            issues.extend(found['issues'])
+    return items, issues
+
+
+def inventory(roots, skills_only=False):
     items, issues = [], []
     for scope, root in roots:
         configs = [('.mcp.json', 'mcpServers'), ('mcp.json', 'mcpServers'), ('.vscode/mcp.json', 'servers')]
@@ -58,7 +90,7 @@ def inventory(roots):
             configs.append(('mcp/servers.json', 'servers'))
         if scope == 'chezmoi-dotfiles':
             configs.append(('.chezmoidata/mcp.yaml', None))
-        for rel, key in configs:
+        for rel, key in ([] if skills_only else configs):
             try:
                 body = document(root / rel)
                 servers = shared_names(body) if key is None else json.loads(body)[key]
@@ -77,7 +109,7 @@ def inventory(roots):
                 pass
             except (OSError, RuntimeError, ValueError, TypeError, KeyError):
                 issues.append(scope + ' · ' + rel + ' · 읽기 제한 또는 미지원 형식')
-        for rel in ('.agents/skills', '.claude/skills', '.omp/skills', '.codex/skills'):
+        for rel in (('skills',) if skills_only else ('.agents/skills', '.claude/skills', '.omp/skills', '.codex/skills')):
             folder = root / rel
             try:
                 if folder.resolve() != folder:
@@ -101,6 +133,9 @@ def inventory(roots):
 
 
 def catalog(args):
+    include_clients = args[:1] == ['--clients']
+    if include_clients:
+        args = args[1:]
     w.require(len(args) <= 1, '프로젝트 경로를 확인하세요.')
     roots, missing = [], []
     if args:
@@ -120,6 +155,10 @@ def catalog(args):
             missing.append(name + ' · 연결 확인 필요')
     result = inventory(roots)
     result['issues'].extend(missing)
+    if include_clients:
+        items, issues = client_inventory()
+        result['items'].extend(items)
+        result['issues'].extend(issues)
     return result
 
 
