@@ -303,7 +303,45 @@ ACP 호환성 시험은 `initialize` → `session/new` → `session/prompt` → 
 
 인수는 권리 문제가 없는 한국어 예제 원고로 진행한다. 장 재배치 후 목차·참조를 다시 만들고, 끊어진 각주·서체 누락·미승인 이미지·비공개 메모가 포함된 경우 제출을 막는다. Apple Books와 독립 리더의 실제 렌더링, 인쇄본 교정, 비공개 제출 준비까지 검증한다. 실제 판매·외부 업로드는 사용자 승인 후에만 한다.
 
-## 12. 구현 순서와 의사결정
+## 12. 개발환경 선택 설치 카탈로그
+
+**이 Mac 시작하기 → 개발환경 → 사용자 지정 설치**와 기존 사용자의 **개발 도구 관리**에 같은 카탈로그를 제공한다. 아래 68개는 기존 항목을 포함한 요청 목록이며 신규 68개를 추가하거나 기존 목록을 교체하는 것이 아니다. 기존 Herdr·Ghostty와 개별 관리 앱은 중복 없이 연결하고 Bruno·DBeaver는 개발환경에서도 선택 가능하게 한다. 실행환경·운영환경의 노출·권장·필수 정책은 바꾸지 않는다.
+
+### 대상 목록
+
+[1차 도구 대조표](workbench-renewal-tools.md)의 후보 중 이번 요청에는 아래 목록만 적용한다. `komi-store/komi-store/komi-store`와 해당 tap·신뢰 설정은 제외한다. 숫자 ID와 패키지 ID는 설치 경로 확인용이며 최신 OS 호환·설치 성공을 보증하지 않는다.
+
+| 경로 | 분야 | 식별자 |
+|---|---|---|
+| Formula | 패키지 관리·터미널 | `mas`, `herdr` |
+| Cask | 개발·터미널 | `ghostty`, `bruno`, `dbeaver-community` |
+| Cask | AI 앱·CLI | `chatgpt`, `claude`, `claude-code`, `codex` |
+| Cask | 브라우저 | `google-chrome`, `aside`, `tor-browser` |
+| Cask | 3D·회로·임베디드 | `blender`, `cadcraft`, `kicad`, `gcc-arm-embedded` |
+| Cask | 디자인 | `figma`, `figcraft`, `photocraft`, `vectorcraft` |
+| Cask | 영상·이미지 | `effectcraft`, `obs`, `iina`, `flowvision`, `upscayl` |
+| Cask | 문서·지식관리 | `hancom-word`, `microsoft-word`, `microsoft-excel`, `microsoft-powerpoint`, `obsidian` |
+| Cask | 보안·네트워크 | `adguard`, `lulu`, `protonvpn`, `proton-pass` |
+| Cask | 클라우드·메일 | `google-drive`, `proton-drive`, `proton-mail` |
+| Cask | 협업·메신저 | `discord`, `telegram`, `zoom` |
+| Cask | 시스템·생산성 | `raycast`, `forel`, `vorssaint`, `logi-options+`, `macfuse` |
+| Cask | 가상화·파일 전송 | `parallels`, `transmission` |
+| Font | 개발 | `font-d2coding`, `font-fira-code-nerd-font`, `font-jetbrains-mono-nerd-font`, `font-meslo-lg-nerd-font`, `font-source-code-pro` |
+| Font | 문서·디자인 | `font-ibm-plex-sans-kr`, `font-lato`, `font-montserrat`, `font-noto-sans`, `font-open-sans`, `font-pretendard`, `font-pretendard-gov`, `font-pretendard-std`, `font-roboto`, `font-suit` |
+| App Store | 편의 기능 | Accelerate `1459809092`, Folder Preview `6698876601`, Markdown Preview `6739955340` |
+| App Store | 개발·파일·협업 | Xcode `497799835`, 반디집 `1265704574`, 카카오톡 `869223134` |
+
+합계: Formula 2개, 일반 Cask 45개, 글꼴 Cask 15개, Mac App Store 6개. 글꼴은 화면에서만 별도 분류하며 설치 경로는 Cask다.
+
+### 선택·검토·복원
+
+1. **선택**: 개발환경의 기존 Git·mise 권장값만 유지한다. 추가 선택지는 기본 미선택이다. 권장 복원, 분야별 선택·해제, 이름·ID 검색, 선택한 항목만 보기, 미설치·충돌·확인 제한 필터와 선택 수를 제공한다. 권장 선택과 필수 진단 기준은 별개다.
+2. **사전 검토**: 앱 번들·실행 파일·설치 영수증·글꼴 패밀리·스토어 ID를 구분한다. Claude 데스크톱과 Claude Code CLI, Xcode와 Command Line Tools를 서로 대체하지 않는다. 기존 외부 설치본은 출처와 관리 주체를 보존하고 자동 교체·삭제하지 않는다. OS·칩·가용 공간, 예상 용량, 라이선스·비용, 권한·재시동, VPN·필터·드라이버 충돌을 표시한다. 알 수 없는 값은 미확인으로 둔다.
+3. **설치**: 선택 내역과 추가 의존성을 확인한 후에만 실행한다. [mas](https://github.com/mas-cli/mas)는 별도 선택 도구이며 구매 권한이 아니다. 지원되는 계정·지역·취득 이력에서만 설치를 요청하고, 그 밖에는 해당 App Store 페이지에서 직접 승인한 뒤 재조회한다. 구매·로그인·확장 활성화·기본 앱 변경·네트워크 필터 활성화를 자동 수행하지 않는다.
+4. **결과**: 설치 후 유형별로 실제 대상을 재확인한다. 취소 시 신규 실행을 중지하고 완료·실패·보류를 분리한다. 재시도 전 상태를 다시 읽고 실패한 항목만 처리한다. 다른 설치 도구가 관리하는 앱과 기존 사용자 자료는 건드리지 않는다.
+5. **이전**: 이름 있는 프리셋과 버전이 있는 JSON에 환경·선택·명시적 제외를 저장한다. Brewfile은 허용한 `brew`, `cask`, `mas` 선언만 데이터로 읽고 내보낸다. Ruby 실행, 임의 tap 추가, `trusted: true` 승계는 금지한다. `logi-options+`와 숫자 ID는 허용 목록으로 검증한다. 미지원·중복·제외 항목은 이유를 표시한다. 다른 Mac에서 복원할 때는 그 기기의 정책과 설치 상태를 다시 대조하고 차이를 승인받는다. 계정·비밀·기기별 경로는 내보내지 않는다.
+
+## 13. 구현 순서와 의사결정
 
 | 스프린트 | 납품 범위 | 다음 단계 조건 |
 |---|---|---|
@@ -320,6 +358,7 @@ ACP 호환성 시험은 `initialize` → `session/new` → `session/prompt` → 
 | 2F · 고급 RAG | 저장소별 선택, 혼합 검색·재정렬, 판본 비교, 문장별 인용, 원격 계약 확인 | 기존 검색과 품질·지연 비교, 권한 철회·원본 단절·재색인 복구 시험 |
 | 2G · 디자인 | 브랜드별 기준, 구성 비교, 웹·시각물 독립 검토와 판본 복귀 | 서로 다른 프로젝트의 실제 렌더링·조작·출력 검토, 사용자 승인 |
 | 2H · 출판 | 장별 집필·교정, 인쇄본과 EPUB, 서점별 제출 및 개정 관리 | 한글 교정쇄와 두 리더 확인, EPUBCheck, 권리·제출 증거 검토 |
+| 2I · 개발환경 설치 | 68개 선택 대상, 유형별 설치 검증, 프리셋·JSON·Brewfile 이전 | Komi Store 제외, 타 환경 불변, 기존 설치 보존·부분 실패 복구·다른 Mac 복원 확인 |
 | 3 · 통합 | PCB 사본 편집·제조본 승인, 운영 보고서, 팀 결과를 기존 작업과 연결 | 사용자 인수, 기존 서명 유지, 업그레이드·롤백 확인 |
 
 0 이후 1A와 2B의 읽기 전용 작업은 병렬화한다. 2A의 외부 실험은 1B의 권한 검증 후에만 시작한다. 각 단계는 요구사항 ID, 적용 기기, 승인자, 테스트 근거와 복구 절차를 남긴다. 도구를 켜지 않아도 기존 프로젝트·스프린트·에이전트 메뉴는 그대로 동작해야 한다.
