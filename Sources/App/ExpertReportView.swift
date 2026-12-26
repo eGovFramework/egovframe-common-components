@@ -32,10 +32,13 @@ struct ExpertReportView: View {
             HStack(spacing: 12) {
                 WBIcon(report.verdict.style.0, tint: report.verdict.style.1, size: 40)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(report.verdict.rawValue).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(report.verdict.rawValue + (report.target.domain.trial ? " · 시범" : "")).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     Text("\(report.target.project) · \(report.target.environment) · 규칙 v\(report.rules.version)").font(.callout)
                     Text(report.date.formatted(date: .abbreviated, time: .standard) + " 기준 · 실행 승인 아님").foregroundStyle(.secondary).font(.caption)
                 }
+            }
+            if archive.expired(report) {
+                WBNotice("정정으로 만료된 과거 판정입니다. 새 근거로 다시 검사하세요.", symbol: "clock", tint: .orange)
             }
             if let before = previous {
                 let changed = report.findings.filter { current in before.findings.first { $0.id == current.id }?.state != current.state }
@@ -101,7 +104,7 @@ struct ExpertHistoryPanel: View {
                 TextField("프로젝트, 커밋, 빌드, 판정 검색", text: $search).textFieldStyle(.roundedBorder)
                 Picker("분야", selection: $domain) {
                     Text("모든 분야").tag(ExpertDomain?.none)
-                    ForEach(ExpertDomain.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                    ForEach(ExpertDomain.allCases, id: \.self) { Text($0.displayTitle).tag(Optional($0)) }
                 }.fixedSize()
             }
             if matches.isEmpty {
@@ -113,11 +116,15 @@ struct ExpertHistoryPanel: View {
                     HStack {
                         WBIcon(report.target.domain.symbol, tint: .indigo)
                         VStack(alignment: .leading) {
-                            Text(report.target.domain.rawValue + " · " + report.target.project).lineLimit(1)
+                            Text(report.target.domain.displayTitle + " · " + report.target.project).lineLimit(1)
                             Text(report.date.formatted(date: .abbreviated, time: .standard) + " · v\(report.rules.version) · " + report.target.environment).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        WBBadge(report.verdict.rawValue, symbol: report.verdict.style.0, tint: report.verdict.style.1)
+                        if session.archive.expired(report) {
+                            WBBadge("정정 만료", symbol: "clock", tint: .orange)
+                        } else {
+                            WBBadge(report.verdict.rawValue, symbol: report.verdict.style.0, tint: report.verdict.style.1)
+                        }
                         Image(systemName: selected == report.id ? "checkmark" : "chevron.right")
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
@@ -126,7 +133,7 @@ struct ExpertHistoryPanel: View {
         } header: { WBSectionTitle("이 Mac의 판정 \(matches.count)건", symbol: "clock.arrow.circlepath") }
         if let report = matches.first(where: { $0.id == selected }) ?? matches.first {
             Section {
-                if !report.target.commit.isEmpty { LabeledContent("커밋", value: report.target.commit).textSelection(.enabled) }
+                if !report.target.commit.isEmpty { LabeledContent(report.target.artifact == "edition" ? "자료 판본" : "커밋", value: report.target.commit).textSelection(.enabled) }
                 if !report.target.build.isEmpty { LabeledContent("빌드", value: report.target.build) }
                 LabeledContent("대상 ID", value: String(report.target.fingerprint.prefix(16))).textSelection(.enabled)
                 WBNotice("과거 판정입니다. 현재 배포 판단이나 작업 승인에는 새 검사가 필요합니다.")
@@ -139,10 +146,10 @@ struct ExpertHistoryPanel: View {
                             session.historySelection = report.id
                             status = "기록된 관측값과 현재 근거 기준 · " + current.verdict.rawValue + " (실시간 검사는 미실행)"
                         }
-                    }.disabled(session.loading)
+                    }.disabled(session.loading || session.archive.expired(report))
                     Button("재검사 준비") { restore(report) }.disabled(session.loading)
                 }
-                if selected == report.id && !status.isEmpty { Text(status) }
+                if selected == report.id && !status.isEmpty && !session.archive.expired(report) { Text(status) }
                 ForEach(report.findings) { finding in
                     if let id = sprint.data.expertTaskID(reportID: report.id, ruleID: finding.id),
                        let task = sprint.data.tasks.first(where: { $0.id == id }) {
@@ -154,6 +161,11 @@ struct ExpertHistoryPanel: View {
                 }
             }
             ExpertReportView(report: report, archive: session.archive, open: open).id(report.id)
+            ExpertCorrectionPanel(report: report, session: session, library: library, open: open).id(report.id)
+            if session.archive.expired(report) {
+                ExpertWork(report: session.archive.recheckTasks(report), store: sprint, projects: projects,
+                           validate: { try session.validateCorrection(report) }, navigate: navigate)
+            }
         }
     }
 
@@ -167,7 +179,9 @@ struct ExpertHistoryPanel: View {
             }
             next.path = project.path
         }
-        next.commit = target.commit
+        if target.artifact == "edition" {
+            next.subject = target.project; next.edition = target.commit
+        } else { next.commit = target.commit }
         if target.domain == .release { next.build = target.build }
         if target.domain == .model { next.endpoint = session.endpoints.first { ExpertTarget.digest($0.base) == target.artifact }?.base ?? "" }
         session.input = next

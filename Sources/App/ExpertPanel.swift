@@ -19,10 +19,10 @@ extension ExpertDomain {
     var scope: String {
         switch self {
         case .release: return "선택한 앱의 서명·빌드 번호와 선택한 검사 기록을 읽습니다. 배포하지 않습니다."
-        case .development: return "Git 상태와 Swift 설치, Package.swift 존재 여부만 읽습니다. 프로젝트 코드를 실행하지 않습니다."
+        case .development: return "시범 · Git 상태와 Swift 설치, Package.swift 존재 여부 및 선택한 CI·리뷰 측정값을 확인합니다. 프로젝트 코드는 실행하지 않습니다."
         case .network: return "활성 인터페이스와 DNS 설정만 읽습니다. 외부 접속이나 설정 변경은 없습니다."
         case .model: return "선택한 서버에 모델 목록과 상태를 요청합니다. 질문이나 프로젝트 파일은 보내지 않습니다."
-        default: return "시범 분야 · 선택한 판본과 담당자의 검토 기록만 대조합니다. 전문 자격자의 판단을 대체하지 않습니다."
+        default: return "시범 분야 · 선택한 판본의 WB1 측정값을 로컬 규칙으로 계산하고 검토 기록과 대조합니다. 원본을 직접 측정하지 않으며 전문 자격자의 판단을 대체하지 않습니다."
         }
     }
 }
@@ -63,7 +63,8 @@ struct ExpertPanel: View {
             if !session.message.isEmpty { WBNotice(session.message, symbol: "exclamationmark.triangle", tint: .orange) }
         }
         .onAppear {
-            if route == WorkPage.expert.rawValue, let path = initialPath, session.input.path != path {
+            if route == WorkPage.expert.rawValue, let path = initialPath, session.input.path != path,
+               !(session.input.standalone && !session.input.subject.isEmpty) {
                 session.input.path = path; session.input.commit = ""
             }
         }
@@ -111,7 +112,7 @@ struct ExpertPanel: View {
         if session.active != nil {
             Section {
                 HStack {
-                    Label(input.domain.rawValue, systemImage: input.domain.symbol).font(.headline)
+                    Label(input.domain.displayTitle, systemImage: input.domain.symbol).font(.headline)
                     Spacer()
                     Button(editingTarget ? "대상 접기" : "대상 변경") { editingTarget.toggle() }
                     if !editingTarget {
@@ -125,10 +126,10 @@ struct ExpertPanel: View {
         Section {
             Picker("진단 분야", selection: $session.input.domain) {
                 ForEach(ExpertDomain.allCases, id: \.self) { domain in
-                    Label(domain == .development ? "개발 도구" : domain.rawValue, systemImage: domain.symbol).tag(domain)
+                    Label(domain.displayTitle, systemImage: domain.symbol).tag(domain)
                 }
             }.pickerStyle(.menu)
-            if input.domain.fieldReview {
+            if input.domain.trial {
                 Text("시범 분야 · 독립 검증 전").foregroundStyle(.orange)
                 ForEach(ExpertEngine.rules(input.domain).rules) { rule in
                     LabeledContent(rule.title, value: rule.expected)
@@ -185,12 +186,21 @@ struct ExpertPanel: View {
         Picker("프로젝트", selection: Binding(get: { session.input.path }, set: { path in
             session.input.path = path; session.input.commit = ""
         })) {
-            Text(session.input.domain == .release ? "앱만 선택 · 커밋 직접 입력" : "프로젝트 선택").tag("")
+            Text(session.input.domain.fieldReview ? "Git 없이 자료·판본 지정" : session.input.domain == .release ? "앱만 선택 · 커밋 직접 입력" : "프로젝트 선택").tag("")
             ForEach(projects) { project in Text(verbatim: project.name).tag(project.path) }
             if !session.input.path.isEmpty && !projects.contains(where: { $0.path == session.input.path }) {
                 Text(session.input.project.lastPathComponent).tag(session.input.path)
             }
         }
+        if session.input.standalone {
+            TextField("자료 식별자", text: $session.input.subject, prompt: Text("파일 경로 대신 비민감 식별자"))
+            TextField("판본·기준일", text: $session.input.edition, prompt: Text("개정 번호, 빌드 ID 또는 기준일"))
+        } else {
+            commitFields
+        }
+    }
+
+    private var commitFields: some View {
         HStack {
             TextField("대상 커밋", text: $session.input.commit, prompt: Text("전체 Git 커밋 ID"))
                 .textFieldStyle(.roundedBorder).font(.body.monospaced())
@@ -255,21 +265,29 @@ struct ExpertPanel: View {
                 Button(showingReceipt ? "형식 닫기" : "검사 기록 형식") { showingReceipt.toggle() }
             }
             if showingReceipt {
-                WBNotice(session.input.domain.fieldReview ? "담당자가 확인한 기준(basis)과 반례 검토(challenge)를 각각 passed 또는 failed로 기록하세요. 실제 검사 시각(UTC)을 사용하세요." : "실제 검사 담당자가 확인한 WB1 기록만 선택하세요. 테스트는 passed 또는 failed, 복구 절차 검토와 리허설은 rehearsed 또는 failed입니다. 시각은 실제 검사 시각(UTC)으로 바꾸세요. 문서의 사실 여부를 자동 검증하지 않습니다.")
+                WBNotice(session.input.domain.trial ? "실제 측정 시각(UTC)과 쉼표로 구분한 값으로 꺾쇠 부분을 교체하세요. 공백 없이 정수·문자·점·밑줄·붙임표만 사용합니다. 기준(basis)과 반례(challenge)는 담당자가 passed 또는 failed로 기록합니다." : "실제 검사 담당자가 확인한 WB1 기록만 선택하세요. 테스트는 passed 또는 failed, 복구 절차 검토와 리허설은 rehearsed 또는 failed입니다. 시각은 실제 검사 시각(UTC)으로 바꾸세요. 문서의 사실 여부를 자동 검증하지 않습니다.")
                 if let target = try? session.input.target() {
                     let stamp = Date()
-                    let ids = target.domain.fieldReview ? ["basis", "challenge"] : ["tests", "recovery"]
+                    let ids = (target.domain.fieldReview ? ["basis", "challenge"] : target.domain == .release ? ["tests", "recovery"] : []) + ExpertMeasurement.catalog(target.domain).map(\.rule.id)
                     let text = ids.map { ExpertReceipt.template(target, rule: $0, at: stamp) }.joined(separator: "\n")
                     Text(verbatim: text).font(.caption.monospaced()).textSelection(.enabled)
                     Button("기록 양식 복사") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
-                } else { Text("커밋과 빌드를 지정하면 이 대상의 기록 양식이 표시됩니다.") }
+                } else { Text("대상과 판본을 지정하면 기록 양식이 표시됩니다.") }
             }
             if !session.unavailableEvidence.isEmpty {
                 WBNotice("바구니에서 빠지거나 판본이 바뀐 근거 \(session.unavailableEvidence.count)개를 검사에서 제외했습니다. 지식 검색에서 새 구절을 담고 다시 선택하세요.", symbol: "exclamationmark.triangle", tint: .orange)
             }
             if library.evidence.isEmpty { WBNotice("근거 바구니가 비었습니다. 검사 기록 없이 진행하면 해당 항목은 미확인입니다.") }
-            ForEach(library.evidence) { item in
-                let title = "\(item.hit.relative) · \(item.hit.location) · \(item.hit.revision.prefix(12))"
+            let fingerprint = session.input.domain.trial ? (try? session.input.target().fingerprint) : nil
+            let candidates = library.evidence.filter { item in
+                guard let fingerprint, !session.selectedEvidence.contains(ExpertReference(item)) else { return true }
+                return item.hit.text.contains(fingerprint)
+            }
+            if let fingerprint {
+                Text("바구니 중 이 분야·대상·판본과 일치하거나 이미 선택한 구절 \(candidates.count)개 · 검색어 WB1 \(fingerprint)").textSelection(.enabled)
+            }
+            ForEach(candidates) { item in
+                let title = "\(item.sourceName) · \(item.hit.relative) · \(item.hit.location) · \(item.hit.revision.prefix(12))"
                 if let old = session.replacement(for: item) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(verbatim: title).font(.headline)
@@ -285,12 +303,12 @@ struct ExpertPanel: View {
                                                 set: { session.select(item, enabled: $0) }))
                 }
             }
-        } header: { WBSectionTitle(session.input.domain.fieldReview ? "기준·반례 근거" : "테스트·복구 근거", symbol: "doc.text.magnifyingglass") }
+        } header: { WBSectionTitle(session.input.domain.trial ? "측정·검토 근거" : "테스트·복구 근거", symbol: "doc.text.magnifyingglass") }
     }
 
     private func review(_ plan: ExpertApproval) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("\(plan.target.domain.rawValue) 검사 승인").font(.title2.bold())
+            Text("\(plan.target.domain.displayTitle) 검사 승인").font(.title2.bold())
             Text("\(plan.target.project) · \(plan.target.environment) · 규칙 v\(plan.rules.version)")
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {

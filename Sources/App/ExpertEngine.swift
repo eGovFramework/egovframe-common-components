@@ -41,6 +41,15 @@ enum ExpertEngine {
     ])
 
     static func rules(_ domain: ExpertDomain) -> ExpertRules {
+        var result = original(domain)
+        if domain.trial {
+            result.version = 2
+            result.rules += ExpertMeasurement.catalog(domain).map(\.rule)
+        }
+        return result
+    }
+
+    private static func original(_ domain: ExpertDomain) -> ExpertRules {
         switch domain {
         case .release: return release
         case .development: return development
@@ -81,9 +90,30 @@ enum ExpertEngine {
         }
     }
 
+    // Validate the historical catalog before extending it. Never rewrite its archived snapshots.
+    static func upgraded(_ stored: ExpertRules) throws -> ExpertRules {
+        let base = original(stored.domain)
+        guard stored.domain.trial, stored.rules.count == base.rules.count else {
+            try validate(stored)
+            return stored
+        }
+        try validate(stored, against: base)
+        var next = rules(stored.domain)
+        next.version = stored.version + 1
+        for i in stored.rules.indices {
+            next.rules[i].hours = stored.rules[i].hours
+            if !stored.domain.fieldReview { next.rules[i].required = stored.rules[i].required }
+        }
+        return next
+    }
+
     static func validate(_ proposed: ExpertRules) throws {
-        guard proposed.version > 0 else { throw PublicationError.version }
-        let defaults = rules(proposed.domain).rules
+        try validate(proposed, against: rules(proposed.domain))
+    }
+
+    private static func validate(_ proposed: ExpertRules, against catalog: ExpertRules) throws {
+        guard proposed.version >= catalog.version, proposed.version < Int.max else { throw PublicationError.version }
+        let defaults = catalog.rules
         guard proposed.rules.count == defaults.count else { throw PublicationError.definition }
         for (rule, fixed) in zip(proposed.rules, defaults) {
             guard rule.id == fixed.id, rule.title == fixed.title,
@@ -91,6 +121,10 @@ enum ExpertEngine {
                 throw PublicationError.definition
             }
             guard (1...8760).contains(rule.hours) else { throw PublicationError.hours }
+            if catalog.version >= 2, proposed.domain.trial,
+               proposed.domain.fieldReview || !["git", "swift", "manifest"].contains(rule.id) {
+                guard rule.required else { throw PublicationError.required }
+            }
         }
         guard proposed.rules.contains(where: \.required) else { throw PublicationError.required }
     }
@@ -100,8 +134,24 @@ enum ExpertEngine {
     static func evaluate(target: ExpertTarget, rules: ExpertRules, facts: [ExpertFact],
                          at date: Date, previous: UUID? = nil) -> ExpertReport {
         var verdict = ExpertVerdict.insufficient
+        // A document may contain several different rule results. A mixed edition is not a coherent snapshot.
+        var revisions: [UUID: [UUID: String]] = [:]
+        var conflicts = Set<ExpertReference>()
+        for fact in facts where fact.target == target {
+            guard let ref = fact.reference else { continue }
+            if let revision = revisions[ref.sourceID]?[ref.documentID], revision != ref.revision {
+                conflicts.insert(ref)
+            } else {
+                revisions[ref.sourceID, default: [:]][ref.documentID] = ref.revision
+            }
+        }
         let findings = rules.rules.map { rule in
-            finding(rule, target: target, facts: facts, at: date)
+            let result = finding(rule, target: target, facts: facts, at: date)
+            guard result.state == .pass, !conflicts.isEmpty, result.facts.contains(where: { fact in
+                guard let ref = fact.reference else { return false }
+                return conflicts.contains { $0.sourceID == ref.sourceID && $0.documentID == ref.documentID }
+            }) else { return result }
+            return ExpertFinding(rule: rule, state: .unknown, reason: "같은 문서의 서로 다른 판본이 섞였습니다.", facts: result.facts)
         }
         if target.domain == rules.domain {
             if findings.contains(where: { $0.rule.required && $0.state == .fail }) {
@@ -141,6 +191,9 @@ enum ExpertEngine {
         }
         func result(_ state: ExpertState, _ reason: String) -> ExpertFinding {
             ExpertFinding(rule: rule, state: state, reason: reason, facts: matching)
+        }
+        if failed && ExpertMeasurement.catalog(target.domain).contains(where: { $0.rule.id == rule.id }) {
+            return result(.fail, "측정값이 기준을 위반합니다. 다른 통과 기록으로 대체할 수 없습니다.")
         }
         if passed && failed { return result(.unknown, "유효한 출처 사이에 통과·실패 결과가 충돌합니다.") }
         if failed { return result(.fail, "유효한 검사 결과가 기준을 충족하지 않습니다.") }

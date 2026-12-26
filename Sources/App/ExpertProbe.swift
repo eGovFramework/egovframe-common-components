@@ -41,7 +41,7 @@ enum ExpertProbe {
             }
             facts = [gitResult, fact("swift", tool), fact("manifest", package)]
         case .video, .image, .embedded, .reversing, .legal, .publicData:
-            // These rules require an explicit attestation, not the presence of a file or executable.
+            // The session evaluates approved knowledge records; never execute document content.
             facts = []
         case .network:
             facts = [fact("interface", interface()), fact("dns", dns())]

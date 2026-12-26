@@ -9,7 +9,9 @@ enum ExpertDomain: String, Codable, CaseIterable, Sendable {
         default: return true
         }
     }
-    var usesEvidence: Bool { self == .release || fieldReview }
+    var trial: Bool { self == .development || fieldReview }
+    var usesEvidence: Bool { self == .release || trial }
+    var displayTitle: String { trial ? (self == .development ? "개발·기여" : rawValue) + " · 시범" : rawValue }
 }
 
 struct ExpertTarget: Codable, Hashable, Sendable {

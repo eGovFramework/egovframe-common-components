@@ -60,13 +60,13 @@ import Testing
             rules.rules[1].required = false
             rules.rules[2].required = false
             let target = ExpertTarget(domain: domain, project: "demo", projectID: "demo", commit: "", build: "", environment: "")
-            let findings = zip(rules.rules, [ExpertState.pass, .fail, .unknown]).map {
-                ExpertFinding(rule: $0, state: $1, reason: "", facts: [])
+            let findings = rules.rules.enumerated().map { index, rule in
+                ExpertFinding(rule: rule, state: rule.required ? .pass : index == 1 ? .fail : .unknown, reason: "", facts: [])
             }
             let snapshot = ExpertReport(id: UUID(), target: target, rules: rules, date: Date(),
                                         verdict: domain == .release ? .ready : .satisfied, findings: findings, previous: nil)
             let request = try ExpertExplanationRequest(report: snapshot, target: local, project: "", selected: [])
-            for rule in rules.rules.dropFirst() {
+            for rule in rules.rules.filter({ !$0.required }) {
                 let answer = try request.decode("{\"explanation\":\"\(rule.id)\",\"citations\":[]}")
                 #expect(answer.text.contains(rule.title))
                 #expect(answer.text.contains(rule.action))

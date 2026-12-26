@@ -75,6 +75,26 @@ import Testing
         }
     }
 
+    @Test func trialReferenceMustReproduceTheRecordedMeasurement() async throws {
+        let target = ExpertTarget(domain: .image, project: "sample", projectID: "", commit: "v1", build: "", environment: "QA")
+        let time = Date(timeIntervalSince1970: 1_700_000_000)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("docs")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let text = "WB1 \(target.fingerprint) profile \(ISO8601DateFormatter().string(from: time)) P3,P3,RGB,RGB,1"
+        try Data(text.utf8).write(to: folder.appendingPathComponent("checks.txt"))
+        try await KnowledgePaths.$overrideRoot.withValue(root.appendingPathComponent("local")) {
+            let (_, item) = try await index(folder, query: "WB1")
+            let recorded = try #require(ExpertReceipt.facts(item, target: target, at: time).first)
+            let forged = ExpertFact(target: target, ruleID: recorded.ruleID, state: .pass, observed: recorded.observed,
+                                    date: time, reference: recorded.reference)
+            let checked = await ExpertReference.revalidated([recorded, forged], in: KnowledgeStore())
+            #expect(checked[0].state == .fail)
+            #expect(checked[1].state == .unknown)
+        }
+    }
+
     @Test func changedRevisionAndSameNameReplacementInvalidateOnlyLinkedFacts() async throws {
         try await local { source, item, file in
             let library = KnowledgeStore()

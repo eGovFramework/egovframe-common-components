@@ -11,17 +11,19 @@ struct ExpertRulePanel: View {
         let proposal = draft ?? current
         Section {
             Picker("규칙 분야", selection: $session.input.domain) {
-                ForEach(ExpertDomain.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).disabled(draft != nil)
+                ForEach(ExpertDomain.allCases, id: \.self) { Text($0.displayTitle).tag($0) }
+            }.pickerStyle(.menu).disabled(draft != nil)
             WBNotice("필수 검사 실패는 보류, 필수 근거 누락·충돌·만료는 근거 부족입니다. 권고 검사는 통과 조건에서 제외됩니다. 발행 전 변경 영향을 확인하세요.")
         } header: { WBSectionTitle("적용 중 · v\(current.version)", symbol: "slider.horizontal.3") }
         ForEach(proposal.rules.indices, id: \.self) { index in
             let rule = proposal.rules[index]
             Section {
                 Text(rule.expected).fixedSize(horizontal: false, vertical: true)
-                Text("출처 · " + (["tests", "recovery"].contains(rule.id) ? "직접 선택한 WB1 검사 기록" : "이 Mac의 승인된 검사")).font(.callout).foregroundStyle(.secondary)
+                let measured = ExpertMeasurement.catalog(proposal.domain).contains { $0.rule.id == rule.id }
+                Text("출처 · " + (measured ? "선택한 WB1 측정값의 로컬 계산" : ["basis", "challenge", "tests", "recovery"].contains(rule.id) ? "직접 선택한 WB1 검사 기록" : "이 Mac의 승인된 검사")).font(.callout).foregroundStyle(.secondary)
                 WBNotice(rule.action, symbol: "arrow.clockwise")
                 Toggle("필수 검사 · " + rule.title, isOn: binding(proposal, index, \.required))
+                    .disabled(measured || proposal.domain.fieldReview)
                 Stepper("유효 기간 \(rule.hours)시간", value: binding(proposal, index, \.hours), in: 1...8760)
             } header: { WBSectionTitle(rule.title, symbol: rule.required ? "checkmark.seal" : "info.circle") }
             .disabled(reviewing)

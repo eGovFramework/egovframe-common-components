@@ -14,17 +14,24 @@ extension ExpertTarget {
 
 enum ExpertReceipt {
     static func template(_ target: ExpertTarget, rule: String, at date: Date) -> String {
-        "WB1 \(target.fingerprint) \(rule) \(ISO8601DateFormatter().string(from: date)) <결과>"
+        let format = ExpertMeasurement.catalog(target.domain).first { $0.rule.id == rule }?.template ?? "<결과>"
+        return "WB1 \(target.fingerprint) \(rule) \(ISO8601DateFormatter().string(from: date)) \(format)"
     }
 
-    // Only explicit, target-bound operator attestations count. Never interpret prose as a pass.
+    // Only target-bound records count. Never interpret prose as a pass.
     static func facts(_ item: KnowledgeEvidence, target: ExpertTarget, at date: Date) -> [ExpertFact] {
         guard target.domain.usesEvidence else { return [] }
         let stamp = target.fingerprint
+        let measurements = ExpertMeasurement.catalog(target.domain)
+        let iso = ISO8601DateFormatter()
         return item.hit.text.split(whereSeparator: \.isNewline).compactMap { line in
             let fields = line.split(whereSeparator: \.isWhitespace)
             guard fields.count == 5, fields[0] == "WB1", fields[1] == stamp,
-                  let timestamp = ISO8601DateFormatter().date(from: String(fields[3])), timestamp <= date else { return nil }
+                  let timestamp = iso.date(from: String(fields[3])), timestamp <= date,
+                  iso.string(from: timestamp) == fields[3] else { return nil }
+            if let measurement = measurements.first(where: { $0.rule.id == fields[2] }) {
+                return measurement.fact(fields[4], target: target, date: timestamp, reference: ExpertReference(item))
+            }
             let state: ExpertState
             let text: String
             if target.domain.fieldReview {
@@ -32,6 +39,7 @@ enum ExpertReceipt {
                 return ExpertFact(target: target, ruleID: String(fields[2]), state: fields[4] == "passed" ? .pass : .fail,
                                   observed: "분야 담당자 검토 기록 · 독립 검증 전", date: timestamp, reference: ExpertReference(item))
             }
+            guard target.domain == .release else { return nil }
             switch (fields[2], fields[4]) {
             case ("tests", "passed"): state = .pass; text = "테스트 통과 기록"
             case ("tests", "failed"): state = .fail; text = "테스트 실패 기록"
@@ -49,9 +57,11 @@ struct ExpertArchive: Codable, Equatable {
     var schema = 1
     var versions: [ExpertRules] = []
     var reports: [ExpertReport] = []
+    var corrections: [ExpertCorrection]? = nil
 
     func current(_ domain: ExpertDomain) -> ExpertRules {
-        versions.last { $0.domain == domain } ?? ExpertEngine.rules(domain)
+        guard let saved = versions.last(where: { $0.domain == domain }) else { return ExpertEngine.rules(domain) }
+        return (try? ExpertEngine.upgraded(saved)) ?? ExpertEngine.rules(domain)
     }
 
     mutating func publish(_ proposal: ExpertRules) throws {
@@ -64,7 +74,7 @@ struct ExpertArchive: Codable, Equatable {
     }
 
     mutating func append(_ report: ExpertReport) throws {
-        guard current(report.target.domain) == report.rules,
+        guard !expired(report), current(report.target.domain) == report.rules,
               reports.last(where: { $0.target == report.target })?.id == report.previous,
               !reports.contains(where: { $0.id == report.id }) else { throw KnowledgeIssue("최신 판정과 규칙으로 다시 검사하세요.") }
         reports.append(report)
@@ -81,7 +91,7 @@ struct ExpertArchiveFile {
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw KnowledgeIssue("판정 기록 파일을 확인하세요.") }
         let archive = try JSONDecoder().decode(ExpertArchive.self, from: Data(contentsOf: file))
         guard archive.schema == 1 else { throw KnowledgeIssue("다른 버전의 판정 기록입니다. 해당 버전으로 열어 주세요.") }
-        for rule in archive.versions { try ExpertEngine.validate(rule) }
+        for rule in archive.versions { _ = try ExpertEngine.upgraded(rule) }
         return archive
     }
 

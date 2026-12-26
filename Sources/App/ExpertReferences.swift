@@ -35,13 +35,25 @@ extension ExpertReference {
         guard facts.contains(where: { $0.reference != nil }) else { return facts }
         let sources = (try? library.evidenceSources()) ?? []
         var checked = facts
+        let now = Date()
+        var verified: [ExpertTarget: [ExpertReference: [ExpertFact]]] = [:]
         for (index, fact) in facts.enumerated() {
             guard let reference = fact.reference else { continue }
-            guard let source = sources.first(where: { $0.id == reference.sourceID }),
-                  library.enabled, library.sources.contains(source),
-                  (try? await reference.passage(in: source)) != nil else {
-                checked[index] = fact.unavailable
-                continue
+            if verified[fact.target]?[reference] == nil {
+                guard let source = sources.first(where: { $0.id == reference.sourceID }),
+                      library.enabled, library.sources.contains(source),
+                      let hit = try? await reference.passage(in: source) else {
+                    checked[index] = fact.unavailable
+                    continue
+                }
+                let item = KnowledgeEvidence(hit: hit, sourceName: source.name, policy: source.policy)
+                verified[fact.target, default: [:]][reference] = ExpertReceipt.facts(item, target: fact.target, at: now)
+            }
+            if fact.target.domain.trial || ["tests", "recovery"].contains(fact.ruleID) {
+                guard verified[fact.target]?[reference]?.contains(fact) == true else {
+                    checked[index] = fact.unavailable
+                    continue
+                }
             }
         }
         // A previous source may have been paused while checking another one.
