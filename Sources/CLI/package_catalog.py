@@ -7,9 +7,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import baseline
+import development_packages as dev
 import ops
 import workbench as w
 from workbench import require
@@ -62,7 +64,7 @@ def policy(profile):
         baseline.validate(standards[key]['required'], names)
         if key in ('personal', 'si'):
             profiles[key] = names + [GCM]
-    profiles['personal'].extend(DEVELOPMENT_CASKS)
+    profiles['personal'] = list(dict.fromkeys([*profiles['personal'], *DEVELOPMENT_CASKS, *dev.CATEGORY]))
     return root, profiles, standards
 
 
@@ -83,8 +85,8 @@ def cask_info(root, name):
     if name in (GCM, AGY):
         target = GCM_BIN if name == GCM else development_target(name)
         path = shutil.which(target.name) or (str(target) if target.is_file() else '')
-        declaration = root/'Brewfile.optional'
-        declared = name == AGY or (declaration.is_file() and not declaration.is_symlink() and
+        declaration = None if isinstance(root, w.BundledProfile) else root/'Brewfile.optional'
+        declared = name == AGY or (not isinstance(root, w.BundledProfile) and declaration.is_file() and not declaration.is_symlink() and
                     f'cask "{name}"' in declaration.read_text().splitlines())
         record = ops.cask_record(name)
         if record.exists():
@@ -120,9 +122,16 @@ def cask_info(root, name):
     return dict(id=name, status=status, declared=declared, version=version, target=str(target), path=path)
 
 
-def describe(context, profile, name, declarations=None):
+def describe(context, profile, name, declarations=None, inventory=None):
     root, profiles, standards = context
     require(name in profiles[profile], '이 환경의 패키지가 아닙니다.')
+    shared = [PROFILES[key] + ('(필수)' if name in standards[key]['required'] else '')
+              for key in PROFILES if name in profiles[key]]
+    required = name in standards[profile]['required']
+    if name in dev.EXTRA:
+        row = (inventory or dev.Inventory()).describe(name, cask_version(name))
+        row.update(shared=shared, required=required)
+        return row
     cask = name in ops.CASKS or name == GCM or name in DEVELOPMENT_CASKS
     base = root or w.BASE
     row = cask_info(base, name) if cask else w.inspect(base, name, declarations)
@@ -158,9 +167,7 @@ def describe(context, profile, name, declarations=None):
                 actions.append('repair')
         if status == 'MARU 관리' and name not in w.REQUIRED and not unknown:
             actions.append('remove')
-    shared = [PROFILES[key] + ('(필수)' if name in standards[key]['required'] else '')
-              for key in PROFILES if name in profiles[key]]
-    row.update(source=source, state=state, shared=shared, required=name in standards[profile]['required'],
+    row.update(source=source, state=state, shared=shared, required=required,
                actions=actions, kind='cask' if cask else 'mise' if name == 'omp' else 'formula',
                note=('macOS 기본 Git 유지 · 설치 상태는 Homebrew Git 기준입니다.'
                      if name == 'git' and not path and source == 'system' else NOTES.get(name, '')),
@@ -251,13 +258,196 @@ def change_cask(root, action, name):
     ops.save(record, dict(file=w.fingerprint(path)))
 
 
+def catalog_rows(context, profile, names):
+    declarations, inventory = {}, dev.Inventory()
+    result = []
+    for key in names:
+        row = describe(context, profile, key, declarations, inventory)
+        row['label'] = dev.LABELS.get(key) or ops.CASKS.get(key) or DESKTOP_APPS.get(key, (key,))[0]
+        row['category'] = dev.CATEGORY.get(key, '기존 개발 도구')
+        row['conflict'] = key in dev.NETWORK or (row['state'] == 'unknown' and bool(row['path']))
+        result.append(row)
+    return result
+
+
+def selection_context(changing=False):
+    root, profiles, standards = policy('personal')
+    if not root:
+        root = ops.profile_root('personal', changing=changing)
+        require(isinstance(root, w.BundledProfile), '연결 상태가 바뀌었습니다. 다시 확인하세요.')
+        root = w.BundledProfile('personal', (*root.names, 'bruno', 'dbeaver-community'))
+    return root, profiles, standards
+
+
+def brew_metadata(rows):
+    """Review only. Do not update taps or execute instructions from an imported file."""
+    result = {}
+    for kind, collection, identity, tap in (('formula', 'formulae', 'name', 'homebrew/core'),
+                                            ('cask', 'casks', 'token', 'homebrew/cask')):
+        names = [row['id'] for row in rows if row['kind'] == kind and row['route'] in ('install', 'terminal')]
+        if not names:
+            continue
+        try:
+            infos = json.loads(w.run(w.BREW, 'info', '--json=v2', '--'+kind, *names,
+                                     env=dict(os.environ, HOMEBREW_NO_AUTO_UPDATE='1')))[collection]
+        except (OSError, ValueError, TypeError, KeyError):
+            if len(names) > 1:
+                for row in rows:
+                    if row['id'] in names:
+                        result.update(brew_metadata([row]))
+            continue
+        for info in infos:
+            if info.get('tap') != tap or info.get(identity) not in names:
+                continue
+            requirements = []
+            if kind == 'formula':
+                deps = info.get('dependencies', [])
+                version = info['versions']['stable']
+            else:
+                needs = info.get('depends_on', {})
+                deps = needs.get('formula', []) + needs.get('cask', [])
+                version = info['version']
+                for relation, versions in needs.get('macos', {}).items():
+                    requirements.append('macOS '+relation+' '+', '.join(versions))
+                for arch in needs.get('arch', []):
+                    requirements.append(arch['type']+str(arch['bits']))
+            size = info.get('size')
+            result[info[identity]] = dict(dependencies=deps, release=version, license=info.get('license') or '미확인',
+                                          requirements=' · '.join(requirements),
+                                          downloadBytes=size if isinstance(size, int) and size > 0 else None)
+    return result
+
+
+def review(context, names):
+    require(names and len(names) == len(set(names)), '중복 없이 설치할 항목을 선택하세요.')
+    rows = catalog_rows(context, 'personal', names)
+    for row in rows:
+        key = row['id']
+        if key in dev.STORE:
+            mas = w.BREW.parent/'mas'
+            route = 'store' if row['state'] == 'missing' and os.access(mas, os.X_OK) and w.CELLAR/'mas' in mas.resolve().parents else 'hold'
+        elif key == 'omp' and row['status'] == 'mise 필요' and 'mise' in names and row['declared']:
+            route = 'install'
+        elif 'install' in row['actions'] or (key in dev.EXTRA and row['status'] == '설치 가능'):
+            route = 'terminal' if key in dev.ADMIN else 'install'
+        else:
+            route = 'hold'
+        row.update(route=route, dependencies=['mise'] if key == 'omp' else [], release='', license='미확인')
+    metadata = brew_metadata(rows)
+    for row in rows:
+        key = row['id']
+        if row['route'] in ('install', 'terminal') and key != 'omp':
+            if key not in metadata:
+                row.update(route='hold', status='공식 출처·의존성 확인 실패')
+            else:
+                row.update(metadata[key])
+        # The approved dependency may have been installed earlier in this same run.
+        proof = dict(row)
+        if key == 'omp' and row['route'] == 'install':
+            proof.pop('status')
+            proof.pop('actions')
+        root = context[0]
+        row['token'] = ops.digest(['bundled' if isinstance(root, w.BundledProfile) else str(root), proof])
+    return rows
+
+
+def install_extra(root, action, name):
+    env = dict(os.environ, HOMEBREW_NO_AUTO_UPDATE='1', HOMEBREW_NO_INSTALL_CLEANUP='1', HOMEBREW_NO_AUTOREMOVE='1')
+    if name in dev.STORE:
+        args = [w.BREW.parent/'mas', 'install', name]
+    else:
+        args = [w.BREW, 'install', '--'+dev.kind(name), name]
+    if name in dev.ADMIN or name in dev.STORE:
+        require(subprocess.run(args, cwd=w.HOME, env=env).returncode == 0,
+                '승인 거부 또는 설치 보류 · 계정·지역·취득 여부와 관리자 권한을 확인하세요.')
+    else:
+        w.run(*args, env=env)
+    inventory = dev.Inventory()
+    result = inventory.describe(name, cask_version(name))
+    require(result['state'] == 'installed' and (name in dev.STORE or result['source'] == 'brew'),
+            '설치 대상을 확인하지 못했습니다. 설치 상태를 다시 조회하세요.')
+
+
+def open_terminal(args):
+    cmd = shlex.join([str(w.BASE/'maru'), 'package-catalog', 'terminal', *args])
+    with tempfile.NamedTemporaryFile(dir=w.STATE, suffix='.command', mode='w', delete=False) as script:
+        script.write('#!/bin/sh\n/bin/rm -f "$0"\nexec ' + cmd + '\n')
+        os.fchmod(script.fileno(), 0o700)
+    w.run('/usr/bin/open', '-a', '/System/Applications/Utilities/Terminal.app', script.name)
+    return dict(message='터미널에서 승인하고 완료 후 새로고침하세요.')
+
+
+def approval_record(name):
+    return w.STATE/'approvals'/(name+'.json')
+
+
+def approval(name):
+    record = approval_record(name)
+    if not record.is_file() or record.is_symlink():
+        return None
+    return json.loads(record.read_text())
+
+
+def apply_selection(op, name, token):
+    manual = name in dev.ADMIN or name in dev.STORE
+    if op == 'terminal':
+        require(manual and sys.stdin.isatty(), '터미널에서 승인하세요.')
+        token, _, request = token.partition('.')
+        waiting = dict(id=request, status='waiting')
+        require(request and approval(name) == waiting, '이미 처리되었거나 만료된 승인입니다.')
+        if name in dev.STORE:
+            print('현재 App Store에 로그인했고 해당 지역에서 이미 취득한 앱만 설치하세요. 미취득·구매 필요 시 취소하세요.')
+        try:
+            approved = input(name+' 설치를 승인하려면 yes 입력: ') == 'yes'
+        except (EOFError, KeyboardInterrupt):
+            approved = False
+    with w.package_change():
+        if op == 'terminal':
+            require(approval(name) == waiting, '이미 처리되었거나 만료된 승인입니다.')
+            ops.save(approval_record(name), dict(id=request, status='held'))
+            require(approved, '설치를 보류했습니다.')
+        context = selection_context(changing=True)
+        step = review(context, [name])[0]
+        require(step['route'] != 'hold' and step['token'] == token, '설치 상태나 의존성이 변경되었습니다. 다시 검토하세요.')
+        if manual and op == 'apply':
+            request = uuid.uuid4().hex
+            ops.save(approval_record(name), dict(id=request, status='waiting'))
+            result = open_terminal(['personal', 'custom', name, token+'.'+request])
+            return dict(result, request=request)
+        execute = install_extra if name in dev.EXTRA else change_cask if step['kind'] == 'cask' else w.change
+        try:
+            w.logged_change(context[0], 'install', name, execute)
+        except (OSError, ValueError):
+            if manual and name not in dev.STORE:
+                ops.save(approval_record(name), dict(id=request, status='failed'))
+            raise
+        if manual:
+            ops.save(approval_record(name), dict(id=request, status='completed'))
+        if name not in dev.EXTRA:
+            result = describe(context, 'personal', name)
+            require(result['state'] == 'installed' and result['status'] in ('MARU 관리', 'Homebrew 관리'),
+                    '설치 후 대상 확인 실패')
+        return dict(message=name+' 설치 확인 완료')
+
+
 def command(args):
-    require(len(args) in (2, 4, 5), '환경과 작업을 확인하세요.')
+    require(len(args) >= 2, '환경과 작업을 확인하세요.')
     op, profile = args[:2]
+    if profile == 'personal':
+        if op == 'selection' and len(args) == 2:
+            context = selection_context()
+            rows = catalog_rows(context, profile, context[1][profile])
+            for row in rows:
+                if row['id'] in dev.ADMIN or row['id'] in dev.STORE:
+                    row['approval'] = approval(row['id'])
+            return dict(rows=rows)
+        if op == 'review':
+            return dict(rows=review(selection_context(), args[2:]))
+        if op in ('apply', 'terminal') and len(args) == 5 and args[2] == 'custom':
+            return apply_selection(op, args[3], args[4])
     if op in ('list', 'check') and len(args) == 2:
         context = policy(profile)
-        declarations = {}
-        rows = [describe(context, profile, name, declarations) for name in context[1][profile]]
+        rows = catalog_rows(context, profile, context[1][profile])
         warnings = check_updates(rows) if op == 'check' else []
         if not context[0]:
             warnings.append('읽기 전용 · 변경하려면 chezmoi-dotfiles를 연결하세요.')
@@ -273,12 +463,7 @@ def command(args):
         plan = preview(context, profile, action, name, applying=True)
         require(plan['token'] == token, '상태가 바뀌었습니다. 변경 내용을 다시 확인하세요.')
         if name == GCM and op == 'apply':
-            cmd = shlex.join([str(w.BASE/'maru'), 'package-catalog', 'terminal', *args[1:]])
-            with tempfile.NamedTemporaryFile(dir=w.STATE, suffix='.command', mode='w', delete=False) as script:
-                script.write('#!/bin/sh\n/bin/rm -f "$0"\nexec ' + cmd + '\n')
-                os.fchmod(script.fileno(), 0o700)
-            w.run('/usr/bin/open', '-a', '/System/Applications/Utilities/Terminal.app', script.name)
-            return dict(message='터미널에서 승인하고 완료 후 새로고침하세요.')
+            return open_terminal(args[1:])
         execute = change_cask if name in ops.CASKS or name == GCM or name in DEVELOPMENT_CASKS else w.change
         w.logged_change(context[0], action, name, execute)
         return dict(message=name+' '+VERBS[action]+' 완료')
@@ -289,4 +474,6 @@ if __name__ == '__main__':
         result = command(sys.argv[1:])
         print(result['message'] if sys.argv[1] == 'terminal' else json.dumps(result, ensure_ascii=False))
     except (OSError, ValueError, KeyError, TypeError) as error:
+        if sys.argv[1:2] == ['apply'] and sys.argv[3:4] == ['custom']:
+            sys.exit('설치 실패 · 설치 상태, 공식 출처, 의존성과 권한을 다시 확인하세요.')
         sys.exit(str(error))

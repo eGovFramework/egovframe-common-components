@@ -32,6 +32,57 @@ struct GettingStartedTests {
         #expect(throws: SetupChoices.Failure.self) { try SetupChoices.decode(choice.encoded()) }
     }
 
+    private func inventory() throws -> DevelopmentInventory {
+        let items = [("logi-options+", "cask", "Logi Options+"), ("497799835", "mas", "Xcode"),
+                     ("git", "formula", "Git"), ("mise", "formula", "mise")]
+        let rows: [[String: Any]] = items.map { id, kind, label in
+            ["id": id, "kind": kind, "label": label, "status": "외부 관리", "source": "external",
+             "state": "installed", "category": "개발", "version": "", "note": "", "target": "",
+             "conflict": false, "required": false]
+        }
+        return try JSONDecoder().decode(DevelopmentInventory.self, from: JSONSerialization.data(withJSONObject: ["rows": rows]))
+    }
+
+    @Test func brewfilePreservesLiteralPlusAndDoesNotEnableDefaults() throws {
+        let inventory = try inventory()
+        let imported = try inventory.parse("""
+        cask 'logi-options+'
+        cask "logi-options+"
+        mas "Xcode", id: 497799835
+        mas "Xcode", id: 12345
+        brew "logi-options+"
+        """, previous: SetupChoices())
+        #expect(imported.choices.selected == ["logi-options+", "497799835"])
+        #expect(!imported.choices.wants("git"))
+        #expect(imported.notes.contains { $0.contains("중복") })
+        #expect(imported.notes.contains { $0.contains("12345") })
+        let restored = try SetupChoices.decode(imported.choices.encoded())
+        let exported = inventory.brewfile(restored)
+        #expect(exported.1.isEmpty)
+        #expect(try inventory.parse(exported.0, previous: SetupChoices()).choices == restored)
+    }
+
+    @Test(arguments: [#"tap "example/other""#, #"cask "logi-options+", trusted: true"#,
+                      #"brew "git"; system("echo bad")"#, #"mas "Xcode", id: 497799835 + 1"#,
+                      ##"cask "#{system('echo bad')}""##])
+    func neverInterpretBrewfileCode(_ line: String) throws {
+        let inventory = try inventory()
+        #expect(throws: DevelopmentInventory.ImportError.self) {
+            try inventory.parse("brew \"git\"\n" + line, previous: SetupChoices())
+        }
+    }
+
+    @Test func restoredSelectionRechecksThisMacAndKeepsExclusions() throws {
+        var choices = SetupChoices()
+        choices.selected = ["497799835", "another-tool"]
+        choices.excluded = ["git"]
+        let transfer = try inventory().compare(choices, previous: SetupChoices())
+        #expect(transfer.choices.selected == ["497799835"])
+        #expect(!transfer.choices.wants("git"))
+        #expect(transfer.notes.contains { $0.contains("another-tool") && $0.contains("정책") })
+        #expect(transfer.notes.contains { $0.contains("Xcode") && $0.contains("외부 관리") })
+    }
+
     @Test func refuseModifiedFiles() throws {
         var choice = SetupChoices()
         choice.selected = ["git", "git"]

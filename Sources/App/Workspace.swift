@@ -2,6 +2,7 @@ import SwiftUI
 
 private struct ManagedTool: Decodable, Identifiable {
     let id, status, version, path, target, source, state, kind, note, latest: String
+    let label: String?
     let shared, actions: [String]
     let required, outdated, declared: Bool
     var stateLabel: String {
@@ -25,7 +26,7 @@ private struct ManagedTool: Decodable, Identifiable {
     }
     func matches(_ search: String, _ filter: String) -> Bool {
         guard filter == "전체" || filter == stateLabel || (filter == "업데이트" && outdated) else { return false }
-        return search.isEmpty || [id, path, target, note, source, sourceLabel, kind, status, version].contains {
+        return search.isEmpty || [id, label ?? "", path, target, note, source, sourceLabel, kind, status, version].contains {
             $0.localizedCaseInsensitiveContains(search)
         }
     }
@@ -160,6 +161,8 @@ private struct PackageView: View {
     let onChange: () -> Void
     @AppStorage("workspaceTerminal") private var terminal = LaunchTerminal.ghostty
     @ViewState private var report: CatalogResponse?
+    @ViewState private var custom = false
+    @ViewState private var customSearch = ""
     @ViewState private var search = ""
     @ViewState private var filter = "전체"
     @ViewState private var sort = "이름"
@@ -242,6 +245,12 @@ private struct PackageView: View {
             }
             StatusFilter(options: ["전체","설치됨","미설치","업데이트","경로 미확인"], selection: $filter)
             HStack {
+                if profile == "personal" {
+                    Button("사용자 지정 설치…", systemImage: "checklist") {
+                        customSearch = ""
+                        custom = true
+                    }.buttonStyle(.borderedProminent)
+                }
                 Button("업데이트 확인", systemImage: "network") { run("check") }
                     .help("Homebrew와 mise에서 제공하는 버전을 조회합니다. 설치하지 않습니다.")
                 if checked, let report {
@@ -257,6 +266,11 @@ private struct PackageView: View {
         } header: { WBSectionTitle("패키지 관리",symbol:"shippingbox") } footer: {
             Text("설치와 제거는 이 Mac의 모든 환경에 적용됩니다. 제공 버전은 ‘업데이트 확인’을 누를 때만 조회합니다.")
         }
+        .sheet(isPresented: $custom, onDismiss: {
+            WorkbenchCache.shared.invalidate()
+            run("list")
+            onChange()
+        }) { DevelopmentSetup(search: customSearch) }
         .onAppear { if report == nil { run("list") } }
         .onChange(of:w.busy) { _,busy in
             if !busy && needsList { run("list") }
@@ -289,7 +303,7 @@ private struct PackageView: View {
     private func packageRow(_ tool: ManagedTool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(tool.id).font(.headline).textSelection(.enabled)
+                Text(tool.label.map { $0 == tool.id ? $0 : "\($0) · \(tool.id)" } ?? tool.id).font(.headline).textSelection(.enabled)
                 if tool.required { WBBadge("필수",tint:.indigo) }
                 else if tool.id == "git-lfs" { WBBadge("조건부") }
                 else { Text("선택").font(.caption).foregroundStyle(.secondary) }
@@ -299,7 +313,13 @@ private struct PackageView: View {
                     Button("실행", systemImage: "terminal") { w.perform("open", terminal.arguments(for: tool.id)) }
                         .help(terminal.label + "에서 " + tool.id + " 열기")
                 }
-                if tool.actions.count > 1 {
+                if profile == "personal", tool.actions.isEmpty, tool.state == "missing",
+                   tool.status == "설치 가능" || tool.kind == "mas" {
+                    Button("사용자 지정 설치…") {
+                        customSearch = tool.id
+                        custom = true
+                    }
+                } else if tool.actions.count > 1 {
                     Menu("관리") { actions(tool) }
                         .fixedSize().accessibilityLabel("\(tool.id) 관리")
                 } else {
