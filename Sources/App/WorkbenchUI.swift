@@ -19,6 +19,26 @@ private extension EnvironmentValues {
     }
 }
 
+// A native button supports AXPress even when a disclosure triangle is nested in a form row.
+struct WBDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isExpanded.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption.bold()).frame(width: 14).accessibilityHidden(true)
+                configuration.label
+            }
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(configuration.isExpanded ? "펼쳐짐" : "접힘")
+        if configuration.isExpanded { configuration.content }
+    }
+}
+
 // Updates to a subsection must not cover other controls or an existing result.
 struct WBInlineProgress: View {
     let message: String

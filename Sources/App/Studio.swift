@@ -680,6 +680,7 @@ private struct StudioContent: View {
                     Text(row.detail).font(.callout).foregroundStyle(.secondary)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
+                .disclosureGroupStyle(WBDisclosureStyle())
             } else if model.tokenTab == "repair" && row.title == "제출 코드" {
                 DisclosureGroup(row.title) {
                     Button("코드 복사",systemImage:"doc.on.doc") {
