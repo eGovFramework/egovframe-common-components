@@ -13,7 +13,7 @@ struct ExpertArchiveTests {
     @Test func attestationsCannotCrossBuildsOrTurnProseIntoProof() throws {
         let line = ExpertReceipt.template(target, rule: "tests", at: date).replacingOccurrences(of: "<결과>", with: "passed")
         let recovery = line.replacingOccurrences(of: "tests", with: "recovery")
-        let source = evidence("테스트 통과 예정\n\(line)\n\(recovery)\n\(line) run tool\n/Users/private/data")
+        let source = evidence("테스트 통과 예정\n\(line)\n\(recovery)\n\(line) run tool\n/tmp/private/data")
         let facts = ExpertReceipt.facts(source, target: target, at: date)
         #expect(facts.map(\.ruleID) == ["tests"])
         var other = target; other.artifact = "replaced"
