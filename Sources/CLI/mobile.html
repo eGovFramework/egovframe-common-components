@@ -54,6 +54,7 @@
   </main>
   <footer>
     <div id="notice" role="alert"></div>
+    <div id="target" role="status"></div>
     <div class="composer">
       <div id="popup" hidden>
         <div id="hint" role="status"></div>
@@ -66,7 +67,7 @@
         <button id="snippet" disabled><b>/</b> 문구</button>
         <span id="keys">Enter 전송 · Shift + Enter 줄바꿈</span>
         <output id="remaining" aria-live="off" hidden></output>
-        <button id="send" aria-label="전송" title="전송" aria-keyshortcuts="Control+Enter Meta+Enter" disabled>
+        <button id="send" aria-label="전송" aria-describedby="target" title="전송" aria-keyshortcuts="Control+Enter Meta+Enter" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
         </button>
       </div>

@@ -187,6 +187,22 @@ class RelayPolicy(unittest.TestCase):
             self.assertEqual(current['roles']['lead'], 'auto')
             self.assertEqual(current['fees'], {})
 
+    def test_manual_remote_failure_distinguishes_discovery_rejection_and_access(self):
+        roles = dict(lead=ASTRA, worker='off', scout=LOCAL, review='off')
+        cfg = dict(self.settings, mode='manual', automatic=False, review=False, roles=roles)
+        self.local.update(ready=False, models=[], reason='모델 API 연결 실패')
+        def rejected(message):
+            with self.assertRaisesRegex(ValueError, message):
+                policy.require_manual(cfg, policy.routes(cfg, self.snapshot), self.snapshot)
+        rejected('탐색·요약.*모델 API 연결 실패')
+        self.local.update(rejected=[LOCAL], reason='원격 추론 서버 연결 확인')
+        rejected('일시 제외')
+        self.local.update(rejected=[], ready=True, models=[LOCAL])
+        with patch.object(policy.model_access, 'checker', return_value=lambda model: model != LOCAL):
+            rejected('협업 권한')
+        self.codex.update(remaining=0)
+        rejected('예비량')
+
     def test_manual_pins_roles_without_auto_selection_or_reserve_bypass(self):
         nim = 'nvidia/nvidia/llama-3.1-nemotron-70b-instruct'
         self.snapshot['accounts'].append(dict(account('nvidia',nim,ready=False,remaining=None),manual=True))

@@ -43,7 +43,7 @@ async function api(path, data, request = new AbortController()) {
 
 function options(id, items, selected, empty, label) {
   const select = $(id);
-  const values = items.length ? items.map(item => [item.id, label(item)]) : [["", empty]];
+  const values = [["", empty], ...items.map(item => [item.id, label(item)])];
   if (select.length !== values.length || values.some(([key, name], i) =>
     select[i].value !== key || select[i].textContent !== name)) {
     select.replaceChildren(...values.map(([key, name]) => new Option(name, key)));
@@ -52,12 +52,27 @@ function options(id, items, selected, empty, label) {
   select.title = select.selectedOptions[0]?.textContent || "";
 }
 
+function labelDuplicates(items) {
+  const seen = new Set(), duplicates = new Set();
+  for (const {name} of items) {
+    if (seen.has(name)) duplicates.add(name);
+    seen.add(name);
+  }
+  for (const item of items) {
+    item.label = duplicates.has(item.name) ? `${item.id.slice(-8)} · ${item.name}` : item.name;
+  }
+}
+
 function selectTarget(projectId, agentId) {
-  project = projects.find(p => p.id === projectId) || projects[0];
+  project = projects.find(p => p.id === projectId);
   const agents = project?.agents || [];
-  agent = agents.find(a => a.id === agentId) || agents[0];
-  options("project", projects, project, "프로젝트 없음", p => p.name);
-  options("agent", agents, agent, "실행 전", a => `${a.name} · ${stateLabel(a.state)}`);
+  agent = agents.find(a => a.id === agentId);
+  options("project", projects, project, projects.length ? "선택하세요" : "프로젝트 없음", p => p.label);
+  labelDuplicates(agents);
+  options("agent", agents, agent, agents.length ? "선택하세요" : project ? "실행 전" : "선택 대기",
+    a => `${a.label.replace(/^(.+) · ([0-9a-f]{4})$/, "$2 · $1")} · ${stateLabel(a.state)}`);
+  const target = agent ? `전송 대상: ${project.label} → ${agent.label}` : "";
+  if ($("target").textContent !== target) $("target").textContent = target;
   const key = agent && JSON.stringify([project.id, agent.id]);
   if (key && !threads.has(key)) threads.set(key, {
     projectId: project.id, messages: document.createElement("div"), draft: "", suggestions: [],
@@ -71,6 +86,7 @@ function selectTarget(projectId, agentId) {
     }
     thread = next;
     $("messages").replaceChildren(...(thread ? [thread.messages] : []));
+    input.readOnly = false;
     input.value = thread?.draft || "";
     $("notice").textContent = thread?.notice || "";
     dismiss();
@@ -84,17 +100,20 @@ function render() {
   const active = ready();
   $("refresh").disabled = Boolean(busy || refreshing);
   $("project").disabled = Boolean(busy) || !projects.length;
-  $("agent").disabled = Boolean(busy) || !agent;
+  $("agent").disabled = Boolean(busy) || !project?.agents.length;
   $("start").disabled = Boolean(busy) || !online || !project;
   $("memory").disabled = $("start").disabled;
-  input.disabled = $("file").disabled = $("snippet").disabled = !active;
-  $("send").disabled = composing || !active || !input.value.trim() || command(input.value);
+  $("file").disabled = $("snippet").disabled = !active;
+  input.disabled = !active && !input.readOnly;
+  $("send").disabled = composing || Boolean(refreshing) || !active || !input.value.trim() || command(input.value);
   const remaining = input.maxLength - input.value.length;
   $("remaining").hidden = remaining > 200;
   if (remaining <= 200) $("remaining").textContent = `${remaining}자 남음`;
   if (!active) dismiss();
-  const status = busy || (!online ? "연결 끊김 · 새로고침해 주세요" : !project ? "개인 프로젝트 없음" :
-    !agent ? "에이전트를 실행해 주세요" : active ? "대화 가능" : agent.state === "working" ? "작업 중 · 잠시 기다려 주세요" :
+  const status = busy || (!online ? "연결 끊김 · 새로고침해 주세요" :
+    !projects.length ? "개인 프로젝트 없음" : !project ? "프로젝트를 선택하세요" :
+    !project.agents.length ? "에이전트를 실행해 주세요" : !agent ? "에이전트를 선택하세요" :
+    active ? "대화 가능" : agent.state === "working" ? "작업 중 · 잠시 기다려 주세요" :
     `${stateLabel(agent.state)} · Mac에서 직접 확인해 주세요`);
   const counts = project && online ? `실행 ${project.running}개 · 작업 중 ${project.working}개` : "";
   if ($("activity").textContent !== status) $("activity").textContent = status;
@@ -102,12 +121,12 @@ function render() {
   $("status").className = active ? "ready" : busy || agent?.state === "working" ? "" : "blocked";
   $("welcome").hidden = Boolean(thread?.messages.childElementCount);
   if ($("welcome").hidden) return;
-  $("title").textContent = project?.name || "프로젝트 대화";
-  $("guide").textContent = active ? `${agent.name}에게 무엇을 물어볼까요?` :
-    !busy && online && !project ? "Mac에서 개인 프로젝트를 추가한 뒤 새로고침하세요." : status;
+  $("title").textContent = project?.label || "프로젝트 대화";
+  $("guide").textContent = active ? `${agent.label}에게 무엇을 물어볼까요?` :
+    !busy && online && !projects.length ? "Mac에서 개인 프로젝트를 추가한 뒤 새로고침하세요." : status;
   $("examples").hidden = !active || Boolean(input.value);
-  const launch = online && project && !agent;
-  $("nextAction").hidden = Boolean(busy || (online && agent));
+  const launch = online && project && !project.agents.length;
+  $("nextAction").hidden = Boolean(busy || (online && projects.length && !launch));
   $("nextAction").textContent = launch ? "에이전트 실행" : "새로고침";
   $("nextAction").disabled = launch ? $("start").disabled : $("refresh").disabled;
 }
@@ -120,8 +139,9 @@ function forgetSuggestions(projectId) {
   }
 }
 
-function applyState(state, startedKind) {
+function applyState(state, started = false) {
   projects = state.projects.filter(p => p.group === "personal");
+  labelDuplicates(projects);
   csrf = state.csrf;
   online = true;
   if (predictions && !state.predictions) {
@@ -129,15 +149,25 @@ function applyState(state, startedKind) {
     forgetSuggestions();
   }
   predictions = state.predictions;
-  const added = startedKind && projects.find(p => p.id === project.id)?.agents.find(a =>
-    a.kind === startedKind && !project.agents.some(old => old.id === a.id));
-  selectTarget(project?.id, added?.id || agent?.id);
+  // Never infer a destination from list order or from a newly appeared agent.
+  const current = project && projects.find(p => p.id === project.id && p.name === project.name);
+  const retained = !started && agent && current && current.space === project.space &&
+    current.agents.find(a => a.id === agent.id && a.name === agent.name && a.kind === agent.kind);
+  const lost = !started && ((project && !current) || (agent && !retained));
+  const detached = lost && thread && input.value;
+  selectTarget(current?.id, retained?.id);
+  if (detached) {
+    // Let the user copy the draft, never carry it into another conversation.
+    input.value = detached;
+    input.readOnly = true;
+    $("notice").textContent = "전송 대상이 사라졌습니다. 다른 대상을 선택하기 전에 초안을 복사하세요.";
+  } else if (lost) $("notice").textContent = "이전 전송 대상이 변경되었습니다. 대상을 다시 선택하세요.";
 }
 
 async function refresh(resume = false) {
   if (busy || refreshing || $("launch").open || $("recall").open) return;
   const request = refreshing = new AbortController();
-  $("refresh").disabled = true;
+  $("refresh").disabled = $("send").disabled = true;
   const wasReady = ready(), previousThread = thread;
   try {
     const state = await api("state", null, request);
@@ -169,8 +199,18 @@ function lock(label) {
   render();
 }
 
-$("project").onchange = event => selectTarget(event.target.value);
-$("agent").onchange = event => selectTarget(project.id, event.target.value);
+$("project").onchange = event => {
+  if (busy) return;
+  if (!thread) {
+    $("notice").textContent = "";
+    input.readOnly = false;
+    input.value = "";
+  }
+  selectTarget(event.target.value);
+};
+$("agent").onchange = event => {
+  if (!busy && project && $("project").value === project.id) selectTarget(project.id, event.target.value);
+};
 $("refresh").onclick = () => refresh();
 $("nextAction").onclick = () => $(online && project && !agent ? "start" : "refresh").click();
 let memoryRequest;
@@ -226,7 +266,7 @@ $("memory").onclick = () => {
   dismiss();
   refreshing?.abort();
   refreshing = null;
-  $("memoryName").textContent = `${project.name} · ${agent?.name || "복원하려면 먼저 에이전트를 실행하세요"}`;
+  $("memoryName").textContent = `${project.label} · ${agent?.label || "복원하려면 에이전트를 선택하세요"}`;
   $("recall").showModal();
   recall("status");
 };
@@ -247,7 +287,7 @@ $("start").onclick = () => {
   dismiss();
   refreshing?.abort();
   refreshing = null;
-  $("destination").textContent = `${project.name} · ${project.permission}`;
+  $("destination").textContent = `${project.label} · ${project.permission}`;
   $("permissionWarning").hidden = project.permission !== "전체 허용";
   for (const option of $("kind").querySelectorAll("[data-native]")) {
     option.disabled = project.permission !== "직접 승인";
@@ -267,7 +307,7 @@ $("confirm").onclick = async () => {
   try {
     applyState(await api("start", {
       project: project.id, kind, permission: project.permission, predictions: project.predictions,
-    }), kind);
+    }), true);
   } catch (error) {
     $("notice").textContent = `${error.message} 다시 실행하기 전에 Mac에서 실행 여부를 확인하세요.`;
   } finally {
@@ -296,7 +336,12 @@ function message(author, text, mine = false) {
 async function send() {
   const draft = input.value;
   const text = draft.trim();
-  if (composing || !ready() || !text || command(draft)) return;
+  if (composing || refreshing || !ready() || !text || command(draft)) return;
+  if ($("project").value !== project.id || $("agent").value !== agent.id) {
+    selectTarget();
+    $("notice").textContent = "전송하지 않았습니다. 대상을 다시 선택하세요.";
+    return;
+  }
   lock("답변을 기다리는 중…");
   input.value = "";
   const pending = message("나", text, true);

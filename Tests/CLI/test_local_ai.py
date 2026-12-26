@@ -204,6 +204,24 @@ class Endpoints(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'모델 API 연결 실패'):
                     ai.listing(ai.address(value))
 
+    def test_discovery_interruptions_exclude_permanent_http_and_keychain_errors(self):
+        with patch.object(ai,'HTTPConnection') as client:
+            reply = client.return_value.getresponse.return_value
+            reply.read.return_value = b'server busy'
+            for status in (408,502,503,504):
+                reply.status = status
+                with self.assertRaisesRegex(ai.DiscoveryInterrupted, str(status)):
+                    ai.check('localhost')
+            reply.status = 404
+            with self.assertRaisesRegex(ai.ModelUnavailable, '404') as caught:
+                ai.check('localhost')
+            self.assertNotIsInstance(caught.exception, ai.DiscoveryInterrupted)
+            reply.status = 401
+            with patch.object(ai.subprocess,'run',side_effect=TimeoutError('private')), \
+                 self.assertRaisesRegex(ai.CredentialError,'키체인') as caught:
+                ai.connect('localhost',True)
+            self.assertNotIn('private',str(caught.exception))
+
     def test_loading_during_discovery_and_authenticated_inspection(self):
         from unittest.mock import Mock
         base=ai.address('localhost')

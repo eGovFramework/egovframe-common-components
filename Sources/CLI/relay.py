@@ -138,7 +138,7 @@ def _require_access(selectors):
     require(all(map(permitted,selectors)), '모델 협업 권한이 변경되었습니다. 전송 대상을 다시 확인하세요.')
 
 
-def scope_for(project, cfg, choices):
+def scope_for(project, cfg, choices, snap):
     import agent_hub, portfolio, lab_inference, ops
     root = Path(project)
     require(cfg['enabled'], '먼저 협업 및 자동 전환에서 관리형 실행을 켜세요.')
@@ -146,8 +146,7 @@ def scope_for(project, cfg, choices):
             and project in agent_hub.projects()[0] and portfolio.personal_project(root),
             '등록된 개인 프로젝트만 지원합니다. 경로와 프로젝트 분류를 확인하세요.')
     if cfg['mode']=='manual':
-        require(all(model=='off' or choices[role] for role,model in cfg['roles'].items()),
-                '직접 지정한 모델을 사용할 수 없습니다. 협업 권한·로그인·예비량을 확인하거나 해당 역할을 끄세요.')
+        policy.require_manual(cfg, choices, snap)
     require(choices['lead'], '예비량을 충족하는 허용 모델이 없습니다. 협업 권한·로그인·원격 추론 서버 연결을 확인하세요.')
     allowed = {item['model']:item['id'] for group in choices.values() for item in group}
     info = root.stat()
@@ -170,8 +169,9 @@ def launch(db, cfg, project, terminal, token=None, resume=None, *, sprint_projec
     sprint = sprint_project is not None
     if sprint:
         require(project == sprint_project, '체크포인트 프로젝트가 다릅니다.')
-    choices = policy.routes(cfg, snapshot(db,cfg,refresh=sprint)[0])
-    scope = scope_for(project,cfg,choices)
+    snap, _ = snapshot(db,cfg,refresh=sprint or (cfg['mode']=='manual' and 'local' in cfg['providers']))
+    choices = policy.routes(cfg, snap)
+    scope = scope_for(project,cfg,choices,snap)
     scope['omp'] = omp
     require(type(timeline) is bool,'실행 기록 설정을 확인하세요.')
     scope['timeline'] = timeline
@@ -291,10 +291,10 @@ def overlay(cfg, choices, model, allowed, *, predictions):
     # extension must independently authorize the next model before its request.
     recovery = cfg['automatic'] and len(allowed)>1 and cfg['mode']!='manual'
     providers = dict(cacheWarming='off',anthropic=dict(serverSideFallback=False,cacheKeepalive=False))
-    if recovery and 'antigravity' in allowed.values():
-        # agy can retry HTTP 429 internally without producing an ACP event.
-        # Bound the first real token, not the duration of a streaming response.
-        providers.update(streamFirstEventTimeoutSeconds=35, streamIdleTimeoutSeconds=90)
+    if isinstance(allowed, dict) and 'antigravity' in allowed.values():
+        # OMP applies this deadline to every provider in the session. Keep
+        # the existing fallback deadline; allow longer when no switch is possible.
+        providers.update(streamFirstEventTimeoutSeconds=35 if recovery else 90, streamIdleTimeoutSeconds=90)
     return dict(enabledModels=list(allowed), modelRoles=roles, prewalk=dict(enabled=False,auto='off'),
                 retry=dict(enabled=recovery, maxRetries=0, usageAwareFallback=False, modelFallback=recovery,
                            fallbackChains=dict(default=[]),fallbackRevertPolicy='never',
@@ -370,8 +370,9 @@ def attach(db, cfg, sid):
     with approved_session(db,folder,sid) as (session,scope):
         project = session['project']
         personal()
-        choices = policy.routes(cfg,snapshot(db,cfg,refresh='sprint' in scope)[0])
-        actual = scope_for(project,cfg,choices)
+        snap, _ = snapshot(db,cfg,refresh='sprint' in scope or 'local' in scope['allowed'].values())
+        choices = policy.routes(cfg,snap)
+        actual = scope_for(project,cfg,choices,snap)
         if 'sprint' in scope:
             import sprint_guard
             sprint_guard.compare(scope['sprint'], sprint_guard.repository(project)[0])
@@ -511,7 +512,10 @@ def _route_event(db,cfg,sid,data,session,folder,project,scope):
             with lock(ROOT/'usage.lock',True):
                 blocked = rejected_models()
                 kind = data.get('kind')
-                seconds = {'limit':300, 'network':60}.get(kind,86400 if provider=='copilot' else 1800)
+                # A minute can elapse while the replacement scouts are working.
+                # Avoid immediately assigning the stalled model again next turn.
+                seconds = {'limit':300, 'network':600 if provider=='antigravity' else 60}.get(
+                    kind,86400 if provider=='copilot' else 1800)
                 key = 'quota:'+policy.agy_family(selector) if provider=='antigravity' and kind=='limit' else selector
                 blocked[key] = max(blocked.get(key,0), time.time()+seconds)
                 store(ROOT/'rejected-models.json',blocked)

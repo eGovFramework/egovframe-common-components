@@ -307,6 +307,18 @@ test('team dispatch counts the requested pair and blocks edits and duplicate lau
 	await emit('message_end', {message:{role:'assistant',provider:ctx.model.provider,model:ctx.model.id,
 		stopReason:'stop',content:[{type:'text',text:'Verified\nMARU_RESULT: SUCCESS'}]}});
 	assert.equal(events().at(-1).expectedChildren, 2);
+	assert.equal(events().at(-1).outcome, 'unverified');
+	const report = text => emit('message_end', {message:{role:'assistant',provider:ctx.model.provider,model:ctx.model.id,
+		stopReason:'stop',content:[{type:'text',text:`${text}\nMARU_RESULT: SUCCESS`}]}});
+	const bounds = 'MARU_CHECK 1: SENSITIVE index == count excluded under strict upper bound';
+	const booking = 'MARU_CHECK 2: Half-open intervals allow adjacent bookings';
+	for (const invalid of [bounds, `${bounds}\n${bounds}`, `${bounds}\nMARU_CHECK 2:  `, `${bounds}\n${booking}\nMARU_RESULT: FAILED`]) {
+		await report(invalid);
+		assert.equal(events().at(-1).outcome, 'unverified');
+	}
+	await report(`${bounds}\n${booking}`);
+	assert.equal(events().at(-1).outcome, 'success');
+	assert.doesNotMatch(JSON.stringify(events()), /SENSITIVE|Half-open/);
 	assert.equal((await emit('tool_call', batch)).block, true);
 	assert.equal((await emit('tool_call', {toolName:'write',toolCallId:'w',input:{path:'a'}})).block, true);
 });

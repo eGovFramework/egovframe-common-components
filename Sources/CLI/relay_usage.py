@@ -437,7 +437,7 @@ def _cloud(key, reports, auth, models, now, agy=None, api_registered=False):
 
 def _local(cli, models):
     row = _account('local', '원격 LLM', [])
-    row.update(plan='', reason='원격 추론 서버 연결과 OMP 모델 등록 확인 필요')
+    row.update(plan='', reason='원격 추론 서버와 OMP의 brain-uncensored 모델 등록을 확인하세요.')
     if not cli or models == []:
         return row
     try:
@@ -454,11 +454,24 @@ def _local(cli, models):
         item = local_ai.catalog()[1]['providers'].get(provider)
         if not local_ai.owned(provider, item) or not any(m['id'] == 'brain-uncensored' for m in item['models']):
             return row
-        result = local_ai.check(base)
-        if result['auth'] == (item['apiKey'] != 'maru-local') and 'brain-uncensored' in result['models']:
+        try:
+            result = local_ai.check(base)
+        except local_ai.DiscoveryInterrupted:
+            # Repeat discovery once, including the peer and network policy checks.
+            time.sleep(0.25)
+            result = local_ai.check(base)
+        if result['auth'] != (item['apiKey'] != 'maru-local'):
+            row['reason'] = '원격 서버 인증 방식이 OMP 등록과 다릅니다. API 키 설정을 확인하고 모델을 다시 등록하세요.'
+        elif 'brain-uncensored' not in result['models']:
+            row['reason'] = '원격 서버의 모델 목록에 brain-uncensored가 없습니다. 모델을 로드한 뒤 다시 시도하세요.'
+        else:
             row.update(models=[selector], ready=True, reason='원격 추론 서버 연결 확인')
-    except (OSError, ValueError, subprocess.SubprocessError, KeyError, TypeError):
-        row['reason'] = '원격 추론 서버 연결과 인증 확인 필요'
+    except local_ai.CredentialError:
+        row['reason'] = '원격 서버 인증 실패 · API 키와 키체인 접근을 확인하세요.'
+    except local_ai.ModelUnavailable as error:
+        row['reason'] = str(error)
+    except (OSError, ValueError, subprocess.SubprocessError, KeyError, TypeError, RecursionError):
+        row['reason'] = '원격 모델 목록 확인 실패 · Tailscale 연결과 서버 등록 및 모델 목록 형식을 확인하세요.'
     return row
 
 

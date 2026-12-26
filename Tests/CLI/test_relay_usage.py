@@ -282,6 +282,36 @@ class SubscriptionUsage(unittest.TestCase):
             result['auth'] = False
             self.assertFalse(usage.snapshot(local_only=True)['accounts'][-1]['ready'])
 
+    def test_remote_discovery_rechecks_policy_once_and_never_retries_credentials(self):
+        ai = usage.local_ai
+        profile = dict(ip='100.64.0.1')
+        base = usage.splash_auth.base_of(profile)
+        catalog = {'providers': {ai.provider(base): ai.entry(base, ['brain-uncensored'], True)}}
+        with patch.object(usage.splash_auth, 'profile', return_value=profile), \
+             patch.object(ai, 'catalog', return_value=('', catalog)), \
+             patch.object(ai, 'allowed', return_value='peer') as allowed, \
+             patch.object(ai, 'HTTPConnection') as client, patch.object(ai, 'key', return_value='private'), \
+             patch.object(usage.time, 'sleep'):
+            conn = client.return_value
+            reply = conn.getresponse.return_value
+            reply.status = 200
+            reply.read.return_value = b'{"data":[{"id":"brain-uncensored"}]}'
+            from unittest.mock import Mock
+            conn.getresponse.side_effect = [Mock(status=401), ConnectionResetError(), Mock(status=401), reply]
+            self.assertTrue(usage._local('omp', None)['ready'])
+            self.assertEqual(allowed.call_count, 2)
+            conn.getresponse.side_effect = [TimeoutError('private'), TimeoutError('private')]
+            row = usage._local('omp', None)
+            self.assertFalse(row['ready'])
+            self.assertIn('다시 시도', row['reason'])
+            self.assertNotIn('private', row['reason'])
+            conn.getresponse.side_effect = [Mock(status=401), Mock(status=403)]
+            row = usage._local('omp', None)
+            self.assertFalse(row['ready'])
+            self.assertIn('API 키', row['reason'])
+            self.assertNotIn('private', row['reason'])
+            self.assertTrue(all(call.args == ('GET', '/v1/models') for call in conn.request.call_args_list))
+
     def test_public_models_are_visible_but_cannot_enable_manual_assignment(self):
         selector = 'meta/muse-spark-1.3-contributor'
         with patch.object(usage.lab_inference, 'executable', return_value='omp'), \

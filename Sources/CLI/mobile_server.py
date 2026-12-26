@@ -210,14 +210,21 @@ class _Handler(BaseHTTPRequestHandler):
                 return self.send_error(400)
             return self._state(herdr_spaces.start(project, data['kind'], data['permission'], data['predictions']))
         agent = data['agent']
-        if self.path == '/api/suggest':
+        try:
             projects = _projects(herdr_spaces.inventory())
-            if not any(a['id'] == agent for p in projects if p['id'] == project for a in p['agents']):
-                return self.send_error(403)
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+            return self.send_error(503)
+        # An agent name must resolve to exactly one current personal destination.
+        matches = [(p['id'], a['state']) for p in projects for a in p['agents'] if a['id'] == agent]
+        if len(matches) != 1 or matches[0][0] != project:
+            return self.send_error(403)
+        if self.path == '/api/suggest':
             path = herdr_spaces.personal_path(project)
             suggestions = (space_memory.predict(path,agent,data['previous'],data['reply'],data['draft'])
                            if session_permissions.predictions_enabled() else [])
             return self._json({'suggestions': suggestions})
+        if matches[0][1] not in herdr_spaces.READY:
+            return self.send_error(409)
         # Herdr rechecks personal scope, pane ownership, idle state and prompt
         # safety at dispatch time, not against the browser's last snapshot.
         reply = herdr_spaces.prompt(project, agent, data['text'])

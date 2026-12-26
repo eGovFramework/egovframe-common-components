@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from http.client import HTTPConnection, HTTPSConnection, HTTPException
+from http.client import HTTPConnection, HTTPSConnection, HTTPException, IncompleteRead
 from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
@@ -93,23 +93,36 @@ def service(base):
     return "local.maru.omp."+ops.digest(base)[:24]
 
 
-class AuthenticationNeeded(ValueError):
+class CredentialError(ValueError):
+    pass
+
+
+class AuthenticationNeeded(CredentialError):
     pass
 
 
 def key(base):
-    result = subprocess.run(["/usr/bin/security","find-generic-password","-s",service(base),
-                             "-a",HOME.name,"-w"],capture_output=True,timeout=30)
+    try:
+        result = subprocess.run(["/usr/bin/security","find-generic-password","-s",service(base),
+                                 "-a",HOME.name,"-w"],capture_output=True,timeout=30)
+    except (OSError,subprocess.SubprocessError):
+        raise CredentialError("API 키를 읽지 못했습니다. 키체인 접근을 확인하세요.") from None
     if result.returncode==44 or (not result.returncode and not result.stdout.strip()):
         raise AuthenticationNeeded("API 키가 필요합니다. 직접 입력해 주세요.")
-    require(result.returncode==0,"키체인 접근을 허용하거나 API 키를 직접 입력하세요.")
-    secret = result.stdout.decode().strip()
-    require(re.fullmatch("[!-~]{1,4096}",secret),"키 형식 확인 필요")
-    return secret
+    if result.returncode:
+        raise CredentialError("키체인 접근을 허용하거나 API 키를 직접 입력하세요.")
+    secret = result.stdout.strip()
+    if not re.fullmatch(rb"[!-~]{1,4096}",secret):
+        raise CredentialError("API 키 형식을 확인하세요.")
+    return secret.decode("ascii")
 
 
 class ModelUnavailable(ValueError):
     pass
+
+
+class DiscoveryInterrupted(ModelUnavailable):
+    """A transient failure of the read-only model list, never an inference."""
 
 
 def check_loading(response):
@@ -249,9 +262,9 @@ def listing(base,secret=None,*,path="/v1/models"):
         client.request("GET",path,headers={"Authorization":"Bearer "+secret} if secret else {})
         response = client.getresponse()
         if response.status!=200:
-            if path=="/v1/models" and response.status==503:
+            if path=="/v1/models" and response.status in (408,502,503,504):
                 check_loading(response)
-                raise ModelUnavailable("모델 목록 요청 실패 · HTTP 503 · 서버 상태를 확인하세요.")
+                raise DiscoveryInterrupted(f"모델 목록 요청 실패 · HTTP {response.status} · 서버 상태를 확인한 뒤 다시 시도하세요.")
             return response.status,None
         raw = response.read(1048577)
         require(len(raw)<=1048576,"모델 목록 크기 초과")
@@ -259,6 +272,9 @@ def listing(base,secret=None,*,path="/v1/models"):
     except (HTTPException,OSError) as error:
         if path=="/v1/models":
             _check_preparation(base,error)
+            if isinstance(error,(ConnectionError,TimeoutError,IncompleteRead)):
+                raise DiscoveryInterrupted("모델 API 연결 실패 · 네트워크와 서버 상태를 확인한 뒤 다시 시도하세요.") from None
+            raise ModelUnavailable("모델 API 연결 실패 · 주소, 포트와 서버 상태를 확인하세요.") from None
         raise ValueError("모델 API 연결 실패 · 주소, 포트와 서버 상태를 확인하세요.") from None
     finally:
         client.close()
@@ -276,7 +292,8 @@ def check(value,candidate=None,*,inspect_models=None,benchmark_model=None):
         status,data = listing(base,candidate)
     if status in (401,403):
         raise AuthenticationNeeded(f"API 키 인증 거부 · HTTP {status}")
-    require(status==200,f"모델 목록 요청 실패 · HTTP {status}")
+    if status!=200:
+        raise ModelUnavailable(f"모델 목록 요청 실패 · HTTP {status} · 서버 설정을 확인하세요.")
     require(isinstance(data,dict) and isinstance(data.get("data"),list),"OpenAI 모델 목록 형식 확인 필요")
     models = sorted({item["id"] for item in data["data"] if isinstance(item,dict)
                      and isinstance(item.get("id"),str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}",item["id"])})

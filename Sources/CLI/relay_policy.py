@@ -172,6 +172,28 @@ def routes(settings, snapshot, *, dashboard=False):
     return {role:_select(settings, snapshot['at'], role, (), candidates) for role in ROLES}
 
 
+def require_manual(settings, choices, snapshot):
+    failed = False
+    for role, model in settings['roles'].items():
+        if model == 'off' or choices[role]:
+            continue
+        failed = True
+        if snapshot is None or provider_id(model) != 'local':
+            continue
+        account = next((a for a in snapshot['accounts'] if a['id'] == 'local'), None)
+        if account and model in account.get('rejected', ()):
+            reason = '이전 실행 실패로 일시 제외되었습니다. 원격 서버와 모델 상태를 확인한 뒤 다시 시도하세요.'
+        elif account and not account['ready'] and account.get('reason'):
+            reason = account['reason']
+        elif account and model in account['models']:
+            reason = '모델 접근 설정에서 이 모델의 협업 권한을 허용하세요.'
+        else:
+            reason = 'OMP에 등록된 원격 모델을 다시 선택하세요.'
+        raise ValueError(f'직접 지정한 원격 모델을 사용할 수 없습니다 ({ROLES[role][0]}). {reason}')
+    if failed:
+        raise ValueError('직접 지정한 모델을 사용할 수 없습니다. 협업 권한·로그인·예비량을 확인하거나 해당 역할을 끄세요.')
+
+
 def _select(settings, now, role, exclude, candidates):
     if not isinstance(role, str) or role not in ROLES:
         raise ValueError('지원하지 않는 협업 역할입니다.')

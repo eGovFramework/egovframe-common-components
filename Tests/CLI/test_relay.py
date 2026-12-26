@@ -367,6 +367,20 @@ class ManagedSession(unittest.TestCase):
         self.assertEqual((account_after['remaining'],account_after['models']),(60,models[2:]))
         self.assertEqual(account_after['windows'],meters[2:])
 
+    def test_stalled_antigravity_does_not_recapture_next_batch_or_block_siblings(self):
+        models = ['antigravity-cli/gemini-4-carbon','antigravity-cli/gemini-4-neon']
+        meters = [dict(model=m, remaining=80, reset=self.snapshot['at']+3600) for m in models]
+        self.accounts.append(dict(account('antigravity',*models),windows=meters))
+        first = self.start(providers=['antigravity'])
+        self.send('rejected',first,kind='network')
+        now = relay.time.time()
+        with patch.object(relay.time,'time',return_value=now+120):
+            remaining = relay.available(self.snapshot)['accounts'][-1]
+            self.assertEqual(remaining['models'], [m for m in models if m != first])
+            self.assertTrue(remaining['ready'])
+        with patch.object(relay.time,'time',return_value=now+601):
+            self.assertEqual(relay.available(self.snapshot)['accounts'][-1]['models'], models)
+
     def test_antigravity_handoff_rechecks_the_approved_models_reserve(self):
         model = 'antigravity-cli/gemini-3.8-flash'
         meter = dict(model=model, remaining=60, reset=self.snapshot['at']+600)
@@ -435,6 +449,14 @@ class ManagedSession(unittest.TestCase):
             relay.main('launch',dict(request,token=plan['token']))
         self.assertIn('대화 전체',relay.main('plan',request)['message'])
         self.assertEqual(self.db.sessions(),[])
+
+    def test_remote_auth_lost_after_approval_stops_attach_before_omp(self):
+        self.start(mode='manual', automatic=False, review=False, providers=['codex','local'],
+                   roles=dict(lead=ASTRA, scout=LOCAL, worker='off', review='off'))
+        self.accounts[-1].update(ready=False, models=[], reason='원격 서버 인증 실패')
+        with patch.object(relay.subprocess,'call') as run, self.assertRaisesRegex(ValueError,'원격 서버 인증 실패'):
+            relay.main('attach',dict(id=self.sid))
+        run.assert_not_called()
 
     def test_prediction_consent_must_match_the_launch_plan(self):
         relay.permissions.command(['predictions','on'])

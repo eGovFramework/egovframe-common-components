@@ -272,6 +272,7 @@ export default function (pi: ExtensionAPI) {
 				`MARU_TEAM:${items.length}`,
 				"독립적인 읽기 전용 조사 요청입니다. 먼저 공통 범위만 확인한 뒤 OMP 지침에 따라 하나의 task 호출에 다음 조사별 scout 한 명씩을 함께 위임하세요.",
 				"각 조사에 해당하는 파일·검증 기준을 전달하세요. 각자 파일 근거와 판정을 간결하게 요약하고, 허용되는 경우 마지막 줄에 MARU_RESULT 상태를 보고하게 하세요. 조사 결과는 agent://이름 또는 전달된 최종 보고로 확인하고 요약하세요.",
+				"총괄은 각 조사 결과를 원문·규칙과 독립적으로 대조하고 경계값·반례를 직접 검산하세요. 조사마다 별도 줄에 MARU_CHECK 1: 근거와 검산 결과 형식으로 번호를 1부터 순서대로 적으세요. 조사 오류는 바로잡고 FAILED, 근거 부족은 UNKNOWN으로 끝내세요. 추가 위임은 하지 마세요.",
 				"위임이 허용되지 않으면 대체 수행하거나 재시도하지 말고 이유와 REFUSED를 보고하세요. 수정이나 외부 전송은 하지 마세요.",
 				...items.map((item, index) => `${index + 1}. ${item}`),
 			].join("\n");
@@ -459,12 +460,21 @@ export default function (pi: ExtensionAPI) {
 		if (`${m.provider}/${m.model}` !== expected) { halt(ctx); return; }
 		checkpoint = "";
 		const stoppedNormally = m.stopReason === "stop";
-		outcome = stoppedNormally ? resultOf((m.content ?? []).map(part => part.type === "text" ? part.text : "").join("")) :
+		const answer = stoppedNormally ? (m.content ?? []).map(part => part.type === "text" ? part.text : "").join("") : "";
+		outcome = stoppedNormally ? resultOf(answer) :
 			m.stopReason === "error" ? "failed" : "unverified";
 		if (stoppedNormally) {
 			if (blockedDelegation) outcome = "refused";
 			else if (outcome === "success" && toolFailed) outcome = "failed";
 			else if (outcome === "success" && (tools.size || (requiredDelegation && expectedChildren === requestedAtStart))) outcome = "unverified";
+			if (teamSize && outcome === "success") {
+				// Keep evidence in the terminal, never in the shared execution journal.
+				const checks = [...answer.matchAll(/^[ \t]*MARU_CHECK[ \t]+(\d+):[ \t]*\S[^\r\n]*$/gm)];
+				if (checks.length !== teamSize || checks.some((match, i) => match[1] !== String(i + 1))) {
+					outcome = "unverified";
+					ctx.ui.notify("조사별 교차 검증 근거가 누락되거나 중복되어 완료 검토를 보류합니다.", "warning");
+				}
+			}
 			if (role === "lead" && requiredDelegation && expectedChildren === requestedAtStart) {
 				ctx.ui.notify(teamSize ? "요청한 조사가 위임되지 않았습니다. 거절 사유와 역할별 모델 설정을 확인하세요." :
 					"실제 위임 기록이 없습니다. 서로 독립적인 조사라면 /maru-team 과제 A | 과제 B 를 사용하세요. 단일 작업은 직접 처리될 수 있습니다.", "warning");
@@ -484,6 +494,9 @@ export default function (pi: ExtensionAPI) {
 			else if (stalled || [502,503,504].includes(m.errorStatus ?? 0)) failure = "network";
 			else if (!m.errorStatus) failure = failureKind(detail);
 			childRetry = !!agent && !childUsedTools && empty && !!failure;
+			if (stalled && m.provider === "antigravity-cli") {
+				ctx.ui.notify("Antigravity 응답 대기 시간이 초과됐습니다. 자동 전환은 승인된 후보와 안전한 요청에만 적용됩니다.", "warning");
+			}
 			if (rejected || (failure && m.provider === "antigravity-cli")) {
 				rejection = send("rejected", { agent, provider:m.provider, model:m.model, kind:rejected ? undefined : failure });
 				try { await rejection; }

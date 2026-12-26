@@ -94,6 +94,7 @@ main { padding-inline: max(var(--gutter), (100% - 760px)/2); outline-offset: -2p
 
 footer { width: min(760px, 100% - 2 * var(--gutter)); justify-self: center; padding-block: 4px 10px; }
 #notice:not(:empty) { font-size: 14px; padding: 6px; max-height: 16cqh; }
+#target:not(:empty) { color: var(--accent); font-size: 14px; font-weight: 600; padding: 0 6px 4px; max-height: 16cqh; overflow-y: auto; }
 .composer, #popup, dialog { border: 1px solid var(--line); border-radius: 20px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
 .composer { position: relative; padding: 12px 10px 8px; }
 .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }

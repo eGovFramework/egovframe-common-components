@@ -36,6 +36,7 @@ class MobileTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         backend = patch.object(mobile, 'herdr_spaces', autospec=True)
         self.spaces = backend.start()
+        self.spaces.READY = {'idle', 'done'}
         self.addCleanup(backend.stop)
         agent = dict(id='agent', name='assistant', kind='omp', state='idle', history='hidden')
         row = dict(id=PROJECT, name='app', group='personal', path='/hidden', space='space',permission='개발 권한',
@@ -136,6 +137,33 @@ class MobileTests(unittest.TestCase):
         code, result = self.request('/api/prompt', body)
         self.assertEqual(code, 400)
         self.assertNotIn('hidden', result['error'])
+
+    def test_prompt_requires_one_live_personal_destination(self):
+        first = self.snapshot['projects'][0]
+        other = dict(first, id='b' * 64, space='other', agents=[dict(first['agents'][0], id='second')])
+        self.snapshot['projects'].insert(0, other)
+        body = dict(project=PROJECT, agent='second', text='대상 확인')
+        self.spaces.prompt.return_value = dict(text='응답', state='done')
+        for wrong in (body, dict(body, project='si'), dict(body, agent='missing')):
+            code, result = self.request('/api/prompt', wrong)
+            self.assertEqual((code, result['delivery']), (403, 'not_sent'))
+        body['project'] = other['id']
+        first['agents'].append(other['agents'][0])
+        self.assertEqual(self.request('/api/prompt', body)[0], 403)
+        first['agents'].pop()
+        other['agents'][0]['state'] = 'working'
+        code, result = self.request('/api/prompt', body)
+        self.assertEqual((code, result['delivery']), (409, 'not_sent'))
+        self.spaces.prompt.assert_not_called()
+        other['agents'][0]['state'] = 'done'
+        self.assertEqual(self.request('/api/prompt', body)[0], 200)
+        self.spaces.prompt.assert_called_once_with(other['id'], 'second', '대상 확인')
+
+    def test_prompt_inventory_failure_is_not_an_uncertain_delivery(self):
+        self.spaces.inventory.side_effect = OSError('/hidden/path')
+        code, result = self.request('/api/prompt', dict(project=PROJECT, agent='agent', text='확인'))
+        self.assertEqual((code, result['delivery']), (503, 'not_sent'))
+        self.spaces.prompt.assert_not_called()
 
     def test_prompt_denial_and_lost_response_have_distinct_safe_guidance(self):
         body = dict(project=PROJECT, agent='agent', text='결과를 확인해줘')
