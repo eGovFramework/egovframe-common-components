@@ -5,12 +5,14 @@ struct DesktopLayout: Codable, Equatable, Identifiable {
     struct Tile: Codable, Equatable, Identifiable {
         let id, name, bundle: String
         init(_ record: [String:Any]) throws {
-            guard let guid = record["GUID"] as? NSNumber, let type = record["tile-type"] as? String else { throw MacChangeResult.unsupported }
+            guard let type = record["tile-type"] as? String else { throw MacChangeResult.unsupported }
+            let guid = record["GUID"] as? NSNumber
             let data = record["tile-data"] as? [String:Any]
             bundle = data?["bundle-identifier"] as? String ?? ""
             let file = data?["file-data"] as? [String:Any]
             let location = file?["_CFURLString"] as? String ?? ""
-            id = ExpertTarget.digest([guid.stringValue, type, bundle, location].joined(separator: "\u{0}"))
+            guard guid != nil || (!bundle.isEmpty && !location.isEmpty) else { throw MacChangeResult.unsupported }
+            id = ExpertTarget.digest([guid?.stringValue ?? "", type, bundle, location].joined(separator: "\u{0}"))
             name = data?["file-label"] as? String ?? (type.contains("spacer") ? "구분 공간" : "기타 항목")
         }
     }
@@ -89,6 +91,7 @@ struct DesktopPreferences {
         let domain = key?.dock == false ? finder : dock
         let name: String
         let payload: CFPropertyList?
+        var sourceRecords: [[String: Any]]?
         let matches: (DesktopLayout, DesktopLayout) -> Bool
         if let key {
             name = key.id
@@ -101,6 +104,7 @@ struct DesktopPreferences {
         } else {
             name = folders ? "persistent-others" : "persistent-apps"
             let items = try records(name)
+            sourceRecords = items
             let tiles = try items.map(DesktopLayout.Tile.init)
             let goal = folders ? desired.others : desired.apps
             guard tiles == (folders ? original.others : original.apps), tiles.count == goal.count,
@@ -115,6 +119,7 @@ struct DesktopPreferences {
         guard matches(before, original), !matches(before, desired) else { throw MacChangeResult.conflict }
         try protect(before)
         guard try matches(snapshot("재확인"), before) else { throw MacChangeResult.conflict }
+        if let sourceRecords, try !NSArray(array: sourceRecords).isEqual(to: records(name)) { throw MacChangeResult.conflict }
         CFPreferencesSetValue(name as CFString, payload, domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
         guard CFPreferencesSynchronize(domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost),
               try matches(snapshot("검증"), desired) else { throw MacChangeResult.mismatch }

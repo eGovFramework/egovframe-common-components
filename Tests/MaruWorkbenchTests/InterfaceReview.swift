@@ -17,6 +17,7 @@ import Testing
         window.orderFrontRegardless()
         // Let AppKit materialize list cells and SwiftUI preferences before capturing the backing store.
         await Task.yield()
+        if name == "renewal-preview" { try await Task.sleep(for: .milliseconds(350)) }
         view.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
@@ -67,6 +68,14 @@ import Testing
         let workspace = SprintStore(directory: directory)
         let operations = Operations()
         operations.plan = try ManagementTests.sample()
+        try await capture("renewal-skills", size: CGSize(width: 760, height: 520), dark: false, CapabilityPanel(project: nil))
+        try await capture("renewal-bookmarks", size: CGSize(width: 1060, height: 780), dark: true, BookmarkWorkspace())
+        try await capture("renewal-cloud", size: CGSize(width: 560, height: 540), dark: true, CloudConnections())
+        try await capture("renewal-setup", size: CGSize(width: 850, height: 720), dark: false,
+                          Form { GettingStarted(ops: Operations(), navigate: { _ in }, install: { _, _ in }) }.formStyle(.grouped))
+        try await capture("renewal-agency", size: CGSize(width: 980, height: 820), dark: false, AgencyDocuments(project: projects[0]))
+        let preview = try ArtifactFile(URL(fileURLWithPath: "specs/007-renewal/design/projects.png"))
+        try await capture("renewal-preview", size: CGSize(width: 800, height: 600), dark: true, ArtifactPreview(file: preview))
         let management = MenuGroup.owner(of: WorkPage.management.rawValue)
         for compact in [false, true] {
             let navigation = VStack(alignment:.leading,spacing:12) {

@@ -112,7 +112,7 @@ enum BookmarkExtension {
     run(async () => {
       profile = (await api.storage.local.get('profile')).profile || crypto.randomUUID();
       await api.storage.local.set({profile});
-      const id = globalThis.browser ? 'root________' : '0';
+      const id = location.protocol === 'moz-extension:' ? 'root________' : '0';
       path = [(await bm.get(id))[0]]; await browse();
     });
     async function snapshot() {
@@ -129,6 +129,7 @@ enum BookmarkExtension {
         const list = await bm.getChildren(id);
         for (const [order,n] of list.entries()) {
           check(!managed(n) && !n.folderType && (!n.url || /^https?:\/\//i.test(n.url)));
+          if (n.url) { const url = new URL(n.url); check(!url.username && !url.password); }
           rows.push({id:n.id,parent:id===root()?undefined:id,order,title:n.title,address:n.url});
           if (!n.url) await walk(n.id);
         }

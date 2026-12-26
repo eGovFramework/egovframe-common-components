@@ -3,6 +3,19 @@ import Testing
 @testable import MaruWorkbench
 
 struct DesktopLayoutTests {
+    @Test func guidlessAppRequiresStableLocationAndRejectsAmbiguousRestore() throws {
+        func app(_ path: String) throws -> DesktopLayout.Tile {
+            try DesktopLayout.Tile(["tile-type": "file-tile", "tile-data": [
+                "bundle-identifier": "sample.editor", "file-label": "편집기", "file-data": ["_CFURLString": path]
+            ]])
+        }
+        let a = try app("file:///Applications/Editor.app")
+        let b = try app("file:///Applications/Other/Editor.app")
+        #expect(a.id != b.id)
+        #expect(throws: MacChangeResult.unsupported) { try app("") }
+        #expect(throws: MacChangeResult.conflict) { try DesktopLayout.merged([a, a], from: [a], selected: [a.id]) }
+    }
+
     @Test(arguments: ["left", "right", "bottom"])
     func isolatedPreferenceRoundTrip(edge: String) throws {
         let store = DesktopPreferences(dock: "test.dock." + UUID().uuidString, finder: "test.finder." + UUID().uuidString)

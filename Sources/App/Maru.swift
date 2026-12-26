@@ -780,7 +780,7 @@ struct Board:View {
     SprintReminderHost.installDelegate()
     let model = Model(defaults: .standard)
     let defaults = UserDefaults.standard
-    let previous = defaults.persistentDomain(forName: "local.maru.workbench") ?? [:]
+    let previous = Bundle.main.bundleIdentifier.flatMap { defaults.persistentDomain(forName: $0) } ?? [:]
     let used = previous.keys.contains { !$0.hasPrefix("NS") && !$0.hasPrefix("Apple") } ||
         FileManager.default.fileExists(atPath: FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/MARU WorkBench/sprints/workspace.sqlite3").path)
