@@ -57,7 +57,11 @@ struct ExpertPanel: View {
             } else if route == WorkPage.expertHistory.rawValue {
                 ExpertHistoryPanel(session: session, projects: projects, navigate: navigate, open: open)
             } else {
-                ModelAccessButton()
+                HStack {
+                    PrincipleButton(store: store, projects: projects, label: "적용 검토", initial: .problem)
+                    Spacer()
+                    ModelAccessButton()
+                }
                 diagnosis
             }
             if !session.message.isEmpty { WBNotice(session.message, symbol: "exclamationmark.triangle", tint: .orange) }

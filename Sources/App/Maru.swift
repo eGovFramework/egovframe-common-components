@@ -749,6 +749,7 @@ struct Board:View {
         } else {WorkbenchPalette(model:m,pins:pins)}
     }
     .environmentObject(sprint)
+    .environmentObject(expert)
     .task { await OperationsEvent.runScheduled(sprint) }
     .background {
         SprintReminderHost(store:sprint) {

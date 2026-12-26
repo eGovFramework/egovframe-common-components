@@ -73,6 +73,7 @@ struct SprintData: Codable, Equatable {
     // Local approval receipts survive task edits and deletion. Older snapshots omit them.
     var expertLinks: [ExpertTaskLink]?
     var workspaceLinks: [SprintWorkspaceLink]?
+    var principleExperiments: [PrincipleExperiment]?
 
     @discardableResult
     mutating func cancelRemainingBlocks(for taskIDs: Set<UUID>) -> Bool {

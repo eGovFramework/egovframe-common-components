@@ -51,6 +51,7 @@ private final class SprintDatabase {
         // Older clients reject unknown record kinds. Keep local receipts in a side table.
         try exec("CREATE TABLE IF NOT EXISTS expert_links (kind TEXT, id TEXT PRIMARY KEY, position INTEGER, payload BLOB NOT NULL)")
         try exec("""
+        CREATE TABLE IF NOT EXISTS principle_experiments (kind TEXT, id TEXT PRIMARY KEY, position INTEGER, payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS workspace_links (kind TEXT, id TEXT PRIMARY KEY, position INTEGER, payload BLOB NOT NULL);
         CREATE UNIQUE INDEX IF NOT EXISTS workspace_target ON workspace_links(
             json_extract(CAST(payload AS TEXT),'$.taskID'), json_extract(CAST(payload AS TEXT),'$.kind'),
@@ -95,6 +96,7 @@ private final class SprintDatabase {
             try statement("""
             SELECT kind,id,payload,position FROM records
             UNION ALL SELECT kind,id,payload,position FROM expert_links
+            UNION ALL SELECT kind,id,payload,position FROM principle_experiments
             UNION ALL SELECT 'workspaceLink',id,payload,position FROM workspace_links ORDER BY kind,position
             """) { stmt in
                 let decoder = JSONDecoder()
@@ -115,6 +117,9 @@ private final class SprintDatabase {
                     case "workspaceLink":
                         if state.workspaceLinks == nil { state.workspaceLinks = [] }
                         try append(&state.workspaceLinks!,raw,id)
+                    case "principleExperiment":
+                        if state.principleExperiments == nil { state.principleExperiments = [] }
+                        try append(&state.principleExperiments!,raw,id)
                     case "expertLink":
                         if state.expertLinks == nil { state.expertLinks = [] }
                         try append(&state.expertLinks!,raw,id)
@@ -149,6 +154,7 @@ private final class SprintDatabase {
             var seen = Set<UUID>()
             let table = switch kind {
             case "expertLink": "expert_links"
+            case "principleExperiment": "principle_experiments"
             case "workspaceLink": "workspace_links"
             default: "records"
             }
@@ -179,6 +185,7 @@ private final class SprintDatabase {
             try sync("sprint",old.sprints,state.sprints)
             try sync("task",old.tasks,state.tasks)
             try sync("expertLink",old.expertLinks ?? [],state.expertLinks ?? [])
+            try sync("principleExperiment",old.principleExperiments ?? [],state.principleExperiments ?? [])
             try sync("workspaceLink",old.workspaceLinks ?? [],state.workspaceLinks ?? [])
             try sync("block",old.blocks,state.blocks)
             try sync("note",old.notes,state.notes)

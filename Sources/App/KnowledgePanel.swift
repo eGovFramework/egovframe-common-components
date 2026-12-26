@@ -35,6 +35,9 @@ struct KnowledgePanel: View {
                         .disabled(library.evidence.isEmpty)
                 }
             }
+            if section == 0 {
+                PrincipleButton(store: store, projects: projects, label: "사례 비교", initial: .cases)
+            }
         }
         .sheet(isPresented: $basket) {
             KnowledgeEvidencePanel(evidence: library.evidence, store: store, projects: projects,
@@ -335,7 +338,10 @@ private struct KnowledgeInspector: View {
             Text(hit.relative).font(.headline).lineLimit(2)
             Form {
                 Section(hit.location) {
-                    if !hit.text.isEmpty { Text(verbatim: hit.text).textSelection(.enabled) }
+                    if !hit.text.isEmpty {
+                        Text(verbatim: hit.text).textSelection(.enabled)
+                        PrincipleButton(store: store, projects: projects, label: "원리 후보", initial: .cases, seed: hit)
+                    }
                     HStack {
                         Button("Finder에서 보기") { validate { NSWorkspace.shared.activateFileViewerSelecting([$0]) } }
                         Button("출처 복사") { validate { _ in

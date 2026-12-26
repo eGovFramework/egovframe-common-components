@@ -302,7 +302,7 @@ import os
 
     func cancel(_ id: UUID) { jobs[id]?.cancel() }
 
-    private func authorize(_ source: KnowledgeSource, filter: KnowledgeFilter? = nil) throws {
+    func authorize(_ source: KnowledgeSource, filter: KnowledgeFilter? = nil) throws {
         let saved = try file.read()
         guard enabled, saved.enabled, !source.paused, sources.contains(source), saved.sources.contains(source),
               filter?.selection(in: saved, for: source) == filter?.selection(in: catalog, for: source) else {
