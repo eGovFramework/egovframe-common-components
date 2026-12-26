@@ -64,9 +64,9 @@ maru project-check "$HOME/Developer/personal/<프로젝트>"
 [비공개 정식 릴리스](https://github.com/leejongyoung/maru-workbench/releases/latest)에서 Apple Silicon용 ZIP과 SHA-256 파일을 같은 폴더에 내려받으세요. 로컬 서명 빌드이며 Apple 공증은 받지 않았습니다. 파일명은 내려받은 버전에 맞추세요.
 
 ```bash
-shasum -a 256 -c MARU-WorkBench-11.7.0-arm64.zip.sha256
-ditto -x -k MARU-WorkBench-11.7.0-arm64.zip .
-cd MARU-WorkBench-11.7.0-arm64
+shasum -a 256 -c MARU-WorkBench-11.16.0-arm64.zip.sha256
+ditto -x -k MARU-WorkBench-11.16.0-arm64.zip .
+cd MARU-WorkBench-11.16.0-arm64
 # 처음 설치하는 경우
 ./install.command --offline
 # 기존 정식판이 있다면 앱을 종료하고 위 설치 명령 대신 아래 명령 사용
