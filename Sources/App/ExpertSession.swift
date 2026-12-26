@@ -11,12 +11,12 @@ struct ExpertInput: Equatable {
     var endpoint = ""
 
     var project: URL { URL(fileURLWithPath: path.isEmpty ? "/" : path, isDirectory: true) }
-    var needsProject: Bool { domain == .development || domain == .release }
+    var needsProject: Bool { domain == .development || domain.usesEvidence }
     var ready: Bool {
         switch domain {
         case .network: return true
         case .model: return !endpoint.isEmpty
-        case .development: return !path.isEmpty && !commit.isEmpty
+        case .development, .video, .image, .embedded, .reversing, .legal, .publicData: return !path.isEmpty && !commit.isEmpty
         case .release:
             return !build.isEmpty && build.utf8.count <= 64 && build.allSatisfy { $0.isNumber || $0 == "." } &&
                 [40,64].contains(commit.count) && commit.allSatisfy(\.isHexDigit)
@@ -59,7 +59,7 @@ struct ExpertInput: Equatable {
     @Published private(set) var loading = false
     @Published private(set) var readError = ""
     @Published private(set) var selectedEvidence: Set<ExpertReference> = [] {
-        didSet { if selectedEvidence != oldValue, active?.target.domain == .release { active = nil } }
+        didSet { if selectedEvidence != oldValue, active?.target.domain.usesEvidence == true { active = nil } }
     }
     @Published private(set) var unavailableEvidence: Set<ExpertReference> = []
     private let file: ExpertArchiveFile
@@ -148,11 +148,11 @@ struct ExpertInput: Equatable {
         let previous = archive.reports.last { $0.target == target }
         let endpoint = endpoints.first { $0.base == snapshot.endpoint }
         if target.domain == .model && endpoint == nil { throw KnowledgeIssue("등록된 서버를 다시 선택하세요.") }
-        if target.domain == .release && !snapshot.path.isEmpty {
+        if target.domain.usesEvidence && !snapshot.path.isEmpty {
             guard try await ExpertProbe.head(snapshot.project).lowercased() == target.commit else { throw KnowledgeIssue("프로젝트 커밋이 바뀌었습니다. HEAD를 다시 확인하세요.") }
         }
         var facts = try await ExpertProbe.run(target: target, project: snapshot.project, app: snapshot.app, endpoint: endpoint)
-        if target.domain == .release {
+        if target.domain.usesEvidence {
             let stamp = Date()
             for item in items {
                 let resolved = try await ExpertReference(item).resolve(in: library)
@@ -164,7 +164,7 @@ struct ExpertInput: Equatable {
         }
         try Task.checkCancellation()
         guard input == snapshot, try input.target() == target,
-              target.domain != .release || matchesSelection(items, in: library.evidence) else {
+              !target.domain.usesEvidence || matchesSelection(items, in: library.evidence) else {
             throw KnowledgeIssue("검사 중 대상 또는 선택 근거가 바뀌었습니다.")
         }
         let report = ExpertEngine.evaluate(target: target, rules: rules, facts: facts, at: Date(), previous: previous?.id)
@@ -176,7 +176,7 @@ struct ExpertInput: Equatable {
 
     func validate(_ report: ExpertReport, library: KnowledgeStore) async throws {
         let changed = KnowledgeIssue("대상·규칙·근거가 변경되었거나 만료됐습니다. 다시 검사한 뒤 승인하세요.")
-        if report.target.domain == .release && !input.path.isEmpty {
+        if report.target.domain.usesEvidence && !input.path.isEmpty {
             guard try await ExpertProbe.head(input.project).lowercased() == report.target.commit else { throw changed }
         }
         if report.target.domain == .model {

@@ -46,7 +46,26 @@ enum ExpertEngine {
         case .development: return development
         case .network: return network
         case .model: return model
+        case .video:
+            return review(domain, "재생 규격", "납품 기준과 실제 코덱·프레임률·해상도·색공간·음량의 일치", "대상 재생기에서 시작과 끝, 장면 전환의 싱크 및 프레임 누락을 확인하세요.")
+        case .image:
+            return review(domain, "출력 색상", "제출 매체의 픽셀 크기·ICC 프로필·알파 채널 및 사용권 일치", "다른 뷰어와 배경색에서 색상·투명 영역 및 민감 메타데이터 잔존 여부를 대조하세요.")
+        case .embedded:
+            return review(domain, "보드 호환성", "보드 리비전과 핀맵·전압·전류 한도, 펌웨어 판본 일치", "허가된 시험 보드에서 전원 중단 후 안전 상태와 복구 기록을 검토하세요.")
+        case .reversing:
+            return review(domain, "분석 범위", "분석 권한·대상 파일 식별값·플랫폼·정적 분석 범위 일치", "서로 다른 정적 도구의 형식 판독 결과를 대조하고 추측과 직접 관찰을 구분하세요.")
+        case .legal:
+            return review(domain, "적용 근거", "관할·시행일·사실관계에 맞는 공식 법령 원문과 조문 판본 확인", "예외 조항·경과 규정과 상반된 판례를 검토하고 자격 있는 담당자에게 판단을 의뢰하세요.")
+        case .publicData:
+            return review(domain, "공개·이용 조건", "원 제공 기관·갱신일·라이선스·필드 정의와 이용 목적의 일치", "결측·중복과 단위 변경, 다른 자료 결합 시 재식별 위험을 검토하세요.")
         }
+    }
+
+    private static func review(_ domain: ExpertDomain, _ title: String, _ expected: String, _ challenge: String) -> ExpertRules {
+        ExpertRules(domain: domain, rules: [
+            ExpertRule(id: "basis", title: title, expected: expected, action: "원문과 대상 판본을 대조해 검토 기록을 연결하세요."),
+            ExpertRule(id: "challenge", title: "반례 검토", expected: challenge, action: "반례와 재현 조건을 기록하고 미해결 항목이 있으면 실패로 남기세요.")
+        ])
     }
 
     private enum PublicationError: LocalizedError {

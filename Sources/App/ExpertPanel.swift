@@ -8,6 +8,12 @@ extension ExpertDomain {
         case .development: return "hammer"
         case .network: return "network"
         case .model: return "cpu"
+        case .video: return "film"
+        case .image: return "photo"
+        case .embedded: return "memorychip"
+        case .reversing: return "magnifyingglass"
+        case .legal: return "book.closed"
+        case .publicData: return "tablecells"
         }
     }
     var scope: String {
@@ -16,6 +22,7 @@ extension ExpertDomain {
         case .development: return "Git 상태와 Swift 설치, Package.swift 존재 여부만 읽습니다. 프로젝트 코드를 실행하지 않습니다."
         case .network: return "활성 인터페이스와 DNS 설정만 읽습니다. 외부 접속이나 설정 변경은 없습니다."
         case .model: return "선택한 서버에 모델 목록과 상태를 요청합니다. 질문이나 프로젝트 파일은 보내지 않습니다."
+        default: return "시범 분야 · 선택한 판본과 담당자의 검토 기록만 대조합니다. 전문 자격자의 판단을 대체하지 않습니다."
         }
     }
 }
@@ -62,7 +69,7 @@ struct ExpertPanel: View {
         }
         .onChange(of: library.evidence, initial: true) {
             session.reconcileEvidence(library.evidence)
-            if let plan = approval, plan.input.domain == .release,
+            if let plan = approval, plan.input.domain.usesEvidence,
                !session.matchesSelection(plan.items, in: library.evidence) {
                 approval = nil
                 session.message = "승인 전에 근거가 변경되었습니다. 검사 범위를 다시 검토하세요."
@@ -120,7 +127,13 @@ struct ExpertPanel: View {
                 ForEach(ExpertDomain.allCases, id: \.self) { domain in
                     Label(domain == .development ? "개발 도구" : domain.rawValue, systemImage: domain.symbol).tag(domain)
                 }
-            }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("진단 분야")
+            }.pickerStyle(.menu)
+            if input.domain.fieldReview {
+                Text("시범 분야 · 독립 검증 전").foregroundStyle(.orange)
+                ForEach(ExpertEngine.rules(input.domain).rules) { rule in
+                    LabeledContent(rule.title, value: rule.expected)
+                }
+            }
             if input.needsProject { projectFields }
             if input.domain == .release { releaseFields }
             if input.domain == .model { endpointFields }
@@ -129,7 +142,7 @@ struct ExpertPanel: View {
             }.pickerStyle(.segmented)
         } header: { WBSectionTitle("진단 대상", symbol: "scope") }
         .disabled(session.loading)
-        if input.domain == .release { receipts.disabled(session.loading) }
+        if input.domain.usesEvidence { receipts.disabled(session.loading) }
         Section {
             HStack {
                 VStack(alignment: .leading, spacing: 5) {
@@ -163,7 +176,7 @@ struct ExpertPanel: View {
     private func prepare(_ input: ExpertInput, _ rules: ExpertRules) {
         do {
             session.reconcileEvidence(library.evidence)
-            let items = input.domain == .release ? library.evidence.filter { session.selectedEvidence.contains(ExpertReference($0)) } : []
+            let items = input.domain.usesEvidence ? library.evidence.filter { session.selectedEvidence.contains(ExpertReference($0)) } : []
             approval = ExpertApproval(input: input, target: try input.target(), items: items, rules: rules)
         } catch { session.message = error.localizedDescription }
     }
@@ -242,10 +255,11 @@ struct ExpertPanel: View {
                 Button(showingReceipt ? "형식 닫기" : "검사 기록 형식") { showingReceipt.toggle() }
             }
             if showingReceipt {
-                WBNotice("실제 검사 담당자가 확인한 WB1 기록만 선택하세요. 테스트는 passed 또는 failed, 복구 절차 검토와 리허설은 rehearsed 또는 failed입니다. 시각은 실제 검사 시각(UTC)으로 바꾸세요. 문서의 사실 여부를 자동 검증하지 않습니다.")
+                WBNotice(session.input.domain.fieldReview ? "담당자가 확인한 기준(basis)과 반례 검토(challenge)를 각각 passed 또는 failed로 기록하세요. 실제 검사 시각(UTC)을 사용하세요." : "실제 검사 담당자가 확인한 WB1 기록만 선택하세요. 테스트는 passed 또는 failed, 복구 절차 검토와 리허설은 rehearsed 또는 failed입니다. 시각은 실제 검사 시각(UTC)으로 바꾸세요. 문서의 사실 여부를 자동 검증하지 않습니다.")
                 if let target = try? session.input.target() {
                     let stamp = Date()
-                    let text = ["tests", "recovery"].map { ExpertReceipt.template(target, rule: $0, at: stamp) }.joined(separator: "\n")
+                    let ids = target.domain.fieldReview ? ["basis", "challenge"] : ["tests", "recovery"]
+                    let text = ids.map { ExpertReceipt.template(target, rule: $0, at: stamp) }.joined(separator: "\n")
                     Text(verbatim: text).font(.caption.monospaced()).textSelection(.enabled)
                     Button("기록 양식 복사") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
                 } else { Text("커밋과 빌드를 지정하면 이 대상의 기록 양식이 표시됩니다.") }
@@ -271,7 +285,7 @@ struct ExpertPanel: View {
                                                 set: { session.select(item, enabled: $0) }))
                 }
             }
-        } header: { WBSectionTitle("테스트·복구 근거", symbol: "doc.text.magnifyingglass") }
+        } header: { WBSectionTitle(session.input.domain.fieldReview ? "기준·반례 근거" : "테스트·복구 근거", symbol: "doc.text.magnifyingglass") }
     }
 
     private func review(_ plan: ExpertApproval) -> some View {
@@ -301,7 +315,7 @@ struct ExpertPanel: View {
                         guard try plan.input.target() == plan.target, session.archive.current(plan.target.domain) == plan.rules else {
                             throw KnowledgeIssue("대상 또는 규칙이 변경되었습니다. 다시 검토하세요.")
                         }
-                        if plan.input.domain == .release {
+                        if plan.input.domain.usesEvidence {
                             guard session.matchesSelection(plan.items, in: library.evidence) else {
                                 throw KnowledgeIssue("선택한 근거가 변경되었습니다. 다시 검토하세요.")
                             }

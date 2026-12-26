@@ -19,7 +19,7 @@ enum ExpertReceipt {
 
     // Only explicit, target-bound operator attestations count. Never interpret prose as a pass.
     static func facts(_ item: KnowledgeEvidence, target: ExpertTarget, at date: Date) -> [ExpertFact] {
-        guard target.domain == .release else { return [] }
+        guard target.domain.usesEvidence else { return [] }
         let stamp = target.fingerprint
         return item.hit.text.split(whereSeparator: \.isNewline).compactMap { line in
             let fields = line.split(whereSeparator: \.isWhitespace)
@@ -27,6 +27,11 @@ enum ExpertReceipt {
                   let timestamp = ISO8601DateFormatter().date(from: String(fields[3])), timestamp <= date else { return nil }
             let state: ExpertState
             let text: String
+            if target.domain.fieldReview {
+                guard ["basis", "challenge"].contains(fields[2]), ["passed", "failed"].contains(fields[4]) else { return nil }
+                return ExpertFact(target: target, ruleID: String(fields[2]), state: fields[4] == "passed" ? .pass : .fail,
+                                  observed: "분야 담당자 검토 기록 · 독립 검증 전", date: timestamp, reference: ExpertReference(item))
+            }
             switch (fields[2], fields[4]) {
             case ("tests", "passed"): state = .pass; text = "테스트 통과 기록"
             case ("tests", "failed"): state = .fail; text = "테스트 실패 기록"

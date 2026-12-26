@@ -10,6 +10,18 @@ struct ExpertArchiveTests {
         KnowledgeEvidence(hit: KnowledgeHit(sourceID: UUID(), documentID: UUID(), relative: "private-report.md", revision: "01234", location: "1–3행", text: text, offset: 0), sourceName: "Internal", policy: .blocked)
     }
 
+    @Test(arguments: ExpertDomain.allCases.filter(\.fieldReview))
+    func fieldReviewRejectsUnrelatedAndConflictingEvidence(domain: ExpertDomain) {
+        let subject = ExpertTarget(domain: domain, project: "sample", projectID: "id", commit: "abc", build: "", environment: "개발환경")
+        let line = ExpertReceipt.template(subject, rule: "challenge", at: date)
+        let source = evidence(["passed", "failed"].map { line.replacingOccurrences(of: "<결과>", with: $0) }.joined(separator: "\n"))
+        let facts = ExpertReceipt.facts(source, target: subject, at: date)
+        #expect(facts.map(\.state) == [.pass, .fail])
+        #expect(ExpertReceipt.facts(source, target: target, at: date).isEmpty)
+        let report = ExpertEngine.evaluate(target: subject, rules: ExpertEngine.rules(domain), facts: facts, at: date)
+        #expect(report.findings.allSatisfy { $0.state == .unknown })
+    }
+
     @Test func attestationsCannotCrossBuildsOrTurnProseIntoProof() throws {
         let line = ExpertReceipt.template(target, rule: "tests", at: date).replacingOccurrences(of: "<결과>", with: "passed")
         let recovery = line.replacingOccurrences(of: "tests", with: "recovery")

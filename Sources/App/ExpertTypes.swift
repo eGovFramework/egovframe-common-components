@@ -2,6 +2,14 @@ import Foundation
 
 enum ExpertDomain: String, Codable, CaseIterable, Sendable {
     case release = "배포 준비", development = "개발환경", network = "네트워크", model = "모델 실행"
+    case video = "영상", image = "이미지", embedded = "임베디드", reversing = "리버싱", legal = "법률", publicData = "공공데이터"
+    var fieldReview: Bool {
+        switch self {
+        case .release, .development, .network, .model: return false
+        default: return true
+        }
+    }
+    var usesEvidence: Bool { self == .release || fieldReview }
 }
 
 struct ExpertTarget: Codable, Hashable, Sendable {
