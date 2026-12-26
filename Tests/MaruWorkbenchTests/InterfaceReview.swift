@@ -71,6 +71,14 @@ import Testing
         try await capture("renewal-skills", size: CGSize(width: 760, height: 520), dark: false, CapabilityPanel(project: nil))
         try await capture("renewal-bookmarks", size: CGSize(width: 1060, height: 780), dark: true, BookmarkWorkspace())
         try await capture("renewal-cloud", size: CGSize(width: 560, height: 540), dark: true, CloudConnections())
+        let source = ForgeInfo.Repository(id: 1, level: 30, name: "example/review", branch: "main", visibility: "public", readOnly: false)
+        let info = ForgeInfo(host: "github.com", account: "review", base: "", revision: "", url: "https://github.com/example/review",
+                             protected: nil, user: 1, source: source, target: source, tree: .init(key: "", branch: "review", sha: "", path: "/tmp"))
+        let submission = ForgeSubmission(request: ForgeRequest(operation: "issue"), info: info, project: "/tmp", item: nil, intent: "기능 제안")
+        try await capture("renewal-composer", size: CGSize(width: 700, height: 680), dark: false,
+                          ForgeComposer(submission: submission, published: { _ in }))
+        try await capture("renewal-folder", size: CGSize(width: 560, height: 230), dark: false,
+                          Form { FolderViewSection(directory: FileManager.default.temporaryDirectory) }.formStyle(.grouped))
         try await capture("renewal-setup", size: CGSize(width: 850, height: 720), dark: false,
                           Form { GettingStarted(ops: Operations(), navigate: { _ in }, install: { _, _ in }) }.formStyle(.grouped))
         try await capture("renewal-agency", size: CGSize(width: 980, height: 820), dark: false, AgencyDocuments(project: projects[0]))
