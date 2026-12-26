@@ -1,0 +1,67 @@
+import base64
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+import zipfile
+
+
+SCRIPT = Path(__file__).resolve().parents[2] / 'Sources/CLI/book_press.py'
+spec = importlib.util.spec_from_file_location('book_press', SCRIPT)
+press = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(press)
+PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+
+class BookPressTests(unittest.TestCase):
+    def setUp(self):
+        self.first = dict(title='구름', key='cloud', body='비와 <물> [^rain] [@sea]', memo='비밀')
+        self.second = dict(title='바다', key='sea', body='다시 [^rain]')
+        self.note = dict(key='rain', kind='각주', text='빗물', source='직접 작성', allowed=True)
+        self.book = dict(title='비 & 바람', author='마루', language='ko', fixed=False, edition='초판', rights='자작',
+                         category='자연', summary='여행', ebookID='urn:uuid:87c11655-591d-43b5-b689-f9edb266420a',
+                         chapters=[dict(title='먼저', sections=[self.first]), dict(title='다음', sections=[self.second])], refs=[self.note])
+
+    def test_reordered_toc_cross_references_and_multiple_backlinks(self):
+        self.book['chapters'].reverse()
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT), folder], text=True, input=json.dumps(dict(book=self.book, cover=PNG)), capture_output=True, check=True)
+            self.assertIn('[1장 1절]', str(json.loads(result.stdout)['blocks']))
+            with zipfile.ZipFile(Path(folder)/'book.epub') as archive:
+                self.assertEqual(archive.namelist()[0], 'mimetype')
+                self.assertEqual(archive.getinfo('mimetype').compress_type, zipfile.ZIP_STORED)
+                nav = archive.read('EPUB/nav.xhtml').decode()
+                self.assertLess(nav.index('다음'), nav.index('먼저'))
+                self.assertIn('&lt;물&gt;', archive.read('EPUB/c2s1.xhtml').decode())
+                self.assertNotIn('비밀', archive.read('EPUB/c2s1.xhtml').decode())
+                notes = archive.read('EPUB/notes.xhtml').decode()
+                self.assertIn('c1s1.xhtml#back', notes)
+                self.assertIn('c2s1.xhtml#back', notes)
+
+    def test_broken_private_and_unauthorized_material(self):
+        for text in ['[^missing]', '[@rain]', '[^rain', '[private] 평가', '![그림](photo.png)']:
+            self.first['body'] = text
+            with self.subTest(text=text), self.assertRaises(press.ProofError):
+                press.compile_book(self.book, PNG)
+        self.first['body'] = '[@sea]'
+        self.note.update(kind='그림', allowed=False, image=PNG)
+        self.second['body'] = '[@rain]'
+        with self.assertRaisesRegex(press.ProofError, '재출판'):
+            press.compile_book(self.book, PNG)
+        self.note['allowed'] = True
+        self.book['refs'].append(self.note.copy())
+        with self.assertRaisesRegex(press.ProofError, '중복'):
+            press.compile_book(self.book, PNG)
+
+    def test_fixed_picture_has_viewport_and_description(self):
+        self.book['fixed'] = True
+        self.book['chapters'].pop()
+        self.first['body'] = '[@rain]'
+        self.note.update(kind='그림', image=PNG)
+        files, _ = press.compile_book(self.book, PNG)
+        self.assertIn('pre-paginated', files['package.opf'])
+        self.assertIn('viewport', files['c1s1.xhtml'])
+        self.assertIn('alt="빗물"', files['c1s1.xhtml'])
+        self.assertIn(base64.b64decode(PNG), files.values())

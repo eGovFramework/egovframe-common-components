@@ -1,0 +1,236 @@
+#!/usr/bin/python3
+"""Compile the ordered public manuscript once for both EPUB and Core Text."""
+import base64
+import collections
+import datetime
+import html
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+
+
+class ProofError(ValueError):
+    pass
+
+
+def require(ok, message):
+    if not ok:
+        raise ProofError(message)
+
+
+esc = html.escape
+TOKEN = re.compile(r'\[([@^])([\w-]+)\]')
+CSS = '''body {font-family:serif;line-height:1.7;overflow-wrap:anywhere;margin:5%;}
+img {max-width:100%;height:auto} figure {margin:1em 0} pre {white-space:pre-wrap;overflow-wrap:anywhere}
+table {border-collapse:collapse;width:100%;table-layout:fixed} th,td {padding:.2em;border:1px solid}
+a {color:inherit;text-decoration:underline} h1,h2 {line-height:1.35} p {white-space:pre-wrap}
+@media (prefers-color-scheme:dark) {body {background:#161616;color:#eee}}'''
+CONTAINER = '''<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>
+<rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'''
+
+
+def png(value):
+    data = base64.b64decode(value, validate=True)
+    require(data.startswith(b'\x89PNG\r\n\x1a\n'), 'PNG 그림을 다시 선택하세요.')
+    return data
+
+
+def compile_book(book, cover):
+    lang = book['language']
+    require(re.fullmatch('[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*', lang), '언어 태그를 확인하세요.')
+    fixed = book['fixed']
+    files = {'style.css': CSS, 'cover.png': png(cover)}
+    if fixed:
+        files['style.css'] += 'body{width:1080px;height:1520px;margin:40px;font-size:32px} img{max-height:1050px} .cover{max-height:1520px} figure{margin:0}'
+    spine, toc, blocks = [], [], []
+
+    def page(name, title, content, include=True):
+        view = '<meta name="viewport" content="width=1160,height=1600"/>' if fixed else ''
+        files[name] = (f'<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="{lang}" xml:lang="{lang}">'
+                       f'<head><title>{esc(title)}</title>{view}<link rel="stylesheet" href="style.css"/></head><body>{content}</body></html>')
+        if include:
+            spine.append(name)
+
+    def block(kind, text, key=''):
+        blocks.append(dict(kind=kind, text=text, key=key))
+
+    page('cover.xhtml', book['title'], '<section epub:type="cover"><img class="cover" src="cover.png" alt="'+esc(book['title']+' · '+book['author'])+'"/></section>')
+    chapters = book['chapters']
+    require(chapters, '장을 추가하세요.')
+    for chapter in chapters:
+        for section in chapter['sections']:
+            require(section.get('allowed', True), '절 재출판 허가가 필요합니다.')
+            memo = section.get('memo', '').strip()
+            if memo:
+                require(not any(memo in item['body'] for part in chapters for item in part['sections']), '비공개 메모가 본문에 포함됐습니다.')
+    refs, targets, labels, calls = {}, {}, {}, collections.defaultdict(list)
+    numbers = collections.Counter()
+    for ref in book['refs']:
+        key = ref['key']
+        require(re.fullmatch(r'[\w-]+', key) and key not in refs, '중복 또는 잘못된 참조 키: '+key)
+        require(ref['allowed'] and ref['source'].strip(), '재출판 허가와 출처 필요: '+key)
+        require(ref['text'].strip(), '설명 또는 대체 텍스트 필요: '+key)
+        refs[key] = ref
+    # Assign labels by first occurrence, never by the order of the resource list.
+    for c, chapter in enumerate(chapters, 1):
+        require(chapter['title'].strip() and chapter['sections'], '장 제목과 절이 필요합니다.')
+        for s, section in enumerate(chapter['sections'], 1):
+            key, body = section['key'], section['body']
+            require(re.fullmatch(r'[\w-]+', key) and key not in refs and key not in targets, '중복 또는 잘못된 절 키: '+key)
+            require(section['title'].strip() and body.strip(), '절 제목과 본문 필요: '+key)
+            targets[key], labels[key] = f'c{c}s{s}.xhtml', f'{c}장 {s}절'
+            require(not re.search(r'!\[|<!--|<img\b|\[private\]|비공개:|^```', body, re.I | re.M), '비공개 표시 또는 미등록 그림·코드: '+key)
+            require(not re.search(r'\[[@^]', TOKEN.sub('', body)), '참조 형식 오류: '+key)
+            if fixed:
+                image = TOKEN.fullmatch(body.strip())
+                require(image and refs.get(image[2], {}).get('kind') == '그림' and len(chapter['title']) <= 14 and len(section['title']) <= 14 and len(refs[image[2]]['text']) <= 32,
+                        '고정형: 각 절에 그림 참조 하나, 장·절 제목 각 14자, 설명 32자 이하가 필요합니다.')
+            for match in TOKEN.finditer(body):
+                k = match[2]
+                if k in refs and k not in labels:
+                    kind = refs[k]['kind']
+                    require(kind in ('각주', '출처', '용어', '그림', '표', '코드'), '자료 유형을 확인하세요.')
+                    numbers[kind] += 1
+                    labels[k] = f'{kind} {numbers[kind]}'
+                    targets[k] = ('notes.xhtml' if kind in ('각주', '출처', '용어') else targets[key]) + f'#r{len(labels)}'
+    used = set()
+    for c, chapter in enumerate(chapters, 1):
+        heading = f"{c}장 {chapter['title']}"
+        block('chapter', heading)
+        links = []
+        for s, section in enumerate(chapter['sections'], 1):
+            name = targets[section['key']]
+            title = f"{c}.{s} {section['title']}"
+            links.append(f'<li><a href="{name}">{esc(title)}</a></li>')
+            block('section', title)
+            content = [f'<h1>{esc(heading)}</h1>' if s == 1 else '', f'<h{2 if s == 1 else 1}>{esc(title)}</h{2 if s == 1 else 1}>']
+            for line in section['body'].splitlines():
+                full = TOKEN.fullmatch(line.strip())
+                ref = refs.get(full[2]) if full else None
+                if ref and ref['kind'] in ('그림', '표', '코드') and full[2] not in used:
+                    k = full[2]
+                    require(full[1] == '@', '그림·표·코드는 [@키]로 표시하세요.')
+                    used.add(k)
+                    anchor = targets[k].split('#')[1]
+                    caption = labels[k]+' · '+ref['text']
+                    if ref['kind'] == '그림':
+                        files[anchor+'.png'] = png(ref['image'])
+                        item = f'<img src="{anchor}.png" alt="{esc(ref["text"])}"/>'
+                        block('image', caption, k)
+                    else:
+                        data = ref['value']
+                        require(data.strip(), '빈 표 또는 코드: '+k)
+                        if ref['kind'] == '코드':
+                            item = '<pre><code>'+esc(data)+'</code></pre>'
+                        else:
+                            rows = [row.split('|') for row in data.splitlines()]
+                            require(all(len(row) == len(rows[0]) for row in rows), '표의 열 수를 맞추세요: '+k)
+                            item = '<table><thead><tr>'+''.join('<th scope="col">'+esc(cell)+'</th>' for cell in rows[0])+'</tr></thead><tbody>'
+                            item += ''.join('<tr>'+''.join('<td>'+esc(cell)+'</td>' for cell in row)+'</tr>' for row in rows[1:])+'</tbody></table>'
+                        block('body', caption+'\n'+data)
+                    content.append(f'<figure id="{anchor}">{item}<figcaption>{esc(caption)}</figcaption></figure>')
+                    continue
+                parts, offset = [], 0
+                for match in TOKEN.finditer(line):
+                    marker, k = match.groups()
+                    require(k in targets, '끊어진 참조: '+k)
+                    note = refs.get(k, {}).get('kind') == '각주'
+                    require((marker == '^') == note, '각주 [^키]와 일반 참조 [@키]를 구분하세요: '+k)
+                    parts.append(esc(line[offset:match.start()]))
+                    attr = ''
+                    if targets[k].startswith('notes.'):
+                        link = f'back{targets[k].split("#")[1]}_{len(calls[k])}'
+                        calls[k].append(name+'#'+link)
+                        attr = f' id="{link}"' + (' epub:type="noteref" role="doc-noteref"' if note else '')
+                    parts.append(f'<a{attr} href="{targets[k]}">[{labels[k]}]</a>')
+                    offset = match.end()
+                parts.append(esc(line[offset:]))
+                content.append('<p>'+''.join(parts)+'</p>')
+                block('body', TOKEN.sub(lambda m: '['+labels[m[2]]+']', line))
+            page(name, title, ''.join(content))
+        toc.append(f'<li><a href="c{c}s1.xhtml">{esc(heading)}</a><ol>'+''.join(links)+'</ol></li>')
+    notes = []
+    for k in labels:
+        if k not in refs:
+            continue
+        ref = refs[k]
+        if k not in calls:
+            require(k in used, '그림·표·코드는 별도 행에 한 번 배치하세요: '+k)
+        detail = labels[k]+' · '+(ref['text']+' — ' if k in calls else '')+ref['source']
+        block('note', detail)
+        attr = ' epub:type="footnote" role="doc-footnote"' if ref['kind'] == '각주' else ''
+        backlinks = ''.join(f' <a href="{url}">본문 {i}로 돌아가기</a>' for i, url in enumerate(calls[k], 1))
+        notes.append(f'<aside id="{targets[k].split("#")[1]}"{attr}><p>{esc(detail)}{backlinks}</p></aside>' if k in calls else f'<p>{esc(detail)}</p>')
+    rights = ' · '.join(book[k] for k in ('title','author','edition','rights'))
+    require(not fixed or (len(rights) <= 100 and all(len(ref['source']) <= 60 for ref in refs.values())), '고정형 판권은 100자, 출처는 60자 이하로 줄이세요.')
+    page('nav.xhtml', '목차', '<nav epub:type="toc"><h1>목차</h1><ol>'+''.join(toc)+'<li><a href="notes.xhtml">주석과 판권</a></li></ol></nav>', False)
+    if not fixed:
+        spine.insert(1, 'nav.xhtml')
+    for start in range(0, max(len(notes), 1), 8 if fixed else max(len(notes), 1)):
+        page('notes.xhtml' if not start else f'notes{start}.xhtml', '주석과 판권', '<h1>주석과 판권</h1>'+''.join(notes[start:start+8] if fixed else notes)+'<p>'+esc(rights)+'</p>')
+    ids = {name: f'i{i}' for i, name in enumerate(files)}
+    manifest = []
+    for name, uid in ids.items():
+        mime = {'png':'image/png','css':'text/css','xhtml':'application/xhtml+xml'}[name.split('.')[-1]]
+        prop = {'cover.png':' properties="cover-image"','nav.xhtml':' properties="nav"'}.get(name, '')
+        manifest.append(f'<item id="{uid}" href="{name}" media-type="{mime}"{prop}/>')
+    order = ''.join(f'<itemref idref="{ids[name]}"/>' for name in spine)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    layout = 'pre-paginated' if fixed else 'reflowable'
+    files['package.opf'] = f'''<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="{lang}">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">{esc(book['ebookID'])}</dc:identifier>
+<dc:title>{esc(book['title'])}</dc:title><dc:creator>{esc(book['author'])}</dc:creator><dc:language>{lang}</dc:language>
+<dc:rights>{esc(book['rights'])}</dc:rights><dc:description>{esc(book['summary'])}</dc:description><dc:subject>{esc(book['category'])}</dc:subject>
+<meta property="dcterms:modified">{stamp}</meta><meta property="rendition:layout">{layout}</meta></metadata>
+<manifest>{''.join(manifest)}</manifest><spine>{order}</spine></package>'''
+    docs = {name: ET.fromstring(text) for name, text in files.items() if name.endswith(('.opf', '.xhtml'))}
+    for root in docs.values():
+        for node in root.iter():
+            url = node.get('href') or node.get('src')
+            if url:
+                dest, _, anchor = url.partition('#')
+                require(dest in files and (not anchor or docs[dest].find(f".//*[@id='{anchor}']") is not None), '끊어진 링크: '+url)
+    return files, blocks
+
+
+def check(path):
+    exe = next((Path(root)/'epubcheck' for root in ('/opt/homebrew/bin','/usr/local/bin','/usr/bin') if os.access(Path(root)/'epubcheck', os.X_OK)), None)
+    if not exe:
+        return False, False, 'EPUBCheck 미설치 · 구조만 검사했습니다. 배포할 수 없습니다.'
+    try:
+        result = subprocess.run([str(exe), str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                timeout=45, env=dict(os.environ, LANG='en_US.UTF-8', LC_ALL='en_US.UTF-8'))
+    except (OSError, subprocess.TimeoutExpired):
+        return False, False, 'EPUBCheck 실행 실패 또는 시간 초과'
+    report = result.stdout.decode('utf-8', 'replace')
+    return result.returncode == 0, bool(re.search(r'warning\s*\(|[1-9]\d*\s+warnings?\b|경고\s*\(', report, re.I)), report[:8000]
+
+
+def main():
+    try:
+        request = json.load(sys.stdin)
+        files, blocks = compile_book(request['book'], request['cover'])
+        path = Path(sys.argv[1])/'book.epub'
+        with zipfile.ZipFile(path, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr('mimetype', 'application/epub+zip', zipfile.ZIP_STORED)
+            archive.writestr('META-INF/container.xml', CONTAINER)
+            for name, data in files.items():
+                archive.writestr('EPUB/'+name, data)
+        passed, warning, report = check(path)
+        print(json.dumps(dict(blocks=blocks, passed=passed, warning=warning, report=report), ensure_ascii=False))
+    except ProofError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except (OSError, KeyError, IndexError, TypeError, ValueError, ET.ParseError, AttributeError):
+        print('원고 형식, 문자, 그림 또는 새 출력 폴더를 확인하세요.', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
