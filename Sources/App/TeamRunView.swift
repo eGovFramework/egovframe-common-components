@@ -1,0 +1,342 @@
+import SwiftUI
+
+private struct TeamRunSnapshot: Decodable {
+    struct Schedule: Decodable {
+        let id, owner: String
+        let last: Int
+        let conflict, active: Bool
+    }
+    struct Probe: Decodable { let slots, survivors: Int; let seconds: Double }
+    struct Entry: Decodable { let seq, at: Int; let title, taskID: String }
+    struct Job: Decodable {
+        let taskID, path, kind, owner, reason, status, tree, check, session, artifactDigest: String
+        let last, attempt, generation, cost, leaseUntil: Int
+    }
+    struct Run: Decodable {
+        let project, model, baseSHA, runID, revision, mode, sprint, device: String
+        let slots, concurrent, start, expires, budget, daily, dailySpent, reserve, spent, rate, retry: Int
+        let approved, alerts: Bool
+        let tasks: [Job]
+    }
+    let stopped, installed, persistent: Bool
+    let hermesLive: Bool?
+    let heartbeat, conflicts: Int
+    let device, notice: String
+    let capacity: Int?
+    let probes: [String:Probe]?
+    let schedules: [String:Schedule]
+    let runs: [Run]
+    let events: [Entry]
+    let comparison: [String:String]?
+    let samples: String
+}
+
+private func teamDate(_ seconds: Int) -> String {
+    seconds > 0 ? Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date:.abbreviated, time:.standard) : "없음"
+}
+
+private let teamKinds = ["diagnose":"진단", "docs":"문서 정정", "test":"테스트 추가"]
+private let teamModes = ["observe":"관찰", "propose":"제안", "auto":"승인 범위 자동 실행"]
+private let teamStates = ["waiting":"대기", "claimed":"선점", "running":"실행", "review":"검토 대기", "done":"완료", "hold":"승인 대기", "limit":"한도 정지", "daily":"일일 정지", "cancelled":"취소", "failed":"검증 실패"]
+
+struct TeamRunView: View {
+    @EnvironmentObject private var sprintStore: SprintStore
+    private typealias Run = TeamRunSnapshot.Run
+    private typealias Job = TeamRunSnapshot.Job
+    @ViewState private var board: TeamRunSnapshot?
+    @ViewState private var loading = false
+    @ViewState private var error = ""
+    @ViewState private var page = 0
+    @ViewState private var host = ""
+    @ViewState private var target = ""
+    @ViewState private var project = ""
+    @ViewState private var sprint = ""
+    @ViewState private var model = ""
+    @ViewState private var mode = "observe"
+    @ViewState private var paths = ""
+    @ViewState private var kind = "diagnose"
+    @ViewState private var slots = 4
+    @ViewState private var concurrent = 4
+    @ViewState private var budget = 0
+    @ViewState private var daily = 0
+    @ViewState private var requestNumber = 0
+    @ViewState private var rate = 1
+    @ViewState private var reserve = 1
+    @ViewState private var retry = false
+    @ViewState private var alerts = false
+    @ViewState private var start = Date()
+    @ViewState private var expires = Date().addingTimeInterval(3600)
+    @ViewState private var schedules = "[]"
+    @ViewState private var samples = ""
+    @ViewState private var confirmation = ""
+    @ViewState private var pending: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                TextField("SSH 별칭 · 비우면 이 Mac", text: $host).frame(maxWidth: 220)
+                Button("실행기 연결") { target = host; board = nil; send("status") }.disabled(loading)
+                if loading { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("새로 고침") { send("status") }.disabled(loading)
+                if board?.stopped == true {
+                    Button("정지 해제") { confirm("미완료 작업을 확인했습니까? 기존 승인은 복구되지 않습니다.") { send("resume") } }
+                } else {
+                    Button("전체 긴급 정지", role: .destructive) { send("stop", emergency:true) }.disabled(board == nil)
+                }
+            }
+            if let board {
+                Text("\(board.device)  ·  OMP \(board.installed ? "설치됨" : "없음")  ·  \(board.stopped ? "전체 정지" : "마지막 실행기 신호 " + teamDate(board.heartbeat))  ·  자원 상한 \(board.capacity.map(String.init) ?? "측정 전")  ·  파일 충돌 \(board.conflicts)").font(.caption)
+                if !board.notice.isEmpty { Text(board.notice).foregroundStyle(.orange) }
+            }
+            if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            Picker("보기", selection: $page) {
+                Text("가동 현황").tag(0); Text("작업 계약").tag(1); Text("봇 · 예약").tag(2)
+                Text("아침 보고").tag(3); Text("호환성 시험").tag(4)
+            }.pickerStyle(.segmented).labelsHidden()
+            ScrollView {
+                if let board {
+                    VStack(alignment: .leading, spacing: 14) {
+                        switch page {
+                        case 1: contract
+                        case 2: roles(board)
+                        case 3: briefing(board)
+                        case 4: compatibility(board)
+                        default: dashboard(board)
+                        }
+                    }.frame(maxWidth:.infinity, alignment:.leading).textSelection(.enabled).padding(4)
+                }
+            }
+        }.padding()
+        .alert("범위 확인", isPresented: Binding(get:{ pending != nil }, set:{ if !$0 { pending = nil } })) {
+            Button("취소", role:.cancel) { pending = nil }
+            Button("확인") { let work = pending; pending = nil; work?() }
+        } message: { Text(confirmation) }
+        .task {
+            send("status")
+            while !Task.isCancelled {
+                do { try await Task.sleep(for:.seconds(4)) } catch { return }
+                if !loading && board?.runs.contains(where: { $0.approved && $0.tasks.contains { ["waiting","claimed","running"].contains($0.status) } }) == true { send("status") }
+            }
+        }
+    }
+
+    private var contract: some View {
+        GroupBox("마루 · 실행 계약 / 하루 · 읽기 전용 검토") {
+            VStack(alignment:.leading, spacing:12) {
+                Picker("권한", selection:$mode) { ForEach(["observe", "propose", "auto"], id:\.self) { Text(teamModes[$0]!).tag($0) } }
+                TextField("지정 기기의 Git 저장소 절대 경로", text:$project)
+                HStack {
+                    TextField("스프린트 · 사건 ID", text:$sprint)
+                    Menu("작업에서 연결") {
+                        ForEach(sprintStore.data.tasks.filter { $0.status != "완료" }) { task in
+                            Button(task.title) {
+                                sprint=task.id.uuidString
+                                if !task.project.isEmpty { project=task.project }
+                                if let block=sprintStore.data.blocks.filter({ $0.taskID==task.id && $0.status=="예약" && $0.start>Date() }).min(by:{ $0.start<$1.start }) {
+                                    start=block.start
+                                    expires=block.end
+                                }
+                            }
+                        }
+                    }.disabled(sprintStore.data.tasks.allSatisfy { $0.status=="완료" })
+                }
+                if let linked=sprintStore.data.tasks.first(where: { $0.id.uuidString==sprint }) {
+                    Text(linked.title+" · 작업과 시각만 참조합니다. 자료·본문은 전송하지 않으며 이후 예약 변경은 별도로 검토하세요.").font(.caption)
+                }
+                TextField("기기에 저장된 Ollama 모델 (127.0.0.1:11434)", text:$model)
+                Picker("등록 유형", selection:$kind) { ForEach(["diagnose", "docs", "test"], id:\.self) { Text(teamKinds[$0]!).tag($0) } }
+                Text("HEAD 기준 공개 텍스트 · 한 줄에 파일 하나 (24 KB 이하). 경로 앞에 docs: 또는 test: 를 붙여 유형을 섞을 수 있습니다.").font(.caption)
+                TextEditor(text:$paths).font(.body.monospaced()).frame(minHeight:72).border(.secondary.opacity(0.3))
+                HStack {
+                    Picker("OMP", selection:$slots) { ForEach([4,6,8], id:\.self) { Text("\($0)개").tag($0) } }.frame(width:150)
+                    Stepper("모델 동시 요청 \(concurrent)", value:$concurrent, in:1...8)
+                    Toggle("유실 시 한 번 재배정", isOn:$retry)
+                }
+                HStack {
+                    Text("호출당 배정액"); TextField("원", value:$rate, format:.number)
+                    Text("총 한도"); TextField("원", value:$budget, format:.number)
+                    Text("일일"); TextField("원", value:$daily, format:.number)
+                    Text("예비량"); TextField("원", value:$reserve, format:.number)
+                }
+                Text("원 단위 내부 비용 상한입니다. 실패와 재시도도 차감합니다. 외부 유료 모델·명령·하위 에이전트·원격 게시 금지.").font(.caption)
+                DatePicker("근무 시작", selection:$start)
+                DatePicker("승인 만료 (최대 7일)", selection:$expires)
+                Toggle("승인 대기·유실·긴급 정지를 운영 알림으로 전달", isOn:$alerts)
+                Button("계약 작성 · 실행 전 검토") {
+                    let jobs = paths.split(separator:"\n").map { line -> [String:String] in
+                        let pair = line.split(separator:":", maxSplits:1)
+                        return pair.count == 2 ? ["kind":String(pair[0]), "path":String(pair[1])] : ["kind":kind, "path":String(line)]
+                    }
+                    send("register", ["project":project, "sprint":sprint, "mode":mode, "model":model, "tasks":jobs, "slots":slots, "concurrent":concurrent, "budget":budget, "daily":daily, "rate":rate, "reserve":reserve, "retry":retry ? 1 : 0, "alerts":alerts, "start":Int(start.timeIntervalSince1970), "expires":Int(expires.timeIntervalSince1970)])
+                }.buttonStyle(.borderedProminent).disabled(loading || paths.isEmpty || project.isEmpty || model.isEmpty)
+            }.padding(6)
+        }
+    }
+
+    @ViewBuilder private func dashboard(_ data:TeamRunSnapshot) -> some View {
+        if data.runs.isEmpty {
+            ContentUnavailableView("배정된 작업 없음", systemImage:"person.3", description:Text("봇 · 예약에서 기존 실행자를 대조한 뒤 작업 계약을 작성하세요."))
+        }
+        ForEach(data.runs, id:\.runID) { run in
+            GroupBox {
+                VStack(alignment:.leading, spacing:9) {
+                    Text("\(run.project)  ·  \(run.sprint)").font(.headline)
+                    Text("\(run.baseSHA)\n\(run.device) · \(teamModes[run.mode] ?? run.mode) · \(run.model) · OMP \(run.slots)개 / 동시 \(run.concurrent)개 · 재시도 \(run.retry)회")
+                    Text("\(teamDate(run.start)) ~ \(teamDate(run.expires)) · 호출당 \(run.rate)원 · \(run.spent)/\(run.budget)원 · 예비 \(run.reserve)원")
+                    Text("오늘 \(run.dailySpent)/\(run.daily)원 · \(run.alerts ? "운영 알림 켜짐" : "운영 알림 꺼짐")")
+                    Button("조건 복사 · 새 계약") {
+                        project = run.project; sprint = run.sprint; model = run.model
+                        slots = run.slots; concurrent = run.concurrent; daily = run.daily
+                        budget = run.budget; rate = run.rate; reserve = run.reserve
+                        retry = run.retry > 0; alerts = run.alerts; mode = run.mode
+                        start = Date(); expires = start.addingTimeInterval(3600)
+                        paths = run.tasks.filter { $0.status != "done" }.map { "\($0.kind):\($0.path)" }.joined(separator:"\n")
+                        page = 1
+                    }
+                    if run.mode == "auto" {
+                        if run.approved { Button("이번만 중지") { act("pause", run) } }
+                        else { Button("범위 승인 후 계속") {
+                            confirm("\(run.device)에서 공개 사본 \(run.tasks.count)개를 로컬 모델 \(run.model)에 보냅니다. \(run.budget)원 한도 · \(teamDate(run.expires)) 만료. 앱 종료 후에도 실행됩니다. 비밀이나 고객 자료가 없습니까?") { act("approve", run) }
+                        }.disabled(data.stopped || loading) }
+                    } else if run.mode == "propose" {
+                        Text("마루 제안 · 독립 작업 \(min(run.slots, run.concurrent, run.tasks.count, (run.budget-run.reserve)/run.rate))개부터 시작하고 하루 검토 뒤 직접 승인하세요.")
+                    }
+                    ForEach(run.tasks, id:\.taskID) { task in job(task, run) }
+                }.frame(maxWidth:.infinity, alignment:.leading).padding(5)
+            }
+        }
+        DisclosureGroup("실행 기록 · 읽기 전용") {
+            ForEach(data.events.reversed(), id:\.seq) { event in
+                Text("#\(event.seq) · \(teamDate(event.at)) · \(event.taskID.prefix(8)) \(event.title)").frame(maxWidth:.infinity, alignment:.leading)
+            }
+        }
+    }
+
+    @ViewBuilder private func job(_ task:Job, _ run:Run) -> some View {
+        Divider()
+        HStack {
+            Text(teamStates[task.status] ?? task.status).bold()
+            Text("\(teamKinds[task.kind] ?? task.kind) · \(task.path)")
+            Spacer()
+            if ["claimed","running","waiting","hold","limit","daily"].contains(task.status) { Button("중지") { act("cancel",run,task) } }
+            if ["failed","hold","cancelled"].contains(task.status) && task.attempt <= run.retry { Button("재배정") { act("retry",run,task) } }
+            if task.status == "review" {
+                Button("수정 요청") { act("reject",run,task) }
+                Button("검토 완료") { confirm("보고서와 변경을 직접 확인했습니까? 원본 반영·게시·병합은 하지 않습니다.") { act("accept",run,task) } }
+            }
+        }
+        Text("\(task.reason) · \(task.cost)원 · \(teamDate(task.last)) · 세대 \(task.generation) · 담당 \(task.owner.isEmpty ? "없음" : String(task.owner.prefix(8)))").font(.caption)
+        if !task.tree.isEmpty {
+            DisclosureGroup("작업 트리 · 검증 근거") {
+                Text("\(task.tree)\n작업 \(task.taskID) · 세션 \(task.session)\n임대 만료 \(teamDate(task.leaseUntil))\n\(task.check) \(task.artifactDigest)").font(.caption.monospaced())
+                if target.isEmpty { Button("격리 폴더 열기") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:task.tree)]) } }
+            }
+        }
+    }
+
+    @ViewBuilder private func roles(_ data:TeamRunSnapshot) -> some View {
+        Text("마루 · 운영 / 하루 · 독립 검사").font(.headline)
+        Text("실행 기기·허용 프로젝트·근무 시간·모델·예산은 계약별로 고정합니다. 마루는 등록 작업만 배정하고 하루는 해시와 구문만 검사합니다. 두 역할 모두 자체 승인이나 임의 명령은 불가능합니다.")
+        Button(data.persistent ? "로그인 후 자동 복구 끄기" : "로그인 후 자동 복구 등록") {
+            confirm("\(data.device)의 LaunchAgent 설정을 변경합니다. 유효한 계약만 복구하며 다른 기기로 넘기지 않습니다.") { send("persist", ["enable":!data.persistent]) }
+        }
+        Divider()
+        Text("Hermes 읽기 전용 예약 대조").font(.headline)
+        HStack {
+            Button("설치 판본 확인 · 예약 읽기") { send("hermes") }.disabled(loading)
+            Text(data.hermesLive == true ? "CLI 연동 · 실행 중 주기적 대조" : "수동 사본 모드").font(.caption)
+        }
+        Text("브리핑과 무과금 RPC 2개 시험은 인계한 항목만 실행기 현지 시각 오전 7시부터 하루 한 번 처리합니다.").font(.caption)
+        Text("설치본에서 확인한 예약을 JSON 배열로 입력하세요. 예: [{\"kind\":\"queue\",\"id\":\"job-1\",\"last\":0,\"active\":true}] · kind는 queue / benchmark / briefing, last는 Unix 초입니다. 기존 예약이 전혀 없을 때만 []를 사용하세요.").font(.caption)
+        TextEditor(text:$schedules).font(.body.monospaced()).frame(height:75)
+        Button("대조 · 기존 실행자 우선") { importRows(schedules, key:"rows", action:"reconcile") }
+        ForEach(["queue","benchmark","briefing"], id:\.self) { key in
+            if let row = data.schedules[key] {
+                HStack {
+                    Text(["queue":"OMP 대기열", "benchmark":"일일 벤치마크", "briefing":"브리핑"][key]!)
+                    Text("\(row.id) · \(teamDate(row.last)) · \(row.active ? "기존 시스템 담당" : row.owner == "team" ? "WorkBench 담당" : "관찰만")")
+                    if row.conflict { Text("중복").foregroundStyle(.red) }
+                    Spacer()
+                    if !row.active && !row.conflict {
+                        Button(row.owner == "team" ? "반납" : "인계") {
+                            confirm("기존 배정 중단과 마지막 처리 시각을 확인했습니까? 중복 실행하지 마세요.") {
+                                send("handover", ["kind":key, "id":row.id, "last":row.last, "owner":row.owner == "team" ? "observe" : "team", "stopped":true])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func briefing(_ data:TeamRunSnapshot) -> some View {
+        Text("하루 · 스프린트별 보고").font(.headline)
+        ForEach(data.runs, id:\.runID) { run in
+            let done = run.tasks.filter { $0.status == "done" }.count
+            let failed = run.tasks.filter { $0.status == "failed" }.map(\.path)
+            let pending = run.tasks.filter { ["hold","review","limit"].contains($0.status) || (!run.approved && $0.status == "waiting") }.map(\.path)
+            Text(run.sprint.isEmpty ? run.project : run.sprint).bold()
+            Text("완료 \(done)/\(run.tasks.count) · 검증 실패 \(failed.isEmpty ? "없음" : failed.joined(separator:", "))\n결정 필요 \(pending.isEmpty ? "없음" : pending.joined(separator:", "))\n남은 비용 \(run.budget-run.spent)원 (예비 \(run.reserve)원) · 다음 일정 \(run.approved && run.tasks.contains { $0.status == "waiting" } ? teamDate(run.start) : "없음")")
+            Divider()
+        }
+    }
+
+    @ViewBuilder private func compatibility(_ data:TeamRunSnapshot) -> some View {
+        Text("직접 실행 · 무과금 RPC 수명 시험").font(.headline)
+        Text("독립 프로세스를 열고 하나만 취소한 뒤 나머지 세션 ID와 대화가 그대로인지 확인합니다. 모델 작업 비교와 별개입니다.")
+        ForEach([2,4,6,8], id:\.self) { n in
+            HStack {
+                Button("\(n)개 시험") { send("probe", ["slots":n]) }.disabled(loading)
+                if let result = data.probes?[String(n)] { Text("\(result.seconds, specifier:"%.2f")초 · 1개 취소 · \(result.survivors)개 유지 · 0원") }
+            }
+        }
+        Divider()
+        Text("Agensh + OMP · 별도 Linux 시험 환경 전용").font(.headline)
+        Text("ACP 권한 거부·취소·교체 확인 전에는 사용하지 않습니다. 같은 기준과 백로그의 직접/Agensh 4·6·8개 결과를 각각 3회씩 JSON 배열로 가져오세요.")
+        DisclosureGroup("직접 실행 측정값 · 완료한 8건 이상 묶음") {
+            Text("감사 후 unauthorized(무단 전송)·duplicates(중복 반영)·merges(미승인 병합)의 null을 실제 건수로 채우세요. Agensh 기록에는 acp 검사 결과가 필요합니다.")
+            Text(data.samples).font(.caption.monospaced()).textSelection(.enabled)
+        }
+        TextEditor(text:$samples).font(.body.monospaced()).frame(height:90)
+        Button("비용·수락률·중앙값 비교") { importRows(samples, key:"samples", action:"compare") }
+        if let comparison = data.comparison {
+            ForEach(comparison.keys.sorted(), id:\.self) { key in Text("\(key)개 · \(comparison[key] ?? "")") }
+        } else { Text("호환성 검증 대기 · 직접 실행만 허용").foregroundStyle(.secondary) }
+    }
+
+    private func importRows(_ text:String, key:String, action:String) {
+        guard let rows = try? JSONSerialization.jsonObject(with:Data(text.utf8)) as? [[String:Any]] else { error = "JSON 배열을 확인하세요."; return }
+        send(action, [key:rows])
+    }
+
+    private func confirm(_ message:String, _ work:@escaping () -> Void) { confirmation = message; pending = work }
+
+    private func act(_ name:String, _ run:Run, _ task:Job? = nil) {
+        var request:[String:Any] = ["runID":run.runID, "revision":run.revision, "baseSHA":run.baseSHA]
+        if let task { request["taskID"] = task.taskID; request["generation"] = task.generation }
+        send(name, request)
+    }
+
+    @MainActor private func send(_ action:String, _ body:[String:Any] = [:], emergency:Bool = false) {
+        guard !loading || emergency else { return }
+        var request = body
+        request["actor"] = "user"; request["remote"] = target
+        guard let data = try? JSONSerialization.data(withJSONObject:request) else { error = "입력 형식 확인 필요"; return }
+        let input = String(decoding:data, as:UTF8.self)
+        requestNumber += 1
+        let number = requestNumber
+        loading = true
+        error = ""
+        Task {
+            defer { if number == requestNumber { loading = false } }
+            do {
+                let reply = try await Task.detached(priority:.utility) { try queryData("team-run", [action], input:input) }.value
+                guard number == requestNumber else { return }
+                if let fault = try? JSONDecoder().decode([String:String].self, from:reply), let message = fault["error"] { error = message; return }
+                board = try JSONDecoder().decode(TeamRunSnapshot.self, from:reply)
+                if action == "register" { page = 0 }
+            } catch { if number == requestNumber { self.error = "실행기 응답 오류 · \(error.localizedDescription)" } }
+        }
+    }
+}
