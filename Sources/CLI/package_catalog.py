@@ -323,16 +323,25 @@ def review(context, names):
     rows = catalog_rows(context, 'personal', names)
     for row in rows:
         key = row['id']
+        dependencies = ['mise'] if key == 'omp' else []
         if key in dev.STORE:
-            mas = w.BREW.parent/'mas'
-            route = 'store' if row['state'] == 'missing' and os.access(mas, os.X_OK) and w.CELLAR/'mas' in mas.resolve().parents else 'hold'
+            route = 'hold'
+            if row['state'] == 'missing':
+                mas = w.BREW.parent/'mas'
+                resolved = mas.resolve() if mas.is_file() and os.access(mas, os.X_OK) else None
+                if resolved and resolved.parent.parent.parent == w.CELLAR/'mas' and resolved.parts[-2:] == ('bin', 'mas'):
+                    route = 'store'
+                    dependencies = ['mas '+resolved.parent.parent.name]
+                else:
+                    dependencies = ['mas']
+                    row['status'] = 'Homebrew mas 설치 확인 후 다시 검토하세요.'
         elif key == 'omp' and row['status'] == 'mise 필요' and 'mise' in names and row['declared']:
             route = 'install'
         elif 'install' in row['actions'] or (key in dev.EXTRA and row['status'] == '설치 가능'):
             route = 'terminal' if key in dev.ADMIN else 'install'
         else:
             route = 'hold'
-        row.update(route=route, dependencies=['mise'] if key == 'omp' else [], release='', license='미확인')
+        row.update(route=route, dependencies=dependencies, release='', license='미확인')
     metadata = brew_metadata(rows)
     for row in rows:
         key = row['id']
@@ -412,21 +421,25 @@ def apply_selection(op, name, token):
         if manual and op == 'apply':
             request = uuid.uuid4().hex
             ops.save(approval_record(name), dict(id=request, status='waiting'))
-            result = open_terminal(['personal', 'custom', name, token+'.'+request])
+            try:
+                result = open_terminal(['personal', 'custom', name, token+'.'+request])
+            except (OSError, ValueError):
+                ops.save(approval_record(name), dict(id=request, status='failed'))
+                raise
             return dict(result, request=request)
         execute = install_extra if name in dev.EXTRA else change_cask if step['kind'] == 'cask' else w.change
         try:
             w.logged_change(context[0], 'install', name, execute)
+            if name not in dev.EXTRA:
+                result = describe(context, 'personal', name)
+                require(result['state'] == 'installed' and result['status'] in ('MARU 관리', 'Homebrew 관리'),
+                        '설치 후 대상 확인 실패')
         except (OSError, ValueError):
             if manual and name not in dev.STORE:
                 ops.save(approval_record(name), dict(id=request, status='failed'))
             raise
         if manual:
             ops.save(approval_record(name), dict(id=request, status='completed'))
-        if name not in dev.EXTRA:
-            result = describe(context, 'personal', name)
-            require(result['state'] == 'installed' and result['status'] in ('MARU 관리', 'Homebrew 관리'),
-                    '설치 후 대상 확인 실패')
         return dict(message=name+' 설치 확인 완료')
 
 

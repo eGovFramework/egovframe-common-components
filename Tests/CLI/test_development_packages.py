@@ -64,9 +64,20 @@ class DevelopmentPackagesTests(unittest.TestCase):
                 self.assertEqual((row['source'], row['route']), ('external', 'hold'))
             self.assertEqual(inv.describe('font-pretendard-std', '')['state'], 'missing')
 
+    def test_office_apps_without_product_receipts_are_not_retry_targets(self):
+        names = ['microsoft-word', 'microsoft-excel', 'microsoft-powerpoint']
+        for name in names:
+            self.app(dev.APPS[name])
+        with patch.object(dev, 'probe', return_value=['com.microsoft.autoupdate']), \
+                patch.object(w, 'run', side_effect=AssertionError('unexpected brew call')):
+            for row in self.review(*names):
+                self.assertEqual((row['state'], row['route']), ('unknown', 'hold'))
+                self.assertIn('영수증', row['status'])
+
     def test_xcode_needs_store_identity_and_a_separate_mas_approval(self):
         (self.root/'bin/xcode-select').touch(mode=0o755)
-        self.assertEqual(self.review('497799835')[0]['route'], 'hold')
+        missing = self.review('497799835')[0]
+        self.assertEqual((missing['route'], missing['dependencies']), ('hold', ['mas']))
         binary = w.CELLAR/'mas/2/bin/mas'
         binary.parent.mkdir(parents=True)
         binary.touch(mode=0o755)
@@ -78,6 +89,22 @@ class DevelopmentPackagesTests(unittest.TestCase):
         with patch.object(dev, 'probe', side_effect=[[str(app)], ['497799835']]):
             row = self.review('497799835')[0]
             self.assertEqual((row['state'], row['route']), ('installed', 'hold'))
+
+    def test_store_approval_is_bound_to_reviewed_mas_version(self):
+        name = '497799835'
+        mas = self.root/'bin/mas'
+        for version in ('2', '3'):
+            binary = w.CELLAR/'mas'/version/'bin/mas'
+            binary.parent.mkdir(parents=True)
+            binary.touch(mode=0o755)
+            mas.symlink_to(binary)
+            if version == '2':
+                token = self.review(name)[0]['token']
+                mas.unlink()
+        with patch.object(catalog, 'open_terminal') as terminal:
+            with self.assertRaisesRegex(ValueError, '다시 검토'):
+                catalog.command(['apply', 'personal', 'custom', name, token])
+            terminal.assert_not_called()
 
     def test_mas_rejection_stays_pending_without_purchase_or_login(self):
         binary = w.CELLAR/'mas/2/bin/mas'
@@ -134,6 +161,25 @@ class DevelopmentPackagesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '만료'):
                 catalog.command(args)
             change.assert_not_called()
+
+    def test_failed_terminal_launch_revokes_request_before_retry(self):
+        name = 'zoom'
+        info = dict(casks=[dict(tap='homebrew/cask', token=name, version='1')])
+        with patch.object(w, 'run', return_value=json.dumps(info)), \
+                patch.object(catalog, 'open_terminal', side_effect=[OSError('launch failed'), {}]), \
+                patch.object(catalog.sys.stdin, 'isatty', return_value=True), patch('builtins.input') as prompt:
+            token = self.review(name)[0]['token']
+            args = ['apply', 'personal', 'custom', name, token]
+            with self.assertRaises(OSError):
+                catalog.command(args)
+            failed = catalog.approval(name)
+            self.assertEqual(failed['status'], 'failed')
+            with self.assertRaisesRegex(ValueError, '만료'):
+                catalog.command(['terminal', 'personal', 'custom', name, token+'.'+failed['id']])
+            prompt.assert_not_called()
+            retry = catalog.command(args)
+            self.assertNotEqual(failed['id'], retry['request'])
+            self.assertEqual(catalog.approval(name), dict(id=retry['request'], status='waiting'))
 
     def test_dependencies_and_external_changes_invalidate_previous_approval(self):
         info = dict(casks=[dict(tap='homebrew/cask', token='codex', version='1', depends_on={'formula': ['ripgrep']})])

@@ -194,6 +194,8 @@ class Inventory:
             version = Path(path).resolve().relative_to(cellar).parts[0]
         if limited or (not path and installed):
             state, status = 'unknown', '확인 제한 · 기존 설치 또는 기록 확인 필요'
+            if path and key in RECEIPTS:
+                status = '확인 제한 · 앱 있음 · 제품 설치 영수증 미확인'
         elif path:
             state, status = 'installed', 'App Store 관리' if store else 'Homebrew 관리' if version and (key not in CLI or path == target) else '외부 관리'
         else:
