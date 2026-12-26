@@ -15,6 +15,29 @@ import Testing
         #expect(throws: KnowledgeIssue.self) { try q.decode(#"{"explanation":"실행","citations":[],"changes":[]}"#) }
     }
 
+    @Test func ruleOnlyExplanationAcceptsAbsentReferencesButNeverInventsSources() throws {
+        let api = SprintModelTarget(id: "nvidia/demo", label: "NIM", location: "외부 API", approval: "approved")
+        let q = try ExpertExplanationRequest(report: report([]), target: api, project: project, selected: [])
+        for answer in ["```json\n{\"explanation\":\"확인 필요\"}\n```", #"{"explanation":"확인 필요","citations":null}"#] {
+            let result = try q.decode(answer)
+            #expect(result.text == "확인 필요")
+            #expect(result.citations.isEmpty)
+        }
+        for invalid in [reply, #"{"explanation":"   "}"#, #"{"explanation":"실행","changes":[]}"#,
+                        #"{"explanation":"확인","citations":"1"}"#] {
+            #expect(throws: KnowledgeIssue.self) { try q.decode(invalid) }
+        }
+    }
+
+    @Test func selectedEvidenceRequiresExplicitValidCitationArray() throws {
+        let selected = item("검사 실패")
+        let q = try ExpertExplanationRequest(report: report([selected]), target: remote, project: project, selected: [selected])
+        #expect(throws: KnowledgeIssue.self) { try q.decode(#"{"explanation":"확인"}"#) }
+        for invalid in ["null", "[0]", "[2]", "[1,1]", "[true]", #"["1"]"#] {
+            #expect(throws: KnowledgeIssue.self) { try q.decode("{\"explanation\":\"확인\",\"citations\":\(invalid)}") }
+        }
+    }
+
     private func item(_ text: String, policy: KnowledgePolicy = .any) -> KnowledgeEvidence {
         KnowledgeEvidence(hit: KnowledgeHit(sourceID: UUID(), documentID: UUID(), relative: "private/log.txt", revision: "private-revision",
                                             location: "13행", text: text, offset: 9), sourceName: "비공개 저장소", policy: policy)
@@ -29,6 +52,31 @@ import Testing
                                            reference: ExpertReference($0)) }
         return ExpertReport(id: UUID(), target: target, rules: ExpertRules(domain: .release, rules: [rule]), date: date,
                             verdict: .blocked, findings: [ExpertFinding(rule: rule, state: .fail, reason: "/Users/private", facts: facts)], previous: nil)
+    }
+
+    @Test func nonBlockingFindingsCannotReopenAPassingVerdict() throws {
+        for domain in [ExpertDomain.development, .release] {
+            var rules = ExpertEngine.rules(domain)
+            rules.rules[1].required = false
+            rules.rules[2].required = false
+            let target = ExpertTarget(domain: domain, project: "demo", projectID: "demo", commit: "", build: "", environment: "")
+            let findings = zip(rules.rules, [ExpertState.pass, .fail, .unknown]).map {
+                ExpertFinding(rule: $0, state: $1, reason: "", facts: [])
+            }
+            let snapshot = ExpertReport(id: UUID(), target: target, rules: rules, date: Date(),
+                                        verdict: domain == .release ? .ready : .satisfied, findings: findings, previous: nil)
+            let request = try ExpertExplanationRequest(report: snapshot, target: local, project: "", selected: [])
+            for rule in rules.rules.dropFirst() {
+                let answer = try request.decode("{\"explanation\":\"\(rule.id)\",\"citations\":[]}")
+                #expect(answer.text.contains(rule.title))
+                #expect(answer.text.contains(rule.action))
+            }
+            for invalid in [rules.rules[0].id, "전체 기준 충족 여부가 불확실합니다.", "\(rules.rules[1].id) · 보류"] {
+                #expect(throws: KnowledgeIssue.self) {
+                    try request.decode("{\"explanation\":\"\(invalid)\",\"citations\":[]}")
+                }
+            }
+        }
     }
 
     @Test func modelSeesOnlyCatalogSummaryAndExplicitSelection() throws {
