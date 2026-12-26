@@ -16,8 +16,11 @@ struct BookmarkWorkspace: View {
     @ViewState private var message = ""
     @ViewState private var draft: BookmarkDraft?
     @ViewState private var review: BookmarkReview?
-    @ViewState private var restoring = false
-    @ViewState private var backupFiles: [URL] = []
+    private struct RestoreRequest: Identifiable {
+        let id = UUID()
+        let files: [URL]
+    }
+    @ViewState private var restoreRequest: RestoreRequest?
     @ViewState private var editing: BookmarkEdit?
     private let disk = BookmarkDisk()
     private var profile: BookmarkProfile? { library.profiles.first { $0.id == profileID } }
@@ -54,8 +57,8 @@ struct BookmarkWorkspace: View {
                 try save { try $0.put(value) }; choose(value.id)
             }
         }
-        .sheet(isPresented: $restoring) {
-            BookmarkRestorePanel(files: backupFiles, disk: disk) { saved, id in
+        .sheet(item: $restoreRequest) { request in
+            BookmarkRestorePanel(files: request.files, disk: disk) { saved, id in
                 try save { library in
                     var target = library.profiles.first { $0.id == saved.id } ?? BookmarkProfile(id: saved.id, browser: saved.browser, name: saved.name, scope: saved.scope, work: saved.work, entries: [])
                     try target.restore(saved, item: id); try library.put(target)
@@ -81,8 +84,8 @@ struct BookmarkWorkspace: View {
             }.fixedSize()
             Button("백업·복원…") {
                 perform {
-                    backupFiles = FileManager.default.fileExists(atPath: disk.directory.path) ? try disk.backups() : []
-                    restoring = true
+                    let files = FileManager.default.fileExists(atPath: disk.directory.path) ? try disk.backups() : []
+                    restoreRequest = RestoreRequest(files: files)
                 }
             }
             Button("다시 읽기", systemImage: "arrow.clockwise") { load() }.labelStyle(.iconOnly)
