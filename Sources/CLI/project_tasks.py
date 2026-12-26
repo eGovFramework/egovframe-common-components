@@ -1,4 +1,4 @@
-"""Project tasks: bounded local reads, approved private edits and opt-in GitHub queries."""
+"""Project tasks: local inventory and explicitly requested forge operations."""
 import fcntl
 import hashlib
 import itertools
@@ -466,6 +466,12 @@ def command(args):
     require(group in portfolio.GROUPS and folder.is_dir() and folder.resolve()==folder
             and any(portfolio.path_key(p)==portfolio.path_key(folder) and p.samefile(folder)
                     for _,p in portfolio.candidates([group])), '프로젝트 목록의 폴더를 선택하세요.')
+    if action.startswith('forge-'):
+        import forge
+        require(extra == (['--approve'] if action == 'forge-publish' else []), '게시 승인을 확인하세요.')
+        raw = sys.stdin.buffer.read(131073)
+        require(len(raw) <= 131072, '요청은 128 KiB 이하로 줄이세요.')
+        return forge.command(folder, action, json.loads(raw))
     if action == 'github' and extra:
         return github(folder, extra[0])
     if action == 'save':

@@ -60,13 +60,13 @@ private struct ProjectTaskPanel: View {
     var body: some View {
         Section {
             actions
-            WBNotice("등록한 작업은 이 Mac의 MARU에만 저장됩니다. 원본과 GitHub는 읽기 전용입니다.", symbol:"lock")
+            WBNotice("작업 등록은 이 Mac에만 저장됩니다. 원격 기여는 별도 조회와 게시 승인이 필요합니다.", symbol:"lock")
             if !error.isEmpty && !editing {
                 WBNotice(error,symbol:"exclamationmark.triangle",tint:.orange).textSelection(.enabled)
             }
             if let local {
                 if !project.personalAllowed || local.repo.isEmpty {
-                    WBNotice("GitHub 조회는 github.com origin이 있는 개인 프로젝트에서만 가능합니다.", symbol:"lock")
+                    WBNotice("GitHub 빠른 조회는 github.com origin이 있는 개인 프로젝트 전용입니다. 다른 원격은 기여 화면에서 선택하세요.", symbol:"lock")
                 } else {
                     HStack {
                         Text(verbatim:local.repo).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
@@ -88,6 +88,7 @@ private struct ProjectTaskPanel: View {
                 if remote?.repo != fresh.repo { remote = nil }
             }
         }
+        ForgePanel(project: project, navigate: navigate)
         if let local {
             Section {
                 taskList(remote.map { local.rows + $0.rows } ?? local.rows)

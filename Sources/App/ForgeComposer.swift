@@ -1,0 +1,181 @@
+import SwiftUI
+
+struct ForgeSubmission: Identifiable {
+    let id = UUID()
+    let request: ForgeRequest
+    let info: ForgeInfo
+    let project: String
+    let item: ForgeItem?
+    let intent: String
+
+    var label: String {
+        switch request.operation {
+        case "issue": return "이슈 게시"
+        case "draft": return info.github ? "Draft PR 게시" : "Draft MR 게시"
+        case "release": return "기존 태그에 릴리즈 초안 생성"
+        case "retry": return "실패 작업 재실행"
+        case "label": return "GitLab 보드 라벨 변경"
+        case "wiki": return "Wiki 변경 게시"
+        default: return "댓글 게시"
+        }
+    }
+}
+
+private struct ForgePreview: Decodable {
+    let ticket, before, route, method, preview: String
+}
+
+private struct ForgeReceipt: Decodable { let message: String }
+private struct ForgeWiki: Decodable { let version, content, title: String }
+
+struct ForgeComposer: View {
+    let submission: ForgeSubmission
+    let published: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var query = ForgeRequest()
+    @ViewState private var preview: ForgePreview?
+    @ViewState private var busy = false
+    @ViewState private var warning = ""
+    @ViewState private var approve = false
+    @ViewState private var form = "버그"
+    @ViewState private var base: ForgeWiki?
+    @ViewState private var latest: ForgeWiki?
+
+    private var operation: String { submission.request.operation }
+    private var template: String {
+        switch operation {
+        case "issue":
+            switch form {
+            case "기능": return "## 해결할 문제\n\n## 제안\n\n## 대안과 영향\n"
+            case "문서": return "## 문서 위치\n\n## 현재 안내\n\n## 변경 제안\n"
+            default: return "## 재현 단계\n\n## 기대 결과\n\n## 실제 결과\n\n## 환경\n"
+            }
+        case "draft": return "## 변경 요약과 관련 이슈\n\n## 실행한 검사와 미실행 사유\n\n## 문서·화면 변경\n\n## 호환성 및 복구 방법\n\n## 검토 요청 사항\n"
+        default: return ""
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            WBSectionTitle(submission.label, symbol: "paperplane")
+            ForgeDirection(info: submission.info)
+            if let item = submission.item { Text(verbatim: item.title + " · " + item.detail).textSelection(.enabled) }
+            if let preview {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(verbatim: preview.before)
+                        Text(verbatim: preview.method + " " + preview.route).fontWeight(.medium)
+                        Text(verbatim: preview.preview).font(.body.monospaced())
+                    }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                WBNotice("5분 동안 한 번만 승인할 수 있습니다. 응답이 없으면 공식 화면에서 먼저 확인하세요.")
+            } else { editor }
+            if !warning.isEmpty { WBNotice(warning, tint: .orange) }
+            HStack {
+                Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                if preview != nil {
+                    Button("수정") { preview = nil; query.reviewed = false }
+                    Button(submission.label + "…") { approve = true }.buttonStyle(.borderedProminent)
+                        .confirmationDialog("\(submission.info.host) · \(submission.info.account) 계정으로 실행할까요?", isPresented: $approve, titleVisibility: .visible) {
+                            Button(submission.label + " 승인", role: .destructive) { send(true) }
+                        }
+                } else {
+                    Button("원격 판본 재조회 및 미리보기") { send(false) }.disabled(!query.reviewed)
+                }
+            }
+        }.padding(20).frame(width: 700, height: 680).disabled(busy).interactiveDismissDisabled()
+        .onAppear {
+            query = submission.request
+            if submission.intent == "기능 제안" { form = "기능" }
+            if submission.intent == "문서 수정" { form = "문서" }
+            if operation == "wiki" { loadWiki() }
+        }
+    }
+
+    @ViewBuilder private var editor: some View {
+        if operation == "retry" {
+            WBNotice("해당 커밋의 작업을 다시 실행합니다. 비용·배포·비밀 변수 사용 여부를 직접 확인하세요.", tint: .orange)
+            Spacer()
+        } else if operation == "wiki" {
+            HStack {
+                Button("현재 원문 조회", action: loadWiki)
+                if let latest, latest.version != base?.version {
+                    Button("차이를 검토하고 새 원문을 기준으로 선택") {
+                        base = latest; query.version = latest.version; query.reviewed = false
+                    }
+                }
+            }
+            HStack(alignment: .top) {
+                if let base { wikiColumn("최초 원문", base.content) }
+                if let latest, latest.version != base?.version { wikiColumn("변경된 원문", latest.content) }
+                VStack {
+                    Text("내 초안")
+                    TextEditor(text: $query.body).disabled(base == nil).border(.secondary.opacity(0.4))
+                }
+            }.font(.caption.monospaced())
+            Text("첨부·링크의 공개 범위를 확인하세요. 원문이 바뀌면 새 원문과 직접 병합한 뒤 재검토하세요.")
+        } else if operation == "label" {
+            TextField("이전 컬럼 라벨 (미분류는 비움)", text: $query.title)
+            TextField("이동할 컬럼 라벨", text: $query.body)
+            Text("스프린트 상태는 바뀌지 않습니다. 단일 프로젝트 보드의 라벨만 이동합니다.")
+            Spacer()
+        } else {
+            if operation == "issue" {
+                HStack {
+                    Picker("양식", selection: $form) {
+                        ForEach(["버그", "기능", "문서"], id: \.self) { Text($0) }
+                    }.pickerStyle(.segmented)
+                    let suffix = submission.info.github ? "/issues/new/choose" : "/-/issues/new"
+                    if let url = URL(string: submission.info.url + suffix) { Link("공식 양식", destination: url) }
+                }
+                Text("중복 이슈를 먼저 검색하세요. 저장소 전용 양식과 비공개 보안 신고는 공식 경로를 이용하세요.")
+            }
+            if operation != "comment" { TextField(operation == "release" ? "기존 태그" : "제목", text: $query.title) }
+            if !template.isEmpty { Button("본문에 양식 추가") { query.body += template } }
+            TextEditor(text: $query.body).font(.body.monospaced()).border(.secondary.opacity(0.4))
+            Toggle("Fixes 등 이슈 자동 종료 문구 허용", isOn: $query.close)
+        }
+        Toggle("대상·공개 범위·개인 정보·서비스 실행 영향을 직접 검토했습니다", isOn: $query.reviewed)
+    }
+
+    private func wikiColumn(_ label: String, _ value: String) -> some View {
+        VStack {
+            Text(label)
+            ScrollView { Text(verbatim: value).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+        }
+    }
+
+    private func loadWiki() {
+        busy = true; warning = ""
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let page: ForgeWiki = try await query.call("wiki", project: submission.project)
+                latest = page
+                if base == nil { base = page; query.version = page.version; query.body = page.content }
+                query.reviewed = false
+            } catch { warning = error.localizedDescription }
+        }
+    }
+
+    private func send(_ publish: Bool) {
+        busy = true; warning = ""
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                if publish, let preview {
+                    query.ticket = preview.ticket
+                    let receipt: ForgeReceipt = try await query.call("publish", project: submission.project)
+                    published(receipt.message); dismiss()
+                } else {
+                    let value: ForgePreview = try await query.call("preview", project: submission.project)
+                    preview = value
+                }
+            } catch {
+                preview = nil; query.reviewed = false; warning = error.localizedDescription
+            }
+        }
+    }
+}
