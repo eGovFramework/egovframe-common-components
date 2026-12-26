@@ -166,6 +166,7 @@ private struct RunList: View {
             if !issue.isEmpty { Text("이전 기록 · \(issue)").foregroundStyle(.orange) }
             if !actionIssue.isEmpty { Text(actionIssue).foregroundStyle(.orange) }
             if checked != nil && runs.isEmpty { Text("확인된 관리형 실행이 없습니다.") }
+            if selected == nil { HerdrHandoffRoster(project: project) }
             ForEach(tasks) { task in
                 if let rows = associated[task.id] {
                     Text("\(sprint(task)) → \(task.title) · \(task.status)").font(.headline)
@@ -284,6 +285,8 @@ private struct RunList: View {
                     }
                 }.padding(.leading, lead ? 0 : 18)
             }
+            ExecutionHandoff(project: project, taskID: run.id) { reload += 1 }
+                .id(run.id)
         }.padding(.vertical, 4)
     }
 

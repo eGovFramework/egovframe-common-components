@@ -26,8 +26,10 @@ extension Board {
     @ViewBuilder var projectContent:some View {
         if let path=m.projectPath, ProjectSection.contains(selected) {
             if let project=portfolio.snapshot?.projects.first(where:{$0.path==path}) {
-                ProjectDetail(project:project,route:selected,portfolio:portfolio,agents:agents,
-                              installing:packages.busy,navigate:openProject).id(path)
+                ProjectMemoryHost(path: path) {
+                    ProjectDetail(project:project,route:selected,portfolio:portfolio,agents:agents,
+                                  installing:packages.busy,navigate:openProject)
+                }.id(path)
             } else if portfolio.busy {
                 WBLoading("프로젝트 확인 중…")
             } else {
@@ -139,6 +141,18 @@ struct ProjectHeader:View {
     }
 }
 
+private struct ProjectMemoryHost<Content: View>: View {
+    @StateObject private var memory: ProjectMemory
+    let content: Content
+
+    init(path: String, @ViewBuilder content: () -> Content) {
+        _memory = StateObject(wrappedValue: ProjectMemory(path))
+        self.content = content()
+    }
+
+    var body: some View { content.environmentObject(memory) }
+}
+
 private struct ProjectDetail:View {
     let project:Inventory.Project
     let route:Int
@@ -147,12 +161,17 @@ private struct ProjectDetail:View {
     let installing:Bool
     let navigate:(Int,String?)->Void
     @ViewState private var connected=false
+    @EnvironmentObject private var memory: ProjectMemory
     private func open(_ destination:Int) { navigate(destination,project.path) }
     var body:some View {
         ProjectHeader(project:project,route:route,favorite:portfolio.favorites.contains(project.path),
                       toggleFavorite:{ portfolio.star(project) },navigate:navigate)
         Divider()
-        Form { detail }.formStyle(.grouped).centeredLoading().id(route)
+        Form {
+            if route != ProjectSection.settings { ProjectHistory(memory: memory, open: open) }
+            detail
+        }.formStyle(.grouped).centeredLoading().id(route)
+            .onChange(of: route, initial: true) { _, page in memory.record(page) }
     }
     @ViewBuilder private var detail:some View {
         switch route {
@@ -176,7 +195,12 @@ private struct ProjectDetail:View {
                     WBNotice("원격 저장소 기준 분류입니다. 기존 \(ProjectCategory.title(storage)) 폴더에 그대로 보관하며 개인 전용 권한을 추가하지 않습니다.",symbol:"folder")
                 }
                 LabeledContent("프로젝트 경로"){Text(verbatim:project.path).textSelection(.enabled)}
-                Picker("프로젝트를 열 때",selection:Binding(get:{portfolio.startPage(project)},set:{portfolio.setStart(project,$0)})) {
+                Toggle("이 프로젝트의 마지막 화면 복원", isOn: Binding(get: { memory.enabled }, set: memory.setEnabled))
+                if memory.enabled {
+                    WBNotice("화면·필터와 문서 참조만 이 Mac에 저장합니다. 권한은 복원되지 않습니다. 끄면 기록도 지웁니다.", symbol: "lock")
+                    Button("이 프로젝트의 복원 기록 지우기", action: memory.clear)
+                }
+                Picker("기본 시작 화면",selection:Binding(get:{portfolio.configuredPage(project)},set:{portfolio.setStart(project,$0)})) {
                     ForEach(ProjectSection.routes.filter{$0 != ProjectSection.settings},id:\.self) {Text(pages[$0]).tag($0)}
                 }
                 WBNotice("즐겨찾기는 목록 위에 표시됩니다. 시작 화면과 즐겨찾기는 이 Mac에만 저장되며 프로젝트 파일은 변경하지 않습니다.",symbol:"lock")

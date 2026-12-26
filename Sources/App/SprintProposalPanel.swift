@@ -50,6 +50,11 @@ struct ProposalRequest: Encodable {
     }
 
     func send() async throws -> Reply {
+        guard target?.local == true else { return try await request() }
+        return try await EnergyBudget.shared.withInteraction { try await request() }
+    }
+
+    private func request() async throws -> Reply {
         let process = Process()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()

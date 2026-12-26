@@ -7,6 +7,9 @@ import os
 @MainActor final class KnowledgeStore: ObservableObject {
     static let shared = KnowledgeStore()
     private let file: KnowledgeCatalogFile
+    private let budget: EnergyBudget
+    private var scheduled: [UUID: UUID] = [:]
+    private var indexing: [UUID: UUID] = [:]
     @Published private(set) var catalog = KnowledgeCatalog()
     @Published private(set) var connected: [UUID: String] = [:]
     @Published private(set) var status: [UUID: String] = [:]
@@ -39,7 +42,8 @@ import os
     var enabled: Bool { catalog.enabled }
     var sources: [KnowledgeSource] { catalog.sources }
 
-    init(directory: URL = KnowledgePaths.root) {
+    init(directory: URL = KnowledgePaths.root, budget: EnergyBudget? = nil) {
+        self.budget = budget ?? .shared
         file = KnowledgeCatalogFile(directory: directory)
         do { catalog = try file.read() } catch { self.error = "카탈로그를 열 수 없습니다. \(error.localizedDescription)" }
     }
@@ -129,6 +133,7 @@ import os
         if preview?.sourceID == id { preview = nil }
     }
     private func disconnect(_ id: UUID, message: String) {
+        cancelScheduled(id)
         checks.removeValue(forKey: id)?.cancel()
         reconnecting.remove(id)
         if connected[id] != nil, enabled, sources.contains(where: { $0.id == id && !$0.paused }) {
@@ -180,7 +185,7 @@ import os
                 guard !Task.isCancelled else { return }
                 if let last = catalog.records[id]?.completed, source.intervalMinutes > 0,
                    Date().timeIntervalSince(attempts[id] ?? last) >= Double(source.intervalMinutes) * 60 {
-                    update(source)
+                    scheduleIndex(source)
                 }
             } catch {
                 if !Task.isCancelled {
@@ -193,8 +198,8 @@ import os
     private func changed(_ id: UUID) {
         guard let source = sources.first(where: { $0.id == id }), connected[id] != nil else { return }
         invalidate(id)
-        if !busy.contains(id) { status[id] = "변경 감지 · 갱신 필요" }
-        if source.intervalMinutes > 0, catalog.records[id] != nil { update(source) }
+        if !busy.contains(id), scheduled[id] == nil { status[id] = "변경 감지 · 갱신 필요" }
+        scheduleIndex(source)
     }
 
     func pause(_ source: KnowledgeSource) {
@@ -258,22 +263,77 @@ import os
         }
     }
 
-    func update(_ source: KnowledgeSource) {
+    private func canIndex(_ source: KnowledgeSource) -> Bool {
+        enabled && !source.paused && sources.contains(source) && !busy.contains(source.id) &&
+            (!source.folder.network || !offline)
+    }
+
+    private func cancelScheduled(_ id: UUID) {
+        if scheduled.removeValue(forKey: id) != nil { budget.cancel(.index(id)) }
+    }
+
+    private func scheduleIndex(_ source: KnowledgeSource) {
         let id = source.id
-        guard enabled, !source.paused, sources.contains(source), !busy.contains(id),
-              !source.folder.network || !offline else { return }
+        guard source.intervalMinutes > 0, let completed = catalog.records[id]?.completed,
+              scheduled[id] == nil, connected[id] != nil, canIndex(source) else { return }
+        let generation = UUID()
+        scheduled[id] = generation
+        status[id] = "자동 색인 대기 · 지금 갱신하려면 변경분 갱신을 누르세요."
+        Task { [weak self, budget] in
+            guard self?.scheduled[id] == generation else { return }
+            let work = EnergyBudget.Work.index(id)
+            let admitted = await budget.admit(work, title: "자동 색인 · " + source.name)
+            guard let self, scheduled[id] == generation else {
+                if admitted { budget.finish(work) }
+                return
+            }
+            scheduled[id] = nil
+            guard admitted else {
+                attempts[id] = Date()
+                status[id] = "자동 색인 대기 종료 · 변경분 갱신으로 다시 시작하세요."
+                return
+            }
+            guard connected[id] != nil, canIndex(source), catalog.records[id]?.completed == completed else {
+                budget.finish(work)
+                return
+            }
+            startIndex(source, automaticRevision: completed)
+        }
+    }
+
+    func update(_ source: KnowledgeSource) {
+        guard canIndex(source) else { return }
+        cancelScheduled(source.id)
+        startIndex(source, automaticRevision: nil)
+    }
+
+    private func startIndex(_ source: KnowledgeSource, automaticRevision: Date?) {
+        let id = source.id
+        let automatic = automaticRevision != nil
+        let generation = UUID()
+        indexing[id] = generation
+        if !automatic { budget.beginInteraction() }
         attempts[id] = Date()
         busy.insert(id)
         progress[id] = KnowledgeProgress()
         status[id] = "색인 중"
-        jobs[id] = Task { [self] in
-            defer { busy.remove(id); jobs[id] = nil; progress[id] = nil }
+        jobs[id] = Task(priority: automatic ? budget.automaticPriority : nil) { [self] in
+            var resume = false
+            defer {
+                indexing[id] = nil
+                busy.remove(id); jobs[id] = nil; progress[id] = nil
+                if automatic { budget.finish(.index(id)) } else { budget.endInteraction() }
+                if resume { scheduleIndex(source) }
+            }
             do {
-                try authorize(source)
-                let report = try await KnowledgeIndex.update(source) { [weak self] value in
-                    Task { @MainActor in if self?.busy.contains(id) == true { self?.progress[id] = value } }
+                try Task.checkCancellation()
+                try authorize(source, completed: automaticRevision)
+                let checkpoint = automatic ? budget.checkpoint(for: .index(id)) : nil
+                let report = try await KnowledgeIndex.update(source, checkpoint: checkpoint) { [weak self] value in
+                    Task { @MainActor in if self?.indexing[id] == generation { self?.progress[id] = value } }
                 }
                 try Task.checkCancellation()
+                try authorize(source, completed: automaticRevision)
                 await reconcileEvidence(in: source)
                 try Task.checkCancellation()
                 let date = Date()
@@ -283,6 +343,9 @@ import os
                     if connected[id] == nil { reconnect(source) }
                     if let searched { search(source, matching: searched) }
                 }
+            } catch is EnergyBudget.Paused {
+                resume = !Task.isCancelled
+                if !resume && connected[id] != nil { status[id] = "중단됨 · 다시 시작 가능" }
             } catch {
                 if Task.isCancelled {
                     if connected[id] != nil { status[id] = "중단됨 · 다시 시작 가능" }
@@ -300,11 +363,19 @@ import os
         }
     }
 
-    func cancel(_ id: UUID) { jobs[id]?.cancel() }
+    func cancel(_ id: UUID) {
+        if scheduled[id] != nil {
+            cancelScheduled(id)
+            attempts[id] = Date()
+            status[id] = "자동 색인 취소 · 다시 시작 가능"
+        }
+        jobs[id]?.cancel()
+    }
 
-    func authorize(_ source: KnowledgeSource, filter: KnowledgeFilter? = nil) throws {
+    func authorize(_ source: KnowledgeSource, filter: KnowledgeFilter? = nil, completed: Date? = nil) throws {
         let saved = try file.read()
         guard enabled, saved.enabled, !source.paused, sources.contains(source), saved.sources.contains(source),
+              completed == nil || saved.records[source.id]?.completed == completed,
               filter?.selection(in: saved, for: source) == filter?.selection(in: catalog, for: source) else {
             throw KnowledgeIssue("저장소·프로젝트 권한이 변경되었습니다. 설정을 다시 불러오세요.")
         }
@@ -326,8 +397,12 @@ import os
         measuring[id]?.cancel()
         let ids = filter.selection(in: catalog, for: source)
         let since = filter.days == 0 ? nil : Calendar.current.date(byAdding: .day, value: -filter.days, to: Date())
+        budget.beginInteraction()
         measuring[id] = Task {
-            defer { if !Task.isCancelled { measuring[id] = nil } }
+            defer {
+                budget.endInteraction()
+                if !Task.isCancelled { measuring[id] = nil }
+            }
             do {
                 try authorize(source, filter: filter)
                 let result = try await RetrievalEvaluation.measure(source, query: filter.query, expected: expected,

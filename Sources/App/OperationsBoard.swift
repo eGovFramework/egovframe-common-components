@@ -22,6 +22,7 @@ struct OperationsBoard: View {
     @ViewState private var stamp = ""
     @ViewState private var assets = false
     @ViewState private var warningOnly = false
+    @ViewState private var recovery = false
     @ViewState private var limit = 40
     private var published: OperationResult.Publisher? { result?.sources?.first { $0.id == source } }
 
@@ -139,14 +140,16 @@ struct OperationsBoard: View {
             }
         }.disabled(busy)
         IncidentMonitorSettings(heartbeat: result?.heartbeat, deferred: result?.deferred ?? 0) {
-            run("retry")
+            recovery = true
         }.disabled(busy)
+        Toggle("원인 대조 및 복구 영수증 표시", isOn: $recovery)
+        if recovery { IncidentRecoveryPanel { reload() } }
         ChannelSettings()
     }
 
     private var records: some View {
         let list = (assets ? result?.assets : result?.rows) ?? []
-        let filtered = list.filter { (!warningOnly || $0.warning) && (page == .protection || search.isEmpty || ($0.title + $0.detail + $0.status).localizedCaseInsensitiveContains(search)) }
+        let filtered = list.filter { (!warningOnly || $0.warning) && (page == .protection || search.isEmpty || ($0.id + " " + $0.title + $0.detail + $0.status).localizedCaseInsensitiveContains(search)) }
         return Section {
             HStack {
                 TextField(page == .protection ? "제목·CVE 검색" : "이름·상태 찾기",text:$search).onSubmit { if page == .protection { reload() } }
@@ -160,6 +163,9 @@ struct OperationsBoard: View {
                     itemLabel(row)
                     Spacer()
                     if page == .protection { Button("근거 검토") { selected=row } }
+                    if page == .incidentLog, let task = sprint.data.tasks.first(where: { $0.externalID == OperationTask.reference(row, group: role) }) {
+                        Text("스프린트 · " + task.status).font(.caption)
+                    }
                     if page == .incidentLog && row.status != "확인함" {
                         Button("확인") { run("ack",["id":row.id,"count":row.count ?? 0]) }
                     }
@@ -178,6 +184,7 @@ struct OperationsBoard: View {
     private func itemLabel(_ row: OperationItem) -> some View {
         VStack(alignment:.leading,spacing:4) {
             Text(verbatim:row.title).fontWeight(.medium).textSelection(.enabled)
+            if page == .incidentLog { Text(verbatim: row.id).font(.caption.monospaced()).textSelection(.enabled) }
             Text(verbatim:row.status).foregroundStyle(row.warning ? Color.orange : Color.secondary)
             Text(verbatim:row.detail).font(.caption).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)
         }
@@ -185,8 +192,11 @@ struct OperationsBoard: View {
 }
 
 enum OperationTask {
+    static func reference(_ item: OperationItem, group: String) -> String {
+        "maru://observation/" + group + "/" + item.id.addingPercentEncoding(withAllowedCharacters:.alphanumerics)!
+    }
     @MainActor static func add(_ item: OperationItem, store: SprintStore, group: String) throws {
-        let ref="maru://observation/" + group + "/" + item.id.addingPercentEncoding(withAllowedCharacters:.alphanumerics)!
+        let ref = reference(item, group: group)
         let title = String((item.revision == nil ? "운영 상태 재확인" : "보안공지 확인 · "+item.title).prefix(100))
         guard store.update({ data in
             if data.tasks.contains(where:{$0.externalID == ref}) || data.trash.contains(where:{$0.tasks.contains(where:{$0.externalID == ref})}) {

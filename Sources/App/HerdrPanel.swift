@@ -156,6 +156,7 @@ struct HerdrBadge:View {
     @Published var stopping = false
     private var process:Process?
     private var termination:NSObjectProtocol?
+    private var userSwitch:NSObjectProtocol?
     func start() {
         guard process == nil else { return }
         let server = Process(), output = Pipe()
@@ -170,6 +171,11 @@ struct HerdrBadge:View {
         running = true
         termination = NotificationCenter.default.addObserver(forName:NSApplication.willTerminateNotification,object:nil,queue:.main) { _ in
             if server.isRunning { server.terminate() }
+        }
+        userSwitch = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.stop() }
         }
         Task.detached {
             let reader = output.fileHandleForReading
@@ -197,12 +203,15 @@ struct HerdrBadge:View {
     }
     private func finished(_ error:String) {
         if let termination { NotificationCenter.default.removeObserver(termination) }
+        if let userSwitch { NSWorkspace.shared.notificationCenter.removeObserver(userSwitch) }
         if !stopping { issue = error.isEmpty ? "모바일 연결이 종료되었습니다. Tailscale 상태를 확인하세요.":error }
         process = nil; url = ""; running = false; stopping = false
     }
 }
 
 private struct MobileControls:View {
+    let protectingDraft: Bool
+    let selectProject: (String, String) -> Void
     @ObservedObject private var share = MobileShare.shared
     @ViewState private var asking = false
     private func code(_ text:String) -> NSImage? {
@@ -219,7 +228,7 @@ private struct MobileControls:View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(share.stopping ? "공유 종료 중…" : !share.running ? "공유 꺼짐" : share.url.isEmpty ? "연결 준비 중" : "공유 중")
                         .font(.headline)
-                    Text("같은 Tailscale 계정의 기기에서 별도 로그인 없이 개인 프로젝트의 AI 도구를 사용합니다.")
+                    Text("같은 Tailscale 계정과 기기 확인 번호를 대조합니다. 상태 조회와 개인 채팅을 구분해 허용하세요.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
@@ -247,20 +256,22 @@ private struct MobileControls:View {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(share.url,forType:.string)
                             }
-                            WBNotice("휴대폰에서 주소를 열고 ‘홈 화면에 추가’를 선택하세요.")
+                            WBNotice("휴대폰에서 주소를 열고 ‘내 기기 연결 요청’을 누르세요. 두 화면의 확인 번호가 일치해야 허용합니다.")
                         }
                     }
                 }
             }
             if !share.issue.isEmpty { WBNotice(share.issue, symbol: "exclamationmark.triangle", tint: .orange).textSelection(.enabled) }
+            MobileInbox(sharing: !share.url.isEmpty, protectingDraft: protectingDraft, selectProject: selectProject)
+                .disabled(share.stopping)
         } header: {
-            WBSectionTitle("모바일 채팅 · Tailscale", symbol: "iphone")
+            WBSectionTitle("모바일 이어보기와 채팅 · Tailscale", symbol: "iphone")
         } footer: {
             Text("앱 종료 시 공유가 중지됩니다. 공유를 중지해도 Herdr 작업은 유지됩니다.")
-        }.confirmationDialog("이 Mac에서 모바일 채팅을 시작할까요?",isPresented:$asking,titleVisibility:.visible) {
+        }.confirmationDialog("이 Mac에서 모바일 공유를 시작할까요?",isPresented:$asking,titleVisibility:.visible) {
             Button("공유 시작"){share.start()}
         } message: {
-            Text("같은 Tailscale 계정의 기기에서 개인 저장소 목록을 보고 전용 에이전트를 실행·사용할 수 있습니다. 요청에 따라 코드가 AI 제공자에게 전달될 수 있습니다. 공유를 중지해도 Herdr 작업은 유지됩니다.")
+            Text("기기 번호를 확인한 뒤 개인 작업의 상태 조회와 Mac 이어보기를 허용합니다. 개인 채팅은 별도 허용이 필요합니다. 공유를 중지하면 기기 승인이 만료되고 이미 시작된 Herdr 작업은 유지됩니다.")
         }
     }
 }
@@ -397,6 +408,8 @@ struct HerdrPanel:View {
     @AppStorage("workspaceSpacesEnabled") private var spacesEnabled = true
     @ViewState private var selection = ""
     @ViewState private var action:[String] = []
+    @ViewState private var mobileTarget = ""
+    @ViewState private var protectingDraft = false
     private var projects:[SpaceList.Project] { model.list?.projects ?? [] }
     private var selected:SpaceList.Project? { projects.first { $0.path == selection } }
     private var missing:Int { projects.reduce(0) { $0 + ($1.space.isEmpty ? 1 : 0) } }
@@ -519,6 +532,7 @@ struct HerdrPanel:View {
             if !paths.contains(selection) { selection = initialPath.flatMap { paths.contains($0) ? $0:nil } ?? "" }
         }
         .onChange(of:initialPath){_,path in selection=projects.first { $0.path == path }?.path ?? ""}
+        .onChange(of:selection) { _, _ in protectingDraft = false }
         .confirmationDialog(action.first=="sync" ? "미연결 프로젝트의 공간을 만들까요?":"새 채팅 에이전트를 시작할까요?",isPresented:Binding(get:{!action.isEmpty},set:{if !$0 { action=[] }}),titleVisibility:.visible,presenting:action.isEmpty ? nil:action) { args in
             Button(args.first=="sync" ? "공간 동기화":"시작"){model.update(args)}
         } message:{ args in
@@ -536,9 +550,16 @@ struct HerdrPanel:View {
         if model.list != nil { projectSection }
         if let p=selected, p.personalAllowed {
             launcherSection(p)
-            SpaceComposer(project:p).id(p.id).disabled(model.readError || !model.activity.isEmpty)
+            SpaceComposer(project:p, mobileTarget:$mobileTarget, protectingDraft:$protectingDraft)
+                .id(p.id).disabled(model.readError || !model.activity.isEmpty)
         }
-        MobileControls()
+        MobileControls(protectingDraft: protectingDraft) { id, agent in
+            if !protectingDraft, let project = projects.first(where: { $0.id == id && $0.personalAllowed }) {
+                selection = project.path
+                mobileTarget = agent
+            }
+            model.update()
+        }
     }
 }
 
@@ -566,6 +587,8 @@ private struct SpaceComposer:View {
         } catch {memoryIssue=error.localizedDescription}
     }
     let project:SpaceList.Project
+    @Binding var mobileTarget: String
+    @Binding var protectingDraft: Bool
     @ViewState private var agent = ""
     @ViewState private var draft = ""
     @ViewState private var previous = ""
@@ -573,6 +596,7 @@ private struct SpaceComposer:View {
     @ViewState private var issue = ""
     @ViewState private var sending = false
     @ViewState private var suggestions:[String] = []
+    @ViewState private var waitingPrediction: EnergyBudget.Work?
     @FocusState private var focused:Bool
     private var selected: SpaceList.Agent? { project.agents.first { $0.id == agent } }
     private var ready:Bool { selected?.ready == true }
@@ -621,6 +645,13 @@ private struct SpaceComposer:View {
             WBSectionTitle("이 프로젝트의 작업 기억", symbol: "clock.arrow.circlepath")
         }.disabled(recalling || sending)
         .task {await recall("status")}
+        .onChange(of: !draft.isEmpty || sending, initial: true) { _, active in protectingDraft = active }
+        .onChange(of: mobileTarget, initial: true) { _, requested in
+            guard !requested.isEmpty else { return }
+            mobileTarget = ""
+            guard draft.isEmpty, !sending else { return }
+            agent = requested
+        }
         .confirmationDialog("기억을 끄고 이 프로젝트의 기록을 지울까요?",isPresented:$deleting,titleVisibility:.visible) {
             Button("끄고 기록 삭제",role:.destructive){Task {await recall("disable")}}
         }
@@ -657,7 +688,7 @@ private struct SpaceComposer:View {
                     .buttonStyle(.borderedProminent).fixedSize()
                     .disabled(!ready || sending || length > 4000 || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }.disabled(sending)
-            .task(id:[draft,reply,agent,String(ready),String(sending),String(project.predictions)]) { await complete() }
+            .task(id:[project.id,draft,reply,agent,String(ready),String(sending),String(project.predictions)]) { await complete() }
             if !suggestions.isEmpty {
                 ForEach(suggestions,id:\.self){item in Button { accept(item) } label:{Label(item,systemImage:"arrow.turn.down.right").lineLimit(2)}.buttonStyle(.plain).foregroundStyle(.secondary)}
             }
@@ -669,6 +700,11 @@ private struct SpaceComposer:View {
     }
     private func accept(_ item:String){draft=item; suggestions=[]; focused=true}
     private func complete() async {
+        guard !Task.isCancelled else { return }
+        if let waitingPrediction {
+            EnergyBudget.shared.cancel(waitingPrediction)
+            self.waitingPrediction = nil
+        }
         suggestions=[]
         guard !sending, ready else {return}
         let text=draft, id=project.id, target=agent
@@ -681,6 +717,17 @@ private struct SpaceComposer:View {
         guard file || (project.predictions && !previous.isEmpty && !reply.isEmpty && text.count<=200) else {return}
         do {
             try await Task.sleep(for:.milliseconds(350))
+            let work: EnergyBudget.Work? = file ? nil : .suggestion(UUID())
+            if let work {
+                waitingPrediction = work
+                let admitted = await EnergyBudget.shared.admit(work)
+                if waitingPrediction == work { waitingPrediction = nil }
+                guard admitted else { return }
+            }
+            defer { if let work { EnergyBudget.shared.finish(work) } }
+            try Task.checkCancellation()
+            guard !sending, ready, draft == text, agent == target, project.id == id,
+                  file || (project.predictions && !previous.isEmpty && !reply.isEmpty) else { return }
             let input = file ? String(part.dropFirst()) : String(decoding:try JSONEncoder().encode(["draft":text,"previous":String(previous.suffix(1200)),"reply":String(reply.suffix(1200))]),as:UTF8.self)
             let choices = try await Task.detached {
                 let data = try queryData("spaces",file ? ["files",id]:["suggest",id,target],input:input)
@@ -694,8 +741,9 @@ private struct SpaceComposer:View {
     private func send(){
         let text=draft, target=agent, id=project.id
         sending=true; issue=""; suggestions=[]
+        EnergyBudget.shared.beginInteraction()
         Task {
-            defer {sending=false; HerdrModel.shared.update()}
+            defer {sending=false; HerdrModel.shared.update(); EnergyBudget.shared.endInteraction()}
             do {
                 let result = try await Task.detached { try JSONDecoder().decode(Answer.self,from:queryData("spaces",["prompt",id,target],input:text)) }.value
                 guard target==agent else {return}

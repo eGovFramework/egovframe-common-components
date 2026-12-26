@@ -34,6 +34,34 @@ struct DesktopLayoutTests {
         #expect(throws: MacChangeResult.conflict) { try DesktopLayout.merged([a, a], from: [a], selected: [a.id]) }
     }
 
+    @Test func twentyPreferenceTransitionsMatchThePreviewAndBackup() throws {
+        let store = DesktopPreferences(dock: "test.dock." + UUID().uuidString, finder: "test.finder." + UUID().uuidString)
+        func write(_ domain: String, _ name: String, _ value: Any?) {
+            CFPreferencesSetValue(name as CFString, value as CFPropertyList?, domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+            CFPreferencesSynchronize(domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        }
+        for name in ["persistent-apps", "persistent-others"] { write(store.dock, name, []) }
+        defer {
+            for name in ["persistent-apps", "persistent-others"] { write(store.dock, name, nil) }
+            for key in DesktopLayout.Key.allCases { write(key.dock ? store.dock : store.finder, key.id, nil) }
+        }
+        for _ in 0..<5 {
+            for key in DesktopLayout.Key.allCases {
+                let values = key == .orientation ? ["left", "default"] : ["true", "false", "default"]
+                for next in values {
+                    let base = try store.snapshot("현재")
+                    var preview = base
+                    preview.values[key.id] = next
+                    #expect(try store.snapshot("승인 전").values == base.values)
+                    var protected: DesktopLayout?
+                    try store.restore(key, original: base, desired: preview) { protected = $0 }
+                    #expect(protected?.values == base.values)
+                    #expect(try store.snapshot("적용 후").values == preview.values)
+                }
+            }
+        }
+    }
+
     @Test(arguments: ["left", "right", "bottom"])
     func isolatedPreferenceRoundTrip(edge: String) throws {
         let store = DesktopPreferences(dock: "test.dock." + UUID().uuidString, finder: "test.finder." + UUID().uuidString)

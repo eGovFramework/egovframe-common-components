@@ -172,7 +172,11 @@ class EvidenceTests(unittest.TestCase):
             clock.return_value=1660
             self.assertFalse(op.claim_deliveries(self.db,routes))
             self.assertEqual(1,op.dispatch(self.db,'events',{})['deferred'])
-            op.dispatch(self.db,'retry',{})
+            op.put(self.db,'logCheck',str(1660))
+            self.db.commit()
+            plan=op.dispatch(self.db,'recovery-plan',dict(kind='delivery-retry',route='ntfy'))
+            plan['approval']=dict(confirmed=True,scope=plan['scopeHash'])
+            self.assertEqual('applied',op.dispatch(self.db,'recovery-apply',plan)['status'])
             self.assertEqual(['ntfy'],list(op.claim_deliveries(self.db,routes)))
             op.dispatch(self.db,'delivered',dict(route='ntfy',routes=routes,counts={'service.error':1}))
             self.assertEqual([],op.events(self.db,True))

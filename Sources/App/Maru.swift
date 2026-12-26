@@ -148,12 +148,14 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
     func resumeProject(_ paths: [String]) {
         guard let defaults, tab == 18, previous.isEmpty, upcoming.isEmpty,
               let identity = defaults.string(forKey: "resumeProjectID") else { return }
-        let route = defaults.integer(forKey: "resumeProjectRoute")
+        var route = defaults.integer(forKey: "resumeProjectRoute")
         guard ProjectSection.contains(route),
               let path = paths.first(where: { ExpertTarget.digest($0) == identity }) else {
             defaults.removeObject(forKey: "resumeProjectID")
             return
         }
+        let memory = ProjectMemory(path, defaults: defaults)
+        if memory.enabled { route = memory.saved.map { ProjectSection.contains($0.route) ? $0.route : 0 } ?? 0 }
         navigate(route, path: path)
     }
     private func present(_ target:Destination) {
@@ -191,10 +193,7 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
             return
         }
         // A contextual tool can hand the same project to the next screen. Global pages end the chain.
-        let contextual = ProjectSection.contains(route) || ToolArea.containing(route) != nil ||
-            MenuGroup.agent.routes.contains(route) || MenuGroup.expertRoutes.contains(route) || MenuGroup.knowledgeRoutes.contains(route) ||
-            [23,WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue,WorkPage.sprint.rawValue,
-             WorkPage.circuitLab.rawValue,WorkPage.visualReview.rawValue,WorkPage.bookPress.rawValue].contains(route)
+        let contextual = ProjectSection.contains(route) || ProjectViewState.related(route) || route == WorkPage.sprint.rawValue
         let scope: Bool
         if route == WorkPage.macLLM.rawValue { scope = false }
         else if route == WorkPage.remoteLLM.rawValue || ToolArea.llm.routes.contains(route) { scope = true }
@@ -315,15 +314,23 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
             // Entering management must not launch the report writer or network diagnostics.
             let route = tab ?? 18
             guard route != 25, MenuGroup.owner(of:route).id != WorkPage.management.rawValue else { return }
-            if !busy && file == prior?.0 { refresh() }
+            guard !busy, file == prior?.0, await EnergyBudget.shared.admit(.diagnostics) else { return }
+            let current = tab ?? 18
+            guard !busy, file == prior?.0, current != 25, MenuGroup.owner(of: current).id != WorkPage.management.rawValue else {
+                EnergyBudget.shared.finish(.diagnostics)
+                return
+            }
+            refresh()
         }
     }
 
     func refresh(using read:@escaping Read = {try query($0,$1)}) {
+        EnergyBudget.shared.cancel(.diagnostics)
         guard !busy else{return}
         busy = true
         error = ""
         Task {
+            defer { EnergyBudget.shared.finish(.diagnostics) }
             defer { busy = false }
             let reportTask = Task.detached(priority:.utility) {
                 let url = URL(fileURLWithPath:try read("report",[]))
@@ -449,7 +456,7 @@ struct MenuGroup: Identifiable {
         WorkPage.remote.rawValue:"GitHub GitLab Clone 복제 Sourcetree 브랜치 커밋",5:"필수 저장소 연결 maru-workbench agent-workbench chezmoi-dotfiles",17:"SSH 인증키 공개키 키체인 GitHub GitLab",WorkPage.app.rawValue:"앱 관리 업데이트 이전 버전 복원 성능 진단 제거",
         11:"Java Node Python 자바 JDK 17 21 설치 버전 변경", 15:"새 프로젝트 생성 eGovFrame Spring", 12:"Java 점검 환경 진단 체크리스트 eGovFrame Spring", 10:"설치 및 복원 이 Mac 제거 터미널 설정 백업 기준 구성 비교", 6:"로그인 인증 GitHub GitLab gh glab", 7:"Herdr OMP Muse Meta Model API 뮤즈 ChatGPT dots Claude Duet AI 비서 연동 Codex Hermes Antigravity agy GitHub Copilot NVIDIA NIM", 13:"SQL", 14:"Docker", 16:"Ghostty", 20:"Splash LLM OMP 제공자",
         WorkPage.sprint.rawValue:"오늘 홈 대시보드 예약 다음 작업 이어하기 시간표 주간 알림 계획서 빠른 메모 노트 자료함 LLM 개선안 제안 승인 휴지통 일괄 삭제 복원",
-        WorkPage.macPreferences.rawValue:"macOS 시스템 설정 Finder 확장자 숨김 파일 Dock 자동 숨김 스크린샷 잠자기 전원 전체 디스크 손쉬운 사용 알림 프리셋 복원",
+        WorkPage.macPreferences.rawValue:"macOS 시스템 설정 Finder 확장자 숨김 파일 Dock 자동 숨김 스크린샷 잠자기 전원 전체 디스크 손쉬운 사용 알림 프리셋 복원 AppleShowAllExtensions com.apple.dock autohide",
         WorkPage.connectors.rawValue:"캘린더 미리 알림 GitHub Jira Linear GitLab Slack Teams Notion Confluence Drive Graph 메일 연동 동기화",
         21:"브랜치 작업 시작 병합",22:"파일 반입 해시 SHA256SUMS",24:"문서 검색 ADR 인수인계 제출",ProjectSection.tasks:"작업 목록 이슈 PR"]
     static func scope(_ route:Int) -> String {
@@ -465,7 +472,7 @@ struct MenuGroup: Identifiable {
         return matches(term)
     }
     static func matches(_ term:String) -> [Int] {
-        let words = term.split(whereSeparator:\.isWhitespace).map(String.init)
+        let words = term.prefix(200).split(whereSeparator:\.isWhitespace).prefix(32).map(String.init)
         let phrase = words.joined(separator:" ")
         var exact = [Int](), direct = [Int](), related = [Int]()
         for entry in searchIndex {
@@ -479,6 +486,7 @@ struct MenuGroup: Identifiable {
         }
         exact.append(contentsOf:direct)
         exact.append(contentsOf:related)
+        if exact.isEmpty && !words.isEmpty { return ActionCatalog.matches(term) }
         return exact
     }
     private static let searchIndex:[(route:Int,title:String,text:String)] = {
@@ -545,6 +553,11 @@ struct Board:View {
     case WorkPage.sprint.rawValue:
         SprintDashboard(store:sprint,projects:portfolio.snapshot?.projects ?? [],navigate:jump)
             .environmentObject(m)
+            .onChange(of: [sprint.section.rawValue, sprint.selectedTask?.uuidString, sprint.selectedNote?.uuidString], initial: true) {
+                if let path = m.projectPath, portfolio.snapshot?.projects.contains(where: { $0.path == path }) == true {
+                    ProjectMemory(path).recordSprint(sprint)
+                }
+            }
     case WorkPage.macPreferences.rawValue:
         MacPreferencesPanel(navigate:jump).environmentObject(m)
     case WorkPage.connectors.rawValue:
@@ -718,6 +731,10 @@ struct Board:View {
         .navigationSubtitle(MenuGroup.context(selected,remote:m.remoteLLM))
         .onChange(of:selected){old,page in
             PerformanceMonitor.shared.beginScreen(pages[page])
+            if ProjectViewState.related(page), let path = m.projectPath,
+               portfolio.snapshot?.projects.contains(where: { $0.path == path }) == true {
+                ProjectMemory(path).update { $0.relatedRoute = page }
+            }
             reload(page,from:old)
         }
         .toolbar {
@@ -746,10 +763,11 @@ struct Board:View {
             m.creating=false
             if let name {portfolio.search=name;portfolio.scope="all";portfolio.refresh()}
         }
-        } else {WorkbenchPalette(model:m,pins:pins)}
+        } else {WorkbenchPalette(model:m,pins:pins).environmentObject(m)}
     }
     .environmentObject(sprint)
     .environmentObject(expert)
+    .wbDensityFromSettings()
     .task { await OperationsEvent.runScheduled(sprint) }
     .background {
         SprintReminderHost(store:sprint) {
@@ -782,7 +800,7 @@ struct Board:View {
                 m.previous.removeAll()
                 m.upcoming.removeAll()
                 if m.projectPath != nil { m.navigate(18); m.previous.removeAll() }
-                portfolio.snapshot=nil
+                portfolio.resetRoot()
             }
             if selected == 18 || ProjectSection.contains(selected) {portfolio.refresh()}
         }

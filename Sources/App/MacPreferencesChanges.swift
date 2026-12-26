@@ -42,8 +42,11 @@ struct MacChange: Identifiable, Codable, Equatable {
         return MacChange(setting: setting, before: after, after: before, restoring: id)
     }
 
+    var reviewUntil: Date { checked.addingTimeInterval(300) }
+
     func validate(at now: Date) -> MacChangeResult? {
-        guard before != after else { return .conflict }
+        guard result == .pending, before != after else { return .conflict }
+        guard now < reviewUntil else { return .expired }
         switch (setting, before, after) {
         case (.extensions, .flag, .flag(let value)), (.dock, .flag, .flag(let value)):
             return value == nil && restoring == nil ? .unsupported : nil

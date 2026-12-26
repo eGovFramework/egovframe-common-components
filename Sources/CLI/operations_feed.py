@@ -12,6 +12,7 @@ import sys
 import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
+import incident_recovery as recovery
 import public_notices as notices
 import service_snapshot
 
@@ -40,6 +41,7 @@ def database():
             BEGIN DELETE FROM delivery WHERE event=new.id; END;
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);''')
     notices.schema(db)
+    recovery.schema(db)
     return db
 
 
@@ -99,6 +101,7 @@ def claim_deliveries(db,routes):
         db.executemany('''INSERT INTO delivery VALUES(?,?,1,?,0)
             ON CONFLICT(event,route) DO UPDATE SET attempts=attempts+1,due=?''',
             ((row['id'],route,now+60,now+300) for row in rows))
+        put(db,'delivery.attempt.'+route,str(now))
         batches[route]=rows
     return batches
 
@@ -111,6 +114,8 @@ def accept_delivery(db,request):
         changed=db.execute('''UPDATE delivery SET accepted=1 WHERE event=? AND route=?
             AND EXISTS (SELECT 1 FROM events WHERE id=? AND total=? AND ack=0)''',
             (key,route,key,count)).rowcount
+        if changed:
+            put(db,'delivery.accepted.'+route,str(int(time.time())))
         if changed and not db.execute('SELECT 1 FROM delivery WHERE event=? AND accepted=0',(key,)).fetchone():
             db.execute('UPDATE events SET sent=1 WHERE id=? AND total=?',(key,count))
 
@@ -430,6 +435,9 @@ def refresh_evidence(db):
 
 
 def dispatch(db,action,r):
+    if action in recovery.ACTIONS:
+        # R38 O01/O02: cause report and the guarded recovery live in incident_recovery.py.
+        return recovery.dispatch(db,action,r)
     out={'rows':[],'message':''}
     if action in ('probe','host'):
         role=r['role']
@@ -482,9 +490,6 @@ def dispatch(db,action,r):
     elif action=='delivered':
         accept_delivery(db,r)
         return out
-    elif action=='retry':
-        db.execute('DELETE FROM delivery WHERE accepted=0 AND attempts>=3')
-        out['message']='다음 수집 때 켜진 경로만 다시 시도합니다.'
     elif action=='remove':
         db.execute('DELETE FROM logs WHERE id=?',(r['id'],))
         db.execute('DELETE FROM settings WHERE key IN (?,?,?,?)',

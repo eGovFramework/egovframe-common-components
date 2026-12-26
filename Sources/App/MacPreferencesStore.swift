@@ -7,6 +7,7 @@ import Combine
     @Published var selection = MacSetting.extensions
     @Published var focusRevision = 0
     var requestedHistory: UUID?
+    @Published var requestedReview: MacChange?
     @Published private(set) var observations: [MacSetting: SettingObservation] = [:]
     @Published private(set) var history: [ChangeSet] = []
     @Published var notice = ""
@@ -47,6 +48,16 @@ import Combine
     }
 
     func apply(_ proposed: ChangeSet) {
+        guard !history.contains(where: { batch in
+            batch.id == proposed.id || batch.changes.contains { past in
+                proposed.changes.contains { next in
+                    past.id == next.id || (past.result == .verified && next.restoring != nil && next.restoring == past.restoring)
+                }
+            }
+        }) else {
+            notice = "이미 검토한 요청입니다. 변경 기록에서 처리 결과를 확인하세요."
+            return
+        }
         var batch = proposed
         do {
             try FileManager.default.createDirectory(at: journal, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -58,7 +69,8 @@ import Combine
             for change in verified where change.setting.descriptor.restart != nil { restart.insert(change.setting) }
             notice = "\(batch.changes.count)개 중 \(verified.count)개 확인됨"
             for failure in batch.changes where failure.result != .verified {
-                notice += "\n\(failure.setting.descriptor.title) · \(failure.result.rawValue)"
+                notice += "\n\(failure.setting.descriptor.title) · \(failure.result.rawValue) · 이전 \(failure.before.label)"
+                if failure.result == .conflict || failure.result == .expired { notice += " · 다시 읽고 재검토하세요." }
                 if case .success(let current) = system.read(failure.setting) {
                     notice += " · 현재 \(current.label) → 제안 \(failure.after.label)"
                 }

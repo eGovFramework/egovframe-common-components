@@ -39,6 +39,8 @@ private struct ServiceSection: View {
     @ViewState private var issue = ""
     @ViewState private var checked: Date?
     @ViewState private var needsReload = false
+    @ViewState private var waiting = false
+    private var check: EnergyBudget.Work { .service(profile: profile, category: category) }
 
     private var backup: Bool { category == "backup" }
     private var title: String {
@@ -58,17 +60,22 @@ private struct ServiceSection: View {
     }
 
     private func refresh() {
+        EnergyBudget.shared.cancel(check)
+        waiting = false
         approval = nil
         if busy { needsReload = true }
         else { run() }
     }
 
-    private func run(_ args: [String] = [], action: Item.Action? = nil) {
+    private func run(_ args: [String] = [], action: Item.Action? = nil, automatic: Bool = false) {
         guard !busy else { return }
+        if !automatic { EnergyBudget.shared.cancel(check) }
+        waiting = false
         busy = true; issue = ""; notice = ""
         if backup { home = [] }
         Task {
             defer {
+                if automatic { EnergyBudget.shared.finish(check) }
                 busy = false
                 if needsReload {
                     needsReload = false
@@ -169,6 +176,12 @@ private struct ServiceSection: View {
                 }
                 Button("콘솔 로그") { openApp("Console") }
             }.controlSize(.small)
+            if !busy && checked == nil && issue.isEmpty {
+                VStack(alignment: .leading) {
+                    if waiting { Text("작업 예산에 따라 자동 점검 대기 중") }
+                    Button("서비스 상태 지금 확인") { refresh() }
+                }
+            }
             if busy && checked == nil {
                 WBLoading("\(title) 상태 확인 중…")
             } else if !busy && issue.isEmpty && checked != nil && items.isEmpty {
@@ -187,7 +200,19 @@ private struct ServiceSection: View {
             }
         }
         .disabled(busy)
-        .onAppear { if checked == nil { run() } }
+        .task {
+            guard checked == nil, !busy else { return }
+            waiting = true
+            guard await EnergyBudget.shared.admit(check) else {
+                if !Task.isCancelled { waiting = false }
+                return
+            }
+            guard !Task.isCancelled, checked == nil, !busy else {
+                EnergyBudget.shared.finish(check)
+                return
+            }
+            run(automatic: true)
+        }
         .onWorkbenchRefresh { refresh() }
         .onDisappear { needsReload = false }
         .alert(item:$approval) { plan in

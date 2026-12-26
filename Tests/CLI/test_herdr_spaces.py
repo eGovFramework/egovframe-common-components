@@ -331,6 +331,42 @@ class HerdrSpaces(unittest.TestCase):
         self.assertIsNone(self.focused)
         self.run_cli.assert_not_called()
 
+    def test_mobile_open_rechecks_original_generation_and_focuses_only_once(self):
+        import mobile_resume as mobile, spaces
+        project, name = self.launch()
+        self.patch(patch.object(mobile,'_active_share',''))
+        mobile.reset('share')
+        mobile.pair('share','device','owner')
+        spaces.command(['mobile','allow','device','status'])
+        task, = mobile.targets(h.inventory())
+        mobile.begin('share','device','first','resume',task)
+        self.snapshot['agents'][0]['agent_status'] = 'working'
+        result = spaces.command(['mobile','open','first'])
+        self.assertEqual((self.focused,result['project'],result['agent']), (name,project,name))
+        self.focused = None
+        with self.assertRaises(ValueError):
+            spaces.command(['mobile','open','first'])
+        for mode in ('process','permission','project','session','revoke'):
+            mobile.begin('share','device',mode,'resume',task)
+            with self.subTest(mode=mode):
+                if mode == 'process':
+                    change = patch.object(h,'_birth',return_value='new')
+                elif mode == 'permission':
+                    change = patch.object(h.permissions,'effective',return_value='read')
+                elif mode == 'project':
+                    change = patch.dict(self.rows[0],storageGroup='si')
+                elif mode == 'session':
+                    change = patch.object(h.mapping,'incarnation',return_value='replaced')
+                else:
+                    spaces.command(['mobile','revoke','device'])
+                    with self.assertRaises(ValueError):
+                        spaces.command(['mobile','open',mode])
+                    break
+                with change, self.assertRaises(ValueError):
+                    spaces.command(['mobile','open',mode])
+        self.assertIsNone(self.focused)
+        self.assertEqual(self.messages,[])
+
     def test_reused_workspace_and_terminal_ids_do_not_authorize_focus(self):
         project,name = self.launch()
         result = h.inventory()
@@ -494,6 +530,16 @@ class HerdrSpaces(unittest.TestCase):
             with listener.accept()[0] as peer:
                 self.assertEqual(peer.recv(1),b'')
             self.assertEqual(file.read_bytes(),previous)
+
+    def test_mobile_lease_revoked_immediately_before_socket_write(self):
+        project,name,listener = self.dispatch_target('codex')
+        def revoked(state):
+            raise ValueError('회수됨')
+        with self.assertRaises(h.PromptError) as failure:
+            h.prompt(project,name,'전송 직전 회수',check=revoked)
+        self.assertEqual(failure.exception.delivery,'not_sent')
+        with listener.accept()[0] as peer:
+            self.assertEqual(peer.recv(1),b'')
 
     def test_permission_change_before_socket_write_sends_nothing(self):
         self.refused_write('codex')

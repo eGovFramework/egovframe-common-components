@@ -19,6 +19,239 @@ private extension EnvironmentValues {
     }
 }
 
+// MARK: - 표준·조밀 밀도
+
+/// 같은 자료를 두 밀도로 보여 준다. 기본은 표준이며 사용자가 고른 값만 이 Mac에 저장한다.
+enum WBDensity: String, CaseIterable, Identifiable {
+    case standard, dense
+    static let storageKey = "workbenchDensity"
+    var id: String { rawValue }
+
+    /// 저장값이 없거나 알 수 없는 값(손상·구판)이면 표준으로 돌아간다.
+    init(stored: String?) {
+        if let stored, let value = WBDensity(rawValue: stored) { self = value } else { self = .standard }
+    }
+
+    var title: String { self == .dense ? "조밀" : "표준" }
+    var symbol: String { self == .dense ? "rectangle.compress.vertical" : "rectangle.expand.vertical" }
+    var sidebarRow: CGFloat { self == .dense ? 24 : 30 }
+    var pinnedRow: CGFloat { self == .dense ? 22 : 28 }
+    var projectRow: CGFloat { self == .dense ? 22 : 26 }
+    var resultRow: CGFloat { self == .dense ? 36 : 44 }
+    var resultInset: CGFloat { self == .dense ? 1 : 3 }
+    var disclosureRow: CGFloat { self == .dense ? 28 : 34 }
+    var iconSize: CGFloat { self == .dense ? 26 : 32 }
+    var rowFont: Font { self == .dense ? .callout : .body }
+}
+
+private struct WBDensityKey: EnvironmentKey {
+    static let defaultValue = WBDensity.standard
+}
+
+extension EnvironmentValues {
+    var wbDensity: WBDensity {
+        get { self[WBDensityKey.self] }
+        set { self[WBDensityKey.self] = newValue }
+    }
+}
+
+private struct WBDensityRow: ViewModifier {
+    @Environment(\.wbDensity) private var density
+    let standard: CGFloat
+    let dense: CGFloat
+    func body(content: Content) -> some View {
+        content.frame(minHeight: density == .dense ? dense : standard)
+    }
+}
+
+private struct WBDensityScope: ViewModifier {
+    @AppStorage(WBDensity.storageKey) private var stored = WBDensity.standard.rawValue
+    func body(content: Content) -> some View {
+        content.environment(\.wbDensity, WBDensity(stored: stored))
+    }
+}
+
+extension View {
+    /// 밀도에 따라 최소 높이만 바꾼다. 글자가 커지면 높이는 자라므로 잘리지 않는다.
+    func wbRowHeight(_ standard: CGFloat, dense: CGFloat) -> some View {
+        modifier(WBDensityRow(standard: standard, dense: dense))
+    }
+
+    /// 저장된 밀도 선택을 하위 화면 전체의 환경값으로 넣는다. 창의 루트에 한 번 적용한다.
+    func wbDensityFromSettings() -> some View { modifier(WBDensityScope()) }
+}
+
+/// 표준·조밀 전환 메뉴. 선택은 즉시 모든 화면에 적용되고 다시 실행해도 유지된다.
+struct WBDensityMenu: View {
+    @AppStorage(WBDensity.storageKey) private var stored = WBDensity.standard.rawValue
+
+    var body: some View {
+        let current = WBDensity(stored: stored)
+        Menu {
+            Picker("화면 밀도", selection: $stored) {
+                ForEach(WBDensity.allCases) { item in Text(item.title).tag(item.rawValue) }
+            }.pickerStyle(.inline)
+        } label: {
+            Label("화면 밀도 · \(current.title)", systemImage: current.symbol)
+                .labelStyle(.iconOnly).frame(width: 28, height: 28).contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("화면 밀도: \(current.title) · 눌러서 표준/조밀 전환")
+        .accessibilityLabel("화면 밀도").accessibilityValue(current.title)
+        .onAppear { if WBDensity(rawValue: stored) == nil { stored = WBDensity.standard.rawValue } }
+    }
+}
+
+// MARK: - 조회 상태와 늦은 응답
+
+/// 읽는 중·빈 결과·권한 거절·오프라인·일부 성공·실패를 서로 다른 문구와 아이콘으로 구별한다.
+/// 실패를 빈 목록이나 다른 대상의 이전 결과로 바꿔 보이지 않는 것이 목적이다.
+enum WBReadState: Equatable {
+    case loading(String)
+    case empty(String)
+    case denied(String)
+    case offline(Date?)
+    case partial(String)
+    case failed(String)
+
+    var title: String {
+        switch self {
+        case .loading: return "읽는 중"
+        case .empty: return "결과 없음"
+        case .denied: return "권한이 없어 읽지 못했습니다"
+        case .offline: return "오프라인"
+        case .partial: return "일부만 읽었습니다"
+        case .failed: return "조회하지 못했습니다"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .loading(let text), .empty(let text), .denied(let text), .partial(let text), .failed(let text): return text
+        case .offline(let checked):
+            guard let checked else { return "마지막으로 확인한 시각이 없습니다." }
+            return "마지막 확인 " + checked.formatted(date: .abbreviated, time: .shortened)
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .loading: return "hourglass"
+        case .empty: return "tray"
+        case .denied: return "lock"
+        case .offline: return "wifi.slash"
+        case .partial: return "exclamationmark.circle"
+        case .failed: return "exclamationmark.triangle"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .loading, .empty: return .secondary
+        case .denied, .partial: return .orange
+        case .offline, .failed: return .red
+        }
+    }
+
+    /// 읽기만 다시 한다. 권한 거절은 다시 조회해도 달라지지 않으므로 버튼을 주지 않는다.
+    var retryable: Bool {
+        switch self {
+        case .offline, .partial, .failed: return true
+        case .loading, .empty, .denied: return false
+        }
+    }
+
+    static func classify(_ error: Error, fallback: String) -> WBReadState {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain,
+           [NSFileReadNoPermissionError, NSFileWriteNoPermissionError].contains(ns.code) { return .denied(fallback) }
+        if ns.domain == NSPOSIXErrorDomain, ns.code == Int(EACCES) || ns.code == Int(EPERM) { return .denied(fallback) }
+        if ns.domain == NSURLErrorDomain,
+           [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
+            NSURLErrorCannotConnectToHost, NSURLErrorTimedOut].contains(ns.code) { return .offline(nil) }
+        return .failed(fallback)
+    }
+}
+
+struct WBStateNotice: View {
+    let state: WBReadState
+    let reload: (() -> Void)?
+    init(_ state: WBReadState, reload: (() -> Void)? = nil) {
+        self.state = state
+        self.reload = reload
+    }
+
+    var body: some View {
+        if case .loading(let message) = state {
+            WBInlineProgress(message)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: state.symbol).foregroundStyle(state.tint).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: state.title).font(.callout.weight(.semibold))
+                    Text(verbatim: state.detail).font(.callout).lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    if let reload, state.retryable {
+                        Button("다시 조회", systemImage: "arrow.clockwise", action: reload)
+                            .accessibilityLabel(state.title + " · 다시 조회")
+                    }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .contain)
+        }
+    }
+}
+
+/// 제목 아래 한 줄: 프로젝트·기기·판본과 최근 확인 시각을 같은 순서로 보여 준다.
+struct WBContextLine: View {
+    let items: [String]
+    let checked: Date?
+    init(_ items: [String], checked: Date? = nil) {
+        self.items = items.filter { !$0.isEmpty }
+        self.checked = checked
+    }
+    var text: String {
+        var parts = items
+        parts.append(checked.map { "최근 확인 " + $0.formatted(date: .omitted, time: .shortened) } ?? "확인 전")
+        return parts.joined(separator: " · ")
+    }
+    var body: some View {
+        Text(verbatim: text).font(.callout).foregroundStyle(.secondary)
+            .lineLimit(2).truncationMode(.middle).help(text)
+    }
+}
+
+/// 요청마다 표를 발급해, 더 새 요청이 시작됐거나 화면 대상이 바뀌었으면 이전 응답을 버린다.
+/// 응답을 적용하기 직전에 반드시 accepts로 확인하고, 거절되면 어떤 상태도 바꾸지 않는다.
+final class WBLatestGuard: @unchecked Sendable {
+    struct Ticket {
+        fileprivate let generation: Int
+        let target: String
+    }
+    private let lock = NSLock()
+    private var generation = 0
+    private var target = ""
+
+    func begin(target: String) -> Ticket {
+        lock.withLock {
+            generation += 1
+            self.target = target
+            return Ticket(generation: generation, target: target)
+        }
+    }
+
+    func accepts(_ ticket: Ticket) -> Bool {
+        lock.withLock { ticket.generation == generation && ticket.target == target }
+    }
+
+    /// 화면을 떠나거나 프로젝트를 바꿀 때 진행 중이던 모든 요청을 무효로 만든다.
+    func cancelAll() {
+        lock.withLock {
+            generation += 1
+            target = ""
+        }
+    }
+}
+
 // A native button supports AXPress even when a disclosure triangle is nested in a form row.
 struct WBDisclosureStyle: DisclosureGroupStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -31,7 +264,8 @@ struct WBDisclosureStyle: DisclosureGroupStyle {
                     .frame(width: 16).accessibilityHidden(true)
                 configuration.label
             }
-            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .wbRowHeight(34, dense: 28)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -1,6 +1,8 @@
+import Combine
 import CoreGraphics
 import CoreText
 import Foundation
+import os
 import Testing
 @testable import MaruWorkbench
 
@@ -18,6 +20,94 @@ struct KnowledgeIndexTests {
 
     private func update(_ source: KnowledgeSource) async throws -> KnowledgeProgress {
         try await KnowledgeIndex.update(source) { _ in }
+    }
+
+    enum Resume: CaseIterable { case automatic, now, manual, revoked, newer, pause }
+
+    @MainActor @Test(arguments: Resume.allCases)
+    func deferredIndexRechecksTheStoreAtExecution(_ action: Resume) async throws {
+        try await workspace { root, original in
+            var source = original
+            source.intervalMinutes = 15
+            let id = source.id
+            try Data("재개 확인".utf8).write(to: root.appendingPathComponent("sample.md"))
+            let file = KnowledgeCatalogFile(directory: KnowledgePaths.root)
+            var catalog = KnowledgeCatalog()
+            try catalog.put(source)
+            catalog.records[id] = KnowledgeRecord(completed: Date(timeIntervalSince1970: 1), progress: KnowledgeProgress())
+            try file.write(catalog, replacing: KnowledgeCatalog())
+            let ac = EnergyReading(supply: .ac, lowPower: false, thermal: .nominal)
+            let budget = EnergyBudget(enabled: true, reading: ac)
+            budget.beginInteraction()
+            let store = KnowledgeStore(directory: KnowledgePaths.root, budget: budget)
+            store.refresh()
+            let requests = budget.$pending.compactMap { $0.first { $0.work == .index(id) }?.id }
+                .first().timeout(.seconds(3), scheduler: DispatchQueue.main)
+            let request = await requests.values.first { _ in true }
+            let ticket = try #require(request)
+            #expect(!store.busy.contains(id))
+            #expect(try await KnowledgeIndex.search(source, query: "재개", limit: 1).isEmpty)
+            switch action {
+            case .automatic: budget.endInteraction()
+            case .now: budget.runNow(id: ticket)
+            case .manual: store.update(source)
+            case .pause:
+                store.pause(source)
+                budget.runNow(id: ticket)
+                budget.endInteraction()
+                #expect(budget.pending.isEmpty && budget.running.isEmpty)
+                #expect(store.connected[id] == nil)
+                #expect(try file.read().sources.first?.paused == true)
+                return
+            case .revoked, .newer:
+                var next = catalog
+                if action == .revoked { next.enabled = false }
+                else { next.records[id]?.completed = Date(timeIntervalSince1970: 2) }
+                try file.write(next, replacing: catalog)
+                budget.runNow(id: ticket)
+                let failure = store.$status.compactMap { $0[id] }.filter { $0.contains("권한") }
+                    .first().timeout(.seconds(3), scheduler: DispatchQueue.main)
+                let refusal = await failure.values.first { _ in true }
+                #expect(refusal != nil)
+                #expect(try file.read() == next)
+                #expect(try await KnowledgeIndex.search(source, query: "재개", limit: 1).isEmpty)
+                budget.endInteraction()
+                return
+            }
+            let completion = store.$catalog.compactMap { $0.records[id]?.progress.indexed }.filter { $0 == 1 }
+                .first().timeout(.seconds(3), scheduler: DispatchQueue.main)
+            let count = await completion.values.first { _ in true }
+            #expect(count == 1)
+            #expect(try await KnowledgeIndex.search(source, query: "재개", limit: 1).first?.relative == "sample.md")
+            #expect(budget.pending.isEmpty && budget.running.isEmpty)
+            if action != .automatic {
+                #expect(budget.interactions == 1)
+                budget.endInteraction()
+            }
+        }
+    }
+
+    @Test func pausedScanReleasesWriterWithoutRetiringUnseenFiles() async throws {
+        try await workspace { root, source in
+            let old = root.appendingPathComponent("previous.txt")
+            try Data("기존 문서".utf8).write(to: old)
+            _ = try await update(source)
+            for n in 0..<70 {
+                try Data("추가 문서".utf8).write(to: root.appendingPathComponent("file-\(n).txt"))
+            }
+            let paused = OSAllocatedUnfairLock(initialState: false)
+            await #expect(throws: EnergyBudget.Paused.self) {
+                try await KnowledgeIndex.update(source, checkpoint: {
+                    if paused.withLock({ $0 }) { throw EnergyBudget.Paused() }
+                }) { _ in paused.withLock { $0 = true } }
+            }
+            let prior = try await KnowledgeIndex.search(source, query: "기존", limit: 1)
+            #expect(prior.first?.relative == old.lastPathComponent)
+            let resumed = try await update(source)
+            #expect(resumed.indexed == 71)
+            #expect(resumed.extracted < 70)
+            #expect(try await KnowledgeIndex.search(source, query: "추가", limit: 100).count == 70)
+        }
     }
 
     @Test func normalizedLiteralSearchAndDocumentFilters() async throws {

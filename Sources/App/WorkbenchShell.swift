@@ -77,10 +77,12 @@ struct WorkbenchSidebar: View {
     let open: (Int,String?) -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @AppStorage(WBDensity.storageKey) private var densityStored = WBDensity.standard.rawValue
+    private var density: WBDensity { WBDensity(stored: densityStored) }
     // The split-view sidebar is a vibrant material. Use explicit contrast for custom rows.
     private var ink: Color { scheme == .dark ? .white : .black }
     @Environment(\.colorSchemeContrast) private var contrast
-    private var secondaryInk: Color { ink.opacity(contrast == .increased ? 0.9 : 0.72) }
+    private var secondaryInk: Color { ink.opacity(contrast == .increased ? 0.92 : 0.78) }
 
     private func section(_ name: String) -> some View {
         Text(name).font(.callout.weight(.semibold)).foregroundStyle(secondaryInk)
@@ -94,10 +96,10 @@ struct WorkbenchSidebar: View {
             let alerts = item.id == 8 ? model.attention.count : 0
             let title = alerts > 0 ? "\(item.title) · 확인 필요 \(alerts)건" : item.title
             HStack(spacing: 8) {
-                Image(systemName: item.symbol).font(.body.weight(.medium))
+                Image(systemName: item.symbol).font(density.rowFont.weight(.medium))
                     .frame(width: 18).foregroundStyle(active ? Color.primary : item.tint)
                     .accessibilityHidden(true)
-                Text(item.title).fontWeight(active ? .semibold : .regular)
+                Text(item.title).font(density.rowFont).fontWeight(active ? .semibold : .regular)
                     .lineLimit(1).layoutPriority(1)
                 Spacer(minLength: 0)
                 if alerts > 0 {
@@ -108,7 +110,7 @@ struct WorkbenchSidebar: View {
                     WBKeyCap(keys: shortcut).foregroundStyle(active ? Color.primary : secondaryInk)
                 }
             }
-            .frame(minHeight: 30).contentShape(Rectangle()).tag(item.id)
+            .frame(minHeight: density.sidebarRow).contentShape(Rectangle()).tag(item.id)
             .help(title + (shortcut.map { " (\($0))" } ?? ""))
             .accessibilityElement(children: .ignore).accessibilityLabel(title)
             .accessibilityAddTraits(active ? .isSelected : [])
@@ -123,7 +125,7 @@ struct WorkbenchSidebar: View {
             HStack(spacing: 8) {
                 Image(systemName: icons[route]).frame(width: 18).foregroundStyle(secondaryInk)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(pages[route]).lineLimit(1).truncationMode(.middle)
+                    Text(pages[route]).font(density.rowFont).lineLimit(1).truncationMode(.middle)
                     if MenuGroup.agent.routes.contains(route) {
                         Text(model.remoteLLM ? WorkPage.remoteLLM.title : WorkPage.macLLM.title)
                             .font(.caption).foregroundStyle(secondaryInk)
@@ -133,7 +135,7 @@ struct WorkbenchSidebar: View {
                 }
                 Spacer(minLength: 0)
                 if selected { Image(systemName: "checkmark").font(.caption.bold()) }
-            }.frame(minHeight: 28).contentShape(Rectangle())
+            }.frame(minHeight: density.pinnedRow).contentShape(Rectangle())
         }
         .buttonStyle(.plain).foregroundStyle(ink).help(description)
         .accessibilityLabel(description).accessibilityAddTraits(selected ? .isSelected : [])
@@ -146,14 +148,14 @@ struct WorkbenchSidebar: View {
             HStack(spacing: 8) {
                 Image(systemName: favorite ? "star.fill" : "clock").font(.caption)
                     .foregroundStyle(secondaryInk).frame(width: 18).accessibilityHidden(true)
-                Text(verbatim: project.name).lineLimit(1).truncationMode(.middle)
+                Text(verbatim: project.name).font(density.rowFont).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 2)
                 if project.path == model.projectPath {
                     Image(systemName:"checkmark").font(.caption).accessibilityLabel("현재 프로젝트")
                 } else {
                     Text(project.scope).font(.caption).foregroundStyle(secondaryInk).fixedSize()
                 }
-            }.frame(minHeight: 26).contentShape(Rectangle())
+            }.frame(minHeight: density.projectRow).contentShape(Rectangle())
         }.buttonStyle(.plain).foregroundStyle(ink).help(project.path)
             .listRowSeparator(.hidden).selectionDisabled()
             .contextMenu {
@@ -175,7 +177,7 @@ struct WorkbenchSidebar: View {
                 Image(nsImage: artwork).resizable().frame(width: 34, height: 34).accessibilityHidden(true)
                 Text("Maru WorkBench").font(.headline).lineLimit(1)
                 Spacer(minLength: 0)
-            }.foregroundStyle(ink).padding(.horizontal, 14).padding(.vertical, 10)
+            }.foregroundStyle(ink).padding(.horizontal, 14).padding(.vertical, density == .dense ? 6 : 10)
             VStack(spacing: 4) {
                 Button(action: model.showPalette) {
                     HStack(spacing: 8) {
@@ -184,7 +186,7 @@ struct WorkbenchSidebar: View {
                         Spacer(minLength: 0)
                         WBKeyCap(keys: "⌘K").foregroundStyle(secondaryInk)
                     }
-                    .padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
+                    .padding(.horizontal, 10).frame(height: density == .dense ? 30 : 34).contentShape(Rectangle())
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.separator))
                 }.help("화면과 작업 검색 (⌘K)").accessibilityLabel("화면과 작업 검색")
@@ -194,7 +196,7 @@ struct WorkbenchSidebar: View {
                         Text(WorkPage.sprint.title)
                         Spacer(minLength: 0)
                         WBKeyCap(keys: "⇧⌘S").foregroundStyle(secondaryInk)
-                    }.padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
+                    }.padding(.horizontal, 10).frame(height: density == .dense ? 30 : 34).contentShape(Rectangle())
                         .background(Color.accentColor.opacity(selected == WorkPage.sprint.rawValue ? 0.17 : 0), in: RoundedRectangle(cornerRadius: 6))
                 }.help("오늘의 일정과 메모 (⇧⌘S)").accessibilityLabel(WorkPage.sprint.title)
                     .accessibilityAddTraits(selected == WorkPage.sprint.rawValue ? .isSelected : [])
@@ -233,6 +235,7 @@ struct WorkbenchSidebar: View {
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).help("시스템 보호 설정 · " + model.summary)
                     .accessibilityLabel("시스템 보호 설정").accessibilityValue(model.summary)
+                WBDensityMenu().foregroundStyle(secondaryInk)
                 Button { model.navigate(WorkPage.setup.rawValue) } label: {
                     Label("초기 설정 마법사", systemImage: "slider.horizontal.3")
                         .labelStyle(.iconOnly).frame(width: 28, height: 28).contentShape(Rectangle())
@@ -241,10 +244,42 @@ struct WorkbenchSidebar: View {
                     Label("설정…",systemImage:"gearshape").labelStyle(.iconOnly)
                         .frame(width: 28, height: 28).contentShape(Rectangle())
                 }.buttonStyle(.plain).foregroundStyle(secondaryInk).help("설정 (⌘,)")
-            }.foregroundStyle(ink).padding(.horizontal, 14).padding(.vertical, 10)
+            }.foregroundStyle(ink).padding(.horizontal, 14).padding(.vertical, density == .dense ? 6 : 10)
         }.background(Color(nsColor: .windowBackgroundColor))
+            .environment(\.wbDensity, density)
             .navigationSplitViewColumnWidth(min: 188, ideal: 218, max: 280)
     }
+}
+
+// 결과 한 건의 미리보기 요청. 시트가 열려 있는 동안에는 새 요청을 받지 않는다.
+private struct RehearsalRequest: Identifiable, Equatable {
+    let id = UUID()
+    let route: Int
+    let query: String
+}
+
+// 같은 검색어·영역·이동 기록이면 계산을 다시 하지 않는다. 방향키로 선택만 옮길 때 검색을 반복하지 않기 위한 것이다.
+private final class SearchMemo {
+    private var key: String?
+    private var hits: [Int] = []
+    private var notes: [Int: ActionNote]?
+
+    func resolve(_ key: String, _ compute: () -> [Int]) -> [Int] {
+        if self.key != key {
+            hits = PerformanceMonitor.shared.timedSearch(compute)
+            notes = nil
+            self.key = key
+        }
+        return hits
+    }
+
+    func note(for route: Int, query: String) -> ActionNote? {
+        guard !query.isEmpty else { return nil }
+        if notes == nil { notes = ActionCatalog.notes(for: query) }
+        return notes?[route]
+    }
+
+    func reset() { key = nil }
 }
 
 struct WorkbenchPalette: View {
@@ -257,48 +292,97 @@ struct WorkbenchPalette: View {
     @ObservedObject var model: Model
     @ObservedObject var pins: WorkbenchPins
     @FocusState private var focused: Bool
+    @AppStorage(WBDensity.storageKey) private var densityStored = WBDensity.standard.rawValue
+    @ViewState private var rehearsal: RehearsalRequest?
+    @ViewState private var memo = SearchMemo()
+    @ViewState private var indexRevision = 0
+    private var density: WBDensity { WBDensity(stored: densityStored) }
+
+    private var trimmedQuery: String { model.command.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    // A registered shortcut can outlive the search that created it.
+    private var results: [Int] {
+        let key = [model.searchScope, model.command, String(model.previous.count),
+                   String(model.tab ?? -1), String(indexRevision)].joined(separator: "\u{1F}")
+        return memo.resolve(key) { model.searchRoutes }
+    }
+
+    private func selectedRoute(in hits: [Int]) -> Int? {
+        hits.indices.contains(model.cursor) ? hits[model.cursor] : hits.first
+    }
+
+    // 미리보기는 명시적으로 누른 결과에만 연다. 이 단계에서는 어떤 것도 쓰거나 실행하지 않는다.
+    private func preview(_ route: Int) {
+        guard rehearsal == nil, pages.indices.contains(route) else { return }
+        rehearsal = RehearsalRequest(route: route, query: trimmedQuery)
+    }
+
+    private func rebuildIndex() {
+        ActionCatalog.rebuild()
+        memo.reset()
+        indexRevision += 1
+        focused = true
+    }
 
     private func result(_ route: Int, selected: Bool) -> some View {
         let owner = MenuGroup.owner(of: route)
         let context = MenuGroup.context(route, remote: model.remoteLLM)
         let path = ToolArea.containing(route) == nil ? context : owner.title + " → " + context
         let title = route == 15 ? "새 프로젝트" : pages[route]
+        let note = memo.note(for: route, query: trimmedQuery)
+        var spoken = title + " · " + path
+        var tooltip = path + " → " + title
+        if let note {
+            spoken += " · " + note.summary
+            tooltip += "\n" + note.evidence
+        }
         return HStack(spacing: 8) {
             Button { choose(route) } label: {
                 HStack(spacing: 11) {
-                    WBIcon(icons[route], tint: owner.tint, size: 32)
+                    WBIcon(icons[route], tint: owner.tint, size: density.iconSize)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(title).font(.body.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                         Text(path).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                        if let note {
+                            Label(note.title + " · " + note.summary, systemImage: note.kind.symbol)
+                                .font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                                .help(note.evidence)
+                        }
                     }
                     Spacer(minLength: 0)
                     if selected { Image(systemName: "return").accessibilityHidden(true) }
-                }.frame(minHeight: 44).contentShape(Rectangle())
+                }.frame(minHeight: density.resultRow).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).help(path + " → " + title)
-            .accessibilityLabel(title + " · " + path).accessibilityAddTraits(selected ? .isSelected : [])
+            .buttonStyle(.plain).help(tooltip)
+            .accessibilityLabel(spoken).accessibilityAddTraits(selected ? .isSelected : [])
+            Button { preview(route) } label: {
+                Image(systemName: "eye").frame(width: 26, height: 26).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).foregroundStyle(.secondary)
+            .help("변경 전후 미리보기 · 아무것도 저장하거나 실행하지 않습니다")
+            .accessibilityLabel(title + " · 미리보기")
             if route != 15 { WBPinButton(pins: pins, route: route) }
         }
-        .padding(.horizontal, 10).padding(.vertical, 3)
+        .padding(.horizontal, 10).padding(.vertical, density.resultInset)
         .background(.indigo.opacity(selected ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 9))
         .id(route)
     }
 
     var body: some View {
-        let hits = model.searchRoutes
-        let target = hits.indices.contains(model.cursor) ? hits[model.cursor] : hits.first
+        let hits = results
+        let target = selectedRoute(in: hits)
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").font(.title3).foregroundStyle(.secondary).accessibilityHidden(true)
                 TextField("화면, 도구 또는 작업 검색",text:$model.command)
                     .font(.title3).textFieldStyle(.plain).focused($focused)
-                    .accessibilityHint("위아래 화살표로 선택하고 Return으로 열기")
+                    .accessibilityHint("위아래 화살표로 선택하고 Return으로 열기. 명령 키와 Return으로 미리보기")
                     .onAppear { focused = true }
                     .onKeyPress(.upArrow) { model.moveCursor(-1); return .handled }
                     .onKeyPress(.downArrow) { model.moveCursor(1); return .handled }
                     .onKeyPress(.pageUp) { model.moveCursor(-7); return .handled }
                     .onKeyPress(.pageDown) { model.moveCursor(7); return .handled }
-                    .onSubmit { if let target { choose(target) } }
+                    .onSubmit { if let current = selectedRoute(in: results) { choose(current) } }
                 if !model.command.isEmpty {
                     Button("검색어 지우기",systemImage:"xmark.circle.fill") { model.command = ""; focused = true }
                         .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
@@ -313,17 +397,35 @@ struct WorkbenchPalette: View {
             Divider()
             if hits.isEmpty {
                 ContentUnavailableView {
-                    Label("일치하는 화면이 없습니다",systemImage:"magnifyingglass")
+                    Label(trimmedQuery.isEmpty ? "일치하는 화면이 없습니다" : "‘\(trimmedQuery)’에 해당하는 화면이나 동작이 없습니다",
+                          systemImage:"magnifyingglass")
                 } description: {
-                    Text("도구 이름이나 ‘운영환경 백업’처럼 짧은 단어로 검색하세요.")
+                    Text("가까운 다른 화면을 추측해 보여 주지 않습니다. 도구 이름이나 ‘운영환경 백업’처럼 짧은 단어로 다시 검색하거나, 검색이 오래된 것 같으면 재구성하세요.")
                 } actions: {
                     Button("검색 초기화") { model.showPalette(); focused = true }
-                }
+                    Button("검색 재구성", systemImage: "arrow.triangle.2.circlepath", action: rebuildIndex)
+                        .help(ActionCatalog.status)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                HStack {
-                    Text(model.searchScope.isEmpty && model.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "최근 화면 및 주요 작업" : "검색 결과")
+                HStack(spacing: 10) {
+                    Text(model.searchScope.isEmpty && trimmedQuery.isEmpty ? "최근 화면 및 주요 작업" : "검색 결과")
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
+                    if ActionCatalog.isStale {
+                        Label("검색 색인이 오래되었습니다", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                    Button("검색 재구성", systemImage: "arrow.triangle.2.circlepath", action: rebuildIndex)
+                        .labelStyle(.iconOnly).buttonStyle(.plain)
+                        .help("동작 사전을 다시 만듭니다 · " + ActionCatalog.status)
+                        .accessibilityLabel("검색 재구성")
+                    Button("선택 항목 미리보기", systemImage: "eye") {
+                        if let current = selectedRoute(in: results) { preview(current) }
+                    }
+                        .labelStyle(.iconOnly).buttonStyle(.plain)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(target == nil)
+                        .help("선택한 항목의 변경 전후 미리보기 (⌘↩) · 저장하거나 실행하지 않습니다")
+                        .accessibilityLabel("선택 항목 미리보기")
                     Text("\(model.cursor + 1) / \(hits.count)").monospacedDigit()
                         .accessibilityLabel("총 \(hits.count)개 중 \(model.cursor + 1)번째")
                 }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
@@ -339,10 +441,21 @@ struct WorkbenchPalette: View {
                 }
             }
             Divider()
-            HStack(spacing: 14) {
-                Text("↑↓ 선택"); Text("PgUp·PgDn 이동"); Text("↩ 열기"); Text("Esc 닫기"); Spacer()
-                Label("사이드바에 고정", systemImage: "pin")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) {
+                    Text("↑↓ 선택"); Text("PgUp·PgDn 이동"); Text("↩ 열기"); Text("⌘↩ 미리보기"); Text("Esc 닫기"); Spacer()
+                    Label("사이드바에 고정", systemImage: "pin")
+                }
+                HStack(spacing: 14) {
+                    Text("↑↓ 선택"); Text("↩ 열기"); Text("⌘↩ 미리보기"); Text("Esc 닫기"); Spacer()
+                }
             }.font(.callout).foregroundStyle(.secondary).padding(.horizontal, 18).padding(.vertical, 10)
         }.frame(width: 560, height: 490).background(Color(nsColor:.windowBackgroundColor))
+            .environment(\.wbDensity, density)
+            .sheet(item: $rehearsal) { request in
+                ActionRehearsal(route: request.route, query: request.query)
+            }
+            // 시트가 닫히면 입력란으로 돌아와 같은 결과 위치에서 계속한다.
+            .onChange(of: rehearsal) { _, value in if value == nil { focused = true } }
     }
 }

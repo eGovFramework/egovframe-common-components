@@ -48,7 +48,7 @@ enum IncidentMonitor {
 struct IncidentMonitorSettings: View {
     let heartbeat: String?
     let deferred: Int
-    let retry: () -> Void
+    let review: () -> Void
     @Environment(\.scenePhase) private var phase
     @ViewState private var status = SMAppService.Status.notRegistered
     @ViewState private var approving = false
@@ -79,7 +79,7 @@ struct IncidentMonitorSettings: View {
             if let heartbeat { Text(heartbeat).font(.callout) }
             if deferred > 0 {
                 Text("전달 보류 \(deferred)건 · 알림 권한과 토픽 인증을 확인하세요. 응답이 유실된 경우 이미 도착했을 수 있습니다.").foregroundStyle(.orange)
-                Button("보류된 알림 다시 예약", action: retry)
+                Button("보류된 알림 복구 검토…", action: review)
             }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
         }

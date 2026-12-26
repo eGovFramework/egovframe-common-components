@@ -55,6 +55,8 @@ private struct ProjectTaskPanel: View {
     @ViewState private var state = "모든 상태"
     @ViewState private var search = ""
     @ViewState private var page = 0
+    @ViewState private var sortByTitle = false
+    @EnvironmentObject private var memory: ProjectMemory
     private let pageSize = 12
 
     var body: some View {
@@ -77,7 +79,7 @@ private struct ProjectTaskPanel: View {
                 }
                 let notes = local.notes + (remote?.notes ?? [])
                 if !notes.isEmpty {
-                    WBNotice(notes.joined(separator:" · "),symbol:"info.circle",tint:.orange).textSelection(.enabled)
+                    WBStateNotice(.partial(notes.joined(separator: " · ")))
                 }
             }
         }
@@ -128,7 +130,17 @@ private struct ProjectTaskPanel: View {
                 .labelStyle(.iconOnly).keyboardShortcut("r").help("로컬 작업 새로고침 (⌘R) · GitHub는 별도로 조회하세요.")
         }
         .disabled(busy || editing)
-        .onAppear { if local == nil && !busy { request("list") } }
+        .onAppear {
+            guard local == nil, !busy else { return }
+            if let last = memory.saved {
+                kind = last.taskKind
+                source = last.taskSource
+                state = last.taskState
+                page = last.page
+                sortByTitle = last.sortByTitle
+            }
+            request("list")
+        }
     }
 
     private var editor: some View {
@@ -162,11 +174,12 @@ private struct ProjectTaskPanel: View {
     private func taskList(_ rows: [ProjectTaskRow]) -> some View {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let unfiltered = kind == "전체" && source == "모든 출처" && state == "모든 상태" && query.isEmpty
-        let result = unfiltered ? rows : rows.filter { row in
+        let matching = unfiltered ? rows : rows.filter { row in
             (kind == "전체" || kind == row.kind)
                 && (source == "모든 출처" || source == row.source || (source == "GitHub" && ["Issue", "PR"].contains(row.source)))
                 && (state == "모든 상태" || row.closed == (state == "종료")) && row.matches(query)
         }
+        let result = sortByTitle ? matching.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending } : matching
         let last = max(0, result.count - 1) / pageSize
         let current = min(page, last)
         let closed = result.lazy.filter(\.closed).count
@@ -182,16 +195,17 @@ private struct ProjectTaskPanel: View {
                     .accessibilityValue("\(result.count)건 중 \(closed)건")
             }
             Picker("구분", selection: $kind) {
-                ForEach(["전체", "작업", "TODO"], id: \.self) { Text($0) }
+                ForEach(ProjectViewState.kinds, id: \.self) { Text($0) }
             }.pickerStyle(.segmented).labelsHidden()
             HStack {
                 Picker("출처", selection: $source) {
-                    ForEach(["모든 출처", "MARU", "Spec Kit", "agent-workbench", "체크리스트", "TODO", "FIXME", "HACK", "GitHub", "Issue", "PR"], id: \.self) { Text($0) }
+                    ForEach(ProjectViewState.sources, id: \.self) { Text($0) }
                 }.labelsHidden().fixedSize()
                 Picker("상태", selection: $state) {
-                    ForEach(["모든 상태", "미종료", "종료"], id: \.self) { Text($0) }
+                    ForEach(ProjectViewState.states, id: \.self) { Text($0) }
                 }.labelsHidden().fixedSize()
                 ProjectSearchField(prompt: "제목·상태·경로 검색", text: $search)
+                Toggle("제목순", isOn: $sortByTitle).toggleStyle(.button).fixedSize()
             }
             if !unfiltered || last > 0 {
                 HStack {
@@ -212,7 +226,7 @@ private struct ProjectTaskPanel: View {
                 }
             }
             if result.isEmpty && !busy {
-                WBNotice(unfiltered ? "표시할 작업이나 TODO가 없습니다." : "조건에 맞는 작업이나 TODO가 없습니다.",symbol:"checklist")
+                WBStateNotice(.empty(unfiltered ? "표시할 작업이나 TODO가 없습니다." : "조건에 맞는 작업이나 TODO가 없습니다."))
             }
             ForEach(result.dropFirst(current * pageSize).prefix(pageSize)) { row in
                 Divider()
@@ -255,7 +269,16 @@ private struct ProjectTaskPanel: View {
                 }.disabled(busy || editing)
             }
         }
-        .onChange(of: [kind, source, state, search]) { page = 0 }
+        .onChange(of: [kind, source, state, search, String(sortByTitle)]) {
+            page = 0
+            memory.update {
+                $0.taskKind = kind; $0.taskSource = source; $0.taskState = state
+                $0.sortByTitle = sortByTitle; $0.page = 0
+            }
+        }
+        .onChange(of: page) { _, value in
+            if search.isEmpty { memory.update { $0.page = value } }
+        }
     }
 
     private func begin(_ row: ProjectTaskRow, status: String) {

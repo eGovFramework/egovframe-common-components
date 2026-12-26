@@ -13,6 +13,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -50,9 +51,23 @@ def initial():
 @contextmanager
 def transaction():
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
-    require(not ROOT.is_symlink() and ROOT.stat().st_uid == os.getuid(), '실행기 저장 위치를 확인하세요.')
-    db = sqlite3.connect(ROOT / 'team.sqlite', timeout=10)
+    root = ROOT.lstat()
+    require(stat.S_ISDIR(root.st_mode) and root.st_uid == os.getuid() and not root.st_mode & 0o022,
+            '실행기 저장 위치를 확인하세요.')
+    path = ROOT / 'team.sqlite'
+    # Don't open/close an extra descriptor on a live SQLite inode: that can
+    # release another coordinator thread's process-wide advisory locks.
     try:
+        info = path.lstat()
+    except FileNotFoundError:
+        info = None
+    if info:
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1,
+                '실행기 기록 파일을 확인하세요.')
+    db = sqlite3.connect(path, timeout=10)
+    try:
+        if not info or stat.S_IMODE(info.st_mode) != 0o600:
+            path.chmod(0o600)
         db.execute('CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
         db.execute('BEGIN IMMEDIATE')
         row = db.execute('SELECT data FROM ledger WHERE id=1').fetchone()
@@ -142,6 +157,8 @@ def register(state, request):
     run = dict(**policy, runID=uuid.uuid4().hex, project=str(project), baseSHA=head(project), device=machine(),
                tasks=[], approved=False, revision=uuid.uuid4().hex, created=now(), spent=0, sprint=request.get('sprint', '')[:80])
     run.update(day='', dailySpent=0, conflicts=0, retryCost=0, cancelled=0)
+    info = project.stat()
+    run['identity'] = [info.st_dev, info.st_ino]
     require(1 <= len(request['tasks']) <= 80, '작업은 1~80개까지입니다.')
     for item in request['tasks']:
         path, kind = item['path'].strip(), item['kind']
@@ -643,7 +660,7 @@ def launch_agent(enable):
         path.unlink()
 
 
-def control(state, action, body):
+def control(state, action, body, *, handoff=False):
     recover(state)
     if action == 'status':
         return
@@ -678,6 +695,8 @@ def control(state, action, body):
             relinquish(state, key, '실행권 반납 · 미완료 대조 필요')
     elif action == 'stop':
         state['stopped'] = True
+        from team_run_handoff import stop
+        stop(state)
         for key in state['schedules']:
             relinquish(state, key, '비상 정지 · 실행권 회수')
         for run in state['runs']:
@@ -729,6 +748,8 @@ def control(state, action, body):
                 event(state, '새 세대로 재배정 요청', task)
             else:
                 require(task['status'] == 'review' and task['reviewer'] == '하루' and task['owner'] != body['actor'], '독립 검토 필요')
+                receipt = state.get('handoffs', {}).get(task['taskID'], {})
+                require(handoff or not receipt.get('owner'), '인계받은 담당자만 검토할 수 있습니다. 인계 카드에서 확인하거나 회수하세요.')
                 if action == 'accept':
                     require(head(run['project']) == run['baseSHA'] and task['artifactDigest'] == artifact(Path(task['tree']).parent, task),
                             '기준 또는 산출물 변경 · 검토를 다시 하세요.')
@@ -752,6 +773,9 @@ def runner_active():
 
 def snapshot(state, since):
     result = dict(state)
+    # The general board is also used over SSH. Handoff observations never leave this Mac.
+    result.pop('handoffs', None)
+    result['runs'] = [{k:v for k,v in run.items() if k != 'identity'} for run in state['runs']]
     samples = []
     for run in state['runs']:
         tasks = run['tasks']
@@ -773,6 +797,10 @@ def snapshot(state, since):
 
 def dispatch(action, body):
     remote = body.pop('remote', '')
+    if action == 'handoff':
+        require(not remote and not os.environ.get('SSH_CONNECTION'), '인계와 탭 정리는 이 Mac에서만 가능합니다.')
+        from team_run_handoff import dispatch as handoff
+        return handoff(sys.modules[__name__], body)
     if action == 'observe':
         require(not remote and body.get('actor')=='user', '이 Mac에서만 등록한 원격 서비스의 예약을 확인할 수 있습니다.')
         import token_servers

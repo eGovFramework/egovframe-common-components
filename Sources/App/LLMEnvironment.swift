@@ -25,6 +25,9 @@ struct LLMEnvironment: View {
     @ViewState private var registered: [LLMEndpoint]?
     @ViewState private var refreshing = false
     @ViewState private var scanning = false
+    @ViewState private var requestedScan = false
+    @ViewState private var scanRetry = 0
+    @ViewState private var scanSkipped = false
     @ViewState private var issue = ""
     @ViewState private var retry = 0
 
@@ -77,6 +80,9 @@ struct LLMEnvironment: View {
                 }
                 if let endpoints { overview(endpoints) }
                 if !remote && scanning { WBInlineProgress("엔진 설치 상태 확인 중…") }
+                if !remote && scanSkipped {
+                    WBRecovery(title: "로컬 엔진 점검 대기 종료", detail: "현재 설치 상태를 다시 확인하세요.") { scanRetry += 1 }
+                }
                 if !issue.isEmpty {
                     WBRecovery(title: endpoints == nil ? "등록 목록을 읽을 수 없습니다" : "새로고침 실패 · 이전 목록입니다",
                                detail: issue) { retry += 1 }
@@ -93,8 +99,25 @@ struct LLMEnvironment: View {
                 Text("상태 확인은 선택한 서버의 모델 목록과 지표만 조회합니다. 벤치마크를 승인할 때만 질문을 보냅니다.")
             }
         }.task(id: [refresh, retry, remote ? 1 : 0]) { await load() }
-        .task(id: [refresh, remote ? 1 : 0]) {
+        .task(id: [refresh, scanRetry, remote ? 1 : 0]) {
             guard !remote else { return }
+            let budget = EnergyBudget.shared
+            let automatic = !requestedScan
+            requestedScan = true
+            scanSkipped = false
+            if automatic {
+                if !budget.available {
+                    await LocalInstallState.shared.discoverForLaunch()
+                }
+                guard await budget.admit(.localModels) else {
+                    if !Task.isCancelled { scanSkipped = true }
+                    return
+                }
+            } else {
+                budget.cancel(.localModels)
+            }
+            defer { if automatic { budget.finish(.localModels) } }
+            guard !Task.isCancelled else { return }
             scanning = true
             await LocalInstallState.shared.scan()
             if !Task.isCancelled { scanning = false }
@@ -102,6 +125,7 @@ struct LLMEnvironment: View {
         .task(id: remote) {
             if !remote { await LocalEngines.shared.monitor() }
         }
+        if !remote { EnergyBudgetSection() }
         if let endpoints {
             ForEach(endpoints) { endpoint in
                 EndpointStatus(endpoint: endpoint).disabled(refreshing || !issue.isEmpty)
@@ -184,6 +208,7 @@ struct LLMEnvironment: View {
     }
     @Published var installed: Set<LocalLLMRuntime>?
     @Published var managed = [LocalLLMRuntime: LocalLLMRuntime.Installation]()
+    @Published private(set) var receiptsPending = false
     @Published var studioProtected = false
     @Published var studioProfileIssue = ""
     @Published var hasBrew = false
@@ -191,6 +216,17 @@ struct LLMEnvironment: View {
     @Published var operation: Action?
     @Published var status = ""
     @Published var failure = ""
+
+    // Do not hide manual launch controls while the ownership audit is deferred.
+    func discoverForLaunch() async {
+        let result = await Task.detached {
+            (LocalLLMRuntime.hasBrew, Set(LocalLLMRuntime.allCases.filter(\.installed)))
+        }.value
+        guard !Task.isCancelled else { return }
+        receiptsPending = true
+        hasBrew = result.0
+        installed = result.1
+    }
 
     func scan() async {
         let result = await Task.detached {
@@ -203,6 +239,7 @@ struct LLMEnvironment: View {
         guard !Task.isCancelled else { return }
         hasBrew = result.0; installed = result.1
         managed = result.3
+        receiptsPending = false
         do {
             studioProtected = try result.2.get()
             studioProfileIssue = ""
@@ -215,8 +252,9 @@ struct LLMEnvironment: View {
     func perform(_ action: Action) {
         guard operation == nil else { return }
         operation = action; failure = ""; status = ""
+        EnergyBudget.shared.beginInteraction()
         Task {
-            defer { operation = nil }
+            defer { operation = nil; EnergyBudget.shared.endInteraction() }
             do {
                 switch action {
                 case .studioProtection(let enable):
@@ -312,7 +350,9 @@ private struct MacInferenceInventory: View {
 
     @ViewBuilder private func installation(_ runtime: LocalLLMRuntime, installed: Bool, external: Bool) -> some View {
         if installed {
-            if let installation = state.managed[runtime] {
+            if state.receiptsPending {
+                Text("설치 기록 미확인").font(.caption).foregroundStyle(.secondary)
+            } else if let installation = state.managed[runtime] {
                 Menu {
                     Button("\(runtime.title) 삭제…", role: .destructive) { approval = .remove(runtime, installation) }
                         .disabled(state.operation != nil || !engines.canRemove(runtime))
@@ -364,7 +404,7 @@ private struct MacInferenceInventory: View {
                     .padding(9)
                     .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
             }
-            if runtime == .studio && (installed || state.studioProtected) {
+            if runtime == .studio && !state.receiptsPending && (installed || state.studioProtected) {
                 if !state.studioProfileIssue.isEmpty {
                     WBNotice(state.studioProfileIssue, symbol: "exclamationmark.triangle", tint: .orange)
                 } else {
@@ -581,7 +621,11 @@ private struct EndpointStatus: View {
     private func benchmark(_ model: String) async {
         guard running == nil, !busy, !preparing, result?.models.contains(model) == true else { return }
         running = model
-        defer { running = nil }
+        if !endpoint.remote { EnergyBudget.shared.beginInteraction() }
+        defer {
+            running = nil
+            if !endpoint.remote { EnergyBudget.shared.endInteraction() }
+        }
         failure = nil
         benchmarks[model] = nil
         let base = endpoint.base

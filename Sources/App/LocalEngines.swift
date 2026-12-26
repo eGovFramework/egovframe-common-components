@@ -123,7 +123,13 @@ extension LocalLLMRuntime {
     private var studioDeadline: Task<Void, Never>?
     @Published private var studioGate: StudioLaunchGate?
     var waitingForStudioCLI: Bool { studioGate != nil }
-    @Published private(set) var starting = Set<Engine>()
+    @Published private(set) var starting = Set<Engine>() {
+        didSet {
+            guard starting.isEmpty != oldValue.isEmpty else { return }
+            if starting.isEmpty { EnergyBudget.shared.endInteraction() }
+            else { EnergyBudget.shared.beginInteraction() }
+        }
+    }
     @Published private(set) var samples = [Engine:LocalEngineSample]()
     @Published private(set) var selected = [Engine:EngineSource]()
     @Published private(set) var messages = [Engine:String]()

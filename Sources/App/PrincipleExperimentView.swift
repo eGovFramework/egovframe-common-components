@@ -7,6 +7,7 @@ import SwiftUI
     let project: String
     let authorize: () async throws -> Void
     let recorded: (UUID, String, String) -> Void
+    var reviewTools = false
 
     @ViewState private var plan = PrincipleExperiment.Plan()
     @ViewState private var result = PrincipleExperiment.Result()
@@ -61,6 +62,10 @@ import SwiftUI
                             }
                             if outcome == .stopped { recoveryForm(item) }
                             Text("이 실험은 재개할 수 없습니다. 재시험은 새 판본에서 검토하세요.")
+                        }
+                        if reviewTools {
+                            PrincipleRetrospectiveView(study: study, experiment: item, store: store, project: project,
+                                                       eligible: eligible, authorize: authorize)
                         }
                     } else {
                         TimelineView(.explicit([item.approved, item.plan.deadline])) { tick in

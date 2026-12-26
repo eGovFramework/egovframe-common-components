@@ -136,6 +136,7 @@ struct DesktopLayoutPanel: View {
     @ViewState private var change: Change?
     private struct Change: Identifiable {
         let id = UUID()
+        let expires = Date().addingTimeInterval(300)
         let key: DesktopLayout.Key?
         let folders: Bool
         let before, after: DesktopLayout
@@ -224,7 +225,7 @@ struct DesktopLayoutPanel: View {
                                 Text(key.label); Spacer(); Text(key.display(live.values[key.id]))
                                 if let saved, saved.values[key.id] != live.values[key.id] {
                                     Button("\(key.display(saved.values[key.id])) 복원…") {
-                                        change = Change(key: key, folders: false, before: live, after: saved, details: key.label + " → " + key.display(saved.values[key.id]))
+                                        change = Change(key: key, folders: false, before: live, after: saved, details: key.label + " 변경 · " + key.display(live.values[key.id]) + " → " + key.display(saved.values[key.id]))
                                     }.disabled([nil,"managed"].contains(live.values[key.id]) || [nil,"managed"].contains(saved.values[key.id]))
                                 }
                             }
@@ -237,6 +238,7 @@ struct DesktopLayoutPanel: View {
         }.padding().frame(width: 620, height: 650).onAppear(perform: load)
         .confirmationDialog("이 Mac에 적용할까요?", isPresented: Binding(get: { change != nil }, set: { if !$0 { change = nil } }), titleVisibility: .visible, presenting: change) { plan in
             Button("백업 후 적용") {
+                guard Date() < plan.expires else { message = "검토 기한이 지났습니다. 다시 읽고 재검토하세요."; load(); return }
                 do {
                     try DesktopPreferences.current.restore(plan.key, original: plan.before, desired: plan.after, folders: plan.folders, protect: save)
                     message = "저장값 확인 완료 · 화면 반영은 직접 확인하세요. 복원 직전 저장본을 선택했습니다."

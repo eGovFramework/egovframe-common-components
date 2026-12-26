@@ -7,15 +7,16 @@ enum KnowledgeIndex {
         try await scan(source, database: nil) { _ in }
     }
 
-    static func update(_ source: KnowledgeSource,
+    static func update(_ source: KnowledgeSource, checkpoint: (@Sendable () throws -> Void)? = nil,
                        progress: @escaping @Sendable (KnowledgeProgress) -> Void) async throws -> KnowledgeProgress {
         try Task.checkCancellation()
+        try checkpoint?()
         guard !source.paused else { throw KnowledgeIssue("일시 정지된 저장소입니다.") }
         guard source.retrieval != .hybrid || source.usesHybrid else { throw KnowledgeIssue("혼합 검색 권한을 확인하세요.") }
         guard let database = try KnowledgeIndexDatabase(source, writing: true) else {
             throw KnowledgeIssue("로컬 색인을 열 수 없습니다.")
         }
-        return try await scan(source, database: database, progress: progress)
+        return try await scan(source, database: database, checkpoint: checkpoint, progress: progress)
     }
 
     static func clear(_ source: KnowledgeSource) async throws {
@@ -84,7 +85,7 @@ enum KnowledgeIndex {
     }
 
     private static func scanLegacy(_ source: KnowledgeSource, root: KnowledgeRoot,
-                                   database: KnowledgeIndexDatabase?,
+                                   database: KnowledgeIndexDatabase?, checkpoint: (@Sendable () throws -> Void)?,
                                    progress: @Sendable (KnowledgeProgress) -> Void) async throws -> KnowledgeProgress {
         let stamp = try await snapshot(source, root: root)
         let archive = try KnowledgeLegacy(data: await KnowledgeVolume.read(root, relative: legacyPath, limit: 128 * 1_048_576))
@@ -94,6 +95,7 @@ enum KnowledgeIndex {
         try database?.begin()
         for document in archive.documents {
             try Task.checkCancellation()
+            try checkpoint?()
             result.scanned += 1
             defer { if result.scanned.isMultiple(of: 16) { progress(result) } }
             let relative = document.relative
@@ -137,6 +139,7 @@ enum KnowledgeIndex {
             if source.usesHybrid { try database.embed(candidate) }
             result.indexed += 1
         }
+        try checkpoint?()
         let current = try await KnowledgeVolume.resolve(source.folder)
         guard try await snapshot(source, root: current) == stamp else {
             throw KnowledgeIssue("기존 지식 색인이 변경되었습니다. 다시 갱신하세요.")
@@ -153,10 +156,11 @@ enum KnowledgeIndex {
     }
 
     private static func scan(_ source: KnowledgeSource, database: KnowledgeIndexDatabase?,
+                             checkpoint: (@Sendable () throws -> Void)? = nil,
                              progress: @Sendable (KnowledgeProgress) -> Void) async throws -> KnowledgeProgress {
         let root = try await KnowledgeVolume.resolve(source.folder)
         if source.usesLegacyIndex {
-            return try await scanLegacy(source, root: root, database: database, progress: progress)
+            return try await scanLegacy(source, root: root, database: database, checkpoint: checkpoint, progress: progress)
         }
         var result = KnowledgeProgress()
         var directories = [""]
@@ -164,6 +168,7 @@ enum KnowledgeIndex {
         try database?.begin()
         while let parent = directories.popLast() {
             try Task.checkCancellation()
+            try checkpoint?()
             let entries: [(name: String, directory: Bool)]
             do {
                 let listing = try await KnowledgeVolume.listing(root, relative: parent)
@@ -178,6 +183,9 @@ enum KnowledgeIndex {
             }
             for entry in entries {
                 try Task.checkCancellation()
+                // Exit before the next file, never hold a writer while suspended.
+                // A fresh traversal reuses committed batches and rechecks access.
+                try checkpoint?()
                 let relative = parent.isEmpty ? entry.name : parent + "/" + entry.name
                 if KnowledgeVolume.excluded(relative, rules: source.exclusions) {
                     result.skip(relative, "사용자 제외 경로")
@@ -247,6 +255,7 @@ enum KnowledgeIndex {
             }
         }
         try Task.checkCancellation()
+        try checkpoint?()
         _ = try await KnowledgeVolume.resolve(source.folder)
         result.finish()
         if let database {

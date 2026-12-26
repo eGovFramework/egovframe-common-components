@@ -283,6 +283,10 @@ struct TeamRunView: View {
                 if target.isEmpty { Button("격리 폴더 열기") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:task.tree)]) } }
             }
         }
+        if target.isEmpty {
+            ExecutionHandoff(project: run.project, taskID: task.taskID, runID: run.runID) { send("status") }
+                .id(task.taskID)
+        }
     }
 
     @ViewBuilder private func roles(_ data:TeamRunSnapshot) -> some View {

@@ -469,6 +469,9 @@ def attach(db, cfg, sid):
             except (ValueError, OSError, subprocess.SubprocessError):
                 baseline = None
             store(folder/'scope.json', dict(scope, baseline=baseline))
+            if code == 0 and baseline and scope.get('execution') and scope.get('terminal') == 'ghostty':
+                from team_run_handoff import after_exit
+                after_exit(db, sid, scope, baseline)
         require(code==0,'OMP가 중단되었습니다. 사용량과 인계 기록을 확인하세요.')
 
 

@@ -423,6 +423,28 @@ class Journal:
                 run['agents'].append(agent)
             return list(runs.values())
 
+    def handoff(self, execution):
+        """One execution, not the latest turn of a possibly resumed checkpoint."""
+        with self._db() as db:
+            db.execute('BEGIN')
+            row = db.execute('''SELECT e.*, s.project, s.checkpoint, s.unsafe, s.state,
+                    s.updated, s.outage, a.started,
+                    (SELECT count(*) FROM executions x WHERE x.session=e.session AND x.rowid<=e.rowid) generation,
+                    NOT EXISTS(SELECT 1 FROM executions x WHERE x.session=e.session AND x.rowid>e.rowid) latest
+                FROM executions e JOIN sessions s ON s.id=e.session
+                JOIN assignments a ON a.parent=e.id AND a.assignment=e.id AND a.role='lead'
+                WHERE e.id=?''', (execution,)).fetchone()
+            if row is None:
+                raise ValueError('실행 영수증이 없습니다. 작업 공간을 새로고침하세요.')
+            result = dict(row)
+            result['agents'] = [dict(agent) for agent in db.execute('''SELECT assignment,role,model,
+                stage,sequence FROM assignments WHERE parent=? ORDER BY rowid''', (execution,))]
+            # An external command can detach from the TTY and outlive its reporting agent.
+            result['external'] = bool(db.execute('''SELECT 1 FROM events WHERE session=? AND
+                at>=? AND event='tool' AND tool='bash' AND phase='before' AND NOT blocked LIMIT 1''',
+                (row['session'], row['started'])).fetchone())
+            return result
+
     def context(self, sid):
         with self._db() as db:
             s = _session(db, sid)

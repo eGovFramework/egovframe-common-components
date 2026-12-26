@@ -60,6 +60,23 @@ svg { display: block; width: 20px; height: 20px; stroke: currentColor; fill: non
 header, main, footer { min-width: 0; }
 header { background: var(--surface); padding: 6px max(var(--gutter), (100% - 920px)/2) 10px; border-bottom: 1px solid var(--line); }
 .mark { border-radius: 9px; }
+#board { grid-row: 1 / -1; padding-block: 18px; }
+#board > * + *, #work > * + * { margin-top: 14px; }
+#board .bar { justify-content: space-between; }
+#work article, #pairing { background: var(--surface); border: 1px solid var(--line); padding: 14px; border-radius: 16px; }
+#work h3 { font-size: 16px; margin: 0 0 4px; }
+#board button, #receipt, #toBoard { color: var(--accent); background: var(--tint); }
+#work button, #pair { margin-top: 8px; width: 100%; }
+#challenge:not(:empty) { margin-top: 10px; color: var(--ink); }
+#connection, #deliveryText { color: var(--warning); font-weight: 600; }
+#delivery p, #draftState { font-size: 13px; }
+#chatReceipts { max-height: 17cqh; overflow-y: auto; }
+#receipt { margin-block: 4px; }
+#toBoard { padding-inline: 8px; }
+@media (max-width: 370px) {
+  header .bar { gap: 3px; }
+  header h1 .mark { display: none; }
+}
 .scope, #status, label, #hint, .author { color: var(--muted); font-size: 13px; }
 #memory { margin-left: auto; padding-inline: 6px; }
 #refresh { color: var(--muted); }
@@ -166,7 +183,8 @@ button:enabled:active { opacity: .72; }
   dialog h2, dialog .bar { padding: 10px 16px; }
 }
 @container (max-height: 540px) {
-  header { display: grid; grid-template-columns: 1fr auto auto; align-items: center; padding-block: 4px 0; }
+  header { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; padding-block: 4px 0; }
+  #toBoard { grid-column: 2; grid-row: 2; }
   header .bar { display: contents; }
   header h1, .scope, small, #counts { display: none; }
   .targets { grid-column: 1 / -1; grid-row: 1; margin: 0; }

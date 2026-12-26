@@ -5,9 +5,8 @@ private struct MacChangeDetails: View {
     var body: some View {
         let item = change.setting.descriptor
         VStack(alignment: .leading, spacing: 5) {
-            Text(item.title).font(.headline)
-            Text("\(change.before.label) → \(change.after.label)")
-            Text(item.impact).fixedSize(horizontal: false, vertical: true)
+            change.summary
+            Text("검토 기한 \(change.reviewUntil.formatted(date: .omitted, time: .standard))")
             if let name = item.restart {
                 Text("현재 사용자 · \(name) 재시작이 필요할 수 있음 · 별도 동의 후 재시작")
             } else {
@@ -30,11 +29,12 @@ struct MacChangePreview: View {
                 ForEach(batch.changes) { change in MacChangeDetails(change: change) }
             }
             Text("현재 값이 달라졌으면 멈춥니다. 확인된 변경만 기록에서 되돌릴 수 있습니다.")
-        }.formStyle(.grouped).frame(width: 470, height: 285)
+        }.formStyle(.grouped).frame(width: 500, height: 350)
         HStack {
             Spacer()
             Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
             Button(undo ? "복원" : "적용") { apply(batch); dismiss() }.buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
         }.padding()
     }
 }

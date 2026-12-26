@@ -69,12 +69,13 @@ struct ProjectSettings:View {
                 }
             } footer:{
                 Text("기본 위치는 개인(personal), 업무(si), 기여(public)입니다. 원격 분류를 갱신해도 기존 폴더는 이동하지 않습니다.")
-            }
+            }.disabled(locations.busy)
             if !locations.error.isEmpty {
                 WBNotice(locations.error,symbol:"exclamationmark.triangle",tint:.orange)
-                Button("다시 확인"){locations.update()}
+                Button("다시 확인"){locations.update()}.disabled(locations.busy)
             }
-        }.formStyle(.grouped).frame(width:540,height:locations.error.isEmpty ? 230 : 330).disabled(locations.busy)
+            EnergyBudgetSection()
+        }.formStyle(.grouped).frame(width:540,height:520)
          .onAppear {locations.update()}
     }
 }

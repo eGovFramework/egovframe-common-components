@@ -9,21 +9,51 @@ private func milliseconds(_ seconds: Double) -> String {
     String(format: "%.1f ms", seconds * 1000)
 }
 
+// 중앙값·최악값·올림 순위 p95. 같은 조건의 반복 표본에서만 의미가 있으므로 조건이 다르면 비교하지 않는다.
+enum SampleStatistics {
+    static let p95MinimumCount = 20
+
+    static func median(_ values: [Double]) -> Double? {
+        guard !values.isEmpty else { return nil }
+        let sorted = values.sorted()
+        let middle = sorted.count / 2
+        return sorted.count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
+    }
+
+    static func worst(_ values: [Double]) -> Double? { values.max() }
+
+    /// 올림 순위(nearest-rank) p95. 표본이 20개 미만이면 순위가 의미 없으므로 nil.
+    static func p95(_ values: [Double]) -> Double? {
+        guard values.count >= p95MinimumCount else { return nil }
+        let sorted = values.sorted()
+        // ceil(count × 0.95)를 정수로만 계산해 부동소수점 오차를 피한다.
+        let rank = (sorted.count * 95 + 99) / 100
+        return sorted[min(max(rank, 1), sorted.count) - 1]
+    }
+}
+
 private struct Timings {
+    static let sampleLimit = 200
     var count = 0
     var last = 0.0
     var total = 0.0
     var longest = 0.0
+    private(set) var samples = [Double]()
 
     mutating func add(_ seconds: Double) {
         count += 1
         last = seconds
         total += seconds
         longest = max(longest, seconds)
+        if samples.count == Self.sampleLimit { samples.removeFirst() }
+        samples.append(seconds)
     }
 
     var summary: String {
-        "\(count)회 · 최근 \(milliseconds(last)) · 평균 \(milliseconds(total / Double(count))) · 최대 \(milliseconds(longest))"
+        var text = "\(count)회 · 최근 \(milliseconds(last)) · 평균 \(milliseconds(total / Double(count))) · 최대 \(milliseconds(longest))"
+        if samples.count > 1, let median = SampleStatistics.median(samples) { text += " · 중앙 \(milliseconds(median))" }
+        if let p95 = SampleStatistics.p95(samples) { text += " · p95 \(milliseconds(p95))" }
+        return text
     }
 }
 
@@ -34,6 +64,7 @@ private struct Measurements {
     var commands = [String: Timings]()
     var slow = [String]()
     var benchmark: Timings?
+    var search = Timings()
 
     mutating func record(_ name: String, seconds: Double, screen: Bool) {
         if screen { screens[name, default: Timings()].add(seconds) }
@@ -113,6 +144,15 @@ final class PerformanceMonitor: @unchecked Sendable {
                 self.notify()
             }
         }
+    }
+
+    /// ⌘K 검색 한 번의 계산 시간을 잰다. 화면 갱신 알림은 보내지 않아 입력 중 추가 렌더링을 만들지 않는다.
+    func timedSearch<T>(_ work: () -> T) -> T {
+        let start = ProcessInfo.processInfo.systemUptime
+        let result = work()
+        let seconds = ProcessInfo.processInfo.systemUptime - start
+        lock.withLock { measurements.search.add(seconds) }
+        return result
     }
 
     func started(_ command: String, projectRun: Bool) {
@@ -195,8 +235,12 @@ private struct PerformanceReport {
             Row("메모리 캐시", "\(cache.entries)개 · \(cache.bytes) 바이트"),
             Row("캐시 적중률", "\(rate) · 적중 \(cache.hits) · 미스 \(cache.misses) · 중복 병합 \(cache.joined)"),
             Row("외부 명령 완료", "\(data.commands.values.reduce(0) { $0 + $1.count })회"),
-            Row("저전력 모드", ProcessInfo.processInfo.isLowPowerModeEnabled ? "켬" : "끔")
+            Row("저전력 모드", ProcessInfo.processInfo.isLowPowerModeEnabled ? "켬" : "끔"),
+            Row("화면 밀도", WBDensity(stored: UserDefaults.standard.string(forKey: WBDensity.storageKey)).title)
         ]
+        let late = WorkbenchCache.shared.diagnostics
+        rows.append(Row("캐시 무효화 · 늦은 응답 폐기", "무효화 \(late.invalidations)회 · 폐기 \(late.discarded)건"))
+        if data.search.count > 0 { rows.append(Row("⌘K 검색 응답", data.search.summary)) }
         if let benchmark = data.benchmark { rows.append(Row("최근 성능 측정 (tools)", benchmark.summary)) }
         summary = rows
         screens = data.screens.map { Row($0.key, $0.value.summary) }.sorted { $0.id < $1.id }
@@ -248,7 +292,9 @@ struct PerformanceDiagnostics: View {
             if !notice.isEmpty { Text(notice) }
         }
         .task { await refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: PerformanceMonitor.changed).receive(on: RunLoop.main)) { _ in
+        // 명령이 몰려 시작·종료해도 보고서는 0.5초에 한 번만 다시 만든다.
+        .onReceive(NotificationCenter.default.publisher(for: PerformanceMonitor.changed)
+            .throttle(for: .milliseconds(500), scheduler: RunLoop.main, latest: true)) { _ in
             current = PerformanceReport(sample: sample)
         }
     }

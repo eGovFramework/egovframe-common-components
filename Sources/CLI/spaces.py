@@ -16,6 +16,9 @@ def command(args):
         import mobile_server
         mobile_server.serve(lambda url: print(url,flush=True))
         return
+    if args[:1] == ['mobile']:
+        import mobile_resume
+        return mobile_resume.command(args[1:])
     if args == ['list']:
         return spaces.inventory()
     if args == ['sync']:
@@ -55,7 +58,7 @@ def command(args):
         data = json.loads(sys.stdin.buffer.read(32768))
         w.require(isinstance(data,dict) and all(isinstance(data.get(k),str) for k in ('previous','reply','draft')),'추천 요청을 확인하세요.')
         return spaces.space_memory.predict(spaces.personal_path(args[1]),args[2],data['previous'],data['reply'],data['draft'])
-    raise ValueError('maru spaces list | sync | create <project> | focus|focus-agent|link|unlink <project> <space> <ticket> | open <project> <terminal> | start <project> <kind> | start <project> omp <permission> on|off <terminal> | prompt <project> <agent> | files <project> | suggest <project> <agent> | memory <project> status|enable|disable | serve')
+    raise ValueError('maru spaces list | sync | create <project> | focus|focus-agent|link|unlink <project> <space> <ticket> | open <project> <terminal> | start <project> <kind> | start <project> omp <permission> on|off <terminal> | prompt <project> <agent> | files <project> | suggest <project> <agent> | memory <project> status|enable|disable | serve | mobile list|allow <device> status|chat|revoke <device>|open <request>|checked <request>')
 
 
 if __name__=='__main__':

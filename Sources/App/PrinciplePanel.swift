@@ -20,6 +20,7 @@ struct PrincipleButton: View {
 }
 
 private struct PrinciplePanel: View {
+    @AppStorage("principleReviewTools") private var reviewTools = false
     @ObservedObject var store: SprintStore
     let projects: [Inventory.Project]
     let seed: KnowledgeHit?
@@ -96,6 +97,8 @@ private struct PrinciplePanel: View {
                 }
             } else {
                 controls
+                Toggle("충돌 조정·분류 제안·실험 회고 표시", isOn: $reviewTools)
+                    .toggleStyle(.checkbox).frame(maxWidth: .infinity, alignment: .leading)
                 Picker("검토 단계", selection: $page) {
                     ForEach(PrinciplePage.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden()
@@ -159,7 +162,8 @@ private struct PrinciplePanel: View {
         switch page {
         case .problem: problem.disabled(model.historical)
         case .cases:
-            PrincipleCasesView(study: $model.study, library: library, unavailable: model.unavailable).disabled(model.historical)
+            PrincipleCasesView(study: $model.study, library: library, unavailable: model.unavailable,
+                               reviewTools: reviewTools && !model.checking).disabled(model.historical)
         case .hypothesis:
             if model.validation == nil || !model.unavailable.isDisjoint(with: snapshot.cases.map(\.id)) {
                 ContentUnavailableView("원문 확인 필요", systemImage: "doc.badge.clock", description: Text("사례 비교에서 만료된 근거를 교체하세요."))
@@ -177,7 +181,7 @@ private struct PrinciplePanel: View {
                     }
                 }, recorded: { task, outcome, reason in
                     model.update { $0.queue.record(snapshot, taskID: task, outcome: outcome, reason: reason, at: Date()) }
-                })
+                }, reviewTools: reviewTools && !model.checking)
             } else { ContentUnavailableView("판본을 먼저 저장하세요", systemImage: "doc.badge.plus") }
         case .inbox:
             PrincipleQueueView(queue: Binding(get: { model.archive.queue }, set: { value in model.update { $0.queue = value } }), study: model.entry?.study ?? snapshot, select: { key in

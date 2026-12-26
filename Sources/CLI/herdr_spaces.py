@@ -299,7 +299,7 @@ def _inventory(projects, roots, message='', *, observed=None):
     return dict(projects=list(projects.values()),online=online,message=message,spaces=spaces,failed=failed)
 
 
-def select(action,project_id,key,ticket):
+def select(action,project_id,key,ticket,*,check=None):
     """Local desktop operations only. Neither launch authorization nor input rights change."""
     with _lock():
         projects,roots = _projects()
@@ -335,6 +335,9 @@ def select(action,project_id,key,ticket):
                 else:
                     agent = next((a for a in space['agents'] if ticket and a['ticket']==ticket),None)
                     require(action=='focus-agent' and agent,mapping.CHANGED)
+                    if check:
+                        require(mapping.automatic(snapshot,roots).get(project_id)==space['workspace'],mapping.CHANGED)
+                        check()
                     mapping.rpc(path,stamp,'agent.focus',dict(target=agent['name']))
     message = '기존 창으로 이동했습니다.' if action.startswith('focus') else '로컬 연결을 변경했습니다.'
     return _inventory(projects,roots,message,observed=(stamp,snapshot) if path else None)
@@ -471,7 +474,7 @@ def _foreground_pid(info,kind):
     raise ValueError(NOT_READY)
 
 
-def start(project_id,kind,expected=None,predictions=None,*,focus_agent=False):
+def start(project_id,kind,expected=None,predictions=None,*,focus_agent=False,check=None):
     relay.personal()
     changed = '세션 권한 또는 다음 요청 추천 설정이 변경되었습니다. 새로고침 후 다시 시작하세요.'
     with _lock():
@@ -485,8 +488,12 @@ def start(project_id,kind,expected=None,predictions=None,*,focus_agent=False):
                     and predictions is row['predictions'],changed)
         label,args = _arguments(kind,mode,row['predictions'])
         model = args[args.index('--model')+1] if kind=='omp' else None
+        if check:
+            check()
         snapshot = _ensure()
         wid = mapping.automatic(snapshot,roots).get(project_id)
+        if check:
+            check()
         if wid:
             pane = _api('tab','create','--workspace',wid,'--cwd',row['path'],'--label',kind,
                         '--env','PATH='+w.herdr_path(),'--no-focus')['root_pane']
@@ -501,6 +508,8 @@ def start(project_id,kind,expected=None,predictions=None,*,focus_agent=False):
                     permissions.predictions_enabled(current)==row['predictions'],changed)
             if kind=='omp':
                 w.require_collaboration(model)
+            if check:
+                check()
             agent = _api('agent','start',name,'--kind',kind,'--pane',pane['pane_id'],'--',*args,timeout=36)['agent']
         require(agent.get('name')==name and agent['terminal_id']==pane['terminal_id'] and _kind(agent)==kind
                 and _cwd(agent)==portfolio.path_key(row['path']),DENIED)
@@ -558,6 +567,7 @@ def _authorized_receipt(agent,row):
 
 
 class _Dispatch:
+    check = None
     attempted = False
     token = None
     memory_failed = False
@@ -584,6 +594,8 @@ class _Dispatch:
                     record = _authorized_receipt(agent,row)
                     if 'session' in record:
                         require(mapping.incarnation(path)==record['session'],DENIED)
+                    if self.check:
+                        self.check(agent['agent_status'])
                     self.attempted = True
                     sock.sendall(payload)
                     written = True
@@ -654,8 +666,9 @@ def _reply(before,after,question):
     return text[-16000:]
 
 
-def prompt(project_id,agent_id,text):
+def prompt(project_id,agent_id,text,*,check=None):
     dispatch = _Dispatch()
+    dispatch.check = check
     try:
         return _prompt(project_id,agent_id,text,dispatch)
     except (ValueError,OSError,RuntimeError,subprocess.SubprocessError,KeyError,TypeError) as error:

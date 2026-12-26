@@ -19,10 +19,7 @@ import SwiftUI
     }
 
     static func select(matching text: String) {
-        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let target = query == "잠자기" ? MacSetting.awake : MacSetting.allCases.first { $0.descriptor.title.localizedStandardContains(query) }
-            ?? MacSetting.allCases.first { $0.matches(query) }
-        MacPreferencesStore.shared.focus(target ?? .extensions)
+        if let setting = MacSetting.matching(text) { MacPreferencesStore.shared.focus(setting) }
     }
 
     private var favorites: Set<MacSetting> {
@@ -65,6 +62,22 @@ import SwiftUI
             Picker("보기", selection: $filter) {
                 ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented).labelsHidden()
+            if let change = store.requestedReview {
+                change.summary
+                HStack {
+                    Button("취소") { store.requestedReview = nil }
+                    Button("변경 검토…") {
+                        store.requestedReview = nil
+                        guard change.validate(at: Date()) == nil,
+                              (try? MacPreferencesSystem.shared.read(change.setting).get()) == change.before else {
+                            store.notice = "기한 또는 설정이 바뀌었습니다. 다시 읽고 재검토하세요."
+                            store.refresh()
+                            return
+                        }
+                        preview = ChangeSet(changes: [change])
+                    }
+                }
+            }
             if !store.notice.isEmpty {
                 HStack(alignment: .top) {
                     Text(store.notice).textSelection(.enabled)
@@ -93,6 +106,7 @@ import SwiftUI
             }
         }
         .onChange(of: filter) { _, value in if value != .history { historyID = nil } }
+        .onDisappear { store.requestedReview = nil }
         .onWorkbenchRefresh { refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in store.refresh() }
         .onChange(of: store.focusRevision) { _, _ in filter = .all; query = "" }

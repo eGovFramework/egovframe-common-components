@@ -1147,8 +1147,13 @@ enum RegistrationScope {
         message = ""
         if !["add","ask","open"].contains(action) {endpoint = nil}
         if !["add","open"].contains(action) {answer = ""}
+        let localRequest = action == "ask" && endpoint.map { !RegistrationScope.isRemote($0.base) } == true
+        if localRequest { EnergyBudget.shared.beginInteraction() }
         Task {
-            defer {busy = false}
+            defer {
+                busy = false
+                if localRequest { EnergyBudget.shared.endInteraction() }
+            }
             do {
                 let start = ProcessInfo.processInfo.systemUptime
                 let out = try await Task.detached {try queryData("ai",[action],input:input)}.value

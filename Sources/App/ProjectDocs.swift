@@ -98,7 +98,10 @@ private struct DocsWorkspace: View {
     @ViewState private var answer = ""
     @ViewState private var editor: EditorSession?
 
-    private let levels = ["필수","권장","선택"]
+    @EnvironmentObject private var memory: ProjectMemory
+    @ViewState private var restored = false
+    @ViewState private var recent: [String] = []
+    private let levels = ProjectViewState.levels
     private var filtered: [Delivery] {
         rows.filter { row in
             (filter == "전체" || row.state == filter) && (level == "전체" || row.level == level) &&
@@ -112,6 +115,21 @@ private struct DocsWorkspace: View {
         rows = reply.rows ?? []
         selection.formIntersection(rows.lazy.filter { $0.state != "보호됨" }.map(\.id))
         paths = reply.paths ?? []
+        if let saved = memory.saved {
+            recent = saved.resolve(paths)
+            if !restored {
+                section = saved.section
+                filter = saved.filter
+                level = saved.level
+                if !saved.selection.isEmpty {
+                    selection = Set(rows.filter { $0.state != "보호됨" && saved.selection.contains(ExpertTarget.digest($0.id)) }.map(\.id))
+                }
+                if recent.count != saved.documents.count || selection.count != saved.selection.count {
+                    message = "목록에서 사라졌거나 보호된 문서는 건너뛰었습니다."
+                }
+            }
+        } else { recent = [] }
+        restored = true
         version = reply.version ?? ""
         if !paths.contains(source) { source = paths.first ?? "" }
         aiPreview = ""
@@ -144,6 +162,11 @@ private struct DocsWorkspace: View {
         run {
             let result = try await docsQuery(project.path,command,args)
             if let docs = result.docs, !docs.isEmpty {
+                if memory.enabled, command == "read" {
+                    memory.update { state in
+                        for doc in docs.prefix(5) where paths.contains(doc.path) { state.remember(doc.path) }
+                    }
+                }
                 editor = EditorSession(docs:docs,mode:edit ? "편집" : "미리보기",generated:command == "preview")
             }
         }
@@ -158,7 +181,7 @@ private struct DocsWorkspace: View {
             Section {
                 overview
                 Picker("작업",selection:$section) {
-                    ForEach(["산출물 관리","결과물","문서 탐색","ADR","AI 도우미","내보내기"],id:\.self) { Text($0) }
+                    ForEach(ProjectViewState.sections,id:\.self) { Text($0) }
                 }.pickerStyle(.segmented).labelsHidden()
                 if !message.isEmpty {
                     WBNotice(message, symbol: failed ? "exclamationmark.triangle" : "info.circle",
@@ -166,6 +189,12 @@ private struct DocsWorkspace: View {
                 }
             }
             .task { run { try await load() } }
+            .onChange(of: [section, filter, level]) {
+                memory.update { $0.section = section; $0.filter = filter; $0.level = level }
+            }
+            .onChange(of: selection) {
+                memory.update { $0.selection = Set(selection.prefix(300).map(ExpertTarget.digest)) }
+            }
             .sheet(item:$editor, onDismiss: { run { try await load() } }) { session in
                 DocumentEditor(project:project,version:version,rows:rows,generated:session.generated,docs:session.docs,mode:session.mode)
             }
@@ -219,7 +248,7 @@ private struct DocsWorkspace: View {
                 }.labelsHidden().frame(width:104)
                 Picker("상태",selection:$filter) {
                     Text("전체 상태").tag("전체")
-                    ForEach(["미작성","작성 중","검토 필요","완료","보호됨"],id:\.self) { Text($0) }
+                    ForEach(ProjectViewState.filters,id:\.self) { Text($0) }
                 }.labelsHidden().frame(width:104)
             }
             HStack {
@@ -312,6 +341,12 @@ private struct DocsWorkspace: View {
                 if let path = paths.first(where:{ line.hasPrefix($0+":") }) {
                     Button { open("read",["path":path]) } label: { Text(verbatim:line).multilineTextAlignment(.leading) }.buttonStyle(.link)
                 } else { Text(verbatim:line) }
+            }
+        }
+        if memory.saved != nil, !recent.isEmpty {
+            WBSectionTitle("최근 연 문서", symbol: "clock")
+            ForEach(recent, id: \.self) { path in
+                Button { open("read", ["path": path]) } label: { Text(verbatim: path) }.buttonStyle(.link)
             }
         }
         WBSectionTitle("Markdown 문서 \(paths.count)개", symbol: "folder")

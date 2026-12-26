@@ -18,6 +18,19 @@ class Checkpoints(unittest.TestCase):
         state.start()
         self.addCleanup(state.stop)
 
+    def test_stale_mobile_delete_preserves_newly_received_checkpoint(self):
+        path = self.first
+        reviewed = memory.status(path,'enable')
+        memory.begin(path,'agent','추가된 작업')
+
+        def check(current):
+            if current != reviewed:
+                raise ValueError('현재 기록과 다릅니다.')
+
+        with self.assertRaisesRegex(ValueError,'현재 기록'):
+            memory.status(path,'disable',check=check)
+        self.assertEqual(memory.status(path)['items'][0]['text'],'추가된 작업')
+
     def test_interruption_restart_disable_and_late_answer(self):
         p = self.first
         self.assertIsNone(memory.begin(p,'agent','작업'))

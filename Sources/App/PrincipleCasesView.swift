@@ -5,6 +5,7 @@ import SwiftUI
     @Binding var study: PrincipleStudy
     @ObservedObject var library: KnowledgeStore
     let unavailable: Set<UUID>
+    var reviewTools = false
 
     private typealias Citation = PrincipleCases.Citation
     @ViewState private var query = ""
@@ -57,6 +58,7 @@ import SwiftUI
                     Text("바구니나 검색 결과에서 근거를 추가하세요. 성공·실패·변화 없음 사례와 같은 조건의 대조군이 필요합니다.")
                         .foregroundStyle(.secondary)
                 } else { matrix }
+                if reviewTools && !study.cases.isEmpty { Divider(); adjustments }
             }.padding().frame(maxWidth: .infinity, alignment: .leading)
         }
         .onAppear { query = scope.query }
@@ -205,6 +207,17 @@ import SwiftUI
                     memo("실패·교란 요인", \.confounders)
                 }.padding(.bottom, 10)
             }
+        }
+    }
+
+    // 원문·권한을 방금 다시 확인한 사례만 보여 준다. 확인 전이거나 회수된 사례는 파생 내용을 모두 숨긴다.
+    private var adjustments: some View {
+        let ready = Set(study.cases.map(\.id)).filter { confirmed[$0] != nil && !unavailable.contains($0) }
+        let labels = confirmed.filter { ready.contains($0.key) }.mapValues(\.label)
+        return VStack(alignment: .leading, spacing: 18) {
+            PrincipleReconcileView(study: $study, library: library, visible: ready, labels: labels, checking: checking)
+            Divider()
+            PrincipleSuggestionView(study: $study, library: library, visible: ready, labels: labels, checking: checking)
         }
     }
 

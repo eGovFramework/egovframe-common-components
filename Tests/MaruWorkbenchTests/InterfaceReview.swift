@@ -236,6 +236,11 @@ import Testing
         try await capture("detail", size: CGSize(width: 560, height: 420), dark: false, detail)
         try await capture("security", size: CGSize(width: 560, height: 500), dark: false, Form { SystemProtection(model: model) }.formStyle(.grouped))
         model.command = "환경 점검"
-        try await capture("search", size: CGSize(width: 540, height: 450), dark: true, WorkbenchPalette(model: model, pins: pins))
+        try await capture("search", size: CGSize(width: 560, height: 490), dark: true,
+                          WorkbenchPalette(model: model, pins: pins).environmentObject(workspace).environmentObject(model))
+        try await capture("network-review", size: CGSize(width: 530, height: 420), dark: false,
+                          ActionRehearsal(route: 2, query: "네트워크가 느려요").environmentObject(model))
+        try await capture("change-review", size: CGSize(width: 530, height: 450), dark: true,
+                          ActionRehearsal(route: WorkPage.macPreferences.rawValue, query: "autohide").environmentObject(model))
     }
 }

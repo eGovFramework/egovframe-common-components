@@ -29,10 +29,12 @@ def _location(path):
 
 
 @contextmanager
-def _record(path,enable=False):
+def _record(path,enable=False,check=None):
     file,identity = _location(path)
     directory = file.parent
     if not enable and not directory.exists():
+        if check:
+            check(_view(None))
         yield None
         return
     w.require(directory.resolve()==directory,'작업 기억 경로를 확인하세요.')
@@ -46,6 +48,8 @@ def _record(path,enable=False):
             data = relay.read(file)
             if data['identity']!=identity:
                 data = None
+        if check:
+            check(_view(data))
         if enable and data is None:
             data = dict(identity=identity,history={},items={})
         if data is None:
@@ -66,9 +70,9 @@ def _view(data):
     return dict(enabled=data is not None,items=sorted(items,key=lambda v:-v['at']))
 
 
-def status(path, action='status'):
+def status(path, action='status', *, check=None):
     w.require(action in ('status','enable','disable'),'작업 기억 설정 확인 필요')
-    with _record(path,action=='enable') as data:
+    with _record(path,action=='enable',check) as data:
         if action=='disable' and data is not None:
             data.clear()
             return _view(None)

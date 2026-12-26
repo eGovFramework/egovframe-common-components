@@ -222,6 +222,11 @@ private final class InventoryObserver {
     @Published var scope = "all" { didSet { filteredRows = nil } }
     @Published var landing = UserDefaults.standard.dictionary(forKey:"projectLanding") as? [String:Int] ?? [:]
     func startPage(_ project:Inventory.Project) -> Int {
+        let memory = ProjectMemory(project.path)
+        if let route = memory.saved?.route { return ProjectSection.contains(route) ? route : 0 }
+        return configuredPage(project)
+    }
+    func configuredPage(_ project:Inventory.Project) -> Int {
         guard let page=landing[project.path], ProjectSection.contains(page) else { return 0 }
         return page
     }
@@ -230,6 +235,19 @@ private final class InventoryObserver {
         UserDefaults.standard.set(landing,forKey:"projectLanding")
     }
     private var refreshPending = false
+    private let reads = WBLatestGuard()
+    @Published private(set) var lastChecked: Date?
+    @Published private(set) var readIssue: WBReadState?
+
+    func resetRoot() {
+        reads.cancelAll()
+        WorkbenchCache.shared.invalidate(command: "studio")
+        snapshot = nil
+        observer = nil
+        lastChecked = nil
+        readIssue = nil
+        error = ""
+    }
     // Older external projects already used absolute paths. A legacy group/name
     // has no record of its original root, so never attach it to a new inventory.
     static func favoritePaths(_ stored:[String]) -> Set<String> {
@@ -343,9 +361,11 @@ private final class InventoryObserver {
     func refresh() {
         dirty = false
         eventTask?.cancel()
+        let ticket = reads.begin(target: "inventory")
         guard !busy else { refreshPending = true; return }
         busy = true
         error = ""
+        readIssue = nil
         Task {
             defer {
                 busy = false
@@ -353,8 +373,15 @@ private final class InventoryObserver {
             }
             do {
                 let result = try await Task.detached { try PortfolioStackCache.shared.load() }.value
-                if !refreshPending, snapshot != result { snapshot = result }
-            } catch { self.error = error.localizedDescription; snapshot = nil }
+                guard reads.accepts(ticket) else { return }
+                lastChecked = Date()
+                if snapshot != result { snapshot = result }
+            } catch {
+                guard reads.accepts(ticket) else { return }
+                self.error = error.localizedDescription
+                readIssue = .classify(error, fallback: self.error)
+                snapshot = nil
+            }
         }
     }
 }
@@ -499,6 +526,12 @@ struct PortfolioBrowser:View {
                     }
                     Spacer(minLength:0)
                     if let snapshot = model.snapshot {
+                        if let checked = model.lastChecked {
+                            ViewThatFits(in: .horizontal) {
+                                WBContextLine(["이 Mac"], checked: checked).fixedSize()
+                                EmptyView()
+                            }
+                        }
                         Text(filtered ? "\(items.count) / \(snapshot.projects.count)개" : "전체 \(items.count)개")
                             .font(.callout.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
                             .accessibilityLabel("전체 \(snapshot.projects.count)개 중 \(items.count)개 표시")
@@ -511,7 +544,12 @@ struct PortfolioBrowser:View {
             }.padding(.horizontal,20).padding(.vertical,16)
             Divider()
             if model.busy && items.isEmpty {
-                WBLoading("프로젝트 불러오는 중…")
+                WBStateNotice(.loading("프로젝트 불러오는 중…")).padding(20)
+            } else if let issue = model.readIssue {
+                VStack(alignment: .leading, spacing: 12) {
+                    WBStateNotice(issue, reload: model.retryInventory)
+                    Button("폴더 설정…") { openSettings() }
+                }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if items.isEmpty {
                 ContentUnavailableView {
                     if !model.error.isEmpty {

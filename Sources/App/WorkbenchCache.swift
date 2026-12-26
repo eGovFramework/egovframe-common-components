@@ -20,6 +20,8 @@ final class WorkbenchCache: @unchecked Sendable {
     private var entries: [Key: Entry] = [:]
     private var pending: [Key: Flight] = [:]
     private var bytes = 0, hits = 0, misses = 0, joined = 0
+    // 무효화 세대. 화면은 요청 전에 epoch를 기억했다가 응답 뒤 isCurrent로 확인해 늦은 응답을 버린다.
+    private var generation = 0, invalidations = 0, discarded = 0
     private let capacity = 12 * 1024 * 1024
     private let clock: @Sendable () -> TimeInterval
     init(clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) { self.clock = clock }
@@ -28,13 +30,39 @@ final class WorkbenchCache: @unchecked Sendable {
         lock.withLock { (entries.count, bytes, hits, misses, joined) }
     }
 
+    /// 전체 무효화 횟수와, 무효화 뒤에 도착해 저장하지 않고 버린 응답 수.
+    var diagnostics: (invalidations:Int, discarded:Int) {
+        lock.withLock { (invalidations, discarded) }
+    }
+
+    /// 변경·권한 회수·프로젝트 전환으로 표시 자료가 무효화될 때마다 증가한다.
+    var epoch: Int { lock.withLock { generation } }
+
+    /// token을 받은 뒤 전체 또는 해당 명령의 무효화가 없었으면 true.
+    func isCurrent(_ token: Int) -> Bool { lock.withLock { generation == token } }
+
     func invalidate() {
         lock.withLock {
             entries.removeAll()
             pending.removeAll()
             bytes = 0
+            generation += 1
+            invalidations += 1
         }
         PortfolioStackCache.shared.clear()
+    }
+
+    /// 한 명령의 표시 자료만 버린다. 접근 회수처럼 범위가 분명한 경우에 쓰며 다른 명령의 캐시는 유지한다.
+    func invalidate(command: String) {
+        lock.withLock {
+            for key in entries.keys.filter({ $0.command == command }) {
+                bytes -= entries.removeValue(forKey: key)?.data.count ?? 0
+            }
+            for key in pending.keys.filter({ $0.command == command }) { pending[key] = nil }
+            generation += 1
+            invalidations += 1
+        }
+        if command == "studio" { PortfolioStackCache.shared.clear() }
     }
 
     func invalidateInventory() {
@@ -91,6 +119,13 @@ final class WorkbenchCache: @unchecked Sendable {
         }
     }
 
+    // Callers must hold the lock. Expired entries only waste the capacity of live ones.
+    private func sweepExpired(_ now: TimeInterval) {
+        for key in entries.keys.filter({ (entries[$0]?.expires ?? 0) <= now }) {
+            bytes -= entries.removeValue(forKey: key)?.data.count ?? 0
+        }
+    }
+
     func read(_ command: String, _ args: [String], eligible: Bool = true, load: () throws -> Data) throws -> Data {
         guard eligible, let ttl = lifetime(command,args) else {
             guard changesState(command,args) else { return try load() }
@@ -135,6 +170,8 @@ final class WorkbenchCache: @unchecked Sendable {
             if pending[key] === flight {
                 pending[key] = nil
                 if let data = cacheable {
+                    let now = clock()
+                    sweepExpired(now)
                     while entries.count >= 64 || bytes + data.count > capacity {
                         guard let victim = entries.min(by: { $0.value.expires < $1.value.expires }) else { break }
                         bytes -= victim.value.data.count
@@ -143,6 +180,8 @@ final class WorkbenchCache: @unchecked Sendable {
                     entries[key] = Entry(data:data, expires:clock()+ttl)
                     bytes += data.count
                 }
+            } else if case .success = result {
+                discarded += 1
             }
             flight.result = result
         }

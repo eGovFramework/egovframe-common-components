@@ -59,6 +59,21 @@ class JournalTests(unittest.TestCase):
         self.assertEqual((s['approvals'], s['blocked'], s['unsafe']), (1, 1, True))
         self.assertIn('failed', self.db.context(self.sid))
 
+    def test_success_does_not_prove_a_detached_command_has_stopped(self):
+        execution = 'b'*32
+        self.db.record(self.sid, dict(event='approval', execution=execution, terminal='ghostty',
+                                      identity=[1,2]), approved=True)
+        self.db.record(self.sid, dict(event='tool', phase='before', name='bash'), blocked=True)
+        self.assertFalse(self.db.handoff(execution)['external'])
+        self.db.record(self.sid, dict(event='tool', phase='before', name='bash', unsafe=True))
+        self.db.record(self.sid, dict(event='tool', phase='after', name='bash', unsafe=True))
+        self.db.record(self.sid, dict(event='finish', state='completed'))
+        evidence = self.db.handoff(execution)
+        self.assertEqual((evidence['unsafe'],evidence['external']), (0,True))
+        self.db.clear(self.sid)
+        with self.assertRaises(ValueError):
+            self.db.handoff(execution)
+
     def test_recovery_is_not_claimed_by_a_child_or_failed_retry(self):
         self.db.record(self.sid, dict(event='record', goal='기능 구현', summary='도구 작업 진행 중',
                                       input=40, output=8, cacheRead=12, seconds=1.25, estimated=0.01))

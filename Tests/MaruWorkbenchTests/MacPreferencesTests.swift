@@ -82,6 +82,25 @@ import Testing
         #expect(target.writes.isEmpty)
     }
 
+    @Test func cancelledExpiredAndChangedRehearsalsNeverWrite() throws {
+        let target = Target()
+        let now = Date()
+        let choices = try MacChange.proposals(for: .extensions, on: target, at: now)
+        #expect(choices.map(\.after) == [.flag(true), .flag(false)])
+        #expect(target.writes.isEmpty)
+        #expect(throws: MacChangeResult.unsupported) { try MacChange.proposals(for: .firewall, on: target, at: now) }
+        var expired = ChangeSet(changes: [choices[0]])
+        try expired.apply(to: target, clock: { now.addingTimeInterval(300) }) { _ in }
+        #expect(expired.changes.first?.result == .expired)
+        target.values[.extensions] = .flag(true)
+        var changed = ChangeSet(changes: [choices[1]])
+        try changed.apply(to: target) { _ in }
+        #expect(changed.changes.first?.result == .conflict)
+        #expect(target.writes.isEmpty)
+        #expect(MacSetting.matching("com.apple.dock autohide") == .dock)
+        #expect(MenuGroup.matches("AppleShowAllExtensions").contains(WorkPage.macPreferences.rawValue))
+    }
+
     @Test func unavailableJournalStopsBeforeAnyWrite() {
         let target = Target()
         var batch = preset

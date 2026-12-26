@@ -1,5 +1,67 @@
 import SwiftUI
 
+struct EnergyBudgetSection: View {
+    @ObservedObject private var budget = EnergyBudget.shared
+    private enum Target: Hashable { case setting, run(UUID), cancel(UUID) }
+    @FocusState private var keyboard: Target?
+    @AccessibilityFocusState private var voice: Target?
+
+    var body: some View {
+        Section {
+            Toggle("전원·열 상태에 따라 자동 작업 조절", isOn: Binding(
+                get: { budget.enabled }, set: { budget.enable($0) }
+            )).focused($keyboard, equals: .setting).accessibilityFocused($voice, equals: .setting)
+            if let reading = budget.reading {
+                Text(reading.description)
+            } else {
+                Button("전원·열 상태 다시 확인") { budget.refresh() }
+            }
+            Text(budget.summary).fixedSize(horizontal: false, vertical: true)
+            if budget.enabled {
+                Text("자동 작업 실행 중 \(budget.running.count)개 · 대기 \(budget.pending.count)개")
+                    .font(.callout).monospacedDigit()
+                ForEach(budget.pending) { item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: item.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                        Text("대기 만료 \(item.expires.formatted(date: .omitted, time: .shortened))").foregroundStyle(.secondary)
+                        ViewThatFits(in: .horizontal) {
+                            HStack { actions(item) }.fixedSize()
+                            VStack(alignment: .leading) { actions(item) }
+                        }
+                    }
+                }
+                if !budget.activity.isEmpty { Text(budget.activity).foregroundStyle(.secondary) }
+            }
+        } header: {
+            WBSectionTitle("작업 예산", symbol: "battery.75percent")
+        } footer: {
+            Text("자동 색인·점검·이 Mac 모델 추천만 조절합니다. 직접 시작한 작업과 감시·보안 알림은 기다리지 않습니다. 대기 취소는 이번 요청에만 적용됩니다.")
+        }
+        .onAppear { budget.refresh() }
+    }
+
+    @ViewBuilder private func actions(_ item: EnergyBudget.Item) -> some View {
+        Button("지금 실행") {
+            moveFocus(after: item.id)
+            budget.runNow(id: item.id)
+        }
+        .accessibilityLabel("\(item.title) 지금 실행")
+        .focused($keyboard, equals: .run(item.id)).accessibilityFocused($voice, equals: .run(item.id))
+        Button("대기 취소") {
+            moveFocus(after: item.id)
+            budget.cancel(id: item.id)
+        }
+        .accessibilityLabel("\(item.title) 대기 취소")
+        .focused($keyboard, equals: .cancel(item.id)).accessibilityFocused($voice, equals: .cancel(item.id))
+    }
+
+    private func moveFocus(after id: UUID) {
+        let next = budget.pending.first { $0.id != id }.map { Target.run($0.id) } ?? .setting
+        keyboard = next
+        voice = next
+    }
+}
+
 struct LocalEngineControls: View {
     let runtime: LocalLLMRuntime
     let disabled: Bool

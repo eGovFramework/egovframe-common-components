@@ -10,6 +10,24 @@ struct RunCompletionReviewTests {
         ])
     }
 
+    @Test func ownerCannotApproveDifferentTargetOrExpiredHandoff() throws {
+        let target = HandoffTarget(id: "session-A", label: "Claude", ready: true)
+        let card = HandoffCard(id: "run", revision: "v1", actor: "OMP", sha: "base", location: "영수증",
+            check: "검사", confirmed: "대조", unknown: "외부", reason: "", issue: "", next: "인계",
+            scope: "검토", reviewer: "사용자", recovery: "기준", owner: "", tab: "", cleanup: "수동",
+            holding: false, generation: 2, children: 0, epoch: 1, until: 100, actions: ["transfer"],
+            targets: [target], history: [])
+        func plan(_ recipient: HandoffTarget?, revision: String = "v1", action: String = "transfer") -> HandoffPlan {
+            HandoffPlan(id: "one", action: action, revision: revision, scope: "검토", expires: 80, until: 100, target: recipient)
+        }
+        let now = Date(timeIntervalSince1970: 79)
+        #expect(plan(target).matches(card, at: now))
+        #expect(!plan(target).matches(card, at: Date(timeIntervalSince1970: 80)))
+        #expect(!plan(.init(id: "session-B", label: "Claude", ready: true)).matches(card, at: now))
+        #expect(!plan(target, revision: "v2").matches(card, at: now))
+        #expect(!plan(nil, action: "release").matches(card, at: now))
+    }
+
     @Test func recheckLeadAndTaskBeforeRetiringOccurrences() throws {
         let task = SprintTask(project: "/work", title: "검토", status: "진행 중")
         let now = Date()

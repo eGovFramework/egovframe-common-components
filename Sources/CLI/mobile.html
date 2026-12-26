@@ -18,10 +18,33 @@
   <script src="/mobile.js" defer></script>
 </head>
 <body>
-  <header>
+  <main id="board" aria-labelledby="boardTitle">
     <div class="bar">
       <h1><img class="mark" src="/icon-192.png" width="32" height="32" alt="">MARU</h1>
-      <span class="scope">개인 프로젝트</span>
+      <button id="reload">다시 확인</button>
+    </div>
+    <h2 id="boardTitle" tabindex="-1">Mac 작업 상태</h2>
+    <p>개인 작업의 상태와 대기 이유만 표시합니다. 이 화면에는 경로나 대화 내용이 오지 않습니다.</p>
+    <p id="connection" role="status">Mac과 휴대폰이 같은 Tailscale 계정인지 확인하세요.</p>
+    <div id="pairing">
+      <button id="pair">내 기기 연결 요청</button>
+      <p id="challenge" role="status"></p>
+    </div>
+    <div id="boardReceipts">
+      <div id="delivery" role="status">
+        <p id="checked"></p>
+        <p id="deliveryText"></p>
+        <button id="receipt" hidden>영수증만 재조회</button>
+      </div>
+    </div>
+    <section id="work" aria-label="Mac에서 이어볼 작업"></section>
+    <button id="toChat" hidden>승인한 개인 채팅 열기</button>
+    <p>Mac의 ‘공간과 에이전트’에서 기기를 회수하거나 공유를 중지할 수 있습니다. 이미 시작한 작업은 Mac에서 확인하세요.</p>
+  </main>
+  <header hidden>
+    <div class="bar">
+      <h1><img class="mark" src="/icon-192.png" width="32" height="32" alt="">MARU</h1>
+      <button id="toBoard">작업 상태</button>
       <button id="memory" aria-haspopup="dialog" disabled>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></svg>작업 기억
       </button>
@@ -38,7 +61,7 @@
     </div>
     <div id="status" role="status"><span id="activity">연결 확인 중…</span><span id="counts"></span></div>
   </header>
-  <main id="conversation" aria-label="대화" tabindex="0">
+  <main id="conversation" aria-label="대화" tabindex="0" hidden>
     <section id="welcome">
       <svg class="chat" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9l-5 3v-4a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3ZM8 9h8m-8 4h5"/></svg>
       <h2 id="title">프로젝트 대화</h2>
@@ -52,7 +75,9 @@
     </section>
     <div id="messages" role="log" aria-label="메시지"></div>
   </main>
-  <footer>
+  <footer hidden>
+    <div id="chatReceipts"></div>
+    <p id="draftState"></p>
     <div id="notice" role="alert"></div>
     <div id="target" role="status"></div>
     <div class="composer">
