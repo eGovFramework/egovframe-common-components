@@ -1,5 +1,7 @@
 # 요구사항 추적표 · WorkBench 11
 
+[007 리뉴얼 사양](../../specs/007-renewal/spec.md) · [구현과 복구](../../specs/007-renewal/plan.md) · [R00~R20·S01~S03 인수 기준](../../specs/007-renewal/tasks.md)
+
 [스프린트 인수 조건](../../specs/005-sprint/spec.md) · [구현 경계](../../specs/005-sprint/plan.md) · [검증 절차](../../specs/005-sprint/tasks.md)
 
 | ID | 검증 | 별도 검토 |
