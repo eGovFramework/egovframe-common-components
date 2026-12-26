@@ -1,32 +1,69 @@
-"""Read declaration names only. Never execute tools or propagate server environments."""
-from itertools import islice
+"""Passive declarations by default. Revalidate the exact selection before any deeper read."""
 import json
-import os
 from pathlib import Path
 import re
-import stat
+import signal
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import capabilities_mcp as mcp
+import capabilities_skills as skills
+from capabilities_skills import NAME, document
 import graph_clients
 import portfolio
 import workbench as w
 
-NAME = re.compile(r'[\w.-]{1,96}')
-LIMIT = 256 * 1024
+
+def server(scope, source, path, name, settings, client=False):
+    disabled = settings.get('disabled') is True or settings.get('enabled') is False
+    modes = settings.get('modes', {})
+    modes = sorted(x for x in modes if NAME.fullmatch(x)) if isinstance(modes, dict) else []
+    state = '비활성' if disabled else ('설정됨' if client else '선언됨')
+    transport = 'HTTP' if 'url' in settings else ('stdio' if 'command' in settings else '미확인')
+    reason = '비활성' if disabled else '프로젝트·저장소 설정은 표시만 가능'
+    if client and not disabled:
+        if transport == 'stdio':
+            reason = '실행 승인 없음 · 클라이언트 상태에서 확인'
+        elif transport == 'HTTP':
+            reason = '주소·인증·추가 설정 확인 필요'
+        else:
+            reason = '연결 방식 미확인'
+    # Only explicitly enabled local client connections. Project manifests never grant access.
+    url = mcp.endpoint(settings) if client else None
+    info = path.stat()
+    identity = mcp.revision([scope, str(path), name, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, url])
+    return dict(scope=scope, source=source, kind='MCP', name=name, state=state, modes=modes,
+                transport=transport, endpoint=url, identity=identity, reason='승인 필요' if url else reason)
 
 
-def document(path):
-    if path.resolve() != path:
-        raise ValueError('link')
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > LIMIT:
-            raise ValueError('size')
-        data = stream.read(LIMIT + 1)
-        if len(data) > LIMIT:
-            raise ValueError('size')
-        return data.decode('utf-8')
+def declarations(body):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError('duplicate declaration')
+        return result
+    return json.loads(body, object_pairs_hook=unique)
+
+
+def toml_names(text):
+    # The system Python has no tomllib. Only read literal headers and boolean flags;
+    # never derive a network approval from this partial view.
+    entries = {}
+    current = None
+    for line in text.splitlines():
+        line = line.partition('#')[0].strip()
+        if line.startswith('['):
+            match = re.fullmatch(r'\[mcp_servers\.([\w-]{1,96})\]', line)
+            current = match[1] if match else None
+            if current:
+                if current in entries:
+                    raise ValueError('duplicate table')
+                entries[current] = {}
+        elif current:
+            flag = re.fullmatch(r'(enabled|disabled)\s*=\s*(true|false)', line)
+            if flag:
+                entries[current][flag[1]] = flag[2] == 'true'
+    return entries
 
 
 def shared_names(text):
@@ -45,13 +82,15 @@ def shared_names(text):
             if not line.endswith(':') or not NAME.fullmatch(line[2:-1]):
                 raise ValueError('unsupported declaration')
             current = line[2:-1]
+            if current in entries:
+                raise ValueError('duplicate declaration')
             entries[current] = {}
         elif current and line.startswith('    disabled:'):
             entries[current]['disabled'] = line.split(':', 1)[1].strip() != 'false'
     return entries
 
 
-def client_inventory():
+def client_inventory(selected=None):
     items, issues = [], []
     for scope, path in graph_clients.clients():
         paths = [path, path.with_name('.mcp.json')] if scope.startswith('OMP') else [path]
@@ -59,30 +98,28 @@ def client_inventory():
             try:
                 body = document(file)
                 if file.suffix == '.toml':
-                    # Read explicit table headers only; never parse values or execute a client.
-                    servers = {name: {} for name in re.findall(r'(?m)^\[mcp_servers\.([\w-]{1,96})\]\s*$', body)}
+                    servers = toml_names(body)
                 else:
-                    servers = json.loads(body).get('mcpServers', {})
+                    servers = declarations(body).get('mcpServers', {})
                 if not isinstance(servers, dict) or len(servers) > 256:
                     raise ValueError('format')
                 for name, settings in servers.items():
                     if not NAME.fullmatch(name) or not isinstance(settings, dict):
                         raise ValueError('format')
-                    disabled = settings.get('disabled') is True or settings.get('enabled') is False
-                    items.append(dict(scope=scope, source=file.name, kind='MCP', name=name,
-                                      state='비활성' if disabled else '설정됨', modes=[]))
+                    items.append(server(scope, file.name, file, name, settings, client=True))
             except FileNotFoundError:
                 continue
             except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
                 issues.append(scope + ' · ' + file.name + ' · 읽기 제한 또는 미지원 형식')
-        if scope.startswith('OMP'):
-            found = inventory([(scope, path.parent)], skills_only=True)
-            items.extend(found['items'])
-            issues.extend(found['issues'])
+        if scope.startswith('OMP') or scope == 'Codex':
+            sources = ('skills', 'skills/.system') if scope == 'Codex' else ('skills',)
+            items.extend(skills.scan(scope, path.parent, sources, issues, selected))
+        elif scope == 'Claude Code':
+            items.extend(skills.scan(scope, path.parent, ('.claude/skills',), issues, selected))
     return items, issues
 
 
-def inventory(roots, skills_only=False):
+def inventory(roots, selected=None):
     items, issues = [], []
     for scope, root in roots:
         configs = [('.mcp.json', 'mcpServers'), ('mcp.json', 'mcpServers'), ('.vscode/mcp.json', 'servers')]
@@ -90,49 +127,34 @@ def inventory(roots, skills_only=False):
             configs.append(('mcp/servers.json', 'servers'))
         if scope == 'chezmoi-dotfiles':
             configs.append(('.chezmoidata/mcp.yaml', None))
-        for rel, key in ([] if skills_only else configs):
+        for rel, key in configs:
             try:
-                body = document(root / rel)
-                servers = shared_names(body) if key is None else json.loads(body)[key]
+                file = root / rel
+                body = document(file)
+                servers = shared_names(body) if key is None else declarations(body)[key]
                 if not isinstance(servers, dict) or len(servers) > 256:
                     raise ValueError('invalid servers')
                 for name, entry in servers.items():
                     if not NAME.fullmatch(name) or not isinstance(entry, dict):
                         issues.append(scope + ' · ' + rel + ' · 선언 확인 필요')
                         continue
-                    disabled = entry.get('disabled') is True or entry.get('enabled') is False
-                    modes = entry.get('modes', {})
-                    modes = [x for x in modes if NAME.fullmatch(x)] if isinstance(modes, dict) else []
-                    items.append(dict(scope=scope, source=rel, kind='MCP', name=name,
-                                      state='비활성' if disabled else '선언됨', modes=sorted(modes)))
+                    items.append(server(scope, rel, file, name, entry))
             except FileNotFoundError:
                 pass
             except (OSError, RuntimeError, ValueError, TypeError, KeyError):
                 issues.append(scope + ' · ' + rel + ' · 읽기 제한 또는 미지원 형식')
-        for rel in (('skills',) if skills_only else ('.agents/skills', '.claude/skills', '.omp/skills', '.codex/skills')):
-            folder = root / rel
-            try:
-                if folder.resolve() != folder:
-                    raise ValueError('link')
-                for index, child in enumerate(islice(folder.iterdir(), 257)):
-                    if index == 256:
-                        issues.append(scope + ' · ' + rel + ' · 처음 256개만 확인')
-                        break
-                    if not NAME.fullmatch(child.name) or child.is_symlink() or not child.is_dir():
-                        continue
-                    file = child / 'SKILL.md'
-                    if file.is_file() and not file.is_symlink() and 0 < file.stat().st_size <= LIMIT:
-                        items.append(dict(scope=scope, source=rel, kind='스킬', name=child.name,
-                                          state='파일 확인', modes=[]))
-            except FileNotFoundError:
-                pass
-            except (OSError, ValueError, RuntimeError):
-                issues.append(scope + ' · ' + rel + ' · 접근 제한')
+        items.extend(skills.scan(scope, root, skills.PROJECT, issues, selected))
     items.sort(key=lambda x: (x['kind'], x['name'], x['scope'], x['source']))
     return dict(items=items, issues=issues)
 
 
 def catalog(args):
+    action = args[0] if args and args[0] in ('--discover', '--skill') else None
+    selected = {} if action == '--skill' else None
+    if action:
+        w.require(len(args) >= 2 and re.fullmatch('[a-f0-9]{64}', args[1]), '항목을 다시 선택하세요.')
+        identity = args[1]
+        args = args[2:]
     include_clients = args[:1] == ['--clients']
     if include_clients:
         args = args[1:]
@@ -153,17 +175,31 @@ def catalog(args):
                 roots.append((name, root))
         except (ValueError, OSError):
             missing.append(name + ' · 연결 확인 필요')
-    result = inventory(roots)
+    result = inventory(roots, selected)
     result['issues'].extend(missing)
     if include_clients:
-        items, issues = client_inventory()
+        items, issues = client_inventory(selected)
         result['items'].extend(items)
         result['issues'].extend(issues)
+    if action == '--skill':
+        w.require(identity in selected, '스킬이 변경되었습니다.')
+        return skills.details(selected[identity])
+    if action == '--discover':
+        matches = [item for item in result['items'] if item['identity'] == identity and item.get('endpoint')]
+        w.require(include_clients and len(matches) == 1, '대상이 변경되었습니다.')
+        return mcp.discover(matches[0]['endpoint'])
     return result
+
+
+def timeout(signum, frame):
+    raise TimeoutError()
 
 
 if __name__ == '__main__':
     try:
+        if sys.argv[1:2] == ['--discover']:
+            signal.signal(signal.SIGALRM, timeout)
+            signal.alarm(15)
         print(json.dumps(catalog(sys.argv[1:])))
     except (OSError, ValueError, RuntimeError):
         sys.exit('저장소 연결과 프로젝트 범위를 확인하세요.')
