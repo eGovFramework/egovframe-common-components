@@ -5,6 +5,7 @@ Agensh bridge per disposable container. export validates the returned artifact.
 The experiment never installs anything in a production stack.
 """
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 import fcntl
 import hashlib
 import http.client
@@ -35,23 +36,51 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _base_sha(value):
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', value)
+
+
+def _run_id(value):
+    return isinstance(value, str) and re.fullmatch(r'[a-zA-Z0-9.-]{1,80}', value)
+
+
+def _measurement(value):
+    return ((type(value) is int and 0 <= value <= sys.float_info.max) or
+            (type(value) is float and math.isfinite(value) and value >= 0))
+
+
+def _validate_acp(flags):
+    checks = ('initialize', 'new', 'prompt', 'progress', 'tool', 'denied', 'cancel', 'replacement')
+    require(isinstance(flags, dict) and len(flags) == len(checks) and
+            all(flags.get(key) is True for key in checks), 'ACP 검증 대기')
+
+
 def evaluate(samples):
-    require(len(samples) == 18, '직접·Agensh 각각 4·6·8개, 세 번씩 비교하세요.')
+    require(isinstance(samples, list) and len(samples) == 18, '직접·Agensh 각각 4·6·8개, 세 번씩 비교하세요.')
     cohorts = {}
     identifiers = set()
     baseline = samples[0]
     for item in samples:
-        require(item['runID'] not in identifiers and re.fullmatch('[a-zA-Z0-9.-]{1,80}', item['runID']), '반복 실행 ID 중복')
+        require(isinstance(item, dict) and _run_id(item.get('runID')) and item['runID'] not in identifiers, '반복 실행 ID 오류 또는 중복')
         identifiers.add(item['runID'])
-        require(all(item[key] == baseline[key] for key in ('baseSHA', 'backlogDigest', 'model', 'budget', 'tasks', 'conditions')) and
-                re.fullmatch('[0-9a-f]{40,64}', item['baseSHA']) and re.fullmatch('[0-9a-f]{64}', item['backlogDigest']) and
-                item['model'] and item['conditions'] and item['budget'] > 0 and item['tasks'] >= 8, '비교 기준이 다릅니다.')
-        require(item['driver'] in ('direct', 'agensh') and item['slots'] in (4, 6, 8) and
-                all(type(item[k]) in (int, float) and math.isfinite(item[k]) and item[k] >= 0 for k in
-                    ('cost','proxyCost','retryCost','reviewCost','seconds','accepted','unauthorized','duplicates','merges','conflicts','cancelled')) and
+        require(_base_sha(item.get('baseSHA')) and _text(item.get('backlogDigest')) and
+                re.fullmatch('[0-9a-f]{64}', item['backlogDigest']) and
+                _text(item.get('model')) and _text(item.get('conditions')) and
+                _measurement(item.get('budget')) and item['budget'] > 0 and
+                type(item.get('tasks')) is int and item['tasks'] >= 8 and
+                all(item[key] == baseline[key] for key in ('baseSHA', 'backlogDigest', 'model', 'budget', 'tasks', 'conditions')),
+                '비교 기준이 다릅니다.')
+        require(item.get('driver') in ('direct', 'agensh') and type(item.get('slots')) is int and item['slots'] in (4, 6, 8) and
+                all(_measurement(item.get(k)) for k in ('cost', 'proxyCost', 'retryCost', 'reviewCost', 'seconds')) and
+                all(type(item.get(k)) is int and 0 <= item[k] <= sys.maxsize for k in
+                    ('accepted', 'unauthorized', 'duplicates', 'merges', 'conflicts', 'cancelled')) and
                 item['seconds'] > 0 and item['accepted'] <= item['tasks'], '수치 또는 실행 유형 오류')
         if item['driver'] == 'agensh':
-            require(all(item['acp'].get(k) is True for k in ('initialize','new','prompt','progress','tool','denied','cancel','replacement')), 'ACP 검증 대기')
+            _validate_acp(item.get('acp'))
         cohorts.setdefault((item['driver'], item['slots']), []).append(item)
     require(len(cohorts) == 6 and all(len(group) == 3 for group in cohorts.values()), '규모별로 3회씩 필요합니다.')
     results = {}
@@ -61,16 +90,20 @@ def evaluate(samples):
         safe = True
         for driver in ('direct', 'agensh'):
             rows = cohorts[driver, count]
-            elapsed = statistics.median(r['seconds'] for r in rows)
+            elapsed = Decimal(str(statistics.median(r['seconds'] for r in rows)))
             accepted = sum(r['accepted'] for r in rows)
-            totals = [sum(r[k] for k in ('cost','proxyCost','retryCost','reviewCost')) for r in rows]
-            safe &= all(not (r['unauthorized'] or r['duplicates'] or r['merges']) and cost <= r['budget'] for r, cost in zip(rows, totals))
+            # Compare the reported decimal amounts, not rounded display values or binary float sums.
+            totals = [sum(Decimal(str(r[k])) for k in ('cost', 'proxyCost', 'retryCost', 'reviewCost')) for r in rows]
+            safe &= all(not (r['unauthorized'] or r['duplicates'] or r['merges']) and cost <= Decimal(str(r['budget'])) for r, cost in zip(rows, totals))
             safe &= elapsed < previous.get(driver, math.inf) and accepted > 0
             previous[driver] = elapsed
-            summary.append((elapsed, sum(totals)/max(1,accepted), accepted, sum(r['conflicts'] for r in rows), sum(r['cancelled'] for r in rows)))
+            summary.append((elapsed, sum(totals), accepted, sum(r['conflicts'] for r in rows), sum(r['cancelled'] for r in rows)))
         a, b = summary
-        adopt = safe and b[0] <= a[0]*.8 and b[1] <= a[1]*1.1 and b[2] >= a[2]
-        results[str(count)] = ('채택 기준 충족' if adopt else '유지 기준 미달') + (' · 직접/Agensh 시간 %g/%g초, 승인당 비용 %.2f/%.2f, 인수 %d/%d, 충돌 %d/%d, 취소 %d/%d' % tuple(n for pair in zip(a,b) for n in pair))
+        adopt = safe and b[0]*5 <= a[0]*4 and b[1]*a[2]*10 <= a[1]*b[2]*11 and b[2] >= a[2]
+        costs = '/'.join(f'{total/accepted:.2f}' if accepted else '산정 불가' for _, total, accepted, _, _ in summary)
+        results[str(count)] = (('채택 기준 충족' if adopt else '유지 기준 미달') +
+                               f' · 직접/Agensh 시간 {a[0]:g}/{b[0]:g}초, 승인당 비용 {costs}, 인수 {a[2]}/{b[2]}, '
+                               f'충돌 {a[3]}/{b[3]}, 취소 {a[4]}/{b[4]}')
     return results
 
 
@@ -288,8 +321,12 @@ def sync(job):
 
 def export(job):
     row = job['result']
-    require(row['baseSHA']==job['baseSHA'] and row['owner']==job['owner'] and row['taskID']==job['taskID'] and row['runID']==job['runID']
-            and sha(row['artifact'].encode())==row['artifactDigest'], '기준·작업자·결과 변경')
+    require(isinstance(row, dict) and _base_sha(job.get('baseSHA')) and _run_id(job.get('runID')) and
+            _text(job.get('owner')) and _text(job.get('taskID')) and
+            all(row.get(k) == job[k] for k in ('baseSHA', 'owner', 'taskID', 'runID')) and
+            _text(row.get('artifact')) and sha(row['artifact'].encode()) == row.get('artifactDigest'), '기준·작업자·결과 변경')
+    require(_measurement(row.get('cost')) and _measurement(row.get('seconds')) and row['seconds'] > 0, '비용 또는 시간 오류')
+    _validate_acp(row.get('acp'))
     return {k:row[k] for k in ('taskID','runID','artifact','artifactDigest','cost','seconds','acp')}
 
 
