@@ -342,6 +342,31 @@ class ManagedSession(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.send('check',choice['priority'][1],fallbackFrom=choice['model'],**child)
 
+    def test_copilot_unsupported_selector_skips_context_alias_and_respects_consent(self):
+        primary = 'github-copilot/gpt-6-luna'
+        alternate = 'github-copilot/gpt-5.6-luna'
+        self.accounts.append(account('copilot',primary,primary+'-1m',alternate))
+        self.assertEqual(self.start(providers=['copilot']),primary)
+        self.send('rejected',primary)
+        self.assertEqual(self.send('failure',primary,kind='limit')['model'],alternate)
+        with patch.object(relay.time,'time',return_value=relay.time.time()+3600):
+            self.assertEqual([r['model'] for r in relay.main('status',{})['routes']['lead']],[alternate])
+        with patch.object(relay.time,'time',return_value=relay.time.time()+86401):
+            self.assertEqual(relay.main('status',{})['routes']['lead'][0]['model'],primary)
+
+    def test_antigravity_limit_switches_families_and_recomputes_maximum(self):
+        models = ['antigravity-cli/'+m for m in ('claude-opus-5','claude-sonnet-5','gemini-4-neon')]
+        meters = [dict(model=m, remaining=r, reset=self.snapshot['at']+600)
+                  for m,r in zip(models,[95,95,60])]
+        self.accounts.append(dict(account('antigravity',*models),windows=meters))
+        first = self.start(providers=['antigravity'])
+        self.assertIn(first,models[:2])
+        self.send('rejected',first,kind='limit')
+        self.assertEqual(self.send('failure',first,kind='limit')['model'],models[2])
+        account_after = relay.main('status',{})['snapshot']['accounts'][-1]
+        self.assertEqual((account_after['remaining'],account_after['models']),(60,models[2:]))
+        self.assertEqual(account_after['windows'],meters[2:])
+
     def test_antigravity_handoff_rechecks_the_approved_models_reserve(self):
         model = 'antigravity-cli/gemini-3.8-flash'
         meter = dict(model=model, remaining=60, reset=self.snapshot['at']+600)
@@ -355,8 +380,9 @@ class ManagedSession(unittest.TestCase):
     def test_manual_approval_child_binding_and_native_nested_model_accounting(self):
         nim = 'nvidia/nvidia/llama-3.1-nemotron-70b-instruct'
         agy = 'antigravity-cli/gemini-4-neon'
-        for key, model in [('nvidia',nim), ('antigravity',agy)]:
-            self.accounts.append(dict(account(key,model,remaining=None,ready=False),manual=True))
+        self.accounts.append(dict(account('nvidia',nim,remaining=None,ready=False),manual=True))
+        self.accounts.append(dict(account('antigravity',agy),windows=[
+            dict(model=agy,remaining=75,reset=self.snapshot['at']+600)]))
         cfg = dict(self.config, mode='manual', automatic=False, review=False,
                    providers=['codex','antigravity','nvidia'], roles=dict(lead=ASTRA,worker=nim,review=agy,scout='off'))
         relay.main('save',cfg)

@@ -17,8 +17,8 @@ struct RelaySettings: Codable, Equatable {
 
     func availableForAssignment(_ account: RelayStatus.Account, model: String) -> Bool {
         guard permits(account), account.collaborationModels.contains(model) else { return false }
-        if account.id == "antigravity", !account.windows.isEmpty {
-            guard let meter = account.windows.first(where: { $0.model == model }) else { return mode == "manual" }
+        if account.id == "antigravity" {
+            guard account.ready, let meter = account.windows.first(where: { $0.model == model }) else { return false }
             return (meter.remaining ?? 0) > Double(reserve)
         }
         if account.id == "local" { return account.ready }
@@ -121,9 +121,11 @@ private extension RelayStatus.Account {
     }
 
     func quotaWarning(reserve: Int) -> String? {
-        if id == "antigravity", !windows.isEmpty {
+        if id == "antigravity" {
+            let unknown = models.count - windows.count
             let low = windows.lazy.filter { ($0.remaining ?? .infinity) <= Double(reserve) }.count
-            return low > 0 ? "모델 \(low)개 예비량 이하 · 해당 모델 배정 제외" : nil
+            guard low > 0 || unknown > 0 else { return nil }
+            return "잔여량 미확인 \(unknown)개 · 예비량 이하 \(low)개 · 해당 모델 배정 제외"
         }
         guard let remaining, remaining <= Double(reserve) else { return nil }
         return "예비량 이하 · 배정 제외"
@@ -189,7 +191,10 @@ private struct RelayModelAccess: View {
                     let accessible = account.collaborationModels.contains(model)
                     let available = settings.availableForAssignment(account, model: model)
                     let status = accessible ? (available ? "배정 가능" : "현재 배정 제외") : "모델 접근에서 협업 제외"
-                    Text(verbatim: "\(model) · \(status)").textSelection(.enabled)
+                    let quota = account.id == "antigravity"
+                        ? (account.windows.first { $0.model == model }?.remaining.map { "잔여율 \(relayNumber($0))% · " } ?? "잔여량 미확인 · ")
+                        : ""
+                    Text(verbatim: "\(model) · \(quota)\(status)").textSelection(.enabled)
                 }
                 ForEach(account.publicModels ?? [], id: \.self) { model in
                     Text(verbatim: "\(model) · 공개 자료 전용").textSelection(.enabled)

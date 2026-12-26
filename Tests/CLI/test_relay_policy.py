@@ -160,7 +160,7 @@ class RelayPolicy(unittest.TestCase):
                    roles=dict(lead=opus,worker='off',review='off',scout='off'))
         self.assertEqual(self.routes(**cfg), [])
         cfg['roles']['lead'] = unknown
-        self.assertEqual(self.routes(**cfg)[0]['model'], unknown)
+        self.assertEqual(self.routes(**cfg), [])
         row['windows'][1]['reset'] = NOW
         self.assertEqual(self.routes(exclude=['codex']), [])
 

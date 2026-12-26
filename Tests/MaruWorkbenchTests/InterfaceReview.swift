@@ -163,8 +163,8 @@ import Testing
         let quota = try JSONDecoder().decode(RelayStatus.Account.self, from: Data("""
         {"id":"antigravity","name":"Antigravity CLI","plan":"Google AI Pro","ready":true,
          "reason":"모델별 구독 잔여량 확인","remaining":80,"reset":1800000000,
-         "models":["antigravity-cli/gemini-3.8-flash","antigravity-cli/claude-opus-5-5"],
-         "collaborationModels":["antigravity-cli/gemini-3.8-flash","antigravity-cli/claude-opus-5-5"],
+         "models":["antigravity-cli/gemini-3.8-flash","antigravity-cli/claude-opus-5-5","antigravity-cli/claude-sonnet-5-5"],
+         "collaborationModels":["antigravity-cli/gemini-3.8-flash","antigravity-cli/claude-opus-5-5","antigravity-cli/claude-sonnet-5-5"],
          "windows":[{"model":"antigravity-cli/gemini-3.8-flash","label":"Gemini","unit":"percent","remaining":80},
                     {"model":"antigravity-cli/claude-opus-5-5","label":"Claude","unit":"percent","remaining":10}]}
         """.utf8))
@@ -172,6 +172,7 @@ import Testing
         enabled.providers.append(quota.id)
         #expect(enabled.availableForAssignment(quota, model: quota.models[0]))
         #expect(!enabled.availableForAssignment(quota, model: quota.models[1]))
+        #expect(!enabled.availableForAssignment(quota, model: quota.models[2]))
         try await capture("antigravity-quota",size:CGSize(width:480,height:230),dark:true,Form {
             Section("구독과 사용량") { RelayAccountSection(account:quota,settings:enabled,metric:nil) }
         }.formStyle(.grouped))

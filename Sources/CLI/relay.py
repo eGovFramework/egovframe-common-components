@@ -87,7 +87,7 @@ def personal():
 def rejected_models():
     path = ROOT/'rejected-models.json'
     now = time.time()
-    return {s:t for s,t in read(path).items() if now < t <= now+1800} if path.exists() else {}
+    return {s:t for s,t in read(path).items() if now < t <= now+86400} if path.exists() else {}
 
 
 def available(snap):
@@ -95,11 +95,23 @@ def available(snap):
     if not blocked:
         return snap
     accounts = []
+    unsupported = {policy.copilot_base(m) for m in blocked if m.startswith('github-copilot/')}
     for account in snap['accounts']:
-        models = [m for m in account['models'] if m not in blocked]
-        if len(models) != len(account['models']):
-            account = dict(account,models=models,ready=account['ready'] and bool(models),
-                           rejected=[m for m in account['models'] if m in blocked])
+        def excluded(model):
+            if account['id'] == 'copilot':
+                return policy.copilot_base(model) in unsupported
+            return model in blocked or (account['id'] == 'antigravity' and
+                                        'quota:'+policy.agy_family(model) in blocked)
+
+        rejected = [m for m in account['models'] if excluded(m)]
+        if rejected:
+            models = [m for m in account['models'] if m not in rejected]
+            account = dict(account,models=models,ready=account['ready'] and bool(models),rejected=rejected)
+            if account['id'] == 'antigravity':
+                windows = [w for w in account['windows'] if w['model'] in models]
+                best = max(windows, key=lambda w:w['remaining'], default={})
+                account.update(windows=windows,remaining=best.get('remaining'),reset=best.get('reset'),
+                               ready=account['ready'] and best.get('remaining',0)>0)
         accounts.append(account)
     return dict(snap,accounts=accounts)
 
@@ -498,8 +510,10 @@ def _route_event(db,cfg,sid,data,session,folder,project,scope):
         if action=='rejected':
             with lock(ROOT/'usage.lock',True):
                 blocked = rejected_models()
-                seconds = {'limit':300, 'network':60}.get(data.get('kind'),1800)
-                blocked[selector] = max(blocked.get(selector,0), time.time()+seconds)
+                kind = data.get('kind')
+                seconds = {'limit':300, 'network':60}.get(kind,86400 if provider=='copilot' else 1800)
+                key = 'quota:'+policy.agy_family(selector) if provider=='antigravity' and kind=='limit' else selector
+                blocked[key] = max(blocked.get(key,0), time.time()+seconds)
                 store(ROOT/'rejected-models.json',blocked)
         return dict(ok=True,role=role)
     require(action in ('start','turn','subagent','failure'), '알 수 없는 협업 요청입니다.')
@@ -514,8 +528,15 @@ def _route_event(db,cfg,sid,data,session,folder,project,scope):
         excluded = {k:v for k,v in excluded.items() if v>now}
         if action=='failure':
             require(selector==session['model'], '진행 중인 작업과 모델이 다릅니다.')
-            excluded[provider]=now+(300 if data['kind']=='limit' else 60)
-            store(cooldown,excluded)
+            # A rejected model or exhausted family need not disable the other
+            # approved choices on this provider. Never bypass a network outage.
+            blocked = rejected_models()
+            scoped = (provider == 'copilot' and selector in blocked or
+                      provider == 'antigravity' and (selector in blocked or
+                          'quota:'+policy.agy_family(selector) in blocked))
+            if not scoped or data['kind']=='network':
+                excluded[provider]=now+(300 if data['kind']=='limit' else 60)
+                store(cooldown,excluded)
         snap, _ = snapshot(db,cfg,refresh=action=='failure')
         permitted = model_access.checker('collaboration')
         allowed = {m:p for m,p in scope['allowed'].items() if permitted(m)}

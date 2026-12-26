@@ -54,7 +54,7 @@ class SubscriptionUsage(unittest.TestCase):
         buckets['gemini-5h'].update(remaining_fraction=1, reset_time=NOW)
         self.assertEqual(account()['windows'], [])
         del buckets['gemini-5h']
-        self.assertTrue(account()['manual'])
+        self.assertFalse(account()['manual'])
 
     def test_antigravity_native_catalog_scoped_to_exact_login(self):
         identity = 'google:private@example.com'
@@ -114,7 +114,7 @@ class SubscriptionUsage(unittest.TestCase):
             self.assertEqual([w['model'] for w in row['windows']], selectors[:1])
             self.assertEqual(row['windows'][0]['expires'], 1801440000)
             result['status'] = 'FAILURE'
-            self.assertTrue(snapshot()['manual'])
+            self.assertFalse(snapshot()['manual'])
             query.reset_mock()
             for key in (digest, '../'+identity, None):
                 login['identityKey'] = key

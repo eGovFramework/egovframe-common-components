@@ -2,7 +2,7 @@
 import re
 
 import model_access
-from relay_usage import CATALOG_ONLY, PROVIDERS, provider_id
+from relay_usage import CATALOG_ONLY, PROVIDERS, agy_family, provider_id
 
 
 MODES = ('balanced', 'economy', 'performance', 'subscription', 'local', 'custom', 'manual')
@@ -86,6 +86,10 @@ def _candidates(snapshot, scope=None):
         models = [m for m in account['models'] if (scope is None or m in scope)
                   and provider_id(m) == account['id'] and permitted(m)]
         yield account, models
+
+
+def copilot_base(selector):
+    return re.sub(r'-(?:\d+[mk]|utility)$', '', selector)
 
 
 def _model(models, target):
@@ -172,6 +176,7 @@ def _select(settings, now, role, exclude, candidates):
     if not isinstance(role, str) or role not in ROLES:
         raise ValueError('지원하지 않는 협업 역할입니다.')
     ranked = []
+    backups = []
     for account, models in candidates:
         provider = account['id']
         if provider not in settings['providers'] or provider in exclude or not models:
@@ -180,19 +185,18 @@ def _select(settings, now, role, exclude, candidates):
             model = settings['roles'][role]
             if model not in models:
                 continue
-            if provider == 'antigravity' and account.get('windows'):
-                meter = next((w for w in account['windows'] if w['model'] == model), None)
-                if meter and meter.get('expires', meter['reset']) <= now:
+            if provider == 'antigravity':
+                meter = next((w for w in account.get('windows', []) if w['model'] == model), None)
+                if not meter or meter.get('expires', meter['reset']) <= now or not account['ready']:
                     continue
-                remaining = meter['remaining'] if meter else None
+                remaining = meter['remaining']
             else:
                 remaining = account['remaining']
             if provider == 'local':
                 if not settings['localHelp'] or not account['ready']:
                     continue
                 reason = '원격 LLM'
-            elif remaining is None and (account.get('manual') is True or
-                                        (provider == 'antigravity' and account.get('windows'))):
+            elif remaining is None and provider != 'antigravity' and account.get('manual') is True:
                 reason = 'API 과금 가능 · 잔여량 미확인' if provider in CATALOG_ONLY else '잔여량 미확인'
             elif (provider not in CATALOG_ONLY and account['ready'] and type(remaining) in (int, float)
                   and settings['reserve'] < remaining <= 100):
@@ -202,15 +206,27 @@ def _select(settings, now, role, exclude, candidates):
             return [dict(id=provider, model=model, reason='직접 지정 · ' + reason)]
         if provider in CATALOG_ONLY or account['ready'] is not True:
             continue
+        backup = None
         if provider == 'antigravity':
-            # The account maximum is for display only. Score each measured model
-            # separately, retaining one approved candidate per provider and role.
-            options = (_rank(settings, account, models, role, now, w)
-                       for w in account.get('windows', []) if w['model'] in models)
+            # Models in one family share both the short and weekly limit.
+            options = [_rank(settings, account, models, role, now, w)
+                       for w in account.get('windows', []) if w['model'] in models]
             choice = max(filter(None, options), key=lambda item: item[0], default=None)
+            if choice and settings['automatic']:
+                family = agy_family(choice[1]['model'])
+                backup = max((item for item in options if item and agy_family(item[1]['model']) != family),
+                             key=lambda item: item[0], default=None)
         else:
             choice = _rank(settings, account, models, role, now)
+            if choice and provider == 'copilot' and settings['automatic']:
+                primary = copilot_base(choice[1]['model'])
+                other = [m for m in models if copilot_base(m) != primary]
+                if other:
+                    backup = _rank(settings, account, other, role, now)
         if choice:
             ranked.append(choice)
+        if backup:
+            backups.append(backup[1])
     ranked.sort(key=lambda pair: pair[0], reverse=True)
-    return [choice for _, choice in ranked]
+    # Include alternates in the launch consent, after independent providers.
+    return [choice for _, choice in ranked] + backups

@@ -31,7 +31,8 @@ const delegationGuide = `명시적으로 위임을 요청받으면 OMP 지침과
 function resultOf(answer: string): Outcome {
 	const text = answer.trim();
 	const marker = /(?:^|\n)MARU_RESULT: (SUCCESS|FAILED|REFUSED|UNKNOWN)$/i.exec(text);
-	const body = marker ? text.slice(0, marker.index).trim() : text;
+	// A lead may include each scout's status before its own final line.
+	const body = (marker ? text.slice(0, marker.index) : text).replace(/^[ \t]*MARU_RESULT: SUCCESS[ \t]*\r?$/gim, "").trim();
 	const code = marker?.[1].toUpperCase();
 	if (code === "REFUSED") return "refused";
 	if (code === "FAILED") return "failed";
@@ -41,7 +42,6 @@ function resultOf(answer: string): Outcome {
 	const refusal = /^(?:sorry[, ]+|죄송하지만[,\s]*)?(?:i (?:can(?:not|['’]t)|won['’]t|am unable to)\b|(?:저는\s*|제가\s*)?(?:(?:이|해당|요청하신)\s*)?(?:요청|작업|위임|조사|실행|수행)(?:은|는|을|를|이|가)?\s*(?:거절합니다|거부합니다|(?:수행|진행|처리|실행|위임)?할 수 없(?:습니다|어요)|불가합니다))/i;
 	if (refusal.test(body)) return "refused";
 	if (/^(?:failed\b|failure:|(?:작업|위임|조사|실행)(?:에|이|가)?\s*실패했습니다)/i.test(body)) return "failed";
-	// A lead may quote matching scout reports in its prose. Reject conflicting or duplicate result lines.
 	const conflict = /MARU_RESULT:\s*(?:FAILED|REFUSED|UNKNOWN)\b|^\s*MARU_RESULT:/im.test(body);
 	return body && code === "SUCCESS" && !conflict ? "success" : "unverified";
 }
@@ -80,7 +80,7 @@ function sourceRef(project: string, name: string, input: unknown) {
 
 function modelRejected(status: number | undefined, text: string) {
 	if (status !== undefined && ![400, 404, 422].includes(status)) return false;
-	return /^Unknown model ID:/i.test(text) || /\b(?:model_not_found|unsupported_model|model_not_supported|model_unavailable)\b/i.test(text) ||
+	return /^Unknown model ID:/i.test(text) || /\b(?:model_not_found|unsupported_model|model_not_supported|model_unavailable|model_not_available_for_integrator)\b/i.test(text) ||
 		/\b(?:the )?requested model (?:is (?:not (?:available|supported|enabled)|unavailable)|does not exist)\b/i.test(text);
 }
 
@@ -109,8 +109,12 @@ export default function (pi: ExtensionAPI) {
 	let unsafe = false, changed = false, reviewAsked = false, recovering = false;
 	let childRetry = false, childUsedTools = false, childAuthorized = false;
 	let rejection: Promise<unknown> | undefined;
+	let transition: { from: string; to: string; promise: Promise<void> } | undefined;
 	let failure: "limit" | "network" | undefined;
 	const tools = new Map<string, { name: string; ref: string; unsafe: boolean; mayEdit: boolean }>();
+	// Paid scouts in one /maru-team call share a pinned manual route. Never
+	// open competing confirmation dialogs or reuse consent for another call.
+	let batch: { call: string; remaining: number; model?: string; approval?: Promise<boolean> } | undefined;
 	const commits = commitGate(project || "");
 
 	const readOnly = () => {
@@ -172,10 +176,25 @@ export default function (pi: ExtensionAPI) {
 	async function authorize(ctx: ExtensionContext, starting = false, model = ctx.model) {
 		if (halted || finished || !model || !valid(expected)) throw Error(stopped);
 		const current = selector(model);
+		// The fallback notification and HTTP hook can race. Consume the
+		// one-use binding once, and make both hooks wait for the same decision.
+		if (transition) {
+			if (transition.to !== current) throw Error(stopped);
+			return transition.promise;
+		}
+		if (current === expected) return checkModel(ctx, model, current, starting);
+		const promise = checkModel(ctx, model, current, starting);
+		transition = { from: expected, to: current, promise };
+		try { await promise; }
+		finally { transition = undefined; }
+	}
+
+	async function checkModel(ctx: ExtensionContext, model: NonNullable<ExtensionContext["model"]>, current: string, starting: boolean) {
 		const switching = current !== expected;
 		if (switching && (!agent || !childRetry || childUsedTools || attempted.has(current) || !valid(current))) throw Error(stopped);
 		// Record the old binding's refusal before atomically replacing it.
 		if (switching && rejection) await rejection;
+		if (halted || finished) throw Error(stopped);
 		const reply = await send("check", { provider: model.provider, model: model.id, agent,
 			definition: starting ? agentKey(ctx.agent.name) : undefined, fallbackFrom: switching ? expected : undefined });
 		if (reply.ok !== true) throw Error(stopped);
@@ -280,6 +299,7 @@ export default function (pi: ExtensionAPI) {
 				attempted.clear();
 				unsafe = changed = reviewAsked = false;
 				requestedAtStart = expectedChildren;
+				batch = undefined;
 				teamSize = Number(/^MARU_TEAM:([2-4])\r?\n/.exec(event.prompt)?.[1] ?? 0);
 				requiredDelegation = teamSize > 0 || /위임(?:해|하|을|하여|해서)|(?:하위|서브)\s*에이전트.{0,25}(?:맡|실행|사용)|\b(?:delegate|delegation|spawn (?:a |an |two )?(?:sub)?agents?|use (?:the )?task tool)\b/i.test(event.prompt);
 				blockedDelegation = toolFailed = false;
@@ -312,7 +332,8 @@ export default function (pi: ExtensionAPI) {
 	// session's actual switch before OMP starts the next stream, too.
 	pi.on("retry_fallback_applied", async (event, ctx) => {
 		const next = event.to.split(":")[0];
-		if (!agent || !valid(next) || event.from.split(":")[0] !== expected) { halt(ctx); return; }
+		const from = event.from.split(":")[0];
+		if (!agent || !valid(next) || from !== (transition?.from ?? expected)) { halt(ctx); return; }
 		try {
 			const model = ctx.models.list().find(m => selector(m) === next);
 			if (!model) throw Error(stopped);
@@ -336,10 +357,26 @@ export default function (pi: ExtensionAPI) {
 			const child = roleFor(event.agent, event.modelRole);
 			const r = await route("subagent", { role: child, agent: agentKey(event.agent) });
 			if (!policy.allowed.includes(r.model)) throw Error(stopped);
-			if (paid(r.model) && (!ctx.hasUI || !await ctx.ui.confirm("API 과금 확인",
-				`${r.model}에 작업 내용을 전달합니다. 요청마다 과금될 수 있습니다. 위임할까요?`))) {
-				blockedDelegation = true;
-				return { block: true, reason: "유료 API 위임을 승인하지 않았습니다." };
+			if (paid(r.model)) {
+				if (!ctx.hasUI) throw Error(stopped);
+				let approved: boolean;
+				if (teamSize) {
+					const current = batch;
+					if (!current || current.call !== event.parentToolCallId || child !== "scout" ||
+						current.remaining < 1 || (current.model && current.model !== r.model)) throw Error(stopped);
+					current.model = r.model;
+					current.approval ??= ctx.ui.confirm("API 과금 확인",
+						`${r.model}에 조사 ${current.remaining}건을 함께 위임합니다. 각 조사에서 요청마다 과금될 수 있습니다. 모두 승인할까요?`);
+					current.remaining--;
+					approved = await current.approval && current === batch;
+				} else {
+					approved = await ctx.ui.confirm("API 과금 확인",
+						`${r.model}에 작업 내용을 전달합니다. 요청마다 과금될 수 있습니다. 위임할까요?`);
+				}
+				if (!approved || halted || finished) {
+					blockedDelegation = true;
+					return { block: true, reason: "유료 API 위임을 승인하지 않았습니다." };
+				}
 			}
 			unsafe = true;
 			if (child === "review") reviewAsked = true;
@@ -394,12 +431,15 @@ export default function (pi: ExtensionAPI) {
 				/(?:^|[\s;|&])(?:rm|mv|cp|tee|patch|chmod|chown|install|git\s+(?:apply|restore|reset|checkout)|sed\s+-i)\b|(?:^|[^\d])>>?/.test(command));
 			await send("tool", { ...item, phase: "before" });
 			tools.set(event.toolCallId, { ...item, mayEdit });
+			if (name === "task" && teamSize) batch = { call: event.toolCallId, remaining: teamSize };
 		} catch { halt(ctx); return { block: true, reason: stopped }; }
 	});
 	pi.on("tool_result", async (event, ctx) => {
 		const item = tools.get(event.toolCallId);
 		if (!item) return;
 		tools.delete(event.toolCallId);
+		// OMP reports successful background dispatch before the scouts start.
+		if (event.isError && batch?.call === event.toolCallId) batch = undefined;
 		const { mayEdit, ...fields } = item;
 		if (event.isError) toolFailed = true;
 		if (!event.isError && mayEdit) { changed = true; reviewAsked = false; }

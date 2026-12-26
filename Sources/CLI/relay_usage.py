@@ -323,9 +323,13 @@ def _agy_usage(cli, digest, pool):
     return dict(plan=plan.result(), models=models, buckets=_agy_buckets(limits.result()))
 
 
+def agy_family(selector):
+    return 'gemini' if selector.startswith('antigravity-cli/gemini-') else '3p'
+
+
 def _agy_window(selector, data, now):
     name = selector.split('/', 1)[1]
-    family = 'gemini' if name.startswith('gemini-') else '3p'
+    family = agy_family(selector)
     readings = []
     for period in ('5h', 'weekly'):
         bucket = data['buckets'].get(family+'-'+period, {})
@@ -372,7 +376,7 @@ def _cloud(key, reports, auth, models, now, agy=None, api_registered=False):
         if auth.count(provider) != 1:
             row['reason'] = 'OMP의 Antigravity CLI 로그인을 확인하세요.'
             return row
-        row.update(plan='OMP 로그인됨', manual=registered, reason='잔여량 미확인 · 직접 지정 전용' if registered
+        row.update(plan='OMP 로그인됨', reason='모델별 잔여량 미확인 · 배정 제외' if registered
                    else 'Antigravity CLI 연결과 사용 가능한 공통 모델을 확인하세요.')
         if registered and agy['plan']:
             row['plan'] = agy['plan']

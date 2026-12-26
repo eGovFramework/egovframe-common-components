@@ -6,7 +6,7 @@ import test from 'node:test';
 import session from '../../Sources/CLI/relay_session.ts';
 
 // Exercise the real subprocess boundary, without invoking OMP, account discovery or a provider.
-async function open(t, fallback = { provider: 'anthropic', id: 'claude-sonnet-4' }, child = false, timeline = false) {
+async function open(t, fallback = { provider: 'anthropic', id: 'claude-sonnet-4' }, child = false, timeline = false, paidScout = false) {
 	const project = mkdtempSync(join(tmpdir(), 'relay test '));
 	const cli = join(project, 'maru');
 	const primary = { provider: 'openai-codex', id: 'gpt-5' };
@@ -18,7 +18,7 @@ request=$(cat)
 printf '%s\\n' "$request" >> events
 case "$request" in
   *'"event":"failure"'*) echo '${JSON.stringify({ ...decision, model: allowed[1] })}' ;;
-  *'"event":"subagent"'*'"role":"worker"'*) echo '${JSON.stringify({ ...decision, model: allowed[1], priority: [allowed[1],allowed[0]] })}' ;;
+  *'"event":"subagent"'*'"role":"${paidScout ? "scout" : "worker"}"'*) echo '${JSON.stringify({ ...decision, model: allowed[1], priority: [allowed[1],allowed[0]] })}' ;;
   *'"event":"subagent"'*) echo '${JSON.stringify({ ...decision, priority: [allowed[0]] })}' ;;
   *'"event":"check"'*) echo '{"ok":true,"role":"worker"}' ;;
   *) echo '${JSON.stringify(decision)}' ;;
@@ -113,6 +113,29 @@ test('Meta Model API delegation requires consent and never adds an automatic fal
 	assert.deepEqual((await emit('before_subagent_spawn', request)).model, ['meta/muse-spark-1.3']);
 });
 
+test('parallel paid scouts share one bounded consent and a denial blocks both', async t => {
+	for (const allow of [true,false]) {
+		const model = {provider:'nvidia',id:'qwen/qwen4-35b-a3b'};
+		const {emit,ctx,messages} = await open(t,model,false,true,true);
+		await emit('agent_end');
+		await emit('maru-team','bounds | booking');
+		await emit('before_agent_start',{prompt:messages[0]});
+		await emit('tool_call',{toolName:'task',toolCallId:'pair',input:{tasks:[{agent:'scout'},{agent:'scout'}]}});
+		await emit('tool_result',{toolCallId:'pair',isError:false});
+		const confirmations = [];
+		ctx.ui.confirm = async (_,detail) => { confirmations.push(detail); return allow; };
+		const spawn = () => emit('before_subagent_spawn',{agent:'scout',invocationKind:'task',parentToolCallId:'pair'});
+		const pair = await Promise.all([spawn(),spawn()]);
+		assert.equal(confirmations.length,1);
+		assert.match(confirmations[0],/nvidia\/qwen\/qwen4-35b-a3b.*2건/);
+		for (const result of pair) {
+			if (allow) assert.deepEqual(result.model,['nvidia/qwen/qwen4-35b-a3b']);
+			else assert.equal(result.block,true);
+		}
+		assert.equal((await spawn()).block,true);
+	}
+});
+
 test('native task roles bind read-only routes and paid delegation requires explicit confirmation', async t => {
 	const { emit, ctx, events } = await open(t, { provider: 'nvidia', id: '01-ai/yi-large' });
 	const request = { invocationKind: 'task', parentToolCallId: 't', agent: 'SENSITIVE', modelRole: 'smol' };
@@ -173,6 +196,19 @@ test('native ACP switches are authorized before dispatch and can advance again w
 	}
 });
 
+test('concurrent native fallback and request hooks consume just one approved switch', async t => {
+	const other = {provider:'github-copilot',id:'gpt-5.4-nano'};
+	const {emit,ctx,events} = await open(t,other,true);
+	const from = 'openai-codex/gpt-5', to = 'github-copilot/gpt-5.4-nano';
+	await emit('message_end',{message:{role:'assistant',provider:ctx.model.provider,model:ctx.model.id,
+		stopReason:'error',errorStatus:400,errorMessage:'code=model_not_available_for_integrator',content:[]}});
+	ctx.model = other;
+	await Promise.all([emit('retry_fallback_applied',{from,to}),emit('before_provider_request')]);
+	assert.equal(ctx.aborted,undefined);
+	assert.equal(events().filter(row=>row.fallbackFrom===from).length,1);
+	assert.equal(events().filter(row=>row.event==='rejected').length,1);
+});
+
 test('a fallback can start before the empty refusal is journaled', async t => {
 	const other = {provider:'anthropic',id:'claude-sonnet-4'};
 	const {emit,ctx,events} = await open(t,other,true);
@@ -211,7 +247,10 @@ test('only explicit successful answers qualify; refusal and failure survive shut
 		['Verified SENSITIVE\nMARU_RESULT: SUCCESS', 'success'],
 		['Both agents reported MARU_RESULT: SUCCESS. Static analysis only.\nMARU_RESULT: SUCCESS', 'success'],
 		['One agent reported MARU_RESULT: FAILED.\nMARU_RESULT: SUCCESS', 'unverified'],
-		['Verified\nMARU_RESULT: SUCCESS\nMARU_RESULT: SUCCESS', 'unverified'],
+		['Bounds verified\nMARU_RESULT: SUCCESS\nBooking verified\nMARU_RESULT: SUCCESS\nMARU_RESULT: SUCCESS', 'success'],
+		['MARU_RESULT: SUCCESS\nMARU_RESULT: SUCCESS', 'unverified'],
+		['Bounds verified\nMARU_RESULT: UNKNOWN\nMARU_RESULT: SUCCESS', 'unverified'],
+		['Bounds verified\nMARU_RESULT: REFUSED\nMARU_RESULT: SUCCESS', 'unverified'],
 	]) {
 		const {emit, events, ctx} = await open(t);
 		await emit('message_end', {message:{role:'assistant',provider:ctx.model.provider,model:ctx.model.id,
