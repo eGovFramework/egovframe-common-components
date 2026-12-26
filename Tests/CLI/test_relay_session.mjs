@@ -6,7 +6,7 @@ import test from 'node:test';
 import session from '../../Sources/CLI/relay_session.ts';
 
 // Exercise the real subprocess boundary, without invoking OMP, account discovery or a provider.
-async function open(t, fallback = { provider: 'anthropic', id: 'claude-sonnet-4' }, child = false) {
+async function open(t, fallback = { provider: 'anthropic', id: 'claude-sonnet-4' }, child = false, timeline = false) {
 	const project = mkdtempSync(join(tmpdir(), 'relay test '));
 	const cli = join(project, 'maru');
 	const primary = { provider: 'openai-codex', id: 'gpt-5' };
@@ -35,6 +35,7 @@ esac
 		setTimeout: callback => timers.push(callback),
 	};
 	const environment = { MARU_RELAY_PROJECT: project, MARU_RELAY_CLI: cli, MARU_RELAY_ID: 'a'.repeat(32) };
+	if (timeline) environment.MARU_RELAY_EXECUTION = 'b'.repeat(32);
 	const saved = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
 	try {
 		Object.assign(process.env, environment);
@@ -201,6 +202,10 @@ test('only explicit successful answers qualify; refusal and failure survive shut
 	for (const [text, outcome] of [
 		['I can’t run a single-scout delegation under the active instructions.', 'refused'],
 		['죄송하지만 해당 요청은 수행할 수 없습니다.\nMARU_RESULT: SUCCESS', 'refused'],
+		['음수 크기도 계속 거부합니다.\nMARU_RESULT: SUCCESS', 'success'],
+		['검증 결과:\n예약 시스템은 중복 요청을 거절합니다.\nMARU_RESULT: SUCCESS', 'success'],
+		['위임을 거절합니다.\nMARU_RESULT: SUCCESS', 'refused'],
+		['실행에 실패했습니다.\nMARU_RESULT: SUCCESS', 'failed'],
 		['Failed to verify.\nMARU_RESULT: FAILED', 'failed'],
 		['', 'unverified'], ['Just a reply', 'unverified'],
 		['Verified SENSITIVE\nMARU_RESULT: SUCCESS', 'success'],
@@ -230,6 +235,41 @@ test('a success claim cannot substitute for a requested delegation', async t => 
 		stopReason:'stop',content:[{type:'text',text:'Verified\nMARU_RESULT: SUCCESS'}]}});
 	assert.equal(events().at(-1).outcome, 'unverified');
 	assert.match(ctx.notice, /위임 기록/);
+});
+
+test('explicit delegation rejects missing receipts, duplicate or excess assignments and partial batches', async t => {
+	const off = await open(t);
+	await off.emit('agent_end');
+	await off.emit('maru-team', 'one | two');
+	assert.equal(off.messages.length, 0);
+	const {emit, ctx, messages, events} = await open(t, undefined, false, true);
+	await emit('agent_end');
+	for (const args of ['one', 'one | ', 'one | ONE', 'one | two | three']) await emit('maru-team', args);
+	assert.equal(messages.length, 0);
+	await emit('maru-team', 'SENSITIVE domain | booking matrix');
+	assert.equal(messages.length, 1);
+	await emit('before_agent_start', {prompt: messages[0]});
+	const denied = await emit('tool_call', {toolName:'task', toolCallId:'t', input:{tasks:[{agent:'scout'}]}});
+	assert.equal(denied.block, true);
+	await emit('message_end', {message:{role:'assistant',provider:ctx.model.provider,model:ctx.model.id,
+		stopReason:'stop',content:[{type:'text',text:'Verified\nMARU_RESULT: SUCCESS'}]}});
+	assert.equal(events().at(-1).outcome, 'refused');
+	assert.doesNotMatch(JSON.stringify(events()), /SENSITIVE|booking matrix/);
+});
+
+test('team dispatch counts the requested pair and blocks edits and duplicate launches', async t => {
+	const {emit, messages, events, ctx} = await open(t, undefined, false, true);
+	await emit('agent_end');
+	await emit('maru-team', 'domain | booking');
+	await emit('before_agent_start', {prompt: messages[0]});
+	const batch = {toolName:'task', toolCallId:'team', input:{tasks:[{agent:'scout'},{agent:'scout'}]}};
+	assert.equal((await emit('tool_call', batch))?.block, undefined);
+	await emit('tool_result', {toolCallId:'team', isError:false});
+	await emit('message_end', {message:{role:'assistant',provider:ctx.model.provider,model:ctx.model.id,
+		stopReason:'stop',content:[{type:'text',text:'Verified\nMARU_RESULT: SUCCESS'}]}});
+	assert.equal(events().at(-1).expectedChildren, 2);
+	assert.equal((await emit('tool_call', batch)).block, true);
+	assert.equal((await emit('tool_call', {toolName:'write',toolCallId:'w',input:{path:'a'}})).block, true);
 });
 
 test('requests one review after edits and routes the reviewer without forwarding task content', async t => {

@@ -18,6 +18,13 @@ struct SpaceList: Decodable, Equatable {
         let id, name, kind, state:String
         let model,ticket:String?
         var ready: Bool { state == "idle" || state == "done" }
+        var displayName: String {
+            let tool = ["omp":"OMP", "codex":"Codex", "claude":"Claude Code", "copilot":"GitHub Copilot",
+                        "agy":"Antigravity"][kind.lowercased()] ?? kind
+            guard name != id, !name.hasPrefix("term_"), !name.hasPrefix("maru-"),
+                  name.lowercased() != kind.lowercased() else { return tool }
+            return "\(tool) · \(name)"
+        }
         var status: String {
             switch state {
             case "working": "작업 중"
@@ -55,6 +62,17 @@ struct SpaceList: Decodable, Equatable {
     @Published fileprivate private(set) var refreshing = false
     private var generation = 0
     private var counts = [String:(Int,Int)]()
+    // A local display association is not permission to control a terminal or complete a sprint.
+    struct Window: Hashable {
+        let space, terminal, name, project: String
+        init(_ space: SpaceList.Space, _ agent: SpaceList.Agent) {
+            self.space = space.id
+            terminal = agent.id
+            name = agent.name
+            project = space.project
+        }
+    }
+    @Published var displayedTasks = [Window: UUID]()
     private(set) var lastRead = Date.distantPast
     func count(_ path:String) -> (Int,Int)? { readError ? nil : counts[path] }
     func observe(list:Bool = false) async {
@@ -62,11 +80,12 @@ struct SpaceList: Decodable, Equatable {
         if list && !UserDefaults.standard.bool(forKey:"herdrTracking") { return }
         if Date().timeIntervalSince(lastRead)>0.5 { await load(["list"]) }
         while !Task.isCancelled {
-            do { try await Task.sleep(for:.seconds(3)) } catch { return }
-            guard self.list?.spaces.contains(where:{space in
+            let busy = self.list?.spaces.contains { space in
                 space.agents.contains { $0.state == "working" || $0.state == "blocked" }
-            }) == true || self.list?.projects.contains(where:{$0.working>0}) == true else { continue }
-            if Date().timeIntervalSince(lastRead)>2 { await load(["list"]) }
+            } == true || self.list?.projects.contains { $0.working > 0 } == true
+            let delay: Double = busy ? 1 : (self.list?.online == true ? 2 : 5)
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            if Date().timeIntervalSince(lastRead) >= delay - 0.1 { await load(["list"]) }
         }
     }
     func update(_ args:[String] = ["list"]) {
@@ -96,6 +115,12 @@ struct SpaceList: Decodable, Equatable {
             }
             lastRead = Date()
             if value != list {
+                if !displayedTasks.isEmpty {
+                    let live = Set(value.spaces.flatMap { space in
+                        space.agents.map { Window(space, $0) }
+                    })
+                    displayedTasks = displayedTasks.filter { live.contains($0.key) }
+                }
                 counts.removeAll(keepingCapacity:true)
                 for p in value.projects where p.running>0 { counts[p.path] = (p.running,p.working) }
                 list = value
@@ -247,7 +272,7 @@ private struct SpaceAgents:View {
             DisclosureGroup {
                 ForEach(project.spaceAgents) { agent in
                     HStack {
-                        Label(agent.name,systemImage:"terminal").lineLimit(1).truncationMode(.middle)
+                        Label(agent.displayName,systemImage:"terminal").lineLimit(1).truncationMode(.middle)
                         Spacer()
                         WBBadge(agent.status, tint: agent.state == "blocked" ? .orange : agent.state == "working" ? .teal : .secondary)
                     }

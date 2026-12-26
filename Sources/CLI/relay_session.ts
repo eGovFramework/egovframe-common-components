@@ -32,12 +32,18 @@ function resultOf(answer: string): Outcome {
 	const text = answer.trim();
 	const marker = /(?:^|\n)MARU_RESULT: (SUCCESS|FAILED|REFUSED|UNKNOWN)$/i.exec(text);
 	const body = marker ? text.slice(0, marker.index).trim() : text;
-	if (marker?.[1].toUpperCase() === "REFUSED" ||
-		/(?:^|\n)\s*(?:sorry[, ]+|죄송하지만[,\s]*)?(?:i (?:can(?:not|['’]t)|won['’]t|am unable to)\b|(?:[^\n]{0,100})(?:거절합니다|거부합니다|할 수 없(?:습니다|어요)|불가합니다))/i.test(body)) return "refused";
-	if (marker?.[1].toUpperCase() === "FAILED" || /(?:^|\n)(?:failed\b|failure:|[^\n]{0,80}실패했습니다)/i.test(body)) return "failed";
+	const code = marker?.[1].toUpperCase();
+	if (code === "REFUSED") return "refused";
+	if (code === "FAILED") return "failed";
+	if (code === "UNKNOWN") return "unverified";
+	// Only treat first-person or request-level refusals as contradictory evidence.
+	// A successful audit can describe inputs that a program rejects.
+	const refusal = /^(?:sorry[, ]+|죄송하지만[,\s]*)?(?:i (?:can(?:not|['’]t)|won['’]t|am unable to)\b|(?:저는\s*|제가\s*)?(?:(?:이|해당|요청하신)\s*)?(?:요청|작업|위임|조사|실행|수행)(?:은|는|을|를|이|가)?\s*(?:거절합니다|거부합니다|(?:수행|진행|처리|실행|위임)?할 수 없(?:습니다|어요)|불가합니다))/i;
+	if (refusal.test(body)) return "refused";
+	if (/^(?:failed\b|failure:|(?:작업|위임|조사|실행)(?:에|이|가)?\s*실패했습니다)/i.test(body)) return "failed";
 	// A lead may quote matching scout reports in its prose. Reject conflicting or duplicate result lines.
 	const conflict = /MARU_RESULT:\s*(?:FAILED|REFUSED|UNKNOWN)\b|^\s*MARU_RESULT:/im.test(body);
-	return body && marker?.[1].toUpperCase() === "SUCCESS" && !conflict ? "success" : "unverified";
+	return body && code === "SUCCESS" && !conflict ? "success" : "unverified";
 }
 
 function roleFor(name: string, modelRole?: string): Role {
@@ -95,6 +101,7 @@ export default function (pi: ExtensionAPI) {
 	let halted = false, finished = false, active = false, completed = false;
 	let outcome: Outcome = "unverified";
 	let requiredDelegation = false, blockedDelegation = false, toolFailed = false;
+	let teamSize = 0;
 	let expectedChildren = 0, requestedAtStart = 0;
 	let checkpoint = "", goal = "프로젝트 작업";
 	let started = 0, generation = 0;
@@ -222,10 +229,41 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	pi.registerCommand("maru-team", {
+		description: "독립된 읽기 전용 조사 2~4개를 한 번에 요청합니다: /maru-team 과제 A | 과제 B",
+		async handler(args, ctx) {
+			if (halted || finished || role !== "lead" || !ctx.hasUI || !policy) return;
+			if (active || !ctx.isIdle() || ctx.hasPendingMessages() || ctx.getAsyncJobSnapshot().running.length) {
+				ctx.ui.notify("현재 작업이 끝난 뒤 다시 요청하세요.", "warning");
+				return;
+			}
+			if (!parent || readOnly() || !pi.getActiveTools().includes("task") || policy.concurrency < 2) {
+				ctx.ui.notify("실행 기록, 위임 권한, task 도구와 동시 작업 2개 이상이 필요합니다.", "warning");
+				return;
+			}
+			const items = args.split("|").map(item => item.trim());
+			if (items.length < 2 || items.length > policy.concurrency || items.some(item => !item) ||
+				new Set(items.map(item => item.toLowerCase())).size !== items.length) {
+				ctx.ui.notify(`서로 다른 조사 2~${policy.concurrency}개를 | 로 구분하세요. 예: /maru-team 입력 검증 분석 | 예약 규칙 분석`, "warning");
+				return;
+			}
+			// No implicit retry, role override or bypass of the native task approval.
+			generation++;
+			const request = [
+				`MARU_TEAM:${items.length}`,
+				"독립적인 읽기 전용 조사 요청입니다. 먼저 공통 범위만 확인한 뒤 OMP 지침에 따라 하나의 task 호출에 다음 조사별 scout 한 명씩을 함께 위임하세요.",
+				"각 조사에 해당하는 파일·검증 기준을 전달하세요. 각자 파일 근거와 판정을 간결하게 요약하고, 허용되는 경우 마지막 줄에 MARU_RESULT 상태를 보고하게 하세요. 조사 결과는 agent://이름 또는 전달된 최종 보고로 확인하고 요약하세요.",
+				"위임이 허용되지 않으면 대체 수행하거나 재시도하지 말고 이유와 REFUSED를 보고하세요. 수정이나 외부 전송은 하지 마세요.",
+				...items.map((item, index) => `${index + 1}. ${item}`),
+			].join("\n");
+			await pi.sendUserMessage(request);
+		},
+	});
+
 	pi.on("input", (event, ctx) => {
 		const text = event.text.trimStart();
 		if (/^\/(?:exit|quit)\s*$/.test(text)) return;
-		if (!halted && role === "lead" && event.source === "interactive" && /^\/maru-note(?:\s|$)/.test(text)) return;
+		if (!halted && role === "lead" && event.source === "interactive" && /^\/maru-(?:note|team)(?:\s|$)/.test(text)) return;
 		if (halted || /^[!$\/]/.test(text)) {
 			ctx.ui.notify(halted ? stopped : "관리 세션에서는 직접 명령과 모델 변경을 지원하지 않습니다.", "warning");
 			return { handled: true };
@@ -242,7 +280,8 @@ export default function (pi: ExtensionAPI) {
 				attempted.clear();
 				unsafe = changed = reviewAsked = false;
 				requestedAtStart = expectedChildren;
-				requiredDelegation = /위임(?:해|하|을|하여|해서)|(?:하위|서브)\s*에이전트.{0,25}(?:맡|실행|사용)|\b(?:delegate|delegation|spawn (?:a |an |two )?(?:sub)?agents?|use (?:the )?task tool)\b/i.test(event.prompt);
+				teamSize = Number(/^MARU_TEAM:([2-4])\r?\n/.exec(event.prompt)?.[1] ?? 0);
+				requiredDelegation = teamSize > 0 || /위임(?:해|하|을|하여|해서)|(?:하위|서브)\s*에이전트.{0,25}(?:맡|실행|사용)|\b(?:delegate|delegation|spawn (?:a |an |two )?(?:sub)?agents?|use (?:the )?task tool)\b/i.test(event.prompt);
 				blockedDelegation = toolFailed = false;
 				outcome = "unverified";
 			}
@@ -327,6 +366,13 @@ export default function (pi: ExtensionAPI) {
 			const limit = name === "eval" ? commitLimit(ctx) : "";
 			let reason: string | undefined;
 			if (tooMany) reason = "동시 작업 수를 줄여 주세요.";
+			else if (teamSize && name === "task" && (blockedDelegation || expectedChildren !== requestedAtStart ||
+				!Array.isArray(tasks) || tasks.length !== teamSize || tasks.some(task => task?.agent !== "scout"))) {
+				reason = `조사 ${teamSize}건을 각각 scout에게 한 번에 위임해야 합니다. 추가 위임은 허용하지 않습니다.`;
+			}
+			else if (teamSize && !readOnlyTool(name) && name !== "task" && name !== "todo") {
+				reason = "독립 조사에서는 읽기와 진행 관리만 허용합니다.";
+			}
 			else if (limit) reason = limit;
 			else if (!managedTool(name) || (readOnly() && !readOnlyTool(name)) || (name === "task" && role !== "lead")) {
 				reason = "MARU 세션 정책: 이 역할이나 모델에서 허용하지 않는 도구입니다.";
@@ -380,7 +426,8 @@ export default function (pi: ExtensionAPI) {
 			else if (outcome === "success" && toolFailed) outcome = "failed";
 			else if (outcome === "success" && (tools.size || (requiredDelegation && expectedChildren === requestedAtStart))) outcome = "unverified";
 			if (role === "lead" && requiredDelegation && expectedChildren === requestedAtStart) {
-				ctx.ui.notify("실제 위임 기록이 없습니다. 독립된 작업별 목표와 검증 기준을 지정하세요. 단일 작업은 OMP 지침에 따라 직접 처리될 수 있습니다.", "warning");
+				ctx.ui.notify(teamSize ? "요청한 조사가 위임되지 않았습니다. 거절 사유와 역할별 모델 설정을 확인하세요." :
+					"실제 위임 기록이 없습니다. 서로 독립적인 조사라면 /maru-team 과제 A | 과제 B 를 사용하세요. 단일 작업은 직접 처리될 수 있습니다.", "warning");
 			}
 		}
 		completed = outcome === "success";
@@ -423,7 +470,7 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify("별도 검토 도구를 사용할 수 없습니다. 변경 내용을 직접 확인하세요.", "warning");
 			return;
 		}
-		return { continue: true, additionalContext: "이번 변경에 대해 task의 reviewer 한 명에게 읽기 전용 검토를 맡기고 결과를 확인하세요. 재실행하거나 수정하지 말고 발견 사항을 보고하세요. 위임이 불가능하면 검토하지 못했음을 명시하세요." };
+		return { continue: true, additionalContext: "이번 변경을 읽기 전용으로 검토하세요. OMP 위임 지침이 허용하는 경우에만 reviewer에게 맡기고, 그렇지 않으면 직접 검토한 사실을 명시하세요. 재실행하거나 수정하지 말고 발견 사항과 최종 상태를 보고하세요." };
 	});
 
 	pi.on("agent_end", async (event, ctx) => {

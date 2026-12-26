@@ -70,6 +70,7 @@ private struct WorkspaceFeedback: View {
 
 private struct ObservedSpace:View {
     let space:SpaceList.Space
+    @EnvironmentObject private var sprint: SprintStore
     @ObservedObject private var model = HerdrModel.shared
     var body:some View {
         VStack(alignment:.leading,spacing:6) {
@@ -87,22 +88,45 @@ private struct ObservedSpace:View {
             ForEach(space.paths,id:\.self) { path in
                 Text(verbatim:path).font(.caption.monospaced()).textSelection(.enabled).foregroundStyle(.secondary)
             }
-            ForEach(space.agents) { agent in
-                HStack {
-                    VStack(alignment:.leading) {
-                        Text(verbatim:"\(agent.kind) · \(agent.name) · \(agent.id)").lineLimit(2)
-                        if let model = agent.model, !model.isEmpty { Text(verbatim:model).font(.caption) }
-                        Text("Herdr 관측 · 연결된 작업 없음").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    WBBadge(agent.state == "done" ? "완료 보고" : agent.status,tint:agent.state == "blocked" ? .orange : .secondary)
-                    Button("에이전트로 이동") {
-                        if let ticket = agent.ticket { model.update(["focus-agent",space.project,space.id,ticket]) }
-                    }.disabled(!space.available || agent.ticket?.isEmpty != false)
-                        .help("전용 세션에서 실행 영수증과 현재 프로세스가 일치하는 창으로만 이동합니다.")
+            if !space.agents.isEmpty {
+                let path = model.list?.projects.first { $0.id == space.project }?.path
+                let tasks = sprint.data.tasks.filter { !$0.project.isEmpty && $0.project == path }
+                ForEach(space.agents) { agent in
+                    let index = space.agents.firstIndex { $0.id == agent.id } ?? 0
+                    agentRow(agent, number: index + 1, tasks: tasks)
                 }
             }
         }.disabled(model.readError || !model.activity.isEmpty)
+    }
+
+    private func agentRow(_ agent: SpaceList.Agent, number: Int, tasks: [SprintTask]) -> some View {
+        let key = HerdrModel.Window(space, agent)
+        let selected = tasks.first { $0.id == model.displayedTasks[key] }
+        let managed = agent.ticket?.isEmpty == false
+        return HStack {
+            VStack(alignment:.leading) {
+                Text(verbatim: selected?.title ?? agent.displayName).font(.headline).lineLimit(2)
+                Text("\(selected == nil ? "" : agent.displayName + " · ")\(managed ? "관리형" : "관측 전용") · 창 \(number)")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let model = agent.model, !model.isEmpty { Text(verbatim:model).font(.caption) }
+            }.help("Herdr · \(agent.name) · \(agent.id)")
+            if space.available && !tasks.isEmpty {
+                Menu(selected == nil ? "작업명 표시" : "작업명 변경") {
+                    ForEach(tasks) { task in
+                        Button("\(task.title) · \(task.status)") { model.displayedTasks[key] = task.id }
+                    }
+                    if selected != nil {
+                        Button("표시 해제") { model.displayedTasks[key] = nil }
+                    }
+                }.fixedSize().help("현재 창의 표시만 변경합니다. 작업 내용은 전송하지 않습니다.")
+            }
+            Spacer()
+            WBBadge(agent.state == "done" ? "완료 보고" : agent.status,tint:agent.state == "blocked" ? .orange : .secondary)
+            Button("에이전트로 이동") {
+                if let ticket = agent.ticket { model.update(["focus-agent",space.project,space.id,ticket]) }
+            }.disabled(!space.available || !managed)
+                .help("전용 세션에서 실행 영수증과 현재 프로세스가 일치하는 창으로만 이동합니다.")
+        }
     }
 }
 
@@ -111,6 +135,7 @@ struct WorkspacePanel:View {
     @ObservedObject private var model = HerdrModel.shared
     @ViewState private var creating = false
     @ViewState private var candidate:SpaceList.Space?
+    @ViewState private var expandedProject: String?
     var body:some View {
         let spaces = model.list?.spaces ?? []
         let linked = spaces.filter { $0.project == project.id || $0.manual == project.id }
@@ -125,7 +150,27 @@ struct WorkspacePanel:View {
                     .disabled(space.stale != nil).help("공간은 유지하고 자동 연결 기준으로 돌아갑니다.")
             }
         }
-        DisclosureGroup("다른 공간 보기 및 연결") {
+        let expanded = expandedProject == project.id
+        Button {
+            expandedProject = expanded ? nil : project.id
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right").frame(width: 14)
+                Text("다른 공간 보기 및 연결")
+                Spacer(minLength: 0)
+            }.frame(maxWidth: .infinity, minHeight: 32).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("다른 공간 보기 및 연결")
+        .accessibilityValue(expanded ? "펼쳐짐" : "접힘")
+        .accessibilityHint(expanded ? "다른 공간 목록을 접습니다." : "연결 가능한 공간 목록을 펼칩니다.")
+        .confirmationDialog("이 Mac에서 수동으로 연결할까요?",isPresented:Binding(
+            get:{candidate != nil},set:{if !$0 {candidate = nil}}),titleVisibility:.visible,presenting:candidate) { space in
+                Button("연결") { model.update(["link",project.id,space.id,space.ticket]) }
+            } message:{ space in
+                Text("\(space.title) → \(project.path)\n자동 연결보다 우선합니다. 채팅·실행 권한은 부여하지 않습니다.")
+            }
+        if expanded {
             ForEach(spaces.filter { $0.project != project.id && $0.manual != project.id }) { space in
                 Text(model.list?.projects.first { $0.id == space.project }?.label ?? "연결된 프로젝트 없음")
                     .font(.caption).foregroundStyle(.secondary)
@@ -135,12 +180,7 @@ struct WorkspacePanel:View {
                 }
             }
             WBNotice("전용 세션만 수동 연결할 수 있습니다. 다른 세션은 읽기 전용입니다.")
-        }.confirmationDialog("이 Mac에서 수동으로 연결할까요?",isPresented:Binding(
-            get:{candidate != nil},set:{if !$0 {candidate = nil}}),titleVisibility:.visible,presenting:candidate) { space in
-                Button("연결") { model.update(["link",project.id,space.id,space.ticket]) }
-            } message:{ space in
-                Text("\(space.title) → \(project.path)\n자동 연결보다 우선합니다. 채팅·실행 권한은 부여하지 않습니다.")
-            }
+        }
         Button("새 공간 만들기…",systemImage:"plus.rectangle") { creating = true }
             .confirmationDialog("새 공간과 셸을 만들까요?",isPresented:$creating,titleVisibility:.visible) {
                 Button("새 공간 만들기") { model.update(["create",project.id]) }

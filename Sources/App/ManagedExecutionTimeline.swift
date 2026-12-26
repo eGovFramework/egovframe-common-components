@@ -42,6 +42,17 @@ struct ManagedRun: Decodable, Identifiable, Equatable, Sendable {
          "closed_unverified":"세션 종료", "failed":"작업 실패", "disconnected":"중단됨"][stage] ?? "미확인"
     }
 
+    // The CLI uses HOME, which can differ from the app's isolated preferences directory.
+    private static let journal = (ProcessInfo.processInfo.environment["HOME"].map { URL(fileURLWithPath: $0) }
+        ?? FileManager.default.homeDirectoryForCurrentUser)
+        .appendingPathComponent("Library/Application Support/MARU WorkBench/relay/sessions.sqlite3").path
+
+    static func modification() -> timespec? {
+        var info = stat()
+        guard lstat(journal, &info) == 0 else { return nil }
+        return info.st_mtimespec
+    }
+
     static func load(_ project: String) async throws -> [ManagedRun] {
         try await Task.detached {
             let input = try JSONEncoder().encode(["project":project])
@@ -165,18 +176,27 @@ private struct RunList: View {
         .task(id: Poll(active: phase == .active, refresh: refresh, reload: reload, linkCount: links.count, project: project)) {
             guard phase == .active else { return }
             repeat {
+                // Sample before the query so a write during it is not lost.
+                let before = ManagedRun.modification()
                 do {
                     let updated = try await ManagedRun.load(project)
                     try Task.checkCancellation()
-                    runs = updated
+                    if updated != runs { runs = updated }
                     checked = Date()
                     issue = ""
                 } catch {
                     guard !Task.isCancelled else { return }
                     issue = error.localizedDescription
                 }
-                guard runs.contains(where: \.active) else { return }
-                try? await Task.sleep(for: .seconds(3))
+                let live = runs.contains(where: \.active) || !issue.isEmpty
+                let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+                repeat {
+                    do { try await Task.sleep(for: .milliseconds(live ? 250 : 750)) }
+                    catch { return }
+                    let now = ManagedRun.modification()
+                    if now?.tv_sec != before?.tv_sec || now?.tv_nsec != before?.tv_nsec { break }
+                    // Lock loss can change liveness without writing to the journal.
+                } while !live || ContinuousClock.now < deadline
             } while !Task.isCancelled
         }
         .confirmationDialog("작업 완료 및 남은 예약 취소", isPresented: Binding(
@@ -195,7 +215,8 @@ private struct RunList: View {
     private func runRow(_ run: ManagedRun, task: SprintTask?, link: SprintWorkspaceLink?) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("\(run.terminal) · \(run.id.prefix(8))").font(.caption.monospaced())
+                Text("\(run.terminal) · \(run.agents.count)명").font(.caption)
+                    .help("실행 ID · \(run.id)")
                 Spacer()
                 if let task, let link {
                     if run.proposal && task.status != "완료" {
@@ -221,6 +242,8 @@ private struct RunList: View {
             }
             ForEach(run.agents) { agent in
                 let lead = agent.id == run.id
+                let position = run.agents.firstIndex { $0.id == agent.id } ?? 0
+                let role = lead ? agent.roleName : "\(agent.roleName) \(position)"
                 DisclosureGroup {
                     Text("최근 24개 단계 · 실행 영수증").font(.caption).foregroundStyle(.secondary)
                     ForEach(agent.steps, id: \.sequence) { step in
@@ -230,12 +253,12 @@ private struct RunList: View {
                 } label: {
                     VStack(alignment: .leading) {
                         HStack {
-                            Text("\(agent.roleName) · \(agent.model) · \(ManagedRun.stageName(agent.stage)) · \(agent.state)")
+                            Text("\(role) · \(task?.title ?? "연결된 작업 없음") · \(ManagedRun.stageName(agent.stage)) · \(agent.state)")
                             Spacer()
                             Button(lead ? "창 이동" : "부모 창 이동") { focus(run.id) }
                                 .disabled(!run.focusable || !issue.isEmpty).controlSize(.small)
                         }
-                        Text("시작 \(Date(timeIntervalSince1970: agent.started).formatted()) · 마지막 활동 \(Date(timeIntervalSince1970: agent.updated).formatted()) · OMP 실행 영수증")
+                        Text("\(agent.model) · 시작 \(Date(timeIntervalSince1970: agent.started).formatted()) · 마지막 활동 \(Date(timeIntervalSince1970: agent.updated).formatted(date: .omitted, time: .standard))")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }.padding(.leading, lead ? 0 : 18)

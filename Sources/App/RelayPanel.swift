@@ -699,7 +699,7 @@ struct RelayPolicyForm: View {
         if draft.mode == "custom" { roleSection }
         Section {
             Stepper("동시 작업 최대 \(draft.concurrency)개", value: $draft.concurrency, in: 1...4)
-            Text("위임하려면 독립된 작업별 목표와 검증 기준을 알려주세요. OMP 지침에 따라 단일 과제는 총괄이 직접 처리할 수 있습니다.")
+            Text("관리형 OMP에서 /maru-team 과제 A | 과제 B 로 독립된 조사를 요청하세요. 각 과제에 대상과 검증 기준을 적으세요. 실제 위임이 없으면 완료 검토가 열리지 않습니다.")
                 .font(.caption).foregroundStyle(.secondary)
             Toggle("작업 체크포인트를 이 Mac에 저장", isOn: $draft.checkpoint)
             if draft.mode != "manual" {
