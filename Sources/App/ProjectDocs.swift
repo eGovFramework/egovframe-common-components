@@ -158,7 +158,7 @@ private struct DocsWorkspace: View {
             Section {
                 overview
                 Picker("작업",selection:$section) {
-                    ForEach(["산출물 관리","문서 탐색","ADR","AI 도우미","내보내기"],id:\.self) { Text($0) }
+                    ForEach(["산출물 관리","결과물","문서 탐색","ADR","AI 도우미","내보내기"],id:\.self) { Text($0) }
                 }.pickerStyle(.segmented).labelsHidden()
                 if !message.isEmpty {
                     WBNotice(message, symbol: failed ? "exclamationmark.triangle" : "info.circle",
@@ -170,6 +170,7 @@ private struct DocsWorkspace: View {
                 DocumentEditor(project:project,version:version,rows:rows,generated:session.generated,docs:session.docs,mode:session.mode)
             }
             switch section {
+            case "결과물": Section { ProjectArtifacts(projectPath: project.path) }
             case "문서 탐색": Section { browser }
             case "ADR": Section { decisions }
             case "AI 도우미": Section { assistant }

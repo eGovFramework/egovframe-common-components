@@ -62,6 +62,7 @@ extension Board {
 }
 
 struct ProjectHeader:View {
+    @ViewState private var documents = false
     let project:Inventory.Project
     let route:Int
     let favorite:Bool
@@ -74,6 +75,7 @@ struct ProjectHeader:View {
     }
 
     @ViewBuilder private var workspaceActions:some View {
+        Button("문서 작성",systemImage:"doc.badge.plus"){ documents = true }
         Button("전문가 진단",systemImage:"checkmark.seal"){open(WorkPage.expert.rawValue)}.help("이 프로젝트 진단")
         Button("Herdr 공간",systemImage:"rectangle.3.group"){open(WorkPage.spaces.rawValue)}
             .help("이 프로젝트의 Herdr 공간과 에이전트 열기")
@@ -98,6 +100,7 @@ struct ProjectHeader:View {
         VStack(alignment:.leading,spacing:8) {
             HStack(spacing:10) {
                 Button("프로젝트 목록",systemImage:"chevron.left"){ navigate(18,nil) }
+                    .sheet(isPresented: $documents) { AgencyDocuments(project: project) }
                     .labelStyle(.iconOnly).help("프로젝트 목록으로 돌아가기 (⌘O)")
                 VStack(alignment:.leading,spacing:4) {
                     Text(verbatim:project.name).font(.title3.bold()).lineLimit(2).truncationMode(.middle)

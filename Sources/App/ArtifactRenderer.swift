@@ -1,0 +1,140 @@
+import Foundation
+import Darwin
+
+enum ArtifactRenderer: String {
+    case fig = "FigCraft", vector = "VectorCraft", photo = "PhotoCraft", cad = "CADCraft", effect = "EffectCraft"
+
+    init?(ext: String) {
+        switch ext {
+        case "figcraft", "fig": self = .fig
+        case "vectorcraft", "svg": self = .vector
+        case "pcraft", "psd": self = .photo
+        case "dxf", "dwg": self = .cad
+        case "ecproj": self = .effect
+        default: return nil
+        }
+    }
+    var version: String {
+        switch self {
+        case .fig: return "0.8.0"
+        case .vector: return "0.14.0"
+        case .photo: return "0.11.1"
+        case .cad: return "0.10.0"
+        case .effect: return "0.13.0"
+        }
+    }
+    var binary: String { rawValue.lowercased() + "-cli" }
+    var outputs: [String] {
+        switch self {
+        case .fig: return ["png", "pdf", "svg", "fig"]
+        case .vector, .cad: return ["png", "pdf", "svg"]
+        case .photo, .effect: return ["png"]
+        }
+    }
+
+    func arguments(ext: String, output: String, selection: String) throws -> [String] {
+        guard Self(ext: ext) == self, outputs.contains(output), selection.utf8.count < 256,
+              !selection.hasPrefix("-"), !selection.contains(where: { $0.isNewline || $0 == "\0" }) else {
+            throw ArtifactError("형식 또는 프레임 이름을 확인하세요.")
+        }
+        let source = "input.\(ext)", target = "result.\(output)"
+        switch self {
+        case .fig:
+            var args = ["export", source, "-o", target]
+            if !selection.isEmpty && output != "fig" { args += ["--node", selection] }
+            return args
+        case .effect:
+            var args = ["render-frame", "--project", source, "--frame", "0", "--max-side", "1600", "--out", target]
+            if !selection.isEmpty { args += ["--comp", selection] }
+            return args
+        default: return ["convert", source, target]
+        }
+    }
+
+    // No PATH lookup, project tools, wrappers, scripts or symlinked installations.
+    private func installed(outside projectPath: String) throws -> String {
+        let project = URL(fileURLWithPath: projectPath).resolvingSymlinksInPath().path + "/"
+        let locations = ["/Applications/\(rawValue).app/Contents/MacOS", "/opt/homebrew/bin", "/usr/local/bin"]
+        for directory in locations {
+            let path = directory + "/" + binary
+            guard !path.hasPrefix(project) else { continue }
+            let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            var info = stat(), magic: UInt32 = 0
+            guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1,
+                  info.st_uid == 0 || info.st_uid == getuid(), info.st_mode & 0o022 == 0,
+                  access(path, X_OK) == 0, read(fd, &magic, 4) == 4,
+                  [0xfeedfacf, 0xbebafeca, 0xbfbafeca].contains(magic) else { continue }
+            return path
+        }
+        throw ArtifactError("\(binary) \(version) 미설치 또는 경로·권한 확인 필요 · /Applications/\(rawValue).app/Contents/MacOS, /opt/homebrew/bin, /usr/local/bin의 실제 실행 파일만 지원합니다. 기존 출력도 열 수 있습니다.")
+    }
+
+    // sandbox-exec parameters keep paths out of the profile language. No network,
+    // other programs, project assets, user plug-ins, preferences or external URLs.
+    private static let profile = #"""
+    (version 1)
+    (deny default)
+    (import "dyld-support.sb")
+    (allow process-exec (literal (param "TOOL")))
+    (allow sysctl-read)
+    (allow file-read* file-map-executable
+        (literal (param "TOOL")) (subpath "/System/Library") (subpath "/usr/lib")
+        (subpath "/Library/Fonts") (literal "/dev/null") (literal "/dev/urandom"))
+    (allow file-read* (subpath (param "WORK")))
+    (allow file-write* (literal (param "OUT")) (literal "/dev/null"))
+    """#
+
+    private func run(_ args: [String], executable: String, work: URL, output: URL) async throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.currentDirectoryURL = work
+        process.environment = ["HOME": work.path, "TMPDIR": work.path, "PATH": "/usr/bin:/bin"]
+        process.arguments = ["-D", "TOOL=" + executable, "-D", "WORK=" + work.path, "-D", "OUT=" + output.path,
+                             "-p", Self.profile, executable] + args
+        process.standardInput = FileHandle.nullDevice
+        let log = work.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: log, options: .withoutOverwriting)
+        let handle = try FileHandle(forUpdating: log)
+        defer { try? handle.close() }
+        process.standardOutput = handle
+        process.standardError = handle
+        try Task.checkCancellation()
+        try process.run()
+        defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while process.isRunning {
+            guard ContinuousClock.now < deadline, try handle.offset() <= 64 * 1024 else {
+                throw ArtifactError("렌더 시간 또는 진단 출력 한도를 넘었습니다.")
+            }
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        try Task.checkCancellation()
+        try handle.seek(toOffset: 0)
+        let text = String(decoding: try handle.read(upToCount: 2048) ?? Data(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard process.terminationStatus == 0 else {
+            throw ArtifactError("격리 렌더 실패 · 형식, 연결 자산 및 판본 확인 필요\n\(text)")
+        }
+        return text
+    }
+
+    func render(_ source: ArtifactFile, project: String, selection: String, output: String) async throws -> (ArtifactFile, String) {
+        try await render(source, executable: installed(outside: project), selection: selection, output: output)
+    }
+
+    func render(_ source: ArtifactFile, executable: String, selection: String, output: String) async throws -> (ArtifactFile, String) {
+        let args = try arguments(ext: source.ext, output: output, selection: selection)
+        let scratch = try ArtifactScratch()
+        let target = scratch.directory.appendingPathComponent("result.\(output)")
+        let actual = try await run(["--version"], executable: executable, work: scratch.directory, output: target)
+        let expected = "\(binary) \(version)"
+        guard actual == expected || actual.hasPrefix(expected + " ") else {
+            throw ArtifactError("렌더러 판본 불일치 · 필요: \(expected) · 감지: \(actual)")
+        }
+        _ = try scratch.stage(source)
+        let notes = try await run(args, executable: executable, work: scratch.directory, output: target)
+        guard try ArtifactFile.revision(source.url) == source.stamp else { throw ArtifactError("원본이 변경되어 렌더를 폐기했습니다.") }
+        return (try ArtifactFile(target), notes)
+    }
+}
