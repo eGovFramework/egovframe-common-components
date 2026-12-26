@@ -101,6 +101,19 @@ class CatalogTests(unittest.TestCase):
                 catalog.command(['preview', *args])
         self.assertTrue(link.exists())
 
+    def test_optional_app_approval_cannot_replace_an_external_install(self):
+        target = self.root/'Applications/FigCraft.app'
+        with patch.object(catalog, 'development_target', return_value=target):
+            self.assertNotIn('figcraft', self.rows('public'))
+            args = ['personal', 'install', 'figcraft']
+            plan = catalog.command(['preview', *args])
+            self.assertIn('brew install --cask figcraft', plan['message'])
+            (target/'Contents').mkdir(parents=True)
+            (target/'Contents/Info.plist').touch()
+            self.assertFalse(self.rows()['figcraft']['actions'])
+            with self.assertRaises(ValueError):
+                catalog.command(['preview', *args])
+
     def test_antigravity_independent_development_casks_protect_external_installs(self):
         app = self.root/'Applications/Antigravity.app'
         cli = self.root/'bin/agy'

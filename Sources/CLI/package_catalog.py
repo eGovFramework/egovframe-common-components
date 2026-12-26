@@ -18,14 +18,37 @@ GCM = 'git-credential-manager'
 AGY = 'antigravity-cli'
 ANTIGRAVITY = 'antigravity'
 # Explicit development-only selections, never part of automatic environment setup.
-DEVELOPMENT_CASKS = (AGY, ANTIGRAVITY)
+DESKTOP_APPS = {
+    ANTIGRAVITY: ('Antigravity', 'Google Antigravity · 응용 프로그램에서 실행'),
+    'visual-studio-code': ('Visual Studio Code', '개발 · 코드 편집'),
+    'zed': ('Zed', '개발 · 코드 편집과 협업'),
+    'arduino-ide': ('Arduino IDE', '임베디드 · 보드 개발'),
+    'iina': ('IINA', '영상 · 재생 확인'),
+    'obs': ('OBS', '영상 · 화면 녹화와 방송'),
+    'shotcut': ('Shotcut', '영상 · 편집'),
+    'blender': ('Blender', '3D 모델링과 애니메이션'),
+    'flowvision': ('FlowVision', '이미지 · 열람'),
+    'upscayl': ('Upscayl', '이미지 · 확대'),
+    'inkscape': ('Inkscape', '이미지 · SVG 편집'),
+    'zotero': ('Zotero', '법률·연구 · 원문과 출처 관리'),
+    'libreoffice': ('LibreOffice', '공공데이터 · 문서와 표 편집'),
+    'figcraft': ('FigCraft', '화면 설계와 시안'),
+    'photocraft': ('PhotoCraft', '이미지 · 보정'),
+    'vectorcraft': ('VectorCraft', '이미지 · 벡터 편집'),
+    'cadcraft': ('CADCraft', '설계 · CAD 도면'),
+    'effectcraft': ('EffectCraft', '영상 · 합성'),
+    'anicraft': ('AniCraft', '영상 · 애니메이션'),
+    'soundcraft': ('SoundCraft', '음향 · 편집'),
+    'texturecraft': ('TextureCraft', '3D · 텍스처'),
+}
+DEVELOPMENT_CASKS = (AGY, *DESKTOP_APPS)
 GCM_BIN = Path('/usr/local/bin') / GCM
 PROFILES = {'personal':'개발', 'si':'실행', 'public':'운영'}
 VERBS = {'install':'설치', 'update':'업데이트', 'remove':'제거', 'repair':'기록 복구'}
 NOTES = {'git-lfs':'LFS 저장소 사용 시 필수 · 대용량 파일 전송', 'git-delta':'Git 변경 비교 · delta',
          'glab':'GitLab CLI', 'gh':'GitHub CLI', 'lazygit':'터미널 Git 관리', 'sourcetree':'그래픽 Git 관리',
          AGY:'Google Antigravity CLI · 터미널에서 agy 실행 · Homebrew로 업데이트',
-         ANTIGRAVITY:'Google Antigravity · 응용 프로그램에서 실행',
+         **{key: note for key, (_, note) in DESKTOP_APPS.items()},
          GCM:'Git 인증 도우미 · Git 인증 설정이 변경될 수 있습니다.'}
 
 
@@ -52,7 +75,7 @@ def cask_version(name):
 
 
 def development_target(name):
-    return w.BREW.parent/'agy' if name == AGY else Path('/Applications/Antigravity.app')
+    return w.BREW.parent/'agy' if name == AGY else Path('/Applications')/(DESKTOP_APPS[name][0]+'.app')
 
 
 def cask_info(root, name):
@@ -72,7 +95,7 @@ def cask_info(root, name):
             status = '외부 관리'
         else:
             status = '설치 가능' if w.BREW.is_file() else 'Homebrew 필요'
-    elif name == ANTIGRAVITY:
+    elif name in DESKTOP_APPS:
         target = development_target(name)
         declared = True
         path = next((str(p) for p in (target, w.HOME/'Applications'/target.name)
@@ -212,7 +235,7 @@ def change_cask(root, action, name):
     record = ops.cask_record(name)
     env = dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP='1', HOMEBREW_NO_AUTOREMOVE='1')
     flags = ['--greedy'] if action == 'update' else []
-    if name == ANTIGRAVITY and action == 'install':
+    if name in DESKTOP_APPS and action == 'install':
         flags.append('--appdir='+str(target.parent))
     if name == GCM:
         result = subprocess.run([w.BREW, op, '--cask', *flags, name], cwd=w.HOME, env=env)
