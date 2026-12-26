@@ -32,7 +32,7 @@ enum ArtifactRenderer: String {
         }
     }
 
-    func arguments(ext: String, output: String, selection: String) throws -> [String] {
+    func arguments(ext: String, output: String, selection: String, frame: Int = 0) throws -> [String] {
         guard Self(ext: ext) == self, outputs.contains(output), selection.utf8.count < 256,
               !selection.hasPrefix("-"), !selection.contains(where: { $0.isNewline || $0 == "\0" }) else {
             throw ArtifactError("형식 또는 프레임 이름을 확인하세요.")
@@ -44,7 +44,8 @@ enum ArtifactRenderer: String {
             if !selection.isEmpty && output != "fig" { args += ["--node", selection] }
             return args
         case .effect:
-            var args = ["render-frame", "--project", source, "--frame", "0", "--max-side", "1600", "--out", target]
+            guard (0...1_000_000).contains(frame) else { throw ArtifactError("프레임 번호를 확인하세요.") }
+            var args = ["render-frame", "--project", source, "--frame", String(frame), "--max-side", "1600", "--out", target]
             if !selection.isEmpty { args += ["--comp", selection] }
             return args
         default: return ["convert", source, target]
@@ -119,12 +120,12 @@ enum ArtifactRenderer: String {
         return text
     }
 
-    func render(_ source: ArtifactFile, project: String, selection: String, output: String) async throws -> (ArtifactFile, String) {
-        try await render(source, executable: installed(outside: project), selection: selection, output: output)
+    func render(_ source: ArtifactFile, project: String, selection: String, output: String, frame: Int = 0) async throws -> (ArtifactFile, String) {
+        try await render(source, executable: installed(outside: project), selection: selection, output: output, frame: frame)
     }
 
-    func render(_ source: ArtifactFile, executable: String, selection: String, output: String) async throws -> (ArtifactFile, String) {
-        let args = try arguments(ext: source.ext, output: output, selection: selection)
+    func render(_ source: ArtifactFile, executable: String, selection: String, output: String, frame: Int = 0) async throws -> (ArtifactFile, String) {
+        let args = try arguments(ext: source.ext, output: output, selection: selection, frame: frame)
         let scratch = try ArtifactScratch()
         // Atomic exporters create a sibling file, then rename it. Never grant writes to the input directory.
         let directory = scratch.directory.appendingPathComponent("output", isDirectory: true)

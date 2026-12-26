@@ -82,6 +82,9 @@ struct ArtifactFileTests {
             let tool = try #require(ArtifactRenderer(ext: ext))
             #expect(try tool.arguments(ext: ext, output: "png", selection: "") == ["convert", "input.\(ext)", "output/result.png"])
         }
+        for frame in [-1, 1_000_001] {
+            #expect(throws: ArtifactError.self) { try ArtifactRenderer.effect.arguments(ext: "ecproj", output: "png", selection: "", frame: frame) }
+        }
         let frame = try ArtifactRenderer.effect.arguments(ext: "ecproj", output: "png", selection: "Main")
         #expect(frame == ["render-frame", "--project", "input.ecproj", "--frame", "0", "--max-side", "1600", "--out", "output/result.png", "--comp", "Main"])
     }

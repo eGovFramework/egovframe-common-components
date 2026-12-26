@@ -7,6 +7,8 @@ struct ProjectArtifacts: View {
     @ViewState private var comparison: URL?
     @ViewState private var frozen: ArtifactRevision?
     @ViewState private var editSettings: ArtifactRenderSettings?
+    @ViewState private var editor: URL?
+    @ViewState private var copyDigest: String?
     @ViewState private var expanded = false
     @ViewState private var message = ""
 
@@ -43,15 +45,15 @@ struct ProjectArtifacts: View {
                             .id(comparison)
                     }
                     ArtifactPane(project: projectPath, url: selected, height: expanded ? 620 : 320, export: export,
-                                 pin: { comparison = nil; frozen = $0 }, edit: edit, initial: editSettings).id(selected)
+                                 pin: { comparison = nil; frozen = $0 }, edit: edit, initial: editSettings,
+                                 editor: editor, copyDigest: copyDigest).id(selected)
                 }
             } else {
                 ContentUnavailableView("결과물 한 개를 여기에 놓으세요", systemImage: "photo.on.rectangle.angled",
                     description: Text("이미지·PDF·영상·음향·Office 문서·Craft 원본\n선택한 파일만 읽습니다. 폴더 수집이나 업로드는 하지 않습니다."))
                     .frame(minHeight: 180)
             }
-            Text("표준 출력은 앱 없이 표시합니다. Office·IDML은 시스템 썸네일만 지원합니다. 외부 앱은 직접 선택한 사본만 열며 MCP는 연결하지 않습니다.")
-                .font(.caption).foregroundStyle(.secondary)
+            MediaSupport()
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard urls.count == 1, let url = urls.first, url.isFileURL else { return false }
@@ -62,6 +64,7 @@ struct ProjectArtifacts: View {
 
     private func select(_ url: URL) {
         selected = url; comparison = nil; frozen = nil; editSettings = nil; message = ""
+        editor = nil; copyDigest = nil
     }
 
     private func choose() -> URL? {
@@ -101,7 +104,13 @@ struct ProjectArtifacts: View {
                 try await Task.detached { try source.saveCopy(to: target) }.value
                 guard selected == source.url else { return }
                 comparison = nil; frozen = revision; editSettings = revision.settings; selected = target
-                _ = try await NSWorkspace.shared.open([target], withApplicationAt: app, configuration: .init())
+                editor = app; copyDigest = source.digest
+                guard try await Task.detached(operation: { try ArtifactFile(target).digest }).value == source.digest else {
+                    throw ArtifactError("사본이 변경되어 앱을 열지 않았습니다.")
+                }
+                let launched = try await NSWorkspace.shared.open([target], withApplicationAt: app, configuration: .init())
+                guard selected == target else { return }
+                message = "\(launched.localizedName ?? app.lastPathComponent) 열기 요청 완료 · 앱에서 사본 내용을 확인하세요."
             } catch { message = error.localizedDescription }
         }
     }
@@ -110,6 +119,7 @@ struct ProjectArtifacts: View {
 private struct ArtifactRenderSettings {
     let output: String
     let selection: String
+    let frame: Int
 }
 
 private struct ArtifactRevision {
@@ -118,13 +128,14 @@ private struct ArtifactRevision {
     var settings: ArtifactRenderSettings?
     var detail = ""
 
-    func content(height: CGFloat) -> some View {
+    func content(height: CGFloat, export: ((ArtifactFile) -> Void)? = nil, location: Binding<String> = .constant("")) -> some View {
         VStack(alignment: .leading) {
             if let rendered, rendered.format == .craft {
                 Text("\(rendered.ext.uppercased()) 생성됨 · 내보내기로 저장하세요. 화면 비교에는 PNG를 사용하세요.")
                     .frame(height: height)
             } else {
-                ArtifactPreview(file: rendered ?? source).id((rendered ?? source).digest).frame(height: height)
+                ArtifactPreview(file: rendered ?? source, export: export, location: location)
+                    .id((rendered ?? source).digest).frame(height: height)
             }
             Text("\(source.ext.uppercased()) · \(source.stamp.size.formatted(.byteCount(style: .file))) · SHA-256 \(source.digest.prefix(12))")
                 .font(.caption.monospacedDigit()).textSelection(.enabled).help(source.digest)
@@ -141,9 +152,16 @@ private struct ArtifactPane: View {
     let pin: ((ArtifactRevision) -> Void)?
     let edit: ((ArtifactRevision, URL) -> Void)?
     var initial: ArtifactRenderSettings? = nil
+    var editor: URL? = nil
+    var copyDigest: String? = nil
+    @ViewState private var location = ""
+    @ViewState private var reopenStatus = ""
+    @ViewState private var verifiedOpen = ""
+    @ViewState private var linking = false
     @ViewState private var revision: ArtifactRevision?
     @ViewState private var failure = ""
     @ViewState private var selection = ""
+    @ViewState private var frame = 0
     @ViewState private var generation = UUID()
     @ViewState private var rendering = false
     @ViewState private var automatic = false
@@ -161,9 +179,32 @@ private struct ArtifactPane: View {
                     .labelStyle(.iconOnly).help("이 파일 다시 읽기")
             }
             if let revision {
-                revision.content(height: height)
+                revision.content(height: height, export: export, location: $location)
                 actions(revision)
-                if let renderer { renderActions(renderer) }
+                if let editor, let copyDigest {
+                    Text(copyDigest == revision.source.digest ? "처음 만든 사본과 동일" : "사본 저장 감지 · 처음 판본과 내용 다름")
+                        .font(.caption)
+                    Button("\(editor.deletingPathExtension().lastPathComponent)에서 사본 다시 열기") { reopen(revision.source, editor) }
+                        .disabled(!applications.contains(editor))
+                    if !reopenStatus.isEmpty {
+                        Text(reopenStatus).font(.caption)
+                        Menu(verifiedOpen.isEmpty ? "재열기 결과 기록" : verifiedOpen) {
+                            Button("내용 일치") { verifiedOpen = "사용자 확인 · 내용 일치" }
+                            Button("차이 발견") { verifiedOpen = "사용자 확인 · 차이 발견" }
+                            Button("열리지 않음") { verifiedOpen = "사용자 확인 · 열리지 않음" }
+                            Button("미확인") { verifiedOpen = "" }
+                        }.help("실제 대상 앱에서 확인한 결과만 선택하세요. 스프린트 의견과 함께 기록할 수 있습니다.")
+                    }
+                }
+                if let renderer {
+                    MediaCraftInspector(source: revision.source, selection: $selection).disabled(rendering)
+                    renderActions(renderer)
+                }
+                if edit != nil {
+                    MediaReviewForm(project: project, source: revision.source, result: revision.rendered,
+                                    detail: [revision.detail, reopenStatus, verifiedOpen].filter { !$0.isEmpty }.joined(separator: " · "), location: location)
+                        .id(revision.source.digest + (revision.rendered?.digest ?? ""))
+                }
             } else if failure.isEmpty {
                 ProgressView("파일 확인 중")
             }
@@ -173,10 +214,51 @@ private struct ArtifactPane: View {
         .task(id: generation) {
             if revision == nil, let initial {
                 selection = initial.selection
+                frame = initial.frame
                 output = initial.output
                 automatic = true
             }
             await monitor(generation)
+        }
+    }
+
+    private func reopen(_ source: ArtifactFile, _ app: URL) {
+        verifiedOpen = ""
+        reopenStatus = ""
+        Task { @MainActor in
+            do {
+                let stamp = try await Task.detached { try ArtifactFile.revision(source.url) }.value
+                guard stamp == source.stamp else { throw ArtifactError("사본이 변경되었습니다. 갱신 후 다시 시도하세요.") }
+                let launched = try await NSWorkspace.shared.open([source.url], withApplicationAt: app, configuration: .init())
+                guard revision?.source.digest == source.digest else { return }
+                let version = Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "버전 미확인"
+                reopenStatus = "\(launched.localizedName ?? app.lastPathComponent) \(version) 재열기 요청 완료"
+            } catch { reopenStatus = error.localizedDescription }
+        }
+    }
+
+    private func linkOutput(_ source: ArtifactFile, proxy: Bool) {
+        let panel = NSOpenPanel()
+        panel.directoryURL = source.url.deletingLastPathComponent()
+        panel.resolvesAliases = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let chosen = panel.url else { return }
+        automatic = false
+        linking = true
+        let token = generation
+        Task { @MainActor in
+            defer { linking = false }
+            do {
+                let output = try await Task.detached { try ArtifactFile(chosen) }.value
+                guard generation == token else { return }
+                guard output.format != .craft, output.url != source.url else { throw ArtifactError("별도의 이미지·PDF·문서·미디어를 선택하세요.") }
+                guard revision?.source.stamp == source.stamp else { return }
+                location = ""
+                failure = ""
+                let label = proxy ? "프록시" : "기존 출력"
+                revision = ArtifactRevision(source: source, rendered: output,
+                    detail: "\(label) · \(chosen.lastPathComponent) · SHA-256 \(output.digest.prefix(12)) · 원본과 일치 여부 미확인")
+            } catch { failure = error.localizedDescription }
         }
     }
 
@@ -196,6 +278,12 @@ private struct ArtifactPane: View {
                 }
             }.disabled(applications.isEmpty).help(applications.isEmpty ? "이 형식을 등록한 설치 앱이 없습니다." : "선택한 앱에서 새 사본을 엽니다.")
         }
+        if item.source.format == .craft {
+            Menu("출력 연결") {
+                Button("기존 출력 고정…") { linkOutput(item.source, proxy: false) }
+                Button("프록시 고정…") { linkOutput(item.source, proxy: true) }
+            }.disabled(rendering || linking)
+        }
         Menu("내보내기") {
             Button("원본 사본 저장…") { export(item.source) }
             if let rendered = item.rendered { Button("렌더 결과 저장…") { export(rendered) } }
@@ -207,8 +295,14 @@ private struct ArtifactPane: View {
             Text("\(tool.rawValue) \(tool.version) · 연결 자산 제외" + (tool == .fig ? " · 내장 글꼴만 사용" : ""))
                 .font(.caption).foregroundStyle(.secondary)
             if tool == .fig || tool == .effect {
-                TextField(tool == .fig ? "프레임 이름 또는 ID · 비우면 첫 페이지" : "컴포지션 이름 · 첫 프레임", text: $selection)
+                TextField(tool == .fig ? "프레임 이름 또는 ID · 비우면 첫 페이지" : "컴포지션 이름", text: $selection)
                     .disabled(rendering).onChange(of: selection) { if revision != nil { automatic = false } }
+            }
+            if tool == .effect {
+                HStack {
+                    TextField("프레임 번호", value: $frame, format: .number.grouping(.never)).frame(maxWidth: 180)
+                    Stepper("프레임 번호", value: $frame, in: 0...1_000_000).labelsHidden()
+                }.disabled(rendering).onChange(of: frame) { if revision != nil { automatic = false } }
             }
             HStack {
                 if rendering {
@@ -222,6 +316,7 @@ private struct ArtifactPane: View {
                             }
                         }
                     }
+                    .disabled(linking)
                     if automatic { Text("저장 시 다시 생성").font(.caption) }
                 }
             }
@@ -245,6 +340,9 @@ private struct ArtifactPane: View {
                     try Task.checkCancellation()
                     guard generation == token else { return }
                     failure = ""
+                    location = ""
+                    verifiedOpen = ""
+                    reopenStatus = ""
                     revision = ArtifactRevision(source: source)
                     if edit != nil {
                         let root = URL(fileURLWithPath: project).resolvingSymlinksInPath().path + "/"
@@ -256,13 +354,18 @@ private struct ArtifactPane: View {
                     if let renderer, automatic {
                         rendering = true
                         do {
-                            let requested = selection
-                            let (result, notes) = try await renderer.render(source, project: project, selection: requested, output: output)
+                            let requested = selection, requestedFrame = frame
+                            let (result, notes) = try await renderer.render(source, project: project, selection: requested, output: output, frame: requestedFrame)
                             try Task.checkCancellation()
                             guard generation == token else { return }
-                            let detail = ["\(renderer.rawValue) \(renderer.version) · \(output.uppercased())", output == "fig" ? "실험적 교환 · 대상 앱 호환성 미확인" : requested, notes]
+                            let current = try await Task.detached { try ArtifactFile.revision(path) }.value
+                            guard current == source.stamp else { rendering = false; continue }
+                            try Task.checkCancellation()
+                            guard generation == token else { return }
+                            let detail = ["\(renderer.rawValue) \(renderer.version) · \(output.uppercased())", output == "fig" ? "실험적 교환 · 대상 앱 호환성 미확인" : requested,
+                                          renderer == .effect ? "프레임 \(requestedFrame)" : "", notes]
                                 .filter { !$0.isEmpty }.joined(separator: " · ")
-                            revision = ArtifactRevision(source: source, rendered: result, settings: .init(output: output, selection: requested), detail: detail)
+                            revision = ArtifactRevision(source: source, rendered: result, settings: .init(output: output, selection: requested, frame: requestedFrame), detail: detail)
                         } catch {
                             guard !Task.isCancelled, generation == token else { return }
                             automatic = false
