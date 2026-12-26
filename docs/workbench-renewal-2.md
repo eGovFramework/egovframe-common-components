@@ -258,6 +258,8 @@ ACP 호환성 시험은 `initialize` → `session/new` → `session/prompt` → 
 
 ## 9. 지식관리시스템 저장소별 고급 RAG
 
+**후속 계획**: [사례에서 원리로 — 지식관리·전문가시스템 고도화](knowledge-principle-review.md). 성공·실패 사례를 함께 비교해 원리 후보를 찾고, 내 프로젝트에 적용 가능한지 반례와 실험으로 검토한다.
+
 **적용 판단: 가능.** 현재 `KnowledgeIndexDatabase`의 SQLite FTS5 trigram 발췌 색인, `KnowledgeEvidence`의 저장소·문서·판본·위치와 모델 정책, `ExpertReferences`의 근거 재확인을 재사용한다. [지식 저장소 계획](llm-knowledge-system-plan.md)의 등록·연결 해제·원본 보호 규칙을 그대로 적용한다. 앱의 발췌 검색, 프로젝트 QMD, 원격 Vault 검색은 다른 범위다. 원격 검색·색인 실행 경로의 존재만으로 벡터 색인이나 권한 필터 지원을 가정하지 않는다.
 
 ### 저장소별 선택과 사용자 경험
