@@ -27,6 +27,34 @@ import Testing
         }
     }
 
+    @Test func changedReceiptNeedsExplicitReplacementWithoutDroppingOtherSelections() {
+        let source = UUID(), document = UUID()
+        func item(_ revision: String, offset: Int = 0, from id: UUID? = nil) -> KnowledgeEvidence {
+            let hit = KnowledgeHit(sourceID: id ?? source, documentID: document, relative: "tests.txt",
+                                   revision: revision, location: "1행", text: revision, offset: offset)
+            return KnowledgeEvidence(hit: hit, sourceName: "검사", policy: .local)
+        }
+        let old = item("failed"), replacement = item("passed"), other = item("stable", from: UUID())
+        let session = ExpertSession()
+        session.select(old, enabled: true)
+        session.select(other, enabled: true)
+        let basket = [replacement, other]
+        session.reconcileEvidence(basket)
+        #expect(session.matchesSelection([other], in: basket))
+        #expect(!session.matchesSelection([old, other], in: basket))
+        #expect(session.replacement(for: replacement) == ExpertReference(old))
+        #expect(session.replacement(for: other) == nil)
+        #expect(session.replacement(for: item("passed", offset: 1)) == nil)
+        session.select(replacement, enabled: true)
+        #expect(session.matchesSelection(basket, in: basket))
+        #expect(session.unavailableEvidence.isEmpty)
+        session.restoreEvidence([ExpertReference(old)], from: basket)
+        #expect(session.selectedEvidence.isEmpty)
+        #expect(!session.matchesSelection([replacement], in: basket))
+        session.clearEvidence()
+        #expect(session.replacement(for: replacement) == nil)
+    }
+
     @Test func exactPassageAfterReopeningWithoutBasket() async throws {
         try await local { source, item, file in
             let data = try JSONEncoder().encode(ExpertReference(item))

@@ -59,6 +59,14 @@ struct ExpertPanel: View {
                 session.input.path = path; session.input.commit = ""
             }
         }
+        .onChange(of: library.evidence, initial: true) {
+            session.reconcileEvidence(library.evidence)
+            if let plan = approval, plan.input.domain == .release,
+               !session.matchesSelection(plan.items, in: library.evidence) {
+                approval = nil
+                session.message = "승인 전에 근거가 변경되었습니다. 검사 범위를 다시 검토하세요."
+            }
+        }
         .onDisappear { session.cancel() }
         .sheet(item: $approval) { plan in review(plan) }
         .sheet(item: $source) { item in
@@ -153,8 +161,8 @@ struct ExpertPanel: View {
 
     private func prepare(_ input: ExpertInput, _ rules: ExpertRules) {
         do {
-            let items = input.domain == .release ? library.evidence.filter { session.selectedEvidence.contains($0.id) } : []
-            guard input.domain != .release || items.count == session.selectedEvidence.count else { throw KnowledgeIssue("접근할 수 없는 근거가 있습니다. 근거 선택을 초기화하세요.") }
+            session.reconcileEvidence(library.evidence)
+            let items = input.domain == .release ? library.evidence.filter { session.selectedEvidence.contains(ExpertReference($0)) } : []
             approval = ExpertApproval(input: input, target: try input.target(), items: items, rules: rules)
         } catch { session.message = error.localizedDescription }
     }
@@ -226,7 +234,9 @@ struct ExpertPanel: View {
             HStack {
                 Text("선택 \(session.selectedEvidence.count)개").foregroundStyle(.secondary)
                 Spacer()
-                if !session.selectedEvidence.isEmpty { Button("선택 초기화") { session.selectedEvidence.removeAll() } }
+                if !session.selectedEvidence.isEmpty || !session.unavailableEvidence.isEmpty {
+                    Button("선택 초기화") { session.clearEvidence() }
+                }
                 Button("지식 검색") { navigate(WorkPage.knowledgeSearch.rawValue) }
                 Button(showingReceipt ? "형식 닫기" : "검사 기록 형식") { showingReceipt.toggle() }
             }
@@ -239,11 +249,26 @@ struct ExpertPanel: View {
                     Button("기록 양식 복사") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
                 } else { Text("커밋과 빌드를 지정하면 이 대상의 기록 양식이 표시됩니다.") }
             }
+            if !session.unavailableEvidence.isEmpty {
+                WBNotice("바구니에서 빠지거나 판본이 바뀐 근거 \(session.unavailableEvidence.count)개를 검사에서 제외했습니다. 지식 검색에서 새 구절을 담고 다시 선택하세요.", symbol: "exclamationmark.triangle", tint: .orange)
+            }
             if library.evidence.isEmpty { WBNotice("근거 바구니가 비었습니다. 검사 기록 없이 진행하면 해당 항목은 미확인입니다.") }
             ForEach(library.evidence) { item in
-                Toggle(isOn: Binding(get: { session.selectedEvidence.contains(item.id) }, set: { enabled in
-                    if enabled { session.selectedEvidence.insert(item.id) } else { session.selectedEvidence.remove(item.id) }
-                })) { Text("\(item.hit.relative) · \(item.hit.location) · \(item.hit.revision.prefix(12))") }
+                let title = "\(item.hit.relative) · \(item.hit.location) · \(item.hit.revision.prefix(12))"
+                if let old = session.replacement(for: item) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: title).font(.headline)
+                        Text(verbatim: item.hit.text).textSelection(.enabled)
+                        HStack {
+                            Text("이전 판본 \(old.revision.prefix(12))").foregroundStyle(.secondary)
+                            Spacer()
+                            Button("새 판본으로 교체") { session.select(item, enabled: true) }
+                        }
+                    }
+                } else {
+                    Toggle(title, isOn: Binding(get: { session.selectedEvidence.contains(ExpertReference(item)) },
+                                                set: { session.select(item, enabled: $0) }))
+                }
             }
         } header: { WBSectionTitle("테스트·복구 근거", symbol: "doc.text.magnifyingglass") }
     }
@@ -274,6 +299,12 @@ struct ExpertPanel: View {
                     session.perform {
                         guard try plan.input.target() == plan.target, session.archive.current(plan.target.domain) == plan.rules else {
                             throw KnowledgeIssue("대상 또는 규칙이 변경되었습니다. 다시 검토하세요.")
+                        }
+                        if plan.input.domain == .release {
+                            guard session.matchesSelection(plan.items, in: library.evidence) else {
+                                throw KnowledgeIssue("선택한 근거가 변경되었습니다. 다시 검토하세요.")
+                            }
+                            try await library.validate(plan.items)
                         }
                         try await session.evaluate(plan.input, items: plan.items, library: library)
                         editingTarget = false

@@ -58,13 +58,57 @@ struct ExpertInput: Equatable {
     @Published var message = ""
     @Published private(set) var loading = false
     @Published private(set) var readError = ""
-    @Published var selectedEvidence: Set<String> = [] { didSet { if selectedEvidence != oldValue { active = nil } } }
+    @Published private(set) var selectedEvidence: Set<ExpertReference> = [] {
+        didSet { if selectedEvidence != oldValue, active?.target.domain == .release { active = nil } }
+    }
+    @Published private(set) var unavailableEvidence: Set<ExpertReference> = []
     private let file: ExpertArchiveFile
     private var job: Task<Void,Never>?
     private var generation = UUID()
 
     init(directory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/MARU WorkBench/expert", isDirectory: true)) {
         file = ExpertArchiveFile(directory: directory)
+    }
+
+    func restoreEvidence(_ references: [ExpertReference], from basket: [KnowledgeEvidence]) {
+        selectedEvidence = Set(references)
+        unavailableEvidence = []
+        reconcileEvidence(basket)
+    }
+
+    func reconcileEvidence(_ basket: [KnowledgeEvidence]) {
+        guard !selectedEvidence.isEmpty else { return }
+        let missing = selectedEvidence.subtracting(basket.map(ExpertReference.init))
+        guard !missing.isEmpty else { return }
+        selectedEvidence.subtract(missing)
+        unavailableEvidence.formUnion(missing)
+    }
+
+    func replacement(for item: KnowledgeEvidence) -> ExpertReference? {
+        unavailableEvidence.first {
+            $0.sourceID == item.hit.sourceID && $0.documentID == item.hit.documentID &&
+                $0.offset == item.hit.offset && $0.revision != item.hit.revision
+        }
+    }
+
+    func select(_ item: KnowledgeEvidence, enabled: Bool) {
+        let reference = ExpertReference(item)
+        if enabled {
+            unavailableEvidence.remove(reference)
+            if let old = replacement(for: item) { unavailableEvidence.remove(old) }
+            selectedEvidence.insert(reference)
+        } else {
+            selectedEvidence.remove(reference)
+        }
+    }
+
+    func clearEvidence() {
+        selectedEvidence.removeAll()
+        unavailableEvidence.removeAll()
+    }
+
+    func matchesSelection(_ items: [KnowledgeEvidence], in basket: [KnowledgeEvidence]) -> Bool {
+        selectedEvidence == Set(items.map(ExpertReference.init)) && items.allSatisfy(basket.contains)
     }
 
     func reload() {
@@ -119,7 +163,8 @@ struct ExpertInput: Equatable {
             }
         }
         try Task.checkCancellation()
-        guard input == snapshot, try input.target() == target, items.allSatisfy(library.evidence.contains) else {
+        guard input == snapshot, try input.target() == target,
+              target.domain != .release || matchesSelection(items, in: library.evidence) else {
             throw KnowledgeIssue("검사 중 대상 또는 선택 근거가 바뀌었습니다.")
         }
         let report = ExpertEngine.evaluate(target: target, rules: rules, facts: facts, at: Date(), previous: previous?.id)

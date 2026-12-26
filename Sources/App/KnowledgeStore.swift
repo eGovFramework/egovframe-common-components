@@ -13,7 +13,8 @@ import CoreServices
     @Published private(set) var results: [UUID: [KnowledgeHit]] = [:]
     @Published private(set) var searching: Set<UUID> = []
     @Published private(set) var more: Set<UUID> = []
-    @Published var filter = KnowledgeFilter()
+    @Published var searchFilter = KnowledgeFilter()
+    @Published var collectionFilter = KnowledgeFilter()
     @Published var error = ""
     @Published var preview: KnowledgeHit?
     @Published var focus: UUID?
@@ -24,7 +25,7 @@ import CoreServices
     private var attempts: [UUID: Date] = [:]
     private var timer: Timer?
     private var events: [NSObjectProtocol] = []
-    private var searched: KnowledgeFilter?
+    @Published private(set) var searched: KnowledgeFilter?
     var enabled: Bool { catalog.enabled }
     var sources: [KnowledgeSource] { catalog.sources }
 
@@ -126,9 +127,7 @@ import CoreServices
                         }
                     }
                 }
-                if let chosen = preview, chosen.sourceID == id { _ = try await validatedURL(chosen) }
-                let chosen = evidence.filter { $0.hit.sourceID == id }
-                if !chosen.isEmpty { try await validate(chosen) }
+                await reconcileEvidence(in: source)
                 guard !Task.isCancelled else { return }
                 if let last = catalog.records[id]?.completed, source.intervalMinutes > 0,
                    Date().timeIntervalSince(attempts[id] ?? last) >= Double(source.intervalMinutes) * 60 {
@@ -197,6 +196,10 @@ import CoreServices
                     if remove { catalog.forget(id) }
                 }) else { return }
                 attempts[id] = nil
+                if remove {
+                    if searchFilter.source == id { searchFilter.source = nil }
+                    if collectionFilter.source == id { collectionFilter.source = nil }
+                }
                 status[id] = remove ? nil : "색인 비움"
                 if !remove { reconnect(source) }
             } catch { status[id] = error.localizedDescription }
@@ -217,6 +220,8 @@ import CoreServices
                     Task { @MainActor in if self?.busy.contains(id) == true { self?.progress[id] = value } }
                 }
                 try Task.checkCancellation()
+                await reconcileEvidence(in: source)
+                try Task.checkCancellation()
                 let date = Date()
                 attempts[id] = date
                 if save({ $0.records[id] = KnowledgeRecord(completed: date, progress: report) }) {
@@ -233,9 +238,12 @@ import CoreServices
     }
     func cancel(_ id: UUID) { jobs[id]?.cancel() }
 
-    func search() {
+    func search(_ filter: KnowledgeFilter) {
         searched = filter
         for source in sources { search(source, matching: filter) }
+    }
+    func repeatSearch() {
+        if let searched { search(searched) }
     }
     func loadMore(_ source: KnowledgeSource) {
         if let searched { search(source, matching: searched, append: true) }
@@ -277,11 +285,30 @@ import CoreServices
             }
         }
     }
+    // A changed passage is not a disconnected volume. Keep other documents
+    // available, even when one of them was open in a preview during refresh.
+    private func reconcileEvidence(in source: KnowledgeSource) async {
+        let id = source.id
+        var hits = evidence.filter { $0.hit.sourceID == id }.map(\.hit)
+        if let preview, preview.sourceID == id, !hits.contains(preview) { hits.append(preview) }
+        for hit in hits {
+            do { _ = try await KnowledgeIndex.validate(hit, source: source) }
+            catch {
+                guard !Task.isCancelled, sources.contains(source) else { return }
+                evidence.removeAll { $0.hit == hit }
+                if preview == hit { preview = nil }
+            }
+        }
+    }
+
     func removeEvidence(_ id: String) { evidence.removeAll { $0.id == id } }
     func addEvidence(_ hit: KnowledgeHit) async throws {
         _ = try await validatedURL(hit)
         guard let source = sources.first(where: { $0.id == hit.sourceID }), !source.metadataOnly,
               !hit.text.isEmpty, !evidence.contains(where: { $0.id == hit.id }) else { return }
+        evidence.removeAll {
+            $0.hit.sourceID == hit.sourceID && $0.hit.documentID == hit.documentID && $0.hit.revision != hit.revision
+        }
         evidence.append(KnowledgeEvidence(hit: hit, sourceName: source.name, policy: source.policy))
     }
     func validatedURL(_ hit: KnowledgeHit) async throws -> URL {
@@ -309,7 +336,12 @@ import CoreServices
         }
         for item in items {
             guard current(item) else { throw KnowledgeIssue("선택한 근거가 변경되었습니다.") }
-            _ = try await validatedURL(item.hit)
+            do { _ = try await validatedURL(item.hit) }
+            catch {
+                try Task.checkCancellation()
+                evidence.removeAll { $0 == item }
+                throw error
+            }
         }
         guard items.allSatisfy(current) else { throw KnowledgeIssue("근거를 다시 확인하세요.") }
     }

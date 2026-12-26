@@ -172,7 +172,7 @@ struct ExpertHistoryPanel: View {
         if target.domain == .model { next.endpoint = session.endpoints.first { ExpertTarget.digest($0.base) == target.artifact }?.base ?? "" }
         session.input = next
         let refs = report.findings.flatMap(\.facts).compactMap(\.reference)
-        session.selectedEvidence = Set(library.evidence.filter { refs.contains(ExpertReference($0)) }.map(\.id))
+        session.restoreEvidence(refs, from: library.evidence)
         session.message = "검사할 앱·서버와 근거를 다시 확인하세요. 바구니에 없는 기록은 지식 검색에서 다시 담아야 합니다."
         navigate(WorkPage.expert.rawValue)
     }

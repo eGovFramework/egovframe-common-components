@@ -33,7 +33,7 @@ enum ExpertState: String, Codable, CaseIterable, Sendable {
     case pass = "통과", fail = "실패", unknown = "미확인"
 }
 
-struct ExpertReference: Codable, Equatable, Sendable {
+struct ExpertReference: Codable, Hashable, Sendable {
     let sourceID: UUID
     let documentID: UUID
     let revision: String

@@ -51,7 +51,8 @@ struct KnowledgePanel: View {
         } else if section >= 2 {
             KnowledgeSources(library: library, jobs: section == 3)
         } else {
-            KnowledgeSearch(library: library, store: store, projects: projects, browsing: section == 1).id(section)
+            KnowledgeSearch(library: library, store: store, projects: projects, browsing: section == 1,
+                            filter: section == 1 ? $library.collectionFilter : $library.searchFilter).id(section)
         }
     }
 }
@@ -61,6 +62,7 @@ private struct KnowledgeSearch: View {
     @ObservedObject var store: SprintStore
     let projects: [Inventory.Project]
     let browsing: Bool
+    @Binding var filter: KnowledgeFilter
     @ViewState private var qmd = ""
     @ViewState private var qmdTask: Task<Void,Never>?
     @ViewState private var attempted = false
@@ -79,20 +81,33 @@ private struct KnowledgeSearch: View {
     var body: some View {
         Section {
             HStack {
-                TextField("문서 검색", text: $library.filter.query, prompt: Text("파일명 또는 본문")).onSubmit(search)
+                TextField("문서 검색", text: $filter.query, prompt: Text("파일명 또는 본문")).onSubmit(search)
                 Button("검색", action: search).buttonStyle(.borderedProminent)
-                Button("초기화") { library.filter = KnowledgeFilter(); search() }
+                Button("초기화") { filter = KnowledgeFilter(); search() }
             }
             if browsing { filters } else { DisclosureGroup("검색 범위와 필터") { filters } }
-            if !library.filter.project.isEmpty && !library.filter.query.isEmpty {
+            if let applied = library.searched {
+                let labels = filterLabels(applied)
+                if !labels.isEmpty {
+                    HStack {
+                        Text("적용 중 · \(labels.joined(separator: " · "))").font(.callout)
+                        Spacer()
+                        Button("필터 해제") { filter = KnowledgeFilter(query: filter.query); search() }
+                    }
+                }
+                if applied != filter {
+                    Text("변경한 조건은 검색하면 적용됩니다.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if !filter.project.isEmpty && !filter.query.isEmpty {
                 Button("선택한 프로젝트의 QMD 색인에서도 검색", action: findProject).disabled(qmdTask != nil)
             }
             if !qmd.isEmpty { LabeledContent("프로젝트 QMD") { Text(verbatim: qmd).textSelection(.enabled) } }
             if !library.searching.isEmpty || qmdTask != nil { ProgressView("검색 중…").controlSize(.small) }
             if library.connected.count < library.sources.count { WBNotice("연결이 끊겼거나 일시 정지한 저장소는 검색하지 않습니다.") }
         }
-        .onAppear { if browsing { library.filter = KnowledgeFilter() }; search() }
-        .onChange(of: library.filter) { qmdTask?.cancel(); qmdTask = nil; qmd = "" }
+        .onAppear { search() }
+        .onChange(of: filter) { qmdTask?.cancel(); qmdTask = nil; qmd = "" }
         .onDisappear { qmdTask?.cancel() }
         if browsing {
             let references = library.catalog.marks.filter { !$0.value.references.isEmpty }
@@ -128,9 +143,22 @@ private struct KnowledgeSearch: View {
             }
         }
     }
-    private func search() { attempted = true; library.search() }
+    private func filterLabels(_ value: KnowledgeFilter) -> [String] {
+        var labels: [String] = []
+        if let id = value.source { labels.append(library.sources.first { $0.id == id }?.name ?? "이전 저장소") }
+        if !value.project.isEmpty { labels.append(projects.first { $0.path == value.project }?.name ?? "이전 프로젝트") }
+        if let id = value.sprint { labels.append(store.data.sprints.first { $0.id == id }?.title ?? "이전 스프린트") }
+        if !value.format.isEmpty { labels.append(value.format == "ocr" ? "이미지 OCR" : value.format.uppercased()) }
+        if value.days > 0 { labels.append("최근 \(value.days)일") }
+        if !value.collection.isEmpty { labels.append("컬렉션: \(value.collection)") }
+        if !value.tag.isEmpty { labels.append("태그: \(value.tag)") }
+        if value.favorite { labels.append("즐겨찾기만") }
+        return labels
+    }
+
+    private func search() { attempted = true; library.search(filter) }
     private func findProject() {
-        let input = library.filter
+        let input = filter
         qmd = ""
         qmdTask = Task {
             defer { if !Task.isCancelled { qmdTask = nil } }
@@ -141,26 +169,26 @@ private struct KnowledgeSearch: View {
         }
     }
     @ViewBuilder private var filters: some View {
-        Picker("저장소", selection: $library.filter.source) {
+        Picker("저장소", selection: $filter.source) {
             Text("전체 저장소").tag(UUID?.none)
             ForEach(library.sources) { Text($0.name).tag(Optional($0.id)) }
         }
-        KnowledgeLinks(projects: projects, sprints: store.data.sprints, project: $library.filter.project, sprint: $library.filter.sprint, filtering: true)
-        Picker("파일 형식", selection: $library.filter.format) {
+        KnowledgeLinks(projects: projects, sprints: store.data.sprints, project: $filter.project, sprint: $filter.sprint, filtering: true)
+        Picker("파일 형식", selection: $filter.format) {
             Text("전체").tag(""); Text("PDF").tag("pdf"); Text("Markdown").tag("md"); Text("TXT").tag("txt")
             Text("DOCX").tag("docx"); Text("HWPX").tag("hwpx"); Text("PPTX").tag("pptx")
             Text("이미지 OCR").tag("ocr")
         }
-        Picker("수정일", selection: $library.filter.days) {
+        Picker("수정일", selection: $filter.days) {
             Text("전체 기간").tag(0)
             ForEach([7,30,90,365], id: \.self) { Text("최근 \($0)일").tag($0) }
         }
-        Picker("컬렉션", selection: $library.filter.collection) {
+        Picker("컬렉션", selection: $filter.collection) {
             Text("전체").tag("")
             ForEach(Set(library.catalog.marks.values.map(\.collection)).subtracting([""]).sorted(), id: \.self) { Text($0).tag($0) }
         }
-        TextField("저장소·문서 태그", text: $library.filter.tag).onSubmit(search)
-        Toggle("즐겨찾기만", isOn: $library.filter.favorite)
+        TextField("저장소·문서 태그", text: $filter.tag).onSubmit(search)
+        Toggle("즐겨찾기만", isOn: $filter.favorite)
         Button("필터 적용", action: search)
     }
     private func row(_ hit: KnowledgeHit) -> some View {
@@ -298,7 +326,7 @@ private struct KnowledgeInspector: View {
                 Text(message).font(.caption)
                 Spacer()
                 Button("분류 저장") { validate { _ in
-                    if library.setMark(hit, mark) { dismiss(); library.search() } else { message = library.error }
+                    if library.setMark(hit, mark) { dismiss(); library.repeatSearch() } else { message = library.error }
                 } }.buttonStyle(.borderedProminent)
             }
         }.padding(20).frame(minWidth: 510, idealWidth: 610, minHeight: 440, idealHeight: 580)
@@ -306,7 +334,7 @@ private struct KnowledgeInspector: View {
     private func validate(_ action: @escaping (URL) -> Void) {
         Task {
             do { action(try await library.validatedURL(hit)) }
-            catch { library.error = error.localizedDescription; dismiss(); library.search() }
+            catch { library.error = error.localizedDescription; dismiss(); library.repeatSearch() }
         }
     }
 }
