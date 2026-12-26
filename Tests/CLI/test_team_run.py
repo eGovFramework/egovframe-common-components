@@ -9,6 +9,16 @@ import team_run as team
 import team_run_agensh as lab
 
 
+class HermesProfile(unittest.TestCase):
+    def test_empty_requires_exact_hermes_status_without_other_rows(self):
+        from team_run_hermes import empty_profile
+        text="No scheduled jobs in profile 'qa'.\nCreate one with 'hermes cron create' or the /cron command in chat."
+        self.assertTrue(empty_profile(text))
+        self.assertFalse(empty_profile(text+'\nactive: true'))
+        self.assertFalse(empty_profile(''))
+        self.assertFalse(empty_profile('No scheduled jobs'))
+
+
 class TeamRun(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

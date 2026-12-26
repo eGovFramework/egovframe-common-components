@@ -51,6 +51,7 @@ struct TeamRunView: View {
     @ViewState private var target = ""
     @ViewState private var project = ""
     @ViewState private var sprint = ""
+    @ViewState private var observed = ""
     @ViewState private var model = ""
     @ViewState private var mode = "observe"
     @ViewState private var paths = ""
@@ -243,6 +244,13 @@ struct TeamRunView: View {
         }
         Divider()
         Text("Hermes 읽기 전용 예약 대조").font(.headline)
+        if target.isEmpty {
+            Button("등록한 원격 서비스의 Hermes 예약 수 확인") {
+                observed = ""
+                send("observe")
+            }.disabled(loading)
+            if !observed.isEmpty { Text(observed).font(.callout) }
+        }
         HStack {
             Button("설치 판본 확인 · 예약 읽기") { send("hermes") }.disabled(loading)
             Text(data.hermesLive == true ? "CLI 연동 · 실행 중 주기적 대조" : "수동 사본 모드").font(.caption)
@@ -334,6 +342,12 @@ struct TeamRunView: View {
                 let reply = try await Task.detached(priority:.utility) { try queryData("team-run", [action], input:input) }.value
                 guard number == requestNumber else { return }
                 if let fault = try? JSONDecoder().decode([String:String].self, from:reply), let message = fault["error"] { error = message; return }
+                if action == "observe" {
+                    struct Observation: Decodable { let total, active: Int }
+                    let status = try JSONDecoder().decode(Observation.self, from:reply)
+                    observed = "원격 기본 프로필 · 전체 \(status.total)건 · 활성 \(status.active)건 · \(Date().formatted()) · 현재 실행기에는 인계하지 않음"
+                    return
+                }
                 board = try JSONDecoder().decode(TeamRunSnapshot.self, from:reply)
                 if action == "register" { page = 0 }
             } catch { if number == requestNumber { self.error = "실행기 응답 오류 · \(error.localizedDescription)" } }

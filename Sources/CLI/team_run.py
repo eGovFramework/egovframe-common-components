@@ -21,6 +21,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from team_run_rpc import Worker, Paused, require, executable
+from team_run_hermes import hermes
 
 ROOT = Path.home() / 'Library/Application Support/MARU WorkBench/team'
 ACTIVE = ('claimed', 'running')
@@ -153,41 +154,6 @@ def register(state, request):
     state['runs'].insert(0, run)
     event(state, '실행 계약 작성 · 사용자 승인 필요')
     return run
-
-
-def hermes():
-    # Only use an installed, user-configured CLI with a documented JSON listing.
-    # Never access its jobs database, prompts, sessions or gateway credentials.
-    binary = Path.home()/'.local/bin/hermes'
-    require(binary.is_file() and os.access(binary, os.X_OK), '이 실행기에 Hermes CLI가 없습니다. 예약 사본으로 대조하세요.')
-    def read(*args):
-        result = subprocess.run([str(binary), *args], cwd=Path.home(), stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
-        require(result.returncode == 0 and len(result.stdout) <= 2**20, 'Hermes 읽기 권한 또는 판본을 확인하세요.')
-        return result.stdout.decode()
-    version = read('--version')
-    require(re.search(r'\d+\.\d+', version) and '--json' in read('cron','list','--help'), 'Hermes JSON 조회 미지원 · 수동 대조 필요')
-    payload = json.loads(read('cron','list','--json'))
-    jobs = payload['jobs'] if isinstance(payload, dict) else payload
-    require(isinstance(jobs, list), 'Hermes 예약 목록 형식 오류')
-    rows = []
-    for job in jobs:
-        label = str(job.get('name', '')).casefold()
-        if 'omp' in label:
-            kind = 'queue'
-        elif 'benchmark' in label or '벤치마크' in label:
-            kind = 'benchmark'
-        elif 'brief' in label or '브리핑' in label:
-            kind = 'briefing'
-        else:
-            raise ValueError('분류되지 않은 Hermes 예약이 있습니다. 수동 대조하세요.')
-        enabled = job.get('enabled', job.get('active'))
-        require(type(enabled) is bool, 'Hermes 실행 상태 확인 필요')
-        stamp = job.get('last_run_at') or 0
-        if isinstance(stamp, str):
-            from datetime import datetime
-            stamp = int(datetime.fromisoformat(stamp.replace('Z','+00:00')).timestamp())
-        rows.append(dict(kind=kind, id=job['id'], last=stamp, active=enabled))
-    return rows
 
 
 def reconcile(state, rows):
@@ -649,6 +615,15 @@ def snapshot(state, since):
 
 def dispatch(action, body):
     remote = body.pop('remote', '')
+    if action == 'observe':
+        require(not remote and body.get('actor')=='user', '이 Mac에서만 등록한 원격 서비스의 예약을 확인할 수 있습니다.')
+        import token_servers
+        source=Path(__file__).with_name('team_run_hermes.py').read_bytes()
+        result=subprocess.run(token_servers.connection('home'), input=source, capture_output=True, timeout=35)
+        require(result.returncode==0 and len(result.stdout)<256, '원격 예약 미확인 · Hermes 판본과 예약 사본을 대조하세요.')
+        info=json.loads(result.stdout)
+        require(type(info['total']) is int and type(info['active']) is int and 0<=info['active']<=info['total'], '예약 건수를 확인하세요.')
+        return dict(total=info['total'],active=info['active'])
     if remote:
         require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', remote) and re.fullmatch(r'[a-z]+', action), '등록한 SSH 별칭을 확인하세요.')
         cmd = '"$HOME/Applications/MARU WorkBench.app/Contents/Resources/maru" team-run ' + action
