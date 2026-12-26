@@ -9,6 +9,7 @@ import SwiftUI
     @ViewState private var filter = Filter.all
     @ViewState private var preview: ChangeSet?
     @ViewState private var preset = false
+    @ViewState private var layout = false
     @ViewState private var restart: MacSetting?
     @ViewState private var narrow = false
     @ViewState private var historyID: UUID?
@@ -56,6 +57,8 @@ import SwiftUI
             HStack {
                 TextField("설정 검색 · 확장자, 잠자기, 전체 디스크", text: $query)
                     .textFieldStyle(.roundedBorder).labelsHidden()
+                Button("Dock·Finder…") { layout = true }
+                    .sheet(isPresented: $layout) { DesktopLayoutPanel() }
                 Button("개발 준비…") { preset = true }
                 Button("다시 확인", systemImage: "arrow.clockwise") { refresh() }.labelStyle(.iconOnly)
             }

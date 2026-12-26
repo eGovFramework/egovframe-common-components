@@ -59,6 +59,15 @@ struct SystemProtection: View {
         } footer: {
             Text("조회 불가는 비활성 상태와 다릅니다. 이 점검은 설정을 변경하거나 파일 검사를 시작하지 않습니다.")
         }
+        Section("사이트 암호") {
+            Text("사이트별 암호와 안전성 경고는 Apple 암호에서 관리하세요. WorkBench는 암호나 방문 기록을 읽지 않습니다.")
+                .foregroundStyle(.secondary)
+            if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Passwords") {
+                Button("Apple 암호 열기", systemImage: "key") { NSWorkspace.shared.open(app) }
+            } else {
+                Link("시스템 설정에서 암호 관리", destination: URL(string: "x-apple.systempreferences:com.apple.Passwords")!)
+            }
+        }
         if focused {
             checks("확인 필요", model.attention[...])
         } else {
