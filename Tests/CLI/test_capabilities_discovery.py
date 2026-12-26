@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -75,6 +77,45 @@ class DiscoveryTests(unittest.TestCase):
     def configure(self, settings):
         self.config.write_text(json.dumps({'mcpServers': {'fixture': settings}}))
 
+    def assert_notice(self, args, text):
+        with redirect_stderr(StringIO()) as stream:
+            self.assertEqual(capabilities.main(args), 2)
+        notice = stream.getvalue()
+        self.assertTrue(notice.startswith('도구와 스킬: '))
+        self.assertIn(text, notice)
+        self.assertNotIn('never-emit', notice)
+
+    def test_rejected_selections_explain_why_without_connecting(self):
+        self.assert_notice(['--discover', 'never-emit'], 'ID')
+        self.assert_notice(['--discover', '0' * 64], '--clients')
+        for settings, reason in [({'url': self.url, 'enabled': False}, '비활성'),
+                                 ({'command': 'never-emit'}, 'stdio'),
+                                 ({'url': 'https://never-emit.example/mcp'}, '외부')]:
+            self.configure(settings)
+            item, = capabilities.catalog(['--clients'])['items']
+            self.assert_notice(['--discover', item['identity'], '--clients'], reason)
+        self.assertEqual(self.http.seen, [])
+
+    def test_skill_read_failures_do_not_expose_file_contents(self):
+        file = self.root / 'skills' / 'guide' / 'SKILL.md'
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b'never-emit\xff')
+        item = next(x for x in capabilities.catalog(['--clients'])['items'] if x['kind'] == '스킬')
+        args = ['--skill', item['identity'], '--clients']
+        self.assert_notice(args, 'UTF-8')
+        with patch.object(capabilities.skills, 'document', side_effect=PermissionError('never-emit')):
+            self.assert_notice(args, '읽기 권한')
+        file.unlink()
+        self.assert_notice(args, '스킬이 변경')
+
+    def test_connection_errors_are_distinct_and_redacted(self):
+        for kind, reason in [(TimeoutError, '시간 초과'), (PermissionError, '접근 권한'),
+                             (ConnectionRefusedError, '실행 중')]:
+            with patch.object(mcp.Connection, 'request', side_effect=kind('never-emit')):
+                result = mcp.discover(self.url)
+            self.assertIn(reason, result['reason'])
+            self.assertNotIn('never-emit', str(result))
+
     def test_user_approval_revalidated_before_three_page_listing(self):
         self.http.pages = [dict(tools=[tool('read')], nextCursor='a'), dict(tools=[], nextCursor='b'),
                            dict(tools=[tool('find')])]
@@ -118,8 +159,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIsNone(project['endpoint'])
         item, = capabilities.catalog(['--clients'])['items']
         self.configure({'url': self.url, 'headers': {'Authorization': 'do-not-display'}})
-        with self.assertRaises(ValueError):
-            capabilities.catalog(['--discover', item['identity'], '--clients'])
+        self.assert_notice(['--discover', item['identity'], '--clients'], 'MCP 설정이 변경')
         for config in ({'url': self.url, 'disabled': True}, {'url': self.url, 'command': 'no'},
                        {'url': self.url + '?token=private'}, {'url': self.url.replace('127.0.0.1', 'example.org')},
                        {'url': self.url, 'headers': {'Authorization': 'do-not-display'}}):

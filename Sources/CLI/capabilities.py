@@ -14,20 +14,30 @@ import portfolio
 import workbench as w
 
 
+class _Notice(ValueError):
+    """Only fixed, user-facing messages may cross the CLI boundary."""
+
+
+class _Deadline(Exception):
+    """Unlike TimeoutError, not caught by best-effort filesystem scans."""
+
+
 def server(scope, source, path, name, settings, client=False):
     disabled = settings.get('disabled') is True or settings.get('enabled') is False
     modes = settings.get('modes', {})
     modes = sorted(x for x in modes if NAME.fullmatch(x)) if isinstance(modes, dict) else []
     state = '비활성' if disabled else ('설정됨' if client else '선언됨')
     transport = 'HTTP' if 'url' in settings else ('stdio' if 'command' in settings else '미확인')
-    reason = '비활성' if disabled else '프로젝트·저장소 설정은 표시만 가능'
-    if client and not disabled:
-        if transport == 'stdio':
-            reason = '실행 승인 없음 · 클라이언트 상태에서 확인'
-        elif transport == 'HTTP':
-            reason = '주소·인증·추가 설정 확인 필요'
-        else:
-            reason = '연결 방식 미확인'
+    if disabled:
+        reason = '비활성화된 MCP 서버입니다. 원본 설정에서 활성화 상태를 확인하세요.'
+    elif not client:
+        reason = '프로젝트·저장소 선언은 표시만 가능합니다. 에이전트 설정에서 연결을 선택하세요.'
+    elif transport == 'stdio':
+        reason = 'stdio 서버는 실행하지 않습니다. 에이전트에서 직접 상태를 확인하세요.'
+    elif transport == 'HTTP':
+        reason = '외부 주소·인증·추가 설정은 지원하지 않습니다. 이 Mac의 기본 HTTP MCP 연결만 조회할 수 있습니다.'
+    else:
+        reason = 'MCP 연결 방식을 확인할 수 없습니다. 에이전트 설정을 확인하세요.'
     # Only explicitly enabled local client connections. Project manifests never grant access.
     url = mcp.endpoint(settings) if client else None
     info = path.stat()
@@ -109,8 +119,10 @@ def client_inventory(selected=None):
                     items.append(server(scope, file.name, file, name, settings, client=True))
             except FileNotFoundError:
                 continue
-            except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
-                issues.append(scope + ' · ' + file.name + ' · 읽기 제한 또는 미지원 형식')
+            except OSError:
+                issues.append(scope + ' · ' + file.name + ' · 설정 파일 읽기 권한 확인 필요')
+            except (RuntimeError, ValueError, TypeError, AttributeError):
+                issues.append(scope + ' · ' + file.name + ' · 설정 형식·크기·링크 확인 필요')
         if scope.startswith('OMP') or scope == 'Codex':
             sources = ('skills', 'skills/.system') if scope == 'Codex' else ('skills',)
             items.extend(skills.scan(scope, path.parent, sources, issues, selected))
@@ -141,8 +153,10 @@ def inventory(roots, selected=None):
                     items.append(server(scope, rel, file, name, entry))
             except FileNotFoundError:
                 pass
-            except (OSError, RuntimeError, ValueError, TypeError, KeyError):
-                issues.append(scope + ' · ' + rel + ' · 읽기 제한 또는 미지원 형식')
+            except OSError:
+                issues.append(scope + ' · ' + rel + ' · 설정 파일 읽기 권한 확인 필요')
+            except (RuntimeError, ValueError, TypeError, KeyError):
+                issues.append(scope + ' · ' + rel + ' · 설정 형식·크기·링크 확인 필요')
         items.extend(skills.scan(scope, root, skills.PROJECT, issues, selected))
     items.sort(key=lambda x: (x['kind'], x['name'], x['scope'], x['source']))
     return dict(items=items, issues=issues)
@@ -152,19 +166,24 @@ def catalog(args):
     action = args[0] if args and args[0] in ('--discover', '--skill') else None
     selected = {} if action == '--skill' else None
     if action:
-        w.require(len(args) >= 2 and re.fullmatch('[a-f0-9]{64}', args[1]), '항목을 다시 선택하세요.')
+        if len(args) < 2 or not re.fullmatch('[a-f0-9]{64}', args[1]):
+            raise _Notice('항목 ID가 올바르지 않습니다. 목록에서 다시 선택하세요.')
         identity = args[1]
         args = args[2:]
     include_clients = args[:1] == ['--clients']
     if include_clients:
         args = args[1:]
-    w.require(len(args) <= 1, '프로젝트 경로를 확인하세요.')
+    if action == '--discover' and not include_clients:
+        raise _Notice('에이전트 설정 읽기 승인이 필요합니다. --clients 옵션으로 목록을 다시 확인하세요.')
+    if len(args) > 1:
+        raise _Notice('프로젝트 경로를 하나만 지정하세요.')
     roots, missing = [], []
     if args:
         folder = Path(args[0])
         group = portfolio.project_group(folder)
-        w.require(group in portfolio.GROUPS and folder.resolve() == folder and folder.is_dir()
-                  and any(p == folder for _, p in portfolio.candidates([group])), '프로젝트를 다시 선택하세요.')
+        if not (group in portfolio.GROUPS and folder.resolve() == folder and folder.is_dir()
+                and any(p == folder for _, p in portfolio.candidates([group]))):
+            raise _Notice('프로젝트 경로나 접근 범위가 변경되었습니다. 프로젝트를 다시 선택하세요.')
         roots.append(('선택한 프로젝트', folder))
     for name in ('chezmoi-dotfiles', 'agent-workbench', 'maru-workbench'):
         try:
@@ -182,24 +201,58 @@ def catalog(args):
         result['items'].extend(items)
         result['issues'].extend(issues)
     if action == '--skill':
-        w.require(identity in selected, '스킬이 변경되었습니다.')
-        return skills.details(selected[identity])
+        if identity not in selected:
+            raise _Notice('스킬이 변경되었거나 SKILL.md를 찾을 수 없습니다. 읽기 권한과 목록을 다시 확인하세요.')
+        try:
+            return skills.details(selected[identity])
+        except TimeoutError:
+            raise _Notice('스킬 읽기 시간이 초과되었습니다. 잠시 후 다시 시도하세요.') from None
+        except OSError:
+            raise _Notice('스킬을 읽을 수 없습니다. SKILL.md와 스크립트 폴더의 읽기 권한을 확인하세요.') from None
+        except (RuntimeError, ValueError):
+            raise _Notice('SKILL.md의 UTF-8 인코딩과 크기(최대 256KB), 링크 여부를 확인하세요.') from None
     if action == '--discover':
-        matches = [item for item in result['items'] if item['identity'] == identity and item.get('endpoint')]
-        w.require(include_clients and len(matches) == 1, '대상이 변경되었습니다.')
-        return mcp.discover(matches[0]['endpoint'])
+        matches = [item for item in result['items'] if item['identity'] == identity]
+        if len(matches) != 1:
+            raise _Notice('MCP 설정이 변경되었거나 읽을 수 없습니다. 설정 파일과 목록을 다시 확인한 뒤 승인하세요.')
+        item = matches[0]
+        if item['kind'] != 'MCP':
+            raise _Notice('스킬은 MCP 목록을 조회할 수 없습니다. MCP 서버를 선택하세요.')
+        if not item['endpoint']:
+            raise _Notice(item['reason'])
+        return mcp.discover(item['endpoint'])
     return result
 
 
 def timeout(signum, frame):
-    raise TimeoutError()
+    raise _Deadline()
+
+
+def main(args):
+    try:
+        discover = args[:1] == ['--discover']
+        if discover:
+            previous = signal.signal(signal.SIGALRM, timeout)
+            signal.alarm(15)
+        try:
+            output = json.dumps(catalog(args))
+        finally:
+            if discover:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, previous)
+        print(output)
+        return 0
+    except _Notice as error:
+        message = str(error)
+    except (_Deadline, TimeoutError):
+        message = '조회 시간이 초과되었습니다. 연결 상태를 확인하고 다시 시도하세요.'
+    except OSError:
+        message = '설정 파일과 프로젝트 폴더의 읽기 권한을 확인하세요.'
+    except (ValueError, RuntimeError):
+        message = '저장소 연결과 프로젝트 범위를 확인하세요.'
+    print('도구와 스킬: ' + message, file=sys.stderr)
+    return 2
 
 
 if __name__ == '__main__':
-    try:
-        if sys.argv[1:2] == ['--discover']:
-            signal.signal(signal.SIGALRM, timeout)
-            signal.alarm(15)
-        print(json.dumps(catalog(sys.argv[1:])))
-    except (OSError, ValueError, RuntimeError):
-        sys.exit('저장소 연결과 프로젝트 범위를 확인하세요.')
+    sys.exit(main(sys.argv[1:]))

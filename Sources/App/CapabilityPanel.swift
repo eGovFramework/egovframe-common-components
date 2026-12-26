@@ -1,5 +1,14 @@
 import SwiftUI
 
+func capabilityIssue(_ error: Error, fallback: String) -> String {
+    let failure = error as NSError
+    let prefix = "도구와 스킬: "
+    let message = failure.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard failure.domain == "MARU", failure.code == 2, message.hasPrefix(prefix),
+          !message.contains(where: \.isNewline) else { return fallback }
+    return String(message.dropFirst(prefix.count))
+}
+
 struct CapabilityPanel: View {
     struct Item: Decodable, Identifiable {
         let scope, source, kind, name, state: String
@@ -104,7 +113,9 @@ struct CapabilityPanel: View {
                     history = history.filter { valid.contains($0.key) }
                     inventory = value
                 }
-            } catch { if !Task.isCancelled { issue = "저장소 연결과 프로젝트를 확인하세요." } }
+            } catch {
+                if !Task.isCancelled { issue = capabilityIssue(error, fallback: "저장소 연결과 프로젝트를 확인하세요.") }
+            }
         }
     }
 }

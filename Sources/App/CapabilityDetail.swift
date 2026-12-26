@@ -43,7 +43,7 @@ struct CapabilityDetail: View {
                 skill = try await Task.detached(priority: .utility) {
                     try JSONDecoder().decode(Skill.self, from: queryData("capabilities", arguments))
                 }.value
-            } catch { issue = "파일과 판본을 다시 확인하세요." }
+            } catch { issue = capabilityIssue(error, fallback: "스킬 파일과 판본을 다시 확인하세요.") }
         }
         .task(id: reading) {
             guard let reading else { return }
@@ -180,7 +180,7 @@ struct CapabilityDetail: View {
         } catch {
             guard !Task.isCancelled, reading == request else { return }
             history = CapabilityHistory()
-            issue = "연결 설정을 다시 읽고 승인하세요."
+            issue = capabilityIssue(error, fallback: "MCP 연결 설정을 다시 읽고 승인하세요.")
         }
     }
 }

@@ -3,6 +3,7 @@ import hashlib
 import http.client
 import json
 import re
+import socket
 import time
 
 VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26')
@@ -205,8 +206,13 @@ def discover(url):
             result.update(status=reason, reason='권한·세션 확인 필요' if reason == 'restricted' else '도구 변경 · 다시 확인 필요')
         else:
             result['reason'] = reason
+    except (TimeoutError, socket.timeout):
+        result['reason'] = 'MCP 응답 시간 초과 · 서버 상태를 확인하고 다시 시도하세요.'
+    except PermissionError:
+        tools.clear()
+        result.update(status='restricted', reason='MCP 연결이 차단되었습니다. 로컬 네트워크 접근 권한을 확인하세요.')
     except (OSError, http.client.HTTPException):
-        result['reason'] = '오프라인 또는 시간 초과'
+        result['reason'] = 'MCP 연결 실패 · 이 Mac에서 서버가 실행 중인지 확인하세요.'
     except (ValueError, RecursionError, OverflowError):
         result['reason'] = '응답 해석 실패'
     return result
