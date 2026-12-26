@@ -73,16 +73,16 @@ struct ArtifactFileTests {
     @Test func renderUsesOnlyExplicitConversionCommands() throws {
         let name = "표지; $(recipe.sh)"
         let args = try ArtifactRenderer.fig.arguments(ext: "figcraft", output: "png", selection: name)
-        #expect(args == ["export", "input.figcraft", "-o", "result.png", "--node", name])
+        #expect(args == ["export", "input.figcraft", "-o", "output/result.png", "--node", name])
         #expect(throws: ArtifactError.self) { try ArtifactRenderer.fig.arguments(ext: "figcraft", output: "png", selection: "--run") }
         #expect(throws: ArtifactError.self) { try ArtifactRenderer.vector.arguments(ext: "svg", output: "../escape.png", selection: "") }
         #expect(throws: ArtifactError.self) { try ArtifactRenderer.photo.arguments(ext: "sh", output: "png", selection: "") }
         #expect(ArtifactRenderer(ext: "command") == nil)
         for ext in ["vectorcraft", "pcraft", "dxf", "dwg"] {
             let tool = try #require(ArtifactRenderer(ext: ext))
-            #expect(try tool.arguments(ext: ext, output: "png", selection: "") == ["convert", "input.\(ext)", "result.png"])
+            #expect(try tool.arguments(ext: ext, output: "png", selection: "") == ["convert", "input.\(ext)", "output/result.png"])
         }
         let frame = try ArtifactRenderer.effect.arguments(ext: "ecproj", output: "png", selection: "Main")
-        #expect(frame == ["render-frame", "--project", "input.ecproj", "--frame", "0", "--max-side", "1600", "--out", "result.png", "--comp", "Main"])
+        #expect(frame == ["render-frame", "--project", "input.ecproj", "--frame", "0", "--max-side", "1600", "--out", "output/result.png", "--comp", "Main"])
     }
 }

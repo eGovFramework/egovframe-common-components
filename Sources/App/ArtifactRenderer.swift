@@ -37,7 +37,7 @@ enum ArtifactRenderer: String {
               !selection.hasPrefix("-"), !selection.contains(where: { $0.isNewline || $0 == "\0" }) else {
             throw ArtifactError("형식 또는 프레임 이름을 확인하세요.")
         }
-        let source = "input.\(ext)", target = "result.\(output)"
+        let source = "input.\(ext)", target = "output/result.\(output)"
         switch self {
         case .fig:
             var args = ["export", source, "-o", target]
@@ -83,7 +83,7 @@ enum ArtifactRenderer: String {
         (literal (param "TOOL")) (subpath "/System/Library") (subpath "/usr/lib")
         (subpath "/Library/Fonts") (literal "/dev/null") (literal "/dev/urandom"))
     (allow file-read* (subpath (param "WORK")))
-    (allow file-write* (literal (param "OUT")) (literal "/dev/null"))
+    (allow file-write* (subpath (param "OUT")) (literal "/dev/null"))
     """#
 
     private func run(_ args: [String], executable: String, work: URL, output: URL) async throws -> String {
@@ -126,14 +126,17 @@ enum ArtifactRenderer: String {
     func render(_ source: ArtifactFile, executable: String, selection: String, output: String) async throws -> (ArtifactFile, String) {
         let args = try arguments(ext: source.ext, output: output, selection: selection)
         let scratch = try ArtifactScratch()
-        let target = scratch.directory.appendingPathComponent("result.\(output)")
-        let actual = try await run(["--version"], executable: executable, work: scratch.directory, output: target)
+        // Atomic exporters create a sibling file, then rename it. Never grant writes to the input directory.
+        let directory = scratch.directory.appendingPathComponent("output", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let target = directory.appendingPathComponent("result.\(output)")
+        let actual = try await run(["--version"], executable: executable, work: scratch.directory, output: directory)
         let expected = "\(binary) \(version)"
         guard actual == expected || actual.hasPrefix(expected + " ") else {
             throw ArtifactError("렌더러 판본 불일치 · 필요: \(expected) · 감지: \(actual)")
         }
         _ = try scratch.stage(source)
-        let notes = try await run(args, executable: executable, work: scratch.directory, output: target)
+        let notes = try await run(args, executable: executable, work: scratch.directory, output: directory)
         guard try ArtifactFile.revision(source.url) == source.stamp else { throw ArtifactError("원본이 변경되어 렌더를 폐기했습니다.") }
         return (try ArtifactFile(target), notes)
     }
