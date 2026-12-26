@@ -1,0 +1,284 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import CoreImage.CIFilterBuiltins
+
+struct OperationsBoard: View {
+    let page: WorkPage
+    @ObservedObject var sprint: SprintStore
+    @ViewState private var role = "local"
+    @ViewState private var result: OperationResult?
+    @ViewState private var selected: OperationItem?
+    @ViewState private var search = ""
+    @ViewState private var kind = "syslog"
+    @ViewState private var interval = 300
+    @ViewState private var busy = false
+    @ViewState private var error = ""
+    @ViewState private var status = ""
+    @ViewState private var source = "KISA"
+    @ViewState private var filter = ""
+    @ViewState private var title = ""
+    @ViewState private var link = ""
+    @ViewState private var stamp = ""
+    @ViewState private var assets = false
+    @ViewState private var warningOnly = false
+    @ViewState private var limit = 40
+    private var published: OperationResult.Publisher? { result?.sources?.first { $0.id == source } }
+
+    var body: some View {
+        Form {
+            switch page {
+            case .serviceHealth: services
+            case .protection: publications
+            case .incidentLog: monitoring
+            case .accessPolicy: AccessPreview()
+            default: EmptyView()
+            }
+            if busy { ProgressView("확인 중…").controlSize(.small) }
+            if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
+            if page != .accessPolicy { records }
+        }.formStyle(.grouped)
+            .onAppear { reload() }
+            .onWorkbenchRefresh { reload() }
+            .sheet(item: $selected) { item in
+                NoticeEditor(item: item, sprint: sprint) { run("review", $0) }
+            }
+    }
+
+    private func reload() {
+        switch page {
+        case .serviceHealth: run("host")
+        case .protection: run("notices")
+        case .incidentLog: run("events")
+        default: break
+        }
+    }
+
+    private func run(_ action: String, _ fields: [String:Any] = [:]) {
+        guard !busy else { return }
+        busy = true; error = ""; status = ""
+        let fields = fields.merging(["role":role,"source":source,"term":search,"filter":filter]) { old,_ in old }
+        Task {
+            defer { busy = false }
+            do {
+                let data = try await OperationsEvent.request(action, fields)
+                result = data; status = data.message; limit = 40
+                if action == "add" { title = ""; link = ""; stamp = "" }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private var services: some View {
+        Section("등록된 기기 · 읽기 전용") {
+            Picker("기기",selection:$role) {
+                Text("이 Mac").tag("local"); Text("원격 서비스").tag("home"); Text("원격 추론").tag("brain")
+            }.pickerStyle(.segmented).onChange(of:role) { _,_ in result=nil; reload() }
+            HStack {
+                Picker("목록",selection:$assets) {
+                    Text("서비스").tag(false); Text("보호 설정·앱 판본").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:300)
+                Spacer()
+                Button("상태 확인", systemImage:"arrow.clockwise") { run("probe") }.buttonStyle(.borderedProminent)
+            }
+            Text("마지막 관측값입니다. 직전 종료 결과와 현재 실행 여부는 별개이며, 실행 중이라고 정상 응답을 보장하지 않습니다.").font(.callout).foregroundStyle(.secondary)
+        }.disabled(busy)
+    }
+
+    @ViewBuilder private var publications: some View {
+        Section("공개 보안공지") {
+            HStack {
+                Picker("출처",selection:$source) {
+                    ForEach(result?.sources?.map(\.id) ?? [source],id:\.self) { Text($0) }
+                }
+                if published?.automatic == true {
+                    Button("지금 수집") { run("sync") }
+                    Toggle("주기적 확인",isOn:Binding(get:{ published?.watch == true },set:{ run("watch",["enabled":$0]) }))
+                }
+            }
+            Text(published?.automatic == true ? "마지막 수집: \(published?.result ?? "—") · 앱 실행 중 최신 공개 피드 범위만 수집합니다." : "직접 등록 전용 · 로그인 정보와 세션 주소는 제외하세요.").foregroundStyle(.secondary)
+            if source == "NVD" { Text("This product uses data from the NVD API but is not endorsed or certified by the NVD.").font(.caption) }
+            DisclosureGroup("원문 직접 등록") {
+                TextField("제목과 CVE 번호",text:$title)
+                TextField("공식 HTTPS 원문 주소",text:$link)
+                TextField("발행·수정일",text:$stamp)
+                Button("등록") { filter=""; search=""; run("add",["title":title,"url":link,"stamp":stamp]) }.disabled(title.isEmpty || link.isEmpty)
+            }
+            Picker("검색 범위",selection:$filter) {
+                Text("모든 출처").tag("")
+                ForEach(result?.sources ?? []) { Text($0.id).tag($0.id) }
+            }.onChange(of:filter) { _,_ in reload() }
+        }.disabled(busy)
+        SBOMPanel()
+    }
+
+    @ViewBuilder private var monitoring: some View {
+        Section("로그 원천 · 로컬 파일") {
+            Picker("입력 형식",selection:$kind) {
+                Text("syslog 텍스트").tag("syslog"); Text("SA 감사 JSONL").tag("audit")
+                Text("SA 활동 · sar 텍스트").tag("activity"); Text("macOS 로그 JSONL").tag("unified")
+            }
+            Stepper("예상 간격 \(interval)초",value:$interval,in:60...86400,step:60)
+            Button("로그 파일 등록…") {
+                let panel = NSOpenPanel(); panel.allowsMultipleSelection = false
+                if panel.runModal() == .OK, let path = panel.url?.path {
+                    run("register",["path":path,"kind":kind,"interval":interval])
+                }
+            }
+            Text("선택한 파일의 형식과 수신 건수만 기록합니다. 원본 로그는 저장하거나 전송하지 않습니다.").font(.callout).foregroundStyle(.secondary)
+            ForEach(result?.assets ?? []) { row in
+                HStack { itemLabel(row); Spacer(); Button("등록 해제") { run("remove",["id":row.id]) } }
+            }
+        }.disabled(busy)
+        ChannelSettings()
+    }
+
+    private var records: some View {
+        let list = (assets ? result?.assets : result?.rows) ?? []
+        let filtered = list.filter { (!warningOnly || $0.warning) && (page == .protection || search.isEmpty || ($0.title + $0.detail + $0.status).localizedCaseInsensitiveContains(search)) }
+        return Section {
+            HStack {
+                TextField(page == .protection ? "제목·CVE 검색" : "이름·상태 찾기",text:$search).onSubmit { if page == .protection { reload() } }
+                if page == .protection { Button("검색") { reload() }.disabled(busy) }
+                Toggle("주의만", isOn:$warningOnly).toggleStyle(.checkbox)
+                Text("\(filtered.count)건").monospacedDigit().foregroundStyle(.secondary)
+            }
+            if filtered.isEmpty && !busy { Text("현재 조건에 표시할 기록이 없습니다.").foregroundStyle(.secondary) }
+            ForEach(filtered.prefix(limit)) { row in
+                HStack {
+                    itemLabel(row)
+                    Spacer()
+                    if page == .protection { Button("근거 검토") { selected=row } }
+                    if page == .incidentLog && row.status != "확인함" {
+                        Button("확인") { run("ack",["id":row.id,"count":row.count ?? 0]) }
+                    }
+                    if row.warning && page != .protection {
+                        Button("작업 등록") {
+                            do { try OperationTask.add(row, store:sprint, group:role); status="스프린트 수신함에서 확인하세요." }
+                            catch { self.error = error.localizedDescription }
+                        }
+                    }
+                }.disabled(busy)
+            }
+            if filtered.count>limit { Button("더 보기") { limit+=40 } }
+        } header: { Text(page == .incidentLog ? "사건함" : page == .protection ? "최근 검색 결과 · 최대 100건" : "관측 기록") }
+    }
+
+    private func itemLabel(_ row: OperationItem) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(verbatim:row.title).fontWeight(.medium).textSelection(.enabled)
+            Text(verbatim:row.status).foregroundStyle(row.warning ? Color.orange : Color.secondary)
+            Text(verbatim:row.detail).font(.caption).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)
+        }
+    }
+}
+
+enum OperationTask {
+    @MainActor static func add(_ item: OperationItem, store: SprintStore, group: String) throws {
+        let ref="maru://observation/" + group + "/" + item.id.addingPercentEncoding(withAllowedCharacters:.alphanumerics)!
+        let title = String((item.revision == nil ? "운영 상태 재확인" : "보안공지 확인 · "+item.title).prefix(100))
+        guard store.update({ data in
+            if data.tasks.contains(where:{$0.externalID == ref}) || data.trash.contains(where:{$0.tasks.contains(where:{$0.externalID == ref})}) {
+                throw SprintIssue("기존 작업 또는 휴지통을 확인하세요.")
+            }
+            let citation = [item.url,item.revision].compactMap { $0 }.joined(separator:"\n")
+            let note = SprintNote(project:"",revisions:[SprintRevision(title:title,body:ref+"\n"+citation)])
+            data.notes.append(note)
+            let task = SprintTask(project:"",title:title,criteria:"현재 판본과 적용 대상을 대조하고 검증 결과를 기록하세요.",next:"연결된 자료에서 원문과 정정 여부를 확인하세요.",sourceIDs:[note.id], externalID:ref)
+            try SprintSchedule.saveTask(task,replacing:nil,in:&data)
+        }) else { throw SprintIssue(store.error) }
+    }
+}
+
+private struct NoticeEditor: View {
+    let item: OperationItem
+    @ObservedObject var sprint: SprintStore
+    let save: ([String:Any])->Void
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var note = ""
+    @ViewState private var verdict = "근거 부족"
+    @ViewState private var history:[OperationItem] = []
+    @ViewState private var message = ""
+    var body: some View {
+        Form {
+            Section("원문 근거") {
+                Text(verbatim:item.title).font(.headline)
+                Text(verbatim:item.detail).textSelection(.enabled)
+                if let link=item.url.flatMap(URL.init(string:)) { Link("공식 원문 열기",destination:link) }
+                Button("지식 저장소에 공개 근거 연결 · 정정 추적") {
+                    Task {
+                        do {
+                            let directory=try await OperationsEvent.request("evidence",["id":item.id]).message
+                            let folder=try await KnowledgeVolume.register(URL(fileURLWithPath:directory))
+                            let library=KnowledgeStore.shared
+                            if let source=library.sources.first(where:{ KnowledgeVolume.overlaps($0.folder,folder) }) {
+                                library.focus=source.id
+                            } else {
+                                let source=KnowledgeSource(name:"공개 보안공지",folder:folder)
+                                try await library.register(source)
+                            }
+                            message="자료를 저장했습니다. 지식관리에서 색인 후 전문가 근거로 선택하세요."
+                        } catch { message=error.localizedDescription }
+                    }
+                }
+                DisclosureGroup("판본 이력 \(history.count)건") { ForEach(history.indices,id:\.self) { i in
+                    Text(verbatim:history[i].title+" · "+history[i].status+" · "+history[i].detail).font(.callout)
+                }}
+            }
+            Section("사용자 판정 · 기사만으로 확정하지 마세요") {
+                Picker("판정",selection:$verdict) { ForEach(["근거 부족","영향 확인","영향 없음","판정 충돌","재검증 필요","검증 완료"],id:\.self) { Text($0) } }
+                TextField("공급사 근거·확인한 판본·조치 결과",text:$note,axis:.vertical).lineLimit(3...6)
+                Button("스프린트 수신함에 등록") {
+                    do { try OperationTask.add(item,store:sprint,group:"notice"); message="등록했습니다." }
+                    catch { message=error.localizedDescription }
+                }
+                Text(message)
+            }
+            HStack { Button("닫기") { dismiss() }; Spacer(); Button("판정 저장") {
+                save(["id":item.id,"revision":item.revision ?? "","note":note,"verdict":verdict]); dismiss()
+            }.disabled(note.isEmpty).keyboardShortcut(.defaultAction) }
+        }.formStyle(.grouped).frame(width:580,height:490).task {
+            do { history=try await OperationsEvent.request("history",["id":item.id]).rows }
+            catch { message=error.localizedDescription }
+        }
+    }
+}
+
+private struct ChannelSettings: View {
+    @ObservedObject private var channel = NotificationChannel.shared
+    @ViewState private var address=""
+    @ViewState private var token=""
+    @ViewState private var mode="꺼짐"
+    @ViewState private var restricted=false
+    @ViewState private var local=false
+    @ViewState private var qr:NSImage?
+    var body: some View {
+        Section("알림 전달") {
+            Toggle("macOS 알림",isOn:$local)
+            Picker("ntfy",selection:$mode) { ForEach(["꺼짐","발행","구독","양방향"],id:\.self) { Text($0) } }
+            TextField("https://서버/토픽",text:$address).onChange(of:address) { _,_ in qr=nil; restricted=false; token="" }
+            if mode != "꺼짐" {
+                SecureField("인증 토큰 · 저장 시 키체인 사용",text:$token)
+                Toggle("읽기·쓰기 권한이 제한된 토픽임을 확인했습니다.",isOn:$restricted)
+            }
+            HStack {
+                Button("설정 저장") { Task {
+                    do { try await channel.configure(address:address,mode:mode,token:token,local:local,restricted:restricted); token="" }
+                    catch { channel.status=error.localizedDescription }
+                }}
+                Button("시험 발송") { Task {
+                    do { try await channel.test(address,tokenRequired:channel.address == address && !address.isEmpty) }
+                    catch { channel.status="전송 실패 · 주소와 인증을 확인하세요." }
+                }}.disabled(address.isEmpty)
+                Button("구독 QR") {
+                    guard (try? NotificationChannel.endpoint(address)) != nil else { channel.status="토픽 주소를 확인하세요.";return }
+                    let filter = CIFilter.qrCodeGenerator(); filter.message=Data(address.utf8)
+                    if let image=filter.outputImage?.transformed(by:.init(scaleX:5,y:5)) {
+                        let rep=NSCIImageRep(ciImage:image); let ns=NSImage(size:rep.size); ns.addRepresentation(rep); qr=ns
+                    }
+                }
+            }
+            if let qr { Image(nsImage:qr).interpolation(.none); Button("QR 가리기") { self.qr=nil } }
+            if !channel.status.isEmpty { Text(channel.status).font(.callout) }
+        }.onAppear { address=channel.address; mode=channel.mode;local=channel.local }
+    }
+}

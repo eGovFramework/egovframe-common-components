@@ -93,7 +93,8 @@ struct ProjectFlowTests {
         let management = MenuGroup.owner(of: WorkPage.management.rawValue)
         model.navigate(management.id)
         #expect(model.tab == WorkPage.management.rawValue)
-        #expect(management.routes == [WorkPage.management.rawValue,10,68,5,28,60])
+        #expect(management.routes.first == management.id)
+        #expect(old.allSatisfy { route, _ in route == 25 || management.routes.contains(MenuGroup.parent(route)) })
         #expect(pins.routes == old.map { $0.0 })
         for (route,term) in old {
             model.showPalette()

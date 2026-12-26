@@ -9,6 +9,8 @@ enum WorkPage: Int, CaseIterable {
     case management, peers
     case knowledgeSearch, knowledgeLibrary, knowledgeSources, knowledgeJobs
     case expert, expertHistory, expertRules
+    case serviceHealth, protection, incidentLog, accessPolicy, volumeDesk, deviceDesk
+    case teamRun, circuitLab, visualReview, bookPress
     var title: String {
         switch self {
         case .remote: return "원격 저장소"
@@ -39,6 +41,16 @@ enum WorkPage: Int, CaseIterable {
         case .expert: return "진단"
         case .expertHistory: return "판정 기록"
         case .expertRules: return "규칙"
+        case .serviceHealth: return "서비스 상태"
+        case .protection: return "보안공지·패치"
+        case .incidentLog: return "로그·사건함"
+        case .accessPolicy: return "접근 정책"
+        case .volumeDesk: return "스토리지 관리"
+        case .deviceDesk: return "기기·공유"
+        case .teamRun: return "OMP 팀·봇"
+        case .circuitLab: return "회로·PCB"
+        case .visualReview: return "디자인"
+        case .bookPress: return "책 만들기"
         }
     }
     var icon: String {
@@ -70,6 +82,16 @@ enum WorkPage: Int, CaseIterable {
         case .expert: return "checkmark.seal"
         case .expertHistory: return "clock.arrow.circlepath"
         case .expertRules: return "slider.horizontal.3"
+        case .serviceHealth: return "waveform.path.ecg"
+        case .protection: return "shield.lefthalf.filled"
+        case .incidentLog: return "bell.badge"
+        case .accessPolicy: return "network"
+        case .volumeDesk: return "externaldrive.connected.to.line.below"
+        case .deviceDesk: return "laptopcomputer.and.iphone"
+        case .teamRun: return "person.3"
+        case .circuitLab: return "cpu"
+        case .visualReview: return "paintpalette"
+        case .bookPress: return "book.closed"
         default: return "checklist"
         }
     }

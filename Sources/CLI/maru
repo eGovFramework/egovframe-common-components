@@ -13,6 +13,7 @@ if [[ -f "$base/../Info.plist" && "$base" == */Contents/Resources ]]; then
     fi
 fi
 case "${1:-status}" in
+ policy-trial|operations-feed|book-press|circuit-lab|volume-desk|team-run|device-desk|\
  capabilities|session-permissions|spaces|project-overview|project-trees|project-tasks|project-check|integrity|deliverables|doc-export|agent-hub|relay|essential|git-accounts|git-clone|remote-browser|service-center|package-catalog|sprint-guard|sprint-proposal|sprint-github|sprint-remote)
   script=${1//-/_}
   shift

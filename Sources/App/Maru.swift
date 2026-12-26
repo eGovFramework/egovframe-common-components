@@ -43,6 +43,7 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
     let detail = ["ssh","ai","ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline","models","configure","assistants","security",
                    "git-accounts","remote-browser","git-clone","essential","package-catalog","service-center","relay",
                    "sprint-guard","sprint-proposal","sprint-github","sprint-remote",
+                   "policy-trial","operations-feed","book-press","circuit-lab","volume-desk","team-run","device-desk",
                    "capabilities","spaces","session-permissions","agent-hub","project-overview","project-trees","project-tasks","project-check","integrity","deliverables","doc-export"].contains(command)
     if detail { p.standardError = pipe }
     p.standardOutput = pipe
@@ -192,7 +193,8 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
         // A contextual tool can hand the same project to the next screen. Global pages end the chain.
         let contextual = ProjectSection.contains(route) || ToolArea.containing(route) != nil ||
             MenuGroup.agent.routes.contains(route) || MenuGroup.expertRoutes.contains(route) || MenuGroup.knowledgeRoutes.contains(route) ||
-            [23,WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue,WorkPage.sprint.rawValue].contains(route)
+            [23,WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue,WorkPage.sprint.rawValue,
+             WorkPage.circuitLab.rawValue,WorkPage.visualReview.rawValue,WorkPage.bookPress.rawValue].contains(route)
         let scope: Bool
         if route == WorkPage.macLLM.rawValue { scope = false }
         else if route == WorkPage.remoteLLM.rawValue || ToolArea.llm.routes.contains(route) { scope = true }
@@ -381,8 +383,8 @@ struct MenuGroup: Identifiable {
     static let agentAreas = [
         MenuGroup("실행과 세션","terminal",[7,WorkPage.spaces.rawValue,WorkPage.permissions.rawValue],
                   ["실행","Herdr 공간","세션 권한"]),
-        MenuGroup("모델과 협업","person.2",[20,WorkPage.usage.rawValue,WorkPage.cooperation.rawValue],
-                  ["모델 관리","구독 및 사용량","협업 및 자동 전환"]),
+        MenuGroup("모델과 협업","person.2",[20,WorkPage.usage.rawValue,WorkPage.cooperation.rawValue,WorkPage.teamRun.rawValue],
+                  ["모델 관리","구독 및 사용량","협업 및 자동 전환",WorkPage.teamRun.title]),
         MenuGroup("최적화와 평가","chart.bar",[26,27],["토큰 최적화","벤치마크"])
     ]
     static let agent = MenuGroup("에이전트","person.2",agentAreas.flatMap(\.routes),agentAreas.flatMap(\.labels),shortcut:"4")
@@ -394,7 +396,7 @@ struct MenuGroup: Identifiable {
         let llm = [WorkPage.macLLM.rawValue,WorkPage.remoteLLM.rawValue] + ToolArea.llm.routes
         let llmLabels = ["로컬 LLM","원격 LLM"] + ToolArea.llm.routes.map { ToolArea.llm.title+" "+pages[$0] }
         return [
-            .init("프로젝트","folder",[18,WorkPage.sprint.rawValue,WorkPage.remote.rawValue,6],["로컬 프로젝트","스프린트","원격 저장소","Git 계정"],shortcut:"1"),
+            .init("프로젝트","folder",[18,WorkPage.sprint.rawValue,WorkPage.remote.rawValue,6,WorkPage.circuitLab.rawValue,WorkPage.visualReview.rawValue,WorkPage.bookPress.rawValue],["로컬 프로젝트","스프린트","원격 저장소","Git 계정","회로·PCB","디자인","책 만들기"],shortcut:"1"),
             .init("개발/운영도구","hammer",tools,labels,shortcut:"2"),
             .init("LLM 환경","cpu",llm + agent.routes,llmLabels + agent.labels,shortcut:"3"),
             .init("전문가시스템","checkmark.seal",expertRoutes,expertRoutes.map { pages[$0] },shortcut:"9"),
@@ -402,10 +404,12 @@ struct MenuGroup: Identifiable {
         ]
     }()
     static let machine:[MenuGroup] = {
-        let management = [WorkPage.management.rawValue,10,WorkPage.macPreferences.rawValue,5,28,WorkPage.app.rawValue]
+        let management = [WorkPage.management.rawValue,10,WorkPage.macPreferences.rawValue,WorkPage.deviceDesk.rawValue,
+                          WorkPage.volumeDesk.rawValue,WorkPage.serviceHealth.rawValue,5,28,WorkPage.app.rawValue]
         return [
             .init("연결","network",[2,WorkPage.peers.rawValue,17,9,WorkPage.connectors.rawValue],["네트워크","WorkBench 기기","SSH 설정","업무 계정","외부 서비스"],shortcut:"5"),
-            .init("보안","lock.shield",[8,23,4,1,25],["보안","공급망","보고서","시스템",pages[25]],shortcut:"6"),
+            .init("보안","lock.shield",[8,WorkPage.protection.rawValue,WorkPage.incidentLog.rawValue,WorkPage.accessPolicy.rawValue,23,4,1,25],
+                  ["보안","보안공지·패치","로그·사건함","접근 정책","공급망","보고서","시스템",pages[25]],shortcut:"6"),
             .init("관리","slider.horizontal.3",management,management.map { pages[$0] },shortcut:"7")
         ]
     }()
@@ -430,6 +434,16 @@ struct MenuGroup: Identifiable {
         WorkPage.management.rawValue:"최근 변경 복구 기록 환경 구성 다시 확인",
         WorkPage.peers.rawValue:"기기 연결 동기화 서버 역할 태그 충돌 해결함 구성 이전 페어링",
         WorkPage.setup.rawValue:"새 Mac 시작 설정 마법사",
+        WorkPage.protection.rawValue:"CVE KISA NVD 공지 SBOM 취약점 패치",
+        WorkPage.incidentLog.rawValue:"syslog SA 감사 ntfy 이벤트 알림",
+        WorkPage.accessPolicy.rawValue:"IP 국가 CIDR 허용 차단",
+        WorkPage.deviceDesk.rawValue:"iPhone Android 모바일 공유 호스트 이름",
+        WorkPage.serviceHealth.rawValue:"서비스 상태 실행 최근 종료 기기 점검",
+        WorkPage.volumeDesk.rawValue:"rclone SCP SMB SSHFS macFUSE Restic Syncthing 스토리지 백업 동기화",
+        WorkPage.teamRun.rawValue:"마루 하루 Agensh 작업자 오케스트레이션",
+        WorkPage.circuitLab.rawValue:"KiCad ERC DRC 제조",
+        WorkPage.visualReview.rawValue:"시안 웹 포스터 브랜드",
+        WorkPage.bookPress.rawValue:"원고 출판 EPUB 전자책 PDF",
         25:"조직 정책 관리 감사",28:"원격 서버 도구 복원 복구",19:"환경 기준 개발 도구",WorkPage.execution.rawValue:"환경 기준 eGovFrame WAS DB",WorkPage.operations.rawValue:"환경 기준",WorkPage.llm.rawValue:"환경 기준 원격 SSH",
         WorkPage.monitor.rawValue:"Grafana Prometheus Uptime Kuma Beszel Loki Alloy Zabbix Alertmanager",WorkPage.notify.rawValue:"Mattermost ntfy Slack Teams Discord Telegram Matrix Element",
         WorkPage.remote.rawValue:"GitHub GitLab Clone 복제 Sourcetree 브랜치 커밋",5:"필수 저장소 연결 maru-workbench agent-workbench chezmoi-dotfiles",17:"SSH 인증키 공개키 키체인 GitHub GitLab",WorkPage.app.rawValue:"앱 관리 업데이트 이전 버전 복원 성능 진단 제거",
@@ -683,7 +697,10 @@ struct Board:View {
                     .background(Color(nsColor:.windowBackgroundColor))
                 Divider()
             }
-        if selected == WorkPage.peers.rawValue {
+        if let page = WorkPage(rawValue:selected), page.rawValue >= WorkPage.serviceHealth.rawValue {
+            RenewalWorkspace(page:page, sprint:sprint, project:m.projectPath)
+                .id(page).environment(\.workbenchRefresh,m.studioRefresh)
+        } else if selected == WorkPage.peers.rawValue {
             PeerWorkspace(sync:PeerSync.shared,store:sprint,projects:portfolio.snapshot?.projects ?? [],ops:ops,navigate:jump)
         } else if selected == 18 || ProjectSection.contains(selected) {
             projectContent
@@ -732,6 +749,7 @@ struct Board:View {
         } else {WorkbenchPalette(model:m,pins:pins)}
     }
     .environmentObject(sprint)
+    .task { await OperationsEvent.runScheduled(sprint) }
     .background {
         SprintReminderHost(store:sprint) {
             sprint.section = .today
