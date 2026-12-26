@@ -135,15 +135,31 @@ enum ActionCatalog {
         fileprivate struct Query {
             let tokens: [String]
             let compact: String
+            let words: Set<String>
 
             init(_ raw: String) {
                 let normalized = ActionCatalog.normalize(raw)
                 tokens = normalized.tokens
                 compact = normalized.compact
+                var forms = Set<String>()
+                func addWord(_ token: String) {
+                    guard forms.insert(token).inserted else { return }
+                    for suffix in ["은", "는", "이", "가", "을", "를", "에", "에서", "로", "으로", "와", "과", "도", "만", "의", "요"] where token.hasSuffix(suffix) {
+                        forms.insert(String(token.dropLast(suffix.count)))
+                    }
+                }
+                for token in tokens { addWord(token) }
+                if tokens.count > 1 { addWord(compact) }
+                words = forms
             }
 
-            // 영문 단서는 단어 단위로 맞춘다. 한글은 조사·어미가 붙어도 어간이 들어 있으면 일치한다.
-            func has(_ piece: Piece) -> Bool {
+            func matches(_ key: Key) -> Bool {
+                // 단서가 하나뿐이면 다른 단어에 우연히 포함된 부분 문자열은 근거가 아니다.
+                if key.pieces.count == 1 { return words.contains(key.pieces[0].text) }
+                return key.pieces.allSatisfy(has)
+            }
+
+            private func has(_ piece: Piece) -> Bool {
                 if piece.ascii {
                     for token in tokens {
                         if token == piece.text { return true }
@@ -200,7 +216,7 @@ enum ActionCatalog {
             for (position, item) in items.enumerated() {
                 var score = 0
                 var matched = [String]()
-                for key in item.keys where key.pieces.allSatisfy({ query.has($0) }) {
+                for key in item.keys where query.matches(key) {
                     score += key.weight
                     // 질의 전체가 단서와 같으면 가장 정확한 일치다.
                     if key.pieces.count == 1 && key.pieces[0].text == query.compact { score += 4 }

@@ -120,6 +120,14 @@ struct RenewalShellTests {
         }
     }
 
+    @Test func unrelatedWordFragmentsDoNotSuggestActions() {
+        #expect(MenuGroup.matches("자바없는메뉴").isEmpty)
+        #expect(MenuGroup.matches("가짜네트워크메뉴").isEmpty)
+        #expect(MenuGroup.matches("notfirewall").isEmpty)
+        #expect(MenuGroup.matches("자바를 바꾸고 싶어요").first == 11)
+        #expect(MenuGroup.matches("네트워크가 느려요").first == 2)
+    }
+
     @Test func inputVariantsReachTheSameAction() {
         let spaced = ActionCatalog.matches("네 트 워 크")
         #expect(spaced.first == 2)
