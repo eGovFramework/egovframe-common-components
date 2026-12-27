@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import unicodedata
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -243,6 +244,10 @@ def label(value):
     if isinstance(value,str) and re.fullmatch(r'[\w가-힣][\w가-힣 .(),/-]{0,95}',value) and not SENSITIVE.search(value):
         return value
     return ''
+
+
+def is_adr_index(rel):
+    return unicodedata.normalize('NFC',rel).lower() in ADR_INDEXES
 
 
 def stamped_path(rel, supply):
@@ -491,7 +496,7 @@ def collect(folder: Path) -> dict[str,list[str]]:
                 elif head=='ref: '+rel[5:]:
                     add('changes handover','Git HEAD '+text[:12],rel)
             continue
-        if low in ADR_INDEXES:
+        if name.endswith(MARKDOWN) and is_adr_index(rel):
             continue
         if ext in ('json','xml'):
             try:

@@ -506,12 +506,20 @@ def event(db,cfg,sid,data):
             return stale
         project = session['project']
         require(data['project']==project, '다른 프로젝트로 인계할 수 없습니다.')
-        reply = _route_event(db,cfg,sid,data,session,folder,project,scope)
+        if action=='memo':
+            require(session['checkpoint'] and data.get('role','lead')=='lead','인계 기록 저장을 먼저 켜세요.')
+            # Only the note and its receipt are authoritative, never caller-supplied routing or counters.
+            memo = dict(event='memo',goal=data['goal'])
+            if tracked:
+                memo.update(parent=parent,assignment=assignment,sequence=data['sequence'])
+            data,reply = memo,{'ok':True}
+        else:
+            reply = _route_event(db,cfg,sid,data,session,folder,project,scope)
         progress = observation(folder,session,data,reply) if tracked else None
         if action in ('check','rejected') or ('blocked' in reply and action!='failure'):
             if progress and not db.advance(sid,parent,assignment,data['sequence'],*progress):
                 return stale
-        elif action not in ('memo','subagent'):
+        elif action!='subagent':
             if tracked and not progress:
                 return reply  # A late retry report belongs to a superseded binding.
             route = None
@@ -531,10 +539,6 @@ def _route_event(db,cfg,sid,data,session,folder,project,scope):
     provider = scope['allowed'].get(selector)
     # The journal accepts native provider + model. Do not qualify a nested ID twice.
     delegations = folder/'delegations.json'
-    if action=='memo':
-        require(session['checkpoint'] and role=='lead','인계 기록 저장을 먼저 켜세요.')
-        db.record(sid,dict(event='memo',goal=data['goal']))
-        return {'ok':True}
     if action in ('record','tool','finish'):
         require(action!='record' or provider, '허용되지 않은 모델의 응답입니다.')
         db.check_result(data)

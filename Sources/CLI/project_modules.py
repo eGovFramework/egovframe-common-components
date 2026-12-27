@@ -1,5 +1,5 @@
 """Bounded, read-only repository discovery. Never evaluate workspace patterns or manifests."""
-from codecs import BOM_UTF8
+import ast
 from collections import deque
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
@@ -53,12 +53,38 @@ def python_test_tree(root, folder):
     return root.name == 'tests' or folder.is_relative_to(root/'tests')
 
 
-def _python_test_hook(path):
-    # A package can provide its entire suite without any test*.py files.
+def python_package_tests(source):
+    """Look for a package's own tests or exported hook without importing it."""
+    if b'load_tests' not in source and b'TestCase' not in source:
+        return False
     try:
-        with path.open('rb') as stream:
-            source = stream.read(524288).removeprefix(BOM_UTF8)
-            return bool(re.search(rb'(?m)^def[ \t]+load_tests[ \t]*\(', source))
+        body = ast.parse(source.decode('utf-8-sig')).body
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    bases = {'TestCase', 'IsolatedAsyncioTestCase'}
+    for node in body:
+        if isinstance(node, ast.FunctionDef) and node.name == 'load_tests':
+            return True
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                name = alias.asname or alias.name
+                if name == 'load_tests':
+                    return True
+                if alias.name in bases:
+                    bases.add(name)
+        if isinstance(node, ast.ClassDef):
+            for base in node.bases:
+                if ((isinstance(base, ast.Name) and base.id in bases)
+                        or (isinstance(base, ast.Attribute) and base.attr in bases)):
+                    return True
+    return False
+
+
+def _python_test_package(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            return python_package_tests(stream.read(524288))
     except OSError:
         return False
 
@@ -143,7 +169,7 @@ def discover(root, digest):
                 if (not owner.python_test and ext == '.py' and info.st_size and not name.startswith('.')
                         and (folder == owner.path or owner.python_tree or python_test_tree(owner.path, folder))
                         and (python_test_file(name) or
-                             (name == '__init__.py' and folder != root and _python_test_hook(path)))):
+                             (name == '__init__.py' and _python_test_package(path)))):
                     owner.python_test = str(path.relative_to(owner.path))
             if ext=='.jar':
                 jar = re.fullmatch(r'(.+?)-([0-9]+(?:\.[0-9]+)+)(?:[.-][\w.]+)?\.jar',name)

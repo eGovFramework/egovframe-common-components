@@ -1,3 +1,5 @@
+import hashlib
+import os
 from pathlib import Path
 import tempfile
 import unicodedata
@@ -18,6 +20,66 @@ class Checkpoints(unittest.TestCase):
         state = patch.object(memory.w,'STATE',home/'state'/'packages')
         state.start()
         self.addCleanup(state.stop)
+
+    def test_korean_spellings_share_memory_only_when_the_folder_is_the_same(self):
+        composed = self.first/'기억'
+        decomposed = Path(unicodedata.normalize('NFD',str(composed)))
+        composed.mkdir()
+        memory.status(composed,'enable')
+        token = memory.begin(composed,'agent','중단된 검사')
+        if not decomposed.exists():
+            decomposed.mkdir()
+        if composed.samefile(decomposed):
+            self.assertEqual(memory.status(decomposed),memory.status(composed))
+            self.assertEqual(memory.status(decomposed)['items'][0]['id'],token)
+            memory.begin(decomposed,'agent','이어서 검사')
+            self.assertEqual(memory.status(composed)['items'][0]['text'],'이어서 검사')
+            memory.status(decomposed,'disable')
+            self.assertFalse(memory.status(composed)['enabled'])
+            memory.status(decomposed,'enable')
+            self.assertEqual(memory.status(composed),dict(enabled=True,items=[]))
+        else:
+            self.assertFalse(memory.status(decomposed)['enabled'])
+            memory.status(decomposed,'enable')
+            memory.begin(decomposed,'agent','다른 폴더')
+            self.assertEqual(memory.status(composed)['items'][0]['id'],token)
+            memory.status(composed,'disable')
+            self.assertEqual(memory.status(decomposed)['items'][0]['text'],'다른 폴더')
+
+    def test_existing_memory_keys_work_from_either_spelling_and_clear_together(self):
+        composed = self.first/'기억'
+        decomposed = Path(unicodedata.normalize('NFD',str(composed)))
+        composed.mkdir()
+        if not decomposed.exists() or not composed.samefile(decomposed):
+            self.skipTest('정규화를 구분하는 파일 시스템')
+        directory = memory.w.STATE.parent/'space-memory'
+        directory.mkdir(mode=0o700,parents=True)
+        info = composed.stat()
+        item = dict(id='old',agent='agent',text='기존 요청',at=1,state='pending')
+        saved = dict(identity=[info.st_dev,info.st_ino],items={'agent':item},history={})
+        keys = [directory/(hashlib.sha256(os.fsencode(path)).hexdigest()+'.json')
+                for path in (composed,decomposed)]
+        for key,alias in zip(keys,(decomposed,composed)):
+            with self.subTest(alias=alias):
+                memory.relay.store(key,saved)
+                self.assertEqual(memory.status(alias),dict(enabled=True,items=[item]))
+                self.assertEqual(memory._location(alias)[0],key)
+                memory.begin(alias,'agent','이어서 작업')
+                self.assertEqual(memory.status(composed)['items'][0]['text'],'이어서 작업')
+                memory.status(decomposed,'disable')
+                self.assertFalse(memory.status(composed)['enabled'])
+        for key in keys:
+            memory.relay.store(key,saved)
+        memory.status(decomposed,'disable')
+        self.assertFalse(memory.status(composed)['enabled'])
+        self.assertFalse(any(key.exists() for key in keys))
+        memory.relay.store(keys[1],saved)
+        composed.rename(self.second/'이전 폴더')
+        composed.mkdir()
+        self.assertFalse(memory.status(composed)['enabled'])
+        memory.status(composed,'enable')
+        memory.status(decomposed,'disable')
+        self.assertEqual(memory.relay.read(keys[1]),saved)
 
     def test_stale_mobile_delete_preserves_newly_received_checkpoint(self):
         path = self.first

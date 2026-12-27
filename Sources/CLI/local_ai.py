@@ -4,6 +4,7 @@ import sqlite3
 import ipaddress
 import json
 import math
+import os
 from time import monotonic
 from pathlib import Path
 import re
@@ -531,17 +532,23 @@ def ask(base,data):
     return dict(model=selected,answer=answer)
 
 
-def catalog():
+def catalog(*,for_write=False):
     directory = HOME/".omp/agent"
     path = directory/"models.yml"
     require(not directory.is_symlink() and not directory.parent.is_symlink() and not path.is_symlink(),
             "omp 설정 링크는 변경하지 않습니다.")
     for other in ("models.yaml","models.json"):
         require(not (directory/other).exists(),"기존 omp 모델 설정을 확인하세요. 자동 변경을 중지했습니다.")
-    raw = runtime.read(path) if path.exists() else None
+    if not path.exists():
+        return None,{"providers":{}}
+    if for_write:
+        require(path.stat().st_mode & 0o222 and os.access(path,os.W_OK),
+                "models.yml 쓰기 권한이 없어 기존 설정을 보존했습니다.")
     try:
-        data = json.loads(raw) if raw is not None else {}
-    except ValueError:
+        # Listings may recover readable IDs, but a rewrite must never discard bytes or keys.
+        raw = runtime.read(path,errors="strict" if for_write else "replace",newline="")
+        data = json.loads(raw,object_pairs_hook=runtime.unique_object if for_write else None)
+    except (ValueError,RecursionError):
         raise ValueError("기존 models.yml은 JSON 호환 형식이 아니므로 보존했습니다.") from None
     require(isinstance(data,dict) and isinstance(data.setdefault("providers",{}),dict),"omp 설정 형식 확인 필요")
     return raw,data
@@ -549,7 +556,7 @@ def catalog():
 
 def save(raw,data):
     text = json.dumps(data,ensure_ascii=False,indent=2,allow_nan=False)+"\n"
-    require(len(text.encode())<=262144 and catalog()[0]==raw,"omp 설정 크기 또는 변경 여부 확인 필요")
+    require(len(text.encode())<=262144 and catalog(for_write=True)[0]==raw,"omp 설정 크기 또는 변경 여부 확인 필요")
     runtime.write(HOME/".omp/agent/models.yml",text)
 
 
@@ -623,7 +630,7 @@ def register(value,model,auth):
     base = current["base"]
     require(model in current["models"] and current["auth"] is auth,"모델 또는 인증 상태가 변경됐습니다. 다시 확인하세요.")
     name = provider(base)
-    raw,data = catalog()
+    raw,data = catalog(for_write=True)
     providers = data["providers"]
     models = []
     if name in providers:
@@ -638,7 +645,7 @@ def register(value,model,auth):
 
 
 def remove(name,previous):
-    raw,data = catalog()
+    raw,data = catalog(for_write=True)
     require(raw==previous and owned(name,data["providers"].get(name)),"설정이 변경되었습니다. 다시 확인하세요.")
     del data["providers"][name]
     save(raw,data)

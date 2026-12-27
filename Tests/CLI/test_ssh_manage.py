@@ -4,6 +4,67 @@ from unittest.mock import patch
 import ssh_manage as s
 
 
+class AuditHistory(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state=patch.object(s,'STATE',Path(tmp.name)/'access')
+        state.start()
+        self.addCleanup(state.stop)
+        self.path=s.STATE/'events.jsonl'
+
+    def record(self,fp):
+        row=['2026-02-01T02:03:04','create',fp,'ok','local']
+        return json.dumps(row,ensure_ascii=False).encode()+b'\n'
+
+    def test_latest_ten_before_and_after_large_history_and_append(self):
+        self.assertEqual(s.recent_events(),[])
+        self.assertFalse(s.STATE.exists())
+        s.STATE.mkdir()
+        tail=b''.join(self.record(str(n)) for n in range(12))
+        expected=[str(n) for n in reversed(range(2,12))]
+        for prefix in (b'',self.record('older')*5000):
+            self.path.write_bytes(prefix+tail)
+            self.assertEqual([r.split('\n')[-1] for r in s.recent_events()],expected)
+        self.assertGreater(self.path.stat().st_size,262196)
+        s.audit('unload','latest','failed','local')
+        rows=s.recent_events()
+        self.assertEqual([r.split('\n')[-1] for r in rows],['latest']+expected[:-1])
+        self.assertTrue(rows[0].endswith('에이전트 해제 · 실패\nlatest'))
+
+    def test_boundary_spanning_oversized_and_partial_entries_stay_separate(self):
+        s.audit('create','before','ok','local')
+        long_fp='지문'*12000
+        with self.path.open('ab') as out:
+            out.write(b'X'*300000+self.record('fake suffix'))
+            out.write(self.record(long_fp))
+            out.write(b'["unfinished"')
+        s.audit('unload','after','ok','local')
+        rows=s.recent_events()
+        self.assertEqual([r.split('\n')[-1] for r in rows],
+                         ['after','기록 형식을 확인하세요.',long_fp,'기록 형식을 확인하세요.','before'])
+
+    def test_linked_or_writable_history_is_not_read_or_modified(self):
+        s.audit('create','private','ok','local')
+        self.assertEqual(self.path.stat().st_mode & 0o077,0)
+        original=self.path.rename(s.STATE/'original')
+        data=original.read_bytes()
+        for kind in ('symlink','hardlink','writable'):
+            with self.subTest(kind=kind):
+                if kind=='symlink':
+                    self.path.symlink_to(original)
+                elif kind=='hardlink':
+                    s.os.link(original,self.path)
+                else:
+                    self.path.write_bytes(data)
+                    self.path.chmod(0o666)
+                self.assertEqual(s.recent_events(),[])
+                with self.assertRaises(ValueError):
+                    s.audit('create','unexpected','ok','local')
+                self.assertEqual(self.path.read_bytes(),data)
+                self.path.unlink()
+
+
 class Keys(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()

@@ -46,6 +46,65 @@ class Runtimes(unittest.TestCase):
         self.assertEqual(r.owned(self.root/".mise.local.toml"),{"node":"1.0"})
         self.assertFalse(r.GLOBAL.exists())
 
+    def test_project_restore_preserves_exact_original_or_absence(self):
+        self.tools["node@24"] = dict(name="node",id="node@24",version="24.0.0",default=False)
+        self.launcher(r.target(self.tools["node@24"])/"bin/node")
+        config = self.root/".mise.local.toml"
+        header = b"# Managed by MARU WorkBench\r\n[tools]\r\n"
+        for original in (None,header,header.replace(b"\r\n",b"\n"),
+                         header+b'node = "1.0"\r\n',header+b'java = "1.0"\n'):
+            with self.subTest(original=original):
+                if original is not None:
+                    config.write_bytes(original)
+                self.apply("project","node@24",self.root)
+                self.assertEqual(r.owned(config)["node"],"24.0.0")
+                self.apply("restore","all",self.root)
+                if original is None:
+                    self.assertFalse(config.exists())
+                else:
+                    self.assertEqual(config.read_bytes(),original)
+
+    def test_approval_protects_existence_and_exact_line_endings(self):
+        config = self.root/".mise.local.toml"
+        for replacement in (r.render({}),r.render({}).replace("\n","\r\n")):
+            token = r.change("project","node@1",self.root)["token"]
+            config.write_bytes(replacement.encode())
+            with self.assertRaisesRegex(ValueError,"변경"):
+                r.change("project","node@1",self.root,token)
+            self.assertEqual(config.read_bytes(),replacement.encode())
+        self.apply("project","node@1",self.root)
+        token = r.change("restore","all",self.root)["token"]
+        history = next(r.ROOT.glob("*.backup"))
+        backup = history.read_bytes()
+        current = config.read_bytes()
+        record = json.loads(backup)
+        for replacement in (r.render({}),None):
+            history.write_text(json.dumps(dict(record,beforeText=replacement)))
+            with self.assertRaisesRegex(ValueError,"변경"):
+                r.change("restore","all",self.root,token)
+            self.assertEqual(config.read_bytes(),current)
+        history.write_bytes(backup)
+        edited = current.replace(b"\n",b"\r\n")
+        config.write_bytes(edited)
+        for approval in (None,token):
+            with self.assertRaisesRegex(ValueError,"변경"):
+                r.change("restore","all",self.root,approval)
+            self.assertEqual(config.read_bytes(),edited)
+            self.assertEqual(history.read_bytes(),backup)
+
+    def test_legacy_backups_restore_saved_pins_or_remove_new_file(self):
+        config = self.root/".mise.local.toml"
+        history = r.ROOT/(r.digest(str(config))+".backup")
+        for before in ({},{"java":"1.0"}):
+            config.write_text(r.render({"node":"1.0"}))
+            r.write(history,json.dumps(dict(dest=str(config),project=r.project_identity(self.root),
+                                            before=before,after={"node":"1.0"})))
+            self.apply("restore","all",self.root)
+            if before:
+                self.assertEqual(config.read_text(),r.render(before))
+            else:
+                self.assertFalse(config.exists())
+
     def test_malformed_backup_rejects_plan_and_old_approval_without_writes(self):
         self.apply("project","node@1",self.root)
         config = self.root/".mise.local.toml"
@@ -55,7 +114,9 @@ class Runtimes(unittest.TestCase):
         valid = json.loads(history.read_text())
         for record in ([], {}, dict(valid,before=[]), dict(valid,before={"node":[]}),
                        dict(valid,before={"node":"../unsafe"}), dict(valid,after={"node":{}}),
-                       dict(valid,project=[[],0,None]), dict(valid,dest=[])):
+                       dict(valid,project=[[],0,None]), dict(valid,dest=[]),
+                       dict(valid,beforeText=[]), dict(valid,beforeText=r.render({"java":"1.0"})),
+                       dict(valid,beforeText=r.render({})+"[env]\nMALICIOUS = '1'\n")):
             with self.subTest(record=record):
                 content = json.dumps(record)
                 history.write_text(content)

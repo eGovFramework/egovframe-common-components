@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import tempfile
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -31,6 +32,16 @@ class Documents(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'검색어'):
                 self.call('search')
         self.assertIn('README.md:2',self.call('search',question='로그인')['text'])
+
+    def test_search_matches_both_korean_forms_and_quotes_the_original(self):
+        word = '한글검색어'
+        decomposed = unicodedata.normalize('NFD',word)
+        secret = unicodedata.normalize('NFD','비밀번호')
+        for source,query in ((word,decomposed),(decomposed,word)):
+            with self.subTest(source=source):
+                self.readme.write_text(f'# 소개\n{source} 원문\n{secret}={source}\n`{source}`\n')
+                self.assertEqual(self.call('search',question=query)['text'],f'README.md:2 · {source} 원문')
+                self.assertEqual(self.call('search',question='다른검색어')['text'],'검색 결과 없음')
 
     def test_keys_must_be_a_nonempty_list_of_distinct_catalog_names(self):
         for action in ('preview','export'):
@@ -75,6 +86,23 @@ class Documents(unittest.TestCase):
         refreshed = self.call('preview',keys=['requirements'])['docs'][0]['body']
         self.assertTrue(refreshed.endswith('사용자 추가\n'))
         self.assertEqual(refreshed.count('## 수집 근거'),1)
+
+    def test_diff_separates_unterminated_lines_and_saves_exact_bytes(self):
+        marker = '\\ 마지막 줄에 줄바꿈 없음'
+        self.readme.write_text('기존 한글')
+        for body,expected in [
+            ('수정 한글',['-기존 한글',marker,'+수정 한글',marker]),
+            ('수정 한글\n',['-수정 한글',marker,'+수정 한글']),
+            ('수정 한글',['-수정 한글','+수정 한글',marker]),
+        ]:
+            with self.subTest(body=body,expected=expected):
+                docs = self.call('read',path='README.md')['docs']
+                docs[0]['body'] = body
+                args = dict(docs=docs,version=self.call('list')['version'],state='작성 중')
+                preview = self.call('diff',**args)
+                self.assertEqual(preview['text'].splitlines()[3:],expected)
+                self.call('save',approval=preview['approval'],**args)
+                self.assertEqual(self.readme.read_bytes(),body.encode())
 
     def test_stale_batch_or_modified_approval_never_overwrites(self):
         docs = self.call('preview',keys=['readme','install'])['docs']
@@ -474,19 +502,29 @@ class Documents(unittest.TestCase):
     def test_adr_indexes_are_editable_but_not_decision_evidence(self):
         folder = self.project/'docs/adr'
         folder.mkdir(parents=True)
-        (folder/'001.md').write_text('# 저장소 선택\n')
-        for name in ('README.md','README.markdown','index.md','index.MARKDOWN','decisions.md','Decisions.markdown','adr.md'):
+        (folder/'001.md').write_text('# 저장소 선택\nREQ-801 결정 근거\n')
+        korean = '기술 결정 기록.md'
+        for name in ('README.md','README.markdown','index.md','index.MARKDOWN','decisions.md',
+                     'Decisions.markdown','adr.md',korean,unicodedata.normalize('NFD',korean)):
             with self.subTest(name=name):
                 path = folder/name
-                path.write_text('# 수동 목차\n')
-                doc = self.call('preview',keys=['adr'])['docs'][0]
+                path.write_text('# 수동 목차\nREQ-800 참조 대장\n')
+                drafts = self.call('preview',keys=['requirements','trace','adr'])['docs']
+                doc = drafts[-1]
                 self.assertEqual(doc['path'],'docs/adr/'+name)
-                self.assertTrue(doc['body'].startswith('# 수동 목차\n'))
+                self.assertTrue(doc['body'].startswith('# 수동 목차\nREQ-800 참조 대장\n'))
                 self.assertNotIn(doc['path'],doc['body'])
+                self.assertNotIn('수동 목차',doc['evidence'])
                 self.assertIn('저장소 선택 · docs/adr/001.md:1',doc['body'])
-                changes = d.knowledge.evidence(self.project)['08 변경 관리 대장']
+                evidence = d.knowledge.evidence(self.project)
+                changes = evidence['08 변경 관리 대장']
                 self.assertNotIn(doc['path'],changes)
                 self.assertIn('docs/adr/001.md',changes)
+                for text in (drafts[0]['body'],drafts[1]['body'],'\n'.join(evidence['01 요구사항 정의서']),
+                             '\n'.join(evidence['02 요구사항 추적표'])):
+                    self.assertNotIn('REQ-800',text)
+                    self.assertIn('REQ-801',text)
+                    self.assertIn('docs/adr/001.md:2',text)
                 path.unlink()
 
     def test_adr_and_export(self):

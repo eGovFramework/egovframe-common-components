@@ -130,6 +130,35 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                     '    self.assertEqual(value, 1)\n')
                 self.run_python(expected)
 
+    def test_parent_and_fixture_skips_do_not_certify_successful_subtests(self):
+        folder = self.python_project()
+        (folder/'test_skip.py').write_text(
+            'import unittest\nclass T(unittest.TestCase):\n'
+            ' def test_skip(self):\n  with self.subTest(): pass\n  self.skipTest("parent")\n'
+            ' def test_cleanup(self):\n  self.addCleanup(self.skipTest, "later")\n  with self.subTest(): pass\n'
+            'class U(unittest.TestCase):\n def test_teardown(self):\n  with self.subTest(): pass\n'
+            ' def tearDown(self): self.skipTest("later")\n')
+        self.run_python(5)
+        (folder/'test_ok.py').write_text('import unittest\nclass T(unittest.TestCase):\n def test_ok(self): pass\n')
+        self.run_python(0)
+
+    def test_hook_reselects_prefix_and_name_patterns_before_running(self):
+        folder = self.python_project()
+        case = ('import unittest\nclass T(unittest.TestCase):\n'
+                ' def test_a(self):\n  with open("seen","a") as f: f.write("a")\n'
+                ' def check_bad(self):\n  with open("seen","a") as f: f.write("b")\n  self.fail()\n')
+        for selector, action, expected, seen in [
+                ('testMethodPrefix = "check"', 'return loader.loadTestsFromTestCase(T)', 1, 'b'),
+                ('testMethodPrefix = "check"', 'tests.addTests(loader.loadTestsFromTestCase(T)); return tests', 1, 'ab'),
+                ('testNamePatterns = ["*.test_a"]', 'return loader.loadTestsFromTestCase(T)', 0, 'a')]:
+            with self.subTest(selector=selector, action=action):
+                extra = ' def test_bad(self): self.fail()\n' if 'testNamePatterns' in selector else ''
+                (folder/'test_one.py').write_text(case + extra + 'def load_tests(loader, tests, pattern):\n'
+                                                  f' loader.{selector}\n {action}\n')
+                self.run_python(expected)
+                self.assertEqual((folder/'seen').read_text(), seen)
+                (folder/'seen').unlink()
+
     def test_nested_skip_requires_a_reported_success(self):
         test = self.python_project()/'test_cases.py'
         source = ('import unittest\nclass T(unittest.TestCase):\n def test_values(self):\n'
@@ -205,6 +234,56 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             ' return tests\n')
         self.assertEqual(self.run_python(1)['module'], 'tests')
         self.assertEqual((tests/'seen').read_text(), 'hook')
+
+    def test_only_package_cases_or_imported_hooks_enable_approval_without_import(self):
+        root = self.python_project()
+        case = ('import unittest\nclass T(unittest.TestCase):\n'
+                ' def test_bad(self):\n  with open("seen","a") as f: f.write("bad")\n  self.fail()\n')
+        for folder in (root, root/'tests'):
+            folder.mkdir(exist_ok=True)
+            (folder/'run.py').write_text(case + 'def load_tests(loader, tests, pattern):\n'
+                                         ' return loader.loadTestsFromTestCase(T)\n')
+            for source in (case, 'from .run import load_tests\n'):
+                with self.subTest(folder=folder, source=source):
+                    init = folder/'__init__.py'
+                    init.write_text('with open("seen","a") as f: f.write("import")\n' + source)
+                    self.assertTrue(self.commands())
+                    self.assertFalse((root/'seen').exists())
+                    self.run_python(1)
+                    self.assertEqual((root/'seen').read_text(), 'importbad')
+                    (root/'seen').unlink()
+                    init.unlink()
+        (root/'test_empty.py').touch()
+        (root/'tests/__init__.py').write_text(case)
+        self.run_python(1)
+        self.assertEqual((root/'seen').read_text(), 'bad')
+
+    def test_overlapping_module_hook_patterns_select_failures_in_either_order(self):
+        root = self.python_project()
+        tests = root/'tests'
+        tests.mkdir()
+        case = ('import unittest\nclass T(unittest.TestCase):\n def test_case(self):\n'
+                '  with open("seen","a") as f: f.write("%s")\n')
+        (tests/'test_ok.py').write_text(case % 'o')
+        (tests/'test_shared_test.py').write_text(case % 's')
+        (tests/'test_hidden_test.py').write_text(case % 'x' + '  self.fail()\n'
+            'def load_tests(loader, tests, pattern): return unittest.TestSuite()\n')
+        (tests/'test_dual_test.py').write_text(case % 'b' + '  self.fail()\n'
+            'def load_tests(loader, tests, pattern):\n'
+            ' with open("patterns","a") as f: f.write(pattern+"\\n")\n'
+            ' return tests if pattern == "*_test.py" else unittest.TestSuite()\n')
+        for first, second in [('test*.py', '*_test.py'), ('*_test.py', 'test*.py')]:
+            with self.subTest(first=first):
+                (tests/'__init__.py').write_text(
+                    'def load_tests(loader, tests, pattern):\n'
+                    f' for pat in {(first, second, first)!r}:\n'
+                    '  tests.addTests(loader.discover("tests", pattern=pat, top_level_dir="."))\n'
+                    ' return tests\n')
+                self.run_python(1)
+                self.assertCountEqual((root/'seen').read_text(), 'osb')
+                self.assertEqual((root/'patterns').read_text().splitlines(), [first, second])
+                (root/'seen').unlink()
+                (root/'patterns').unlink()
 
     def test_package_patterns_filter_and_deduplicate_package_and_flat_tests(self):
         tests = self.python_project()/'tests'

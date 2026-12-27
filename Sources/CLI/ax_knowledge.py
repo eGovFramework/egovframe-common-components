@@ -6,9 +6,10 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import unicodedata
 import xml.etree.ElementTree as ET
 import ax_fleet
-from doc_evidence import ADR_INDEXES, MARKDOWN, REQ, markdown_lines
+from doc_evidence import MARKDOWN, REQ, is_adr_index, markdown_lines
 import network
 import ops
 import portfolio
@@ -55,9 +56,10 @@ def documents(folder):
 def matching_lines(folder,words):
     for path,text in documents(folder):
         for idx,line in markdown_lines(text.splitlines()):
-            if SENSITIVE.search(line):
+            normalized = unicodedata.normalize("NFC",line)
+            if SENSITIVE.search(line) or (normalized!=line and SENSITIVE.search(normalized)):
                 continue
-            folded = line.casefold()
+            folded = normalized.casefold()
             hits = sum(term in folded for term in words)
             if hits:
                 yield -hits,path,idx,line.strip()[:180]
@@ -65,7 +67,7 @@ def matching_lines(folder,words):
 
 def retrieve(folder,query):
     require(isinstance(query,str) and len(query)<=160,"검색어는 160자 이내의 문자열로 입력하세요.")
-    words = set(query.casefold().split())
+    words = set(unicodedata.normalize("NFC",query).casefold().split())
     require(words and len(words)<=12,"검색어는 1~12단어로 입력하세요.")
     found = heapq.nsmallest(10,matching_lines(folder,words))
     return "\n".join(f"{path}:{i} · {text}" for _,path,i,text in found)
@@ -95,7 +97,7 @@ def adr(folder,title):
 
 
 def evidence(folder):
-    docs = [doc for doc in documents(folder) if doc[0].lower() not in ADR_INDEXES]
+    docs = [doc for doc in documents(folder) if not is_adr_index(doc[0])]
     reqs,tests,apis,tables,programs = [],[],[],[],[]
     for path,text in docs:
         for i,line in markdown_lines(text.splitlines()):

@@ -12,8 +12,10 @@ from workbench import require
 
 def observation(folder, session, event, reply):
     kind = event['event']
-    if kind in ('subagent','memo'):
+    if kind == 'subagent':
         return  # A definition is not a running child.
+    if kind == 'memo':
+        return 'memo', 'lead', session['model'], None
     parent, assignment = event['parent'], event['assignment']
     role = reply.get('role',event.get('role','lead'))
     if assignment == parent:

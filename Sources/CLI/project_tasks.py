@@ -17,6 +17,7 @@ import network
 import portfolio
 import runtime
 import workbench as w
+from doc_evidence import markdown_lines
 from workbench import require
 
 SKIP = {'node_modules', 'vendor', 'build', 'dist', 'target', 'out', 'bin', 'obj', 'pods',
@@ -24,12 +25,15 @@ SKIP = {'node_modules', 'vendor', 'build', 'dist', 'target', 'out', 'bin', 'obj'
 SOURCE = set('swift m mm c cc cpp cxx h hpp cs java kt kts scala groovy gradle go rs py rb php js jsx ts tsx mjs cjs vue svelte dart css scss sql html xml sh zsh bash fish ps1 lua r ex exs erl hs clj fs pl yaml yml toml'.split())
 MARKER = re.compile(r'(?:/[/\*]|\#|--|<!--|^\s*\*)\s*@?(TODO|FIXME|HACK)\b', re.I)
 BOX = re.compile(r'^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?\[([ xX])\]\s+(.+)')
-FENCE = re.compile(r'^\s*(`{3,}|~{3,})')
 STATUSES = ('대기', '진행 중', '보류', '완료')
 
 
 def row(key, source, title, status, detail='', closed=False, kind='작업'):
     return dict(id=key, kind=kind, source=source, title=title, status=status, detail=detail, closed=closed)
+
+
+def _stored_rows(items, source):
+    return [row(i['id'], source, i['title'], i['status'], closed=i['status']=='완료') for i in items]
 
 
 _CHANGED = '프로젝트 폴더 또는 작업 목록이 바뀌었습니다. 새로고침 후 다시 수정하세요.'
@@ -145,7 +149,7 @@ def recovery(folder, request, approve):
     require(not legacy.is_symlink() and not backup.is_symlink(), '이전 작업 기록 경로를 확인하세요.')
     if not approve:
         _, old, token = _recovery_snapshot(path, legacy, backup, request)
-        rows = [row(i['id'], '이전 버전', i['title'], i['status']) for i in old]
+        rows = _stored_rows(old, '이전 버전')
         return dict(rows=rows, notes=[], revision=token, repo='')
 
     # Serialize with old clients and other recovery targets before locking the destination.
@@ -228,20 +232,14 @@ def branch_tasks(folder):
 
 
 def _matches(text, markdown):
-    fence = ''
+    if markdown and '[' not in text:
+        return
     lines = text.splitlines()
-    for number, line in enumerate(lines, 1):
+    numbered = markdown_lines(lines) if markdown else enumerate(lines, 1)
+    for number, line in numbered:
         if markdown:
-            delim = FENCE.match(line)
-            if delim:
-                if not fence:
-                    fence = delim[1]
-                elif delim[1].startswith(fence) and not line[delim.end():].strip():
-                    fence = ''
-                continue
-            if fence:
-                continue
-            match = BOX.match(line)
+            # Filter by prose, but keep inline code and formatting in the original task title.
+            match = BOX.match(lines[number-1])
             if not match:
                 continue
             closed = match[1] != ' '
@@ -380,7 +378,7 @@ def scan(folder, notes, project):
         return _scan(folder, notes, {}, {})
     try:
         # Bump the key version for changes to parsing or cached record format.
-        name = hashlib.sha256(('v4:'+project).encode()).hexdigest()+'.json'
+        name = hashlib.sha256(('v5:'+project).encode()).hexdigest()+'.json'
         previous = _read_index(fd, name)
         current = {}
         result = _scan(folder, notes, previous, current)
@@ -492,7 +490,7 @@ def local_tasks(folder, expected=None):
         return dict(rows=[], notes=['프로젝트 폴더에 접근할 수 없습니다.'], revision='', repo='')
     require(expected is None or expected == path, _CHANGED)
     items, revision = _read_state(path)
-    rows = [row(i['id'], 'MARU', i['title'], i['status'], closed=i['status']=='완료') for i in items]
+    rows = _stored_rows(items, 'MARU')
     notes = []
     legacy = _legacy_path(folder)
     if legacy.exists() or legacy.is_symlink():

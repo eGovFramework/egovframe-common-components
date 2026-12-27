@@ -1,5 +1,5 @@
 """Run approved unittest discovery from the module directory, never from the bundle."""
-import importlib
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -48,30 +48,83 @@ class ProjectLoader(unittest.TestLoader):
     suiteClass = DiscoveredSuite
     manifests = MANIFESTS
 
-    def __init__(self, test_tree):
+    def __init__(self, test_tree, root=None):
         super().__init__()
-        self.root = Path.cwd()
+        self.root = root or Path.cwd()
         self.test_tree = test_tree
+        self.package = None
+        self.files = {}
         self.loaded = {}
-        self.packages = {}
         self.cases = {}
 
     def suite(self, start, top_level_dir, patterns):
-        return unittest.TestSuite(self.discover(start, pattern or DefaultPattern('*.py'), top_level_dir)
-                                  for pattern in patterns or ('',))
+        init = self.root/'__init__.py'
+        if ((top_level_dir is None or os.path.abspath(top_level_dir) == str(self.root))
+                and not init.is_symlink() and init.is_file()):
+            name = self.root.name
+            self.package = name if name.isidentifier() and name not in sys.modules else '_maru_module'
+        suite = unittest.TestSuite(self.discover(start, pattern or DefaultPattern('*.py'), top_level_dir)
+                                   for pattern in patterns or ('',))
+        self._deduplicate(suite, set())
+        self.cases.clear()
+        return suite
+
+    def _get_name_from_path(self, path):
+        name = super()._get_name_from_path(path)
+        if not self.package:
+            return name
+        return self.package if name == '.' else self.package + '.' + name
+
+    def _get_module_from_name(self, name):
+        if name != self.package or name in sys.modules:
+            return super()._get_module_from_name(name)
+        # Import the selected root as a package without exposing its parent.
+        spec = importlib.util.spec_from_file_location(name, self.root/'__init__.py')
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
 
     @staticmethod
     def _excluded_dir(path):
-        return path.name in SKIP or path.name.lower() in EXAMPLES or os.path.lexists(path/'.git')
+        return (path.name in SKIP or path.name.lower() in EXAMPLES or os.path.lexists(path/'.git')
+                or (path/'__init__.py').is_symlink())
 
     def _module_marker(self, entry):
         return entry.name in self.manifests and entry.is_file(follow_symlinks=False)
 
     def loadTestsFromTestCase(self, testCaseClass):
-        # Different patterns can each return the package's own standard tests.
-        if testCaseClass not in self.cases:
-            self.cases[testCaseClass] = super().loadTestsFromTestCase(testCaseClass)
-        return self.cases[testCaseClass]
+        # Hooks can change selectors and flatten the returned suite with addTests.
+        # Let unittest select afresh and remember only loader-created instances.
+        tests = super().loadTestsFromTestCase(testCaseClass)
+        for test in tests:
+            self.cases[id(test)] = test
+        return tests
+
+    def _deduplicate(self, suite, seen):
+        # Only retained discoveries count. Leave custom suites and parameterized
+        # cases supplied directly by hooks alone, even if their test IDs match.
+        kept = 0
+        for index, test in enumerate(suite):
+            if id(test) in self.cases:
+                key = type(test), test._testMethodName
+                if key in seen:
+                    continue
+                seen.add(key)
+            elif type(test) in (unittest.TestSuite, DiscoveredSuite):
+                if id(test) in seen:
+                    continue
+                seen.add(id(test))
+                self._deduplicate(test, seen)
+            if kept != index:
+                suite._tests[kept] = test
+            kept += 1
+        del suite._tests[kept:]
+
+    def _selection(self, full_path, pattern):
+        names = self.testNamePatterns
+        return (full_path, type(pattern), pattern, self.testMethodPrefix,
+                None if names is None else tuple(names))
 
     def _matches(self, name, full_path, pattern):
         if isinstance(pattern, DefaultPattern):
@@ -82,11 +135,11 @@ class ProjectLoader(unittest.TestLoader):
     def _package(self, full_path, pattern, *args, **kwargs):
         # A nested load_tests can forward its pattern to discover. Only reuse
         # its decision for that pattern, not for every visit to the package.
-        key = full_path, type(pattern), pattern
-        if key not in self.packages:
+        key = self._selection(full_path, pattern)
+        if key not in self.loaded:
             tests, recurse = super()._find_test_path(full_path, pattern, *args, **kwargs)
-            self.packages[key] = DiscoveredSuite.once(tests), recurse
-        return self.packages[key]
+            self.loaded[key] = DiscoveredSuite.once(tests), recurse
+        return self.loaded[key]
 
     def _find_test_path(self, full_path, pattern, *args, **kwargs):
         path = Path(full_path)
@@ -119,20 +172,33 @@ class ProjectLoader(unittest.TestLoader):
             return self._package(full_path, pattern, *args, **kwargs)
         if not self._matches(path.name, full_path, pattern) or not path.is_file():
             return None, False
-        if full_path not in self.loaded:
-            self.loaded[full_path] = DiscoveredSuite.once(self._file_tests(path, full_path, pattern))
-        return self.loaded[full_path], False
+        return self._file_tests(path, full_path, pattern)
 
     def _file_tests(self, path, full_path, pattern):
+        # An import (including a skip or error) belongs to the file. A hook's
+        # decision belongs to a specific pattern and set of method selectors.
+        if full_path not in self.files:
+            self.files[full_path] = self._import_file(path, full_path)
+        module, failure = self.files[full_path]
+        if module is None:
+            return failure, False
+        key = self._selection(full_path, pattern)
+        if key not in self.loaded:
+            tests = self.loadTestsFromModule(module, pattern=pattern)
+            self.loaded[key] = DiscoveredSuite.once(tests), False
+        return self.loaded[key]
+
+    def _import_file(self, path, full_path):
         # unittest's filename prefilter rejects Unicode-leading module names.
         name = self._get_name_from_path(full_path)
         try:
             module = importlib.import_module(name)
         except unittest.SkipTest as exc:
-            return unittest.FunctionTestCase(unittest.skip(str(exc))(lambda: None))
+            skip = unittest.FunctionTestCase(unittest.skip(str(exc))(lambda: None))
+            return None, self.suiteClass((skip,))
         if not path.samefile(module.__file__):
             raise ImportError(f'다른 경로의 모듈입니다: {name}')
-        return self.loadTestsFromModule(module, pattern=pattern)
+        return module, None
 
 
 class ProjectResult(unittest.TextTestResult):
@@ -142,14 +208,31 @@ class ProjectResult(unittest.TextTestResult):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.flat = {}
+        self.parent = None
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.parent = test
+        self.subtest_passed = False
+
+    def stopTest(self, test):
+        if self.parent is test and self.subtest_passed:
+            self.passed = True
+        self.parent = None
+        super().stopTest(test)
 
     def addSuccess(self, test):
         self.passed = True
         super().addSuccess(test)
 
+    def addSkip(self, test, reason):
+        if test is self.parent:
+            self.parent = None
+        super().addSkip(test, reason)
+
     def addSubTest(self, test, subtest, err):
         if err is None:
-            self.passed = True
+            self.subtest_passed = True
         super().addSubTest(test, subtest, err)
 
 

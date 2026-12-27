@@ -87,6 +87,134 @@ class SheetUnittestTests(unittest.TestCase):
         ''')
         self.invoke(1, (1, 3, 1))
 
+    def test_parent_skip_outweighs_a_passed_subtest_but_not_a_failure(self):
+        self.put('test_skips.py', '''
+            import unittest
+            class Parent(unittest.TestCase):
+                def test_parent(self):
+                    with self.subTest(): pass
+                    self.skipTest('parent')
+                def test_cleanup(self):
+                    self.addCleanup(self.skipTest, 'cleanup')
+                    with self.subTest(): pass
+            class Teardown(unittest.TestCase):
+                def test_teardown(self):
+                    with self.subTest(): pass
+                def tearDown(self): self.skipTest('teardown')
+        ''')
+        self.invoke(5, (0, 0, 3))
+        self.put('test_ok.py', 'import unittest\nclass T(unittest.TestCase):\n def test_ok(self): pass')
+        self.invoke(0, (1, 0, 3))
+        self.put('test_failure.py', '''
+            import unittest
+            class T(unittest.TestCase):
+                def test_failure(self):
+                    with self.subTest(): self.fail()
+                    self.skipTest('parent')
+        ''')
+        self.invoke(1, (1, 1, 3))
+
+    def test_hook_reloads_the_class_with_its_own_selection(self):
+        for action, code, counts in [
+                ("loader.testMethodPrefix = 'check'; return loader.loadTestsFromTestCase(T)", 1, (0, 1, 0)),
+                ("loader.testMethodPrefix = 'check'; tests.addTests(loader.loadTestsFromTestCase(T)); return tests",
+                 1, (1, 1, 0)),
+                ("loader.testNamePatterns = ['*.test_a']; return loader.loadTestsFromTestCase(T)", 0, (1, 0, 0))]:
+            with self.subTest(action=action):
+                extra = 'def test_bad(self): self.fail()' if 'testNamePatterns' in action else ''
+                self.put('test_one.py', f'''
+                    import unittest
+                    class T(unittest.TestCase):
+                        def test_a(self): pass
+                        def check_bad(self): self.fail()
+                        {extra}
+                    def load_tests(loader, tests, pattern):
+                        {action}
+                ''')
+                self.invoke(code, counts)
+
+    def test_repeated_discovery_snapshots_name_filters_and_keeps_only_returned_cases(self):
+        self.put('tests/__init__.py', '''
+            def load_tests(loader, tests, pattern):
+                loader.discover('tests', pattern='test*.py', top_level_dir='.')
+                loader.testNamePatterns = []
+                for names in ([], ['*.test_a'], ['*.test_a', '*.test_b']):
+                    loader.testNamePatterns[:] = names
+                    tests.addTests(loader.discover('tests', pattern='test*.py', top_level_dir='.'))
+                return tests
+        ''')
+        self.put('tests/test_selected.py', '''
+            import unittest
+            class T(unittest.TestCase):
+                def test_a(self): pass
+                def test_b(self): pass
+                def test_bad(self): self.fail()
+        ''')
+        self.invoke(0, (2, 0, 0))
+
+    def test_overlapping_patterns_respect_module_hooks_and_do_not_merge_custom_cases(self):
+        self.put('tests/test_dual_test.py', '''
+            import unittest
+            class T(unittest.TestCase):
+                def test_bad(self): self.fail()
+            def load_tests(loader, tests, pattern):
+                return tests if pattern == '*_test.py' else unittest.TestSuite()
+        ''')
+        self.put('tests/test_shared_test.py', '''
+            import unittest
+            class T(unittest.TestCase):
+                def test_once(self): pass
+        ''')
+        self.put('tests/test_custom_test.py', '''
+            import unittest
+            class T(unittest.TestCase):
+                def test_filtered(self): self.fail()
+                def check(self): self.assertIn(self.value, ('test*.py', '*_test.py'))
+            def load_tests(loader, tests, pattern):
+                case = T('check')
+                case.value = pattern
+                return unittest.TestSuite([case])
+        ''')
+        for first, second in [('test*.py', '*_test.py'), ('*_test.py', 'test*.py')]:
+            with self.subTest(first=first):
+                self.put('tests/__init__.py', f'''
+                    def load_tests(loader, tests, pattern):
+                        for pat in {(first, second, first)!r}:
+                            tests.addTests(loader.discover('tests', pattern=pat, top_level_dir='.'))
+                        return tests
+                ''')
+                self.invoke(1, (3, 1, 0))
+
+    def test_overlapping_patterns_report_a_module_skip_or_import_error_once(self):
+        self.put('tests/__init__.py', '''
+            def load_tests(loader, tests, pattern):
+                for pat in ('test*.py', '*_test.py'):
+                    tests.addTests(loader.discover('tests', pattern=pat, top_level_dir='.'))
+                return tests
+        ''')
+        self.put('tests/test_skip_test.py', 'import unittest\nraise unittest.SkipTest("skip")')
+        self.put('tests/test_error_test.py', 'raise RuntimeError("import")')
+        self.invoke(1, (0, 1, 1))
+
+    def test_package_only_cases_and_imported_hooks_run_without_a_filename_match(self):
+        self.put('tests/__init__.py', '''
+            import unittest
+            class T(unittest.TestCase):
+                def test_bad(self): self.fail()
+        ''')
+        self.invoke(1, (0, 1, 0))
+        self.put('tests/run.py', '''
+            import unittest
+            class T(unittest.TestCase):
+                def test_ok(self): pass
+            def load_tests(loader, tests, pattern):
+                return loader.loadTestsFromTestCase(T)
+        ''')
+        self.put('tests/__init__.py', 'from .run import load_tests')
+        self.invoke(0, (1, 0, 0))
+        self.put('test_empty.py')
+        self.invoke(0, (1, 0, 0))
+
     def test_failed_import_load_hook_and_fixtures_do_not_mask_other_results(self):
         self.put('test_bad.py', 'raise ImportError("private detail")')
         self.put('test_hook.py', 'def load_tests(loader, tests, pattern): raise ValueError()')

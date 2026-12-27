@@ -113,6 +113,59 @@ class RelayTimeline(unittest.TestCase):
         self.assertEqual((totals['runs'],totals['input'],totals['estimated']),(1,8,0.125))
         self.assertEqual(totals['models'][0]['input'],8)
 
+    def test_memo_replays_cannot_revert_edits_resurrect_deletions_or_close_the_run(self):
+        self.launch()
+        self.emit('tool',1,name='bash',phase='before',unsafe=True)
+        tool, = self.runs()[0]['agents']
+        self.emit('memo',2,goal='이전 메모')
+        self.emit('memo',3,goal='새 메모',approved=True,summary='무시할 값')
+        for seq in (2,3):
+            self.assertIn('blocked',self.emit('memo',seq,goal='이전 메모'))
+        self.assertEqual(self.db.get(self.sid)['memoGoal'],'새 메모')
+        self.assertEqual(self.db.sessions()[0]['summary'],'새 메모')
+        self.assertIn('새 메모',self.db.context(self.sid))
+        self.assertIn('blocked',self.emit('tool',3,name='bash',phase='after',unsafe=True))
+        self.assertIn('blocked',self.emit('finish',2,state='completed'))
+        self.assertTrue(self.db.get(self.sid)['unsafe'])
+        self.assertEqual(self.db.get(self.sid)['approvals'],1)
+        self.emit('memo',4,goal='')
+        self.db = relay.Journal(relay.ROOT/'sessions.sqlite3')
+        self.assertIn('blocked',self.emit('memo',3,goal='새 메모'))
+        self.assertNotIn('새 메모',self.db.context(self.sid))
+        self.assertEqual(self.db.get(self.sid)['memoGoal'],'')
+        agent, = self.runs()[0]['agents']
+        self.assertEqual(agent,dict(tool,sequence=4))
+        with self.db._db(True) as db:
+            db.execute('UPDATE assignments SET sequence=1 WHERE parent=?',(self.parent,))
+        self.assertIn('blocked',self.emit('memo',4,goal='되살리지 않기'))
+        with self.assertRaisesRegex(ValueError,'인계 메모'):
+            self.emit('memo',5,goal='password=synthetic')
+        self.assertTrue(self.emit('memo',5,goal='다음 메모')['ok'])
+        self.emit('tool',6,name='bash',phase='after',unsafe=True)
+        self.assertFalse(self.db.get(self.sid)['unsafe'])
+        self.assertIn('blocked',self.emit('memo',6,goal=''))
+        provider,model = self.db.get(self.sid)['model'].split('/',1)
+        self.emit('record',7,provider=provider,model=model,outcome='success',input=12)
+        self.emit('memo',8,goal='확정 메모')
+        self.emit('finish',9,outcome='success')
+        for seq in (5,10):
+            self.assertIn('blocked',self.emit('memo',seq,goal=''))
+        final = self.db.get(self.sid)
+        self.assertEqual((final['state'],final['memoGoal']),('completed','확정 메모'))
+        self.assertEqual(sum(row['input'] for row in self.db.metrics()),12)
+
+    def test_memo_clock_is_local_to_its_launch(self):
+        first = self.launch()
+        sid = self.sid
+        self.emit('memo',40,goal='첫 번째 실행')
+        second = self.launch()
+        self.assertNotEqual(first,second)
+        self.assertTrue(self.emit('memo',1,goal='다른 실행')['ok'])
+        self.assertEqual(self.db.get(sid)['memoGoal'],'첫 번째 실행')
+        self.assertEqual(self.db.get(self.sid)['memoGoal'],'다른 실행')
+        self.assertEqual(self.db.handoff(first)['agents'][0]['sequence'],40)
+        self.assertEqual(self.db.handoff(second)['agents'][0]['sequence'],1)
+
     def test_damaged_cursor_uses_retained_stages_without_replaying_or_losing_finish(self):
         self.launch()
         fields = self.worker()

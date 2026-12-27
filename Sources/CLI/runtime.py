@@ -121,10 +121,17 @@ def uninstall(tool):
     receipt(tool).unlink()
 
 
-def read(path, *, errors="replace"):
+def read(path, *, errors="replace", newline=None):
     if path.is_file() and not path.is_symlink() and path.stat().st_size <= 262144:
-        return path.read_text(errors=errors)
+        with path.open(encoding="utf-8",errors=errors,newline=newline) as src:
+            return src.read()
     return ""
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    require(len(obj)==len(pairs),"중복된 설정 항목입니다.")
+    return obj
 
 
 def matches(name, requested, version):
@@ -298,14 +305,25 @@ def render(values):
     return HEADER+"\n[tools]\n"+"".join(f'{k} = "{v}"\n' for k,v in sorted(values.items()))
 
 
-def owned(path):
-    require(not path.is_symlink(),"심볼릭 링크 보호")
-    if not path.exists():
+def _managed_pins(text,error):
+    if text is None:
         return {}
-    text = read(path)
+    require(isinstance(text,str),error)
+    # Validate the same universal-newline form as before, never the backup payload verbatim.
+    text = text.replace("\r\n","\n").replace("\r","\n")
     values = dict(re.findall(r'^([a-z]+) = "('+PIN+r')"$',text,re.M))
-    require(set(values)<=set(TOOLS) and text==render(values),"기존 설정 보호 · "+str(path))
+    require(set(values)<=set(TOOLS) and text==render(values),error)
     return values
+
+
+def _settings(path):
+    require(not path.is_symlink(),"심볼릭 링크 보호")
+    text = read(path,newline="") if path.exists() else None
+    return _managed_pins(text,"기존 설정 보호 · "+str(path)),text
+
+
+def owned(path):
+    return _settings(path)[0]
 
 
 def current():
@@ -428,7 +446,7 @@ def read_backup(path):
     error = "런타임 백업을 확인하세요."
     require(not path.is_symlink() and path.is_file(), error)
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = json.loads(path.read_text(encoding="utf-8"),object_pairs_hook=unique_object)
     except (OSError, ValueError, RecursionError) as exc:
         raise ValueError(error) from exc
     require(isinstance(record, dict) and "project" in record, error)
@@ -446,6 +464,11 @@ def read_backup(path):
         values = record.get(key)
         require(isinstance(values, dict) and set(values) <= set(TOOLS)
                 and all(isinstance(v, str) and re.fullmatch(PIN, v) for v in values.values()), error)
+    if "beforeText" in record:
+        require(_managed_pins(record["beforeText"],error)==record["before"],error)
+    else:
+        # Older backups represented both a missing file and an empty table as {}.
+        record["beforeText"] = render(record["before"]) if record["before"] else None
     return record
 
 
@@ -466,21 +489,24 @@ def change(action,ident,folder,token=None):
     else:
         require(ident=="all","all 지정 필요")
     before = after = None
+    before_text = after_text = None
     if action in ("project","default","defaults","restore"):
-        before = owned(dest)
-        after = before.copy()
+        before,before_text = _settings(dest)
         if action=="restore":
             require(history.is_file(),"복원할 기록이 없습니다.")
             record = read_backup(history)
-            require(record["project"]==project and before==record["after"] and record["dest"]==str(dest),
+            require(record["project"]==project and before_text==render(record["after"]) and record["dest"]==str(dest),
                     "변경된 프로젝트 또는 설정 보호")
             after = record["before"]
+            after_text = record["beforeText"]
             # Restores check the exact saved versions, even if no longer in the catalog.
             batch = [dict(name=name,version=version) for name,version in after.items()]
         else:
             if folder:
                 require(not (folder/"mise.local.toml").exists(),"기존 mise.local.toml 보호")
+            after = before.copy()
             after.update({t["name"]:t["version"] for t in batch})
+            after_text = render(after)
     missing = [t for t in batch if not has_runtime(t["name"],target(t))]
     if action=="restore":
         require(not missing,"복원할 버전의 실행 파일을 확인할 수 없습니다. 설치 상태를 확인하세요.")
@@ -517,7 +543,7 @@ def change(action,ident,folder,token=None):
     if folder and after:
         preview.append("팀 저장소에 커밋하지 말고 신뢰할 수 있는 설정만 승인하세요.")
     installed = [w.fingerprint(target(t)) for t in batch if t not in missing]
-    state = digest([preview,batch,before,after,active,str(dest),project,installed])
+    state = digest([preview,batch,before_text,after_text,active,str(dest),project,installed])
     if token is None:
         return dict(token=state,message="\n".join(preview))
     require(token==state,"상태가 변경되었습니다. 다시 확인하세요.")
@@ -531,11 +557,12 @@ def change(action,ident,folder,token=None):
         if after is not None:
             if folder:
                 require(project_identity(folder)==project,"프로젝트 폴더 변경 감지")
-            require(owned(dest)==before,"설정 변경 감지")
+            require(_settings(dest)[1]==before_text,"설정 변경 감지")
             if action!="restore":
-                write(history,json.dumps(dict(dest=str(dest),project=project,before=before,after=after)))
-            if after:
-                write(dest,render(after))
+                write(history,json.dumps(dict(dest=str(dest),project=project,before=before,after=after,
+                                              beforeText=before_text)))
+            if after_text is not None:
+                write(dest,after_text)
             else:
                 dest.unlink()
             if action=="restore":

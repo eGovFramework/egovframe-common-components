@@ -48,6 +48,11 @@ def _comparison_text(text):
     return unicodedata.normalize('NFC', text.replace('\r\n', '\n').replace('\r', '\n'))
 
 
+def _fixed_length(text):
+    # Count composed Korean syllables without rewriting EPUB or Core Text content.
+    return len(unicodedata.normalize('NFC', text))
+
+
 def _token_key(match):
     return unicodedata.normalize('NFC', match[2]) if match else None
 
@@ -116,6 +121,7 @@ def compile_book(book, cover):
     placements = {}
     for c, chapter in enumerate(chapters, 1):
         require(chapter['title'].strip() and chapter['sections'], '장 제목과 절이 필요합니다.')
+        chapter_fits = not fixed or _fixed_length(chapter['title']) <= 14
         for s, section in enumerate(chapter['sections'], 1):
             key, body = unicodedata.normalize('NFC', section['key']), section['body']
             require(re.fullmatch(r'[\w-]+', section['key']) and key not in refs and key not in targets, '중복 또는 잘못된 절 키: '+section['key'])
@@ -125,7 +131,8 @@ def compile_book(book, cover):
             require(not re.search(r'\[[@^]', TOKEN.sub('', body)), '참조 형식 오류: '+section['key'])
             if fixed:
                 image = _token_key(TOKEN.fullmatch(body.strip()))
-                require(refs.get(image, {}).get('kind') == '그림' and len(chapter['title']) <= 14 and len(section['title']) <= 14 and len(refs[image]['text']) <= 32,
+                require(refs.get(image, {}).get('kind') == '그림' and chapter_fits
+                        and _fixed_length(section['title']) <= 14 and _fixed_length(refs[image]['text']) <= 32,
                         '고정형: 각 절에 그림 참조 하나, 장·절 제목 각 14자, 설명 32자 이하가 필요합니다.')
             for line in body.splitlines():
                 placement = _token_key(TOKEN.fullmatch(line.strip()))
@@ -211,7 +218,8 @@ def compile_book(book, cover):
         backlinks = ''.join(f' <a href="{url}">본문 {i}로 돌아가기</a>' for i, url in enumerate(calls[k], 1))
         notes.append(f'<aside id="{targets[k].split("#")[1]}"{attr}><p>{esc(detail)}{backlinks}</p></aside>' if k in calls else f'<p>{esc(detail)}</p>')
     rights = ' · '.join(book[k] for k in ('title','author','edition','rights'))
-    require(not fixed or (len(rights) <= 100 and all(len(ref['source']) <= 60 for ref in refs.values())), '고정형 판권은 100자, 출처는 60자 이하로 줄이세요.')
+    require(not fixed or (_fixed_length(rights) <= 100 and all(_fixed_length(ref['source']) <= 60 for ref in refs.values())),
+            '고정형 판권은 100자, 출처는 60자 이하로 줄이세요.')
     page('nav.xhtml', '목차', '<nav epub:type="toc"><h1>목차</h1><ol>'+''.join(toc)+'<li><a href="notes.xhtml">주석과 판권</a></li></ol></nav>', False)
     if not fixed:
         spine.insert(1, 'nav.xhtml')

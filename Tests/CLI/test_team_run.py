@@ -103,6 +103,34 @@ class TeamRun(unittest.TestCase):
             team.dispatch('pause', dict(self.approval, revision=run['revision']))
         self.assertEqual(self.ledger(), original)
 
+    def test_duplicate_contract_or_job_ids_block_cancellation_without_rewriting_the_ledger(self):
+        data = json.loads(self.ledger())
+        run = data['runs'][0]
+        job = run['tasks'][0]
+        cancel = dict(actor='user',runID=run['runID'],taskID=job['taskID'],generation=job['generation'],
+                      revision=run['revision'])
+        other = dict(job,taskID='b'*32,path='other.md')
+        for kind,runs in (
+                ('same task',[dict(run,tasks=[job,dict(job),other])]),
+                ('another run',[run,dict(run,runID='c'*32,tasks=[dict(job,path='elsewhere.md'),other])]),
+                ('same run',[run,dict(run,tasks=[other])])):
+            with self.subTest(kind=kind):
+                original = self.ledger(dict(data,runs=runs))
+                board = team.dispatch('status',{})
+                self.assertTrue(board['readOnly'])
+                self.assertIn('차단',board['notice'])
+                self.assertEqual(board['events'],data['events'])
+                self.assertEqual([r['runID'] for r in board['runs']],list(dict.fromkeys(r['runID'] for r in runs)))
+                visible = [t for r in board['runs'] for t in r['tasks']]
+                self.assertEqual(visible,[job] if kind=='same run' else [job,other])
+                with self.assertRaisesRegex(ValueError,'팀 실행 기록'):
+                    team.dispatch('cancel',dict(cancel))
+                self.assertEqual(self.ledger(),original)
+        self.ledger(dict(data,runs=[dict(run,tasks=[job,other])]))
+        board = team.dispatch('cancel',cancel)
+        self.assertFalse(board.get('readOnly'))
+        self.assertEqual([t['status'] for t in board['runs'][0]['tasks']],['cancelled','waiting'])
+
     def test_cursor_mismatch_never_replays_events_or_recovers_expired_approval(self):
         data = json.loads(self.ledger())
         run = data['runs'][0]

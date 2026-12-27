@@ -101,7 +101,7 @@ def latest():
             return None
         data, updated = _private_read(STATE / (key + ".json"), 1 << 20)
         entry = json.loads(data)[0]
-        if not _valid_timestamp(entry["date"]):
+        if not _valid_snapshot(entry):
             return None
         path = Path(entry["path"])
         if (path.parent != HOME / "Library/Logs/dotfiles-security" or str(path) != entry["path"]
@@ -115,7 +115,7 @@ def latest():
         started = time.mktime(time.strptime(path.name[:15], "%Y%m%d-%H%M%S"))
         finished = time.mktime(time.strptime(entry["date"][:19], "%Y-%m-%d %H:%M:%S"))
         observed = time.mktime(time.strptime(text.split("\n", 3)[2][:19], "%Y-%m-%d %H:%M:%S"))
-        if not now - 300 <= started <= observed <= finished <= now or type(entry["weekly"]) is not bool:
+        if not now - 300 <= started <= observed <= finished <= now:
             return None
         heading = "## " + ("정기" if entry["weekly"] else "수동") + " 통합 점검 · " + LABELS[key]
         if (not text.startswith("# Mac 보안 설정 점검\n\n")

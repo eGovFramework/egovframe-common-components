@@ -186,11 +186,52 @@ class BookPressTests(unittest.TestCase):
         with self.assertRaises(press.ProofError):
             press.validation(report, 0)
 
-    def test_fixed_picture_has_viewport_and_description(self):
+    def fixed_picture(self):
         self.book['fixed'] = True
         self.book['chapters'].pop()
         self.first['body'] = '[@rain]'
         self.note.update(kind='그림', image=PNG)
+        return self.book['chapters'][0]
+
+    def test_fixed_picture_preserves_composed_and_decomposed_text_in_both_formats(self):
+        chapter = self.fixed_picture()
+        for form in ('NFC', 'NFD'):
+            with self.subTest(form=form):
+                title = unicodedata.normalize(form, '한글제목시험')
+                chapter['title'] = self.first['title'] = title
+                caption = unicodedata.normalize(form, '그림 설명' * 6)
+                source = unicodedata.normalize(form, '출처' * 30)
+                self.note.update(text=caption, source=source)
+                files, blocks = press.compile_book(self.book, PNG)
+                for heading in (f'1장 {title}', f'1.1 {title}'):
+                    self.assertIn(heading, files['nav.xhtml'])
+                    self.assertIn(heading, files['c1s1.xhtml'])
+                    self.assertIn(heading, [block['text'] for block in blocks])
+                self.assertIn(f'alt="{caption}"', files['c1s1.xhtml'])
+                self.assertIn(source, files['notes.xhtml'])
+                self.assertIn(f'그림 1 · {caption}', [b['text'] for b in blocks if b['kind'] == 'image'])
+                self.assertIn(f'그림 1 · {source}', [b['text'] for b in blocks if b['kind'] == 'note'])
+
+    def test_fixed_layout_limits_apply_after_canonical_composition(self):
+        chapter = self.fixed_picture()
+        # The title, author, edition and separators use 19 of the 100 rights characters.
+        limits = [(chapter, 'title', 14), (self.first, 'title', 14), (self.note, 'text', 32),
+                  (self.note, 'source', 60), (self.book, 'rights', 81)]
+        for form in ('NFC', 'NFD'):
+            for field, key, limit in limits:
+                field[key] = unicodedata.normalize(form, '한' * limit)
+            files, _ = press.compile_book(self.book, PNG)
+            self.assertIn(self.book['rights'], files['notes.xhtml'])
+            for field, key, limit in limits:
+                with self.subTest(form=form, key=key, limit=limit):
+                    original = field[key]
+                    field[key] += unicodedata.normalize(form, '글')
+                    with self.assertRaisesRegex(press.ProofError, '고정형'):
+                        press.compile_book(self.book, PNG)
+                    field[key] = original
+
+    def test_fixed_picture_has_viewport_and_description(self):
+        self.fixed_picture()
         files, _ = press.compile_book(self.book, PNG)
         self.assertIn('pre-paginated', files['package.opf'])
         self.assertIn('viewport', files['c1s1.xhtml'])

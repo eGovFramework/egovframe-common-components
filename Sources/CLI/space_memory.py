@@ -34,12 +34,25 @@ def _filter_legacy(data):
     data['history'] = {key:text for key,text in data['history'].items() if _safe(text)}
 
 
-def _location(path):
+def _locations(path):
     root = Path(path)
     info = root.stat()
-    w.require(root.is_absolute() and root.resolve()==root and root.is_dir(),'프로젝트 경로 확인 필요')
-    key = hashlib.sha256(os.fsencode(root)).hexdigest()
-    return w.STATE.parent/'space-memory'/(key+'.json'), [info.st_dev,info.st_ino]
+    w.require(root.is_absolute() and root.resolve()==root and stat.S_ISDIR(info.st_mode),'프로젝트 경로 확인 필요')
+    # Prefer NFC for new checkpoints, but keep using existing path hashes. On a
+    # normalization-sensitive volume the other spelling may be a different project.
+    name = str(root)
+    files = []
+    for spelling in dict.fromkeys((unicodedata.normalize('NFC',name),unicodedata.normalize('NFD',name),name)):
+        if spelling!=name:
+            alias = Path(spelling)
+            try:
+                if not os.path.samestat(info,alias.stat()) or alias.resolve()!=alias:
+                    continue
+            except FileNotFoundError:
+                continue
+        key = hashlib.sha256(os.fsencode(spelling)).hexdigest()
+        files.append(w.STATE.parent/'space-memory'/(key+'.json'))
+    return files, [info.st_dev,info.st_ino]
 
 
 def _revision(file):
@@ -52,10 +65,38 @@ def _revision(file):
     return info.st_dev,info.st_ino,info.st_ctime_ns
 
 
+def _revisions(files):
+    return {file:revision for file in files if (revision:=_revision(file)) is not None}
+
+
+def _records(files,identity,revisions):
+    records = {}
+    for file in revisions:
+        data = relay.read(file)
+        if data['identity']==identity:
+            records[file] = data
+    # Older versions could leave two enabled records. Don't resurrect the
+    # older one on disable, or combine old offers with a newer checkpoint.
+    current = max(records,key=lambda file:revisions[file][2],default=files[0])
+    return current,records
+
+
+def _location(path):
+    files,identity = _locations(path)
+    if len(files)==1:
+        return files[0],identity
+    # Mobile approval must cover the same file as the locked operation.
+    revisions = _revisions(files)
+    if len(revisions)<=1:
+        return next(iter(revisions),files[0]),identity
+    file,_ = _records(files,identity,revisions)
+    return file,identity
+
+
 @contextmanager
 def _record(path,enable=False,check=None):
-    file,identity = _location(path)
-    directory = file.parent
+    files,identity = _locations(path)
+    directory = files[0].parent
     if not enable and not directory.exists():
         if check:
             check(_view(None))
@@ -67,16 +108,14 @@ def _record(path,enable=False,check=None):
     info = directory.stat()
     w.require(info.st_uid==os.getuid() and not stat.S_IMODE(info.st_mode)&0o077,'작업 기억 권한을 확인하세요.')
     with relay.lock(directory/'update.lock',True):
-        revision = _revision(file)
-        data = before = None
-        if revision is not None:
-            data = relay.read(file)
-            if data['identity']!=identity:
-                data = None
-            else:
-                # Commit redaction with the operation, never before its approval.
-                before = repr(data)
-                _filter_legacy(data)
+        revisions = _revisions(files)
+        file,records = _records(files,identity,revisions)
+        data = records.get(file)
+        before = None
+        if data is not None:
+            # Commit redaction with the operation, never before its approval.
+            before = repr(data)
+            _filter_legacy(data)
         if check:
             check(_view(data))
         if enable and data is None:
@@ -87,10 +126,13 @@ def _record(path,enable=False,check=None):
         yield data
         if repr(data)==before:
             return
-        w.require(_location(path)==(file,identity) and directory.resolve()==directory
-                  and os.path.samestat(directory.stat(),info) and _revision(file)==revision,
+        w.require(_locations(path)==(files,identity) and directory.resolve()==directory
+                  and os.path.samestat(directory.stat(),info) and _revisions(files)==revisions,
                   '프로젝트나 작업 기억이 변경됐습니다. 다시 확인하세요.')
         if not data:
+            for other in records:
+                if other!=file:
+                    other.unlink()
             file.unlink()
         else:
             relay.store(file,data)

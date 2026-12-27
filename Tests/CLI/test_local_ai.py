@@ -342,7 +342,8 @@ class Endpoints(unittest.TestCase):
         result=dict(base=base,device='local',auth=True,models=['foo'])
         path=self.home/'.omp/agent/models.yml'
         path.parent.mkdir(parents=True)
-        path.write_text('{"providers":{"custom":{"apiKey":"existing"}}}')
+        existing={'providers':{'custom':{'apiKey':'existing','name':'한글\ufffd','models':[{'name':'다른 모델'}]}}}
+        path.write_text(json.dumps(existing,ensure_ascii=False))
         with patch.object(ai,'check',return_value=result):
             row=ai.register(base,'foo',True)
             with self.assertRaises(ValueError):
@@ -354,7 +355,30 @@ class Endpoints(unittest.TestCase):
         self.assertIn('security find-generic-password',path.read_text())
         self.assertEqual(path.stat().st_mode & 0o777,0o600)
         ai.remove(row['provider'],ai.catalog()[0])
-        self.assertEqual(json.loads(path.read_text()),{'providers':{'custom':{'apiKey':'existing'}}})
+        self.assertEqual(json.loads(path.read_text()),existing)
+
+    def test_lossy_or_read_only_catalog_can_be_listed_but_not_rewritten(self):
+        base=ai.address('localhost')
+        name=ai.provider(base)
+        providers=json.dumps({name:ai.entry(base,['old'],False)}).encode()
+        path=self.home/'.omp/agent/models.yml'
+        path.parent.mkdir(parents=True)
+        for extra,mode in ((b'"other":"before\xffafter"',0o600),
+                           (b'"other":1,"other":2',0o600),
+                           (b'"other":[{"key":1,"\\u006bey":2}]',0o600),
+                           (b'"other":"private"',0o444)):
+            original=b'{'+extra+b',"providers":'+providers+b'}'
+            path.write_bytes(original)
+            path.chmod(mode)
+            previous=ai.catalog()[0]
+            self.assertEqual(ai.registered(base),['old'])
+            with patch.object(ai,'check',return_value=dict(base=base,models=['old','new'],auth=False)):
+                for operation in (lambda:ai.remove(name,previous),lambda:ai.register(base,'new',False)):
+                    with self.subTest(extra=extra,mode=mode):
+                        with self.assertRaisesRegex(ValueError,'보존'):
+                            operation()
+                        self.assertEqual(path.read_bytes(),original)
+                        self.assertEqual(path.stat().st_mode & 0o777,mode)
 
     def test_protect(self):
         path=self.home/'.omp/agent/models.yml'

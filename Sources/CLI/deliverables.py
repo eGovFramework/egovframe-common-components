@@ -19,6 +19,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import ax_fleet
 import ax_knowledge as knowledge
+from diff_preview import file_diff
 import doc_evidence
 from doc_evidence import CATALOG
 import ops
@@ -48,7 +49,7 @@ def identify(paths):
         matches = [p for p in paths if normal(Path(p).stem) in names and
                    (key!='readme' or '/' not in p)]
         if key=='adr':
-            matches += [p for p in paths if p.lower() in doc_evidence.ADR_INDEXES]
+            matches += [p for p in paths if doc_evidence.is_adr_index(p)]
         result[key] = next((p for p in paths if p.casefold()==dest.casefold()),
                            min(matches,key=lambda p:(p.count('/'),p),default=dest))
     return result
@@ -372,7 +373,7 @@ def execute(folder,action,req,group,root=None):
             if action=='save':
                 updates.append((rel,data if body!=old else None,digest))
             elif body!=old:
-                changes.extend(difflib.unified_diff(old.splitlines(True),body.splitlines(True),rel,rel+' (새 내용)'))
+                changes.extend(file_diff(old,body,rel,rel+' (새 내용)'))
             key = next((k for k,v in targets.items() if v==rel),None)
             if key:
                 # Editing the surrounding Markdown can hide an existing draft

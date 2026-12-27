@@ -1,9 +1,12 @@
 """SSH identity lifecycle. No shell evaluation of UI input or password collection."""
+from contextlib import contextmanager
 import datetime
+import errno
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -113,12 +116,73 @@ def create(name):
     print("공개키 지문",public(name)[0])
 
 
+@contextmanager
+def audit_file(append=False):
+    if append:
+        STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
+    flags=os.O_RDWR|os.O_APPEND|os.O_CREAT if append else os.O_RDONLY
+    try:
+        directory=os.open(STATE,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            info=os.fstat(directory)
+            require(info.st_uid==os.getuid() and not info.st_mode & 0o022,"기록 폴더 권한 확인 필요")
+            fd=os.open("events.jsonl",flags|os.O_NOFOLLOW|os.O_NONBLOCK,0o600,dir_fd=directory)
+        finally:
+            os.close(directory)
+    except OSError as error:
+        if error.errno not in (errno.ENOENT,errno.ELOOP,errno.ENOTDIR,errno.EISDIR):
+            raise
+        require(not append,"기록 파일 확인 필요")
+        yield None,0
+        return
+    try:
+        info=os.fstat(fd)
+        safe=(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and
+              info.st_uid==os.getuid() and not info.st_mode & 0o022)
+        require(safe or not append,"기록 파일 권한과 링크 확인 필요")
+        yield fd,info.st_size if safe else 0
+    finally:
+        os.close(fd)
+
+
 def audit(action,fp,outcome,target):
-    STATE.mkdir(parents=True,exist_ok=True)
-    log=STATE/"events.jsonl"
-    require(not log.is_symlink(),"기록 파일 확인 필요")
-    with log.open("a") as f:
-        print(json.dumps([datetime.datetime.now().isoformat(timespec="seconds"),action,fp,outcome,target]),file=f)
+    row=[datetime.datetime.now().isoformat(timespec="seconds"),action,fp,outcome,target]
+    with audit_file(append=True) as (fd,size):
+        # A torn final write must not consume the next event.
+        prefix=b"\n" if size and os.pread(fd,1,size-1)!=b"\n" else b""
+        data=prefix+json.dumps(row).encode()+b"\n"
+        require(os.write(fd,data)==len(data),"기록 파일 쓰기 실패")
+
+
+def audit_lines():
+    # Search backwards for complete line boundaries. Never parse a suffix of an
+    # oversized record, even if that suffix happens to be a valid JSON array.
+    with audit_file() as (fd,size):
+        pos=end=size
+        remaining=10
+        while pos and remaining:
+            count=min(pos,65536)
+            pos-=count
+            block=os.pread(fd,count,pos)
+            require(len(block)==count,"기록 파일이 변경되었습니다. 다시 확인하세요.")
+            edge=count
+            while remaining:
+                edge=block.rfind(b"\n",0,edge)
+                if edge<0 and pos:
+                    break
+                start=pos+edge+1
+                if start!=size:  # ignore the delimiter at EOF, not empty records
+                    length=end-start
+                    if length>262144:
+                        yield b""
+                    elif end<=pos+count:
+                        yield block[edge+1:end-pos]
+                    else:
+                        yield os.pread(fd,length,start)
+                    remaining-=1
+                end=start-1
+                if not start:
+                    break
 
 
 def recent_events():
@@ -129,9 +193,9 @@ def recent_events():
            "start":"터널 연결","stop":"터널 종료"}
     targets={"local":"이 Mac","device":"서버","github":"GitHub","gitlab":"GitLab"}
     rows=[]
-    for line in reversed(runtime.read(STATE/"events.jsonl",errors="surrogateescape").splitlines()[-10:]):
+    for line in audit_lines():
         try:
-            row=json.loads(line)
+            row=json.loads(line.decode("utf-8"))
             if not isinstance(row,list) or len(row)!=5 or not all(
                     isinstance(v,str) and not re.search(r"[\x00-\x1f\ud800-\udfff]",v) for v in row):
                 raise ValueError()

@@ -155,6 +155,36 @@ class SheetInspectTests(unittest.TestCase):
         self.assertEqual(ready['readiness'], 'ready')
         self.assertEqual(self.checks(ready)['tests']['source'], '__init__.py')
 
+    def test_package_suite_is_static_evidence_even_beside_an_empty_test_file(self):
+        flag = self.home / 'imported'
+        side_effect = f'from pathlib import Path\nPath({str(flag)!r}).touch()\n'
+        for prefix in ('', 'tests/'):
+            self.write(prefix + 'run.py', side_effect + 'def load_tests(loader, tests, pattern): return tests\n')
+            for source in ('import unittest\nclass Case(unittest.TestCase):\n def test_check(self): pass\n',
+                           'from unittest import TestCase as Base\nclass Case(Base):\n def test_check(self): pass\n',
+                           'from .run import load_tests\n'):
+                with self.subTest(prefix=prefix, source=source):
+                    init = self.write(prefix + '__init__.py', side_effect + source)
+                    for empty in (False, True):
+                        if empty:
+                            self.write('test_empty.py')
+                        result = self.prepare()
+                        self.assertEqual(result['readiness'], 'ready')
+                        self.assertEqual(self.checks(result)['tests']['source'], prefix + '__init__.py')
+                        self.assertFalse(flag.exists())
+                    (self.root / 'test_empty.py').unlink()
+                    init.unlink()
+
+    def test_no_package_evidence_from_strings_other_modules_or_excluded_trees(self):
+        self.write('tests/__init__.py', '"""class Case(unittest.TestCase): pass"""\n'
+                   '# def load_tests(loader, tests, pattern): return tests\nfrom .run import load_tests as other')
+        self.write('tests/run.py', 'def load_tests(loader, tests, pattern): return tests\n')
+        self.write('nested/pyproject.toml', '[project]\nname = "nested"')
+        for prefix in ('nested', 'vendor', 'fixtures', '.private'):
+            self.write(prefix + '/__init__.py', 'from .run import load_tests')
+        self.assertEqual(self.checks(self.prepare())['tests']['state'], 'missing')
+        self.assertEqual(self.prepare('nested')['readiness'], 'ready')
+
     def test_empty_truncated_and_mixed_required_defects_are_not_equivalent(self):
         empty = sheet.inventory(str(self.root))
         self.assertEqual(empty['candidates'], [])

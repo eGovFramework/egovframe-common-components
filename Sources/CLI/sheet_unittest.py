@@ -1,5 +1,4 @@
 """Execute the approved module. Only the private result pipe carries evidence."""
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -17,33 +16,7 @@ class SheetLoader(ProjectLoader):
     manifests = ProjectLoader.manifests | {'setup.cfg'}
 
     def __init__(self, root):
-        super().__init__(test_tree=True)
-        self.root = root
-        self.package = None
-        init = root/'__init__.py'
-        if not init.is_symlink() and init.is_file():
-            self.package = root.name if root.name.isidentifier() and root.name not in sys.modules else '_maru_module'
-
-    def _get_name_from_path(self, path):
-        name = super()._get_name_from_path(path)
-        if not self.package:
-            return name
-        return self.package if name == '.' else self.package + '.' + name
-
-    def _get_module_from_name(self, name):
-        if name != self.package or name in sys.modules:
-            return super()._get_module_from_name(name)
-        # Support the selected package's own load_tests and relative imports
-        # without putting the directory above the approved module on sys.path.
-        spec = importlib.util.spec_from_file_location(name, self.root/'__init__.py')
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-        return module
-
-    @staticmethod
-    def _excluded_dir(path):
-        return ProjectLoader._excluded_dir(path) or (path/'__init__.py').is_symlink()
+        super().__init__(test_tree=True, root=root)
 
     def discover(self, start_dir, pattern='test*.py', top_level_dir=None):
         # A hook can request a fresh start below a boundary the normal walk
@@ -76,13 +49,15 @@ class SheetLoader(ProjectLoader):
             # suite. A hook is free to discard that suite rather than run it.
             tests, error = unittest.loader._make_failed_import_test(self._get_name_from_path(full_path), self.suiteClass)
             self.errors.append(error)
-            return tests
+            if full_path not in self.files:
+                self.files[full_path] = None, tests
+            return tests, False
 
 
-# One outcome per case, in order of precedence. An expected failure may
-# follow successful subtests, but it is never evidence of a passing case.
-SKIP, PASS, EXPECTED, FAIL = range(1, 5)
-OUTCOME = {SKIP: 'skipped', PASS: 'passed', EXPECTED: 'skipped', FAIL: 'failed'}
+# A successful subtest outweighs skipped siblings but not a skipped parent
+# or an expected failure. Fixture and test failures take precedence over both.
+SUBTEST_SKIP, PASS, SKIP, FAIL = range(1, 5)
+OUTCOME = {SUBTEST_SKIP: 'skipped', PASS: 'passed', SKIP: 'skipped', FAIL: 'failed'}
 
 
 class SheetResult(unittest.TestResult):
@@ -92,9 +67,11 @@ class SheetResult(unittest.TestResult):
         self.flat = {}
         self.complete = True
         self.pending = None
+        self.parent = None
 
     def startTest(self, test):
         super().startTest(test)
+        self.parent = test
         self.pending = 0
 
     def stopTest(self, test):
@@ -103,6 +80,7 @@ class SheetResult(unittest.TestResult):
         else:
             self.complete = False
         self.pending = None
+        self.parent = None
         super().stopTest(test)
 
     def _record(self, outcome):
@@ -116,10 +94,10 @@ class SheetResult(unittest.TestResult):
         self._record(PASS)
 
     def addSkip(self, test, reason):
-        self._record(SKIP)
+        self._record(SKIP if self.parent is None or test is self.parent else SUBTEST_SKIP)
 
     def addExpectedFailure(self, test, err):
-        self._record(EXPECTED)
+        self._record(SKIP)
 
     def addUnexpectedSuccess(self, test):
         self._record(FAIL)

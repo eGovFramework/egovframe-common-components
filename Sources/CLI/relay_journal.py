@@ -476,11 +476,24 @@ class Journal:
                 (assignment != parent and not re.fullmatch('[a-f0-9]{64}', assignment)) or
                 (role == 'lead') != (assignment == parent) or role not in ('lead','worker','scout','review') or
                 type(sequence) is not int or not 0 < sequence < 2**53 or
+                (stage == 'memo' and role != 'lead') or
                 (stage.removeprefix('closed_') not in OUTCOMES and stage not in
-                 ('ready','working','tool','question','delegating','retry','answered','reported','disconnected',
+                 ('memo','ready','working','tool','question','delegating','retry','answered','reported','disconnected',
                   'pending_network','pending_limit','pending_unsupported','pending_acp429'))):
             raise ValueError('실행 단계와 위임 정보를 확인하세요.')
         with (nullcontext(connection) if connection is not None else self._db(True)) as db:
+            if stage == 'memo':
+                # Keep a recoverable receipt, not a new activity step. A note must not
+                # replace a verified outcome, reset a retry timer or change the model.
+                changed = db.execute(f'''UPDATE assignments AS a SET sequence=?
+                    WHERE parent=? AND assignment=parent AND role='lead' AND {_CLOCK} < ?
+                    AND parent=(SELECT id FROM executions WHERE session=? ORDER BY rowid DESC LIMIT 1)
+                    AND stage NOT IN ('reported','disconnected') AND stage NOT GLOB 'closed_*' ''',
+                    (sequence,parent,sequence,sid)).rowcount
+                if changed:
+                    db.execute("DELETE FROM stages WHERE parent=? AND assignment=? AND stage='memo'", (parent,assignment))
+                    db.execute('INSERT INTO stages VALUES(?,?,?,?,?)', (parent,assignment,sequence,stage,time.time()))
+                return bool(changed)
             if not db.execute('SELECT 1 FROM executions WHERE session=? AND id=?', (sid,parent)).fetchone():
                 return False
             now = time.time()
@@ -514,7 +527,7 @@ class Journal:
                         file=coalesce(excluded.file,file), editing=coalesce(excluded.editing,editing)''',
                                dict(delta, parent=parent, assignment=assignment))
                 db.execute('''DELETE FROM stages WHERE parent=? AND assignment=? AND sequence <
-                    (SELECT sequence FROM stages WHERE parent=? AND assignment=?
+                    (SELECT sequence FROM stages WHERE parent=? AND assignment=? AND stage<>'memo'
                      ORDER BY sequence DESC LIMIT 1 OFFSET 23)''', (parent,assignment,parent,assignment))
             return bool(changed)
 
@@ -538,7 +551,7 @@ class Journal:
                 if run is None:
                     continue
                 agent['steps'] = [dict(step) for step in db.execute('''SELECT sequence,stage,at
-                    FROM stages WHERE parent=? AND assignment=? ORDER BY sequence DESC''',
+                    FROM stages WHERE parent=? AND assignment=? AND stage<>'memo' ORDER BY sequence DESC''',
                     (item['id'],agent['assignment'])) if _valid_row(step, ('stage',), ('at',), ('sequence',))]
                 agent['switches'] = [dict(change) for change in db.execute('''SELECT sequence,previous,current,reason,at
                     FROM model_switches WHERE parent=? AND assignment=? ORDER BY sequence DESC LIMIT 24''',

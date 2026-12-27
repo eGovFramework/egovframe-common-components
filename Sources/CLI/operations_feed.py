@@ -200,10 +200,9 @@ LOG_CHUNKS=4
 LOG_FINGERPRINT=64
 
 
-def log_cursor(db,key):
-    # Persistent per-log state kept in settings: discard-until-newline flag, discarded
-    # record count, keyed hash of the bytes before the cursor, and unread backlog.
-    cur=dict(discard=False,dropped=0,fp='',backlog=0)
+def log_cursor(db,key,status=''):
+    # Older cursors recorded format faults only in the visible collector status.
+    cur=dict(discard=False,dropped=0,fp='',backlog=0,malformed=status=='형식 오류')
     try:
         saved=json.loads(setting(db,'cursor.'+key,'') or '{}')
         if isinstance(saved,dict):
@@ -257,6 +256,7 @@ def scan_log(kind,data):
 def inspect_log(db,entry):
     key,path,kind,identity,pos,stamp,seen,received,errors,interval=entry
     now=int(time.time())
+    prior=setting(db,'status.'+key)
     status='수집 중'
     recent=0
     oversize=False
@@ -275,7 +275,7 @@ def inspect_log(db,entry):
                     put(db,'changed.'+key,current)
                 return
             fd=stream.fileno()
-            cur=log_cursor(db,key)
+            cur=log_cursor(db,key,prior)
             # Same inode, but the bytes just before our cursor are no longer the ones
             # we consumed: copytruncate followed by growth past the old size.
             rewritten=bool(identity and pos>0 and cur['fp'] and
@@ -318,9 +318,12 @@ def inspect_log(db,entry):
                 if signal:
                     notes.append(('audit',key,'감사 또는 관리자 권한 변경 신호 · 확인 필요'))
                 pos+=end
+            # EOF, blank lines and partial records say nothing about the source format.
+            if recent or fresh:
+                cur['malformed']=bool(recent)
             if oversize or cur['discard']:
                 status='레코드 크기 제한 초과'
-            elif recent:
+            elif cur['malformed']:
                 status='형식 오류'
             elif not fresh and now-(seen or stamp)>2*interval:
                 status='무활동 · 원천 확인 필요'
@@ -340,7 +343,6 @@ def inspect_log(db,entry):
         emit(db,*note)
     db.execute('UPDATE logs SET identity=?,pos=?,seen=?,received=?,errors=? WHERE id=?',
                (identity,pos,seen,received,errors,key))
-    prior=setting(db,'status.'+key)
     if prior!=status:
         if status not in ('수집 중','레코드 대기'):
             emit(db,'collector',key,'로그 수집 · '+status,status!='무활동 · 원천 확인 필요')
@@ -349,17 +351,30 @@ def inspect_log(db,entry):
         put(db,'status.'+key,status)
 
 
+def clear_log_state(db,key):
+    db.execute('DELETE FROM settings WHERE key IN (?,?,?,?)',
+               ('status.'+key,'changed.'+key,'cursor.'+key,'checked.'+key))
+
+
 def register_log(db,r):
     path=Path(r['path'])
     kind=r['kind']
     if (not path.is_absolute() or path.is_symlink() or not path.is_file() or
             kind not in ('syslog','audit','activity','unified')):
         raise ValueError('승인된 로그 파일과 형식을 선택하세요.')
-    path=str(path.resolve(strict=True))
+    path=str(path.parent.resolve(strict=True)/path.name)
     key=hashlib.sha256(path.encode()).hexdigest()[:20]
     info=os.stat(path,follow_symlinks=False)
-    db.execute('INSERT OR IGNORE INTO logs VALUES(?,?,?,?,?,?,?,?,?,?)',
-               (key,path,kind,f'{info.st_dev}:{info.st_ino}',0,int(time.time()),0,0,0,max(60,min(int(r['interval']),86400))))
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError('일반 파일만 선택하세요.')
+    # Only an explicit registration can approve a different file at this path.
+    changed=db.execute('''INSERT INTO logs VALUES(?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,identity=excluded.identity,pos=0,
+            stamp=excluded.stamp,seen=0,received=0,errors=0,interval=excluded.interval
+        WHERE logs.identity!=excluded.identity''',
+        (key,path,kind,f'{info.st_dev}:{info.st_ino}',0,int(time.time()),0,0,0,max(60,min(int(r['interval']),86400))))
+    if changed.rowcount:
+        clear_log_state(db,key)
 
 
 def logs(db):
@@ -547,8 +562,7 @@ def dispatch(db,action,r):
         return out
     elif action=='remove':
         db.execute('DELETE FROM logs WHERE id=?',(r['id'],))
-        db.execute('DELETE FROM settings WHERE key IN (?,?,?,?)',
-                   ('status.'+r['id'],'changed.'+r['id'],'cursor.'+r['id'],'checked.'+r['id']))
+        clear_log_state(db,r['id'])
     elif action=='register':
         register_log(db,r)
     elif action not in ('events','tick'):

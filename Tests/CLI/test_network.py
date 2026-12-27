@@ -258,6 +258,13 @@ class NetworkTests(unittest.TestCase):
         report.unlink()
         moved.rename(report)
         history = net.STATE/"public.json"
+        for field in ("changes", "notes", "values"):
+            with self.subTest(field=field):
+                history.write_text(json.dumps([dict(items[0], **{field:None})]))
+                records, notice = net.read_history("public", 2)
+                self.assertEqual(records, [])
+                self.assertIn("손상", notice)
+                self.assertEqual(self.latest(), "")
         items[0]["date"] = "2001-01-01 00:00:00 UTC"
         history.write_text(json.dumps(items))
         self.assertEqual(self.latest(),"")

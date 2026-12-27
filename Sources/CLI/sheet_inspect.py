@@ -14,7 +14,7 @@ if sys.version_info >= (3, 11):
     import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from project_modules import EXAMPLES, MANIFESTS, MAX_DEPTH, MAX_FILES, SKIP, python_test_file
+from project_modules import EXAMPLES, MANIFESTS, MAX_DEPTH, MAX_FILES, SKIP, python_package_tests, python_test_file
 from project_versions import compare
 from sheet_common import BASE, SheetError, now
 
@@ -376,7 +376,7 @@ def prepare(project_path: str, module_path: str, selection_id: str) -> dict:
         runtime = _runtime(project_path, module_path, digest)
         remaining = _MAX_INPUT
         declarations, observed = {}, {}
-        source = test = None
+        source = test = empty_test = None
         base = Path(project_path) / module_path
         for fd, rel, files, markers in _folders(root, base, issue):
             if not rel.parts:
@@ -391,10 +391,10 @@ def prepare(project_path: str, module_path: str, selection_id: str) -> dict:
             for name, info in files.items():
                 path = rel / name
                 declaration = not rel.parts and name in _DECLARATIONS
-                hook = name == '__init__.py' and not test
+                package = name == '__init__.py' and not test
                 try:
-                    limit = min(_MAX_DECLARATION, remaining) if declaration or hook else remaining
-                    content, data = _read(fd, name, info, limit, declaration or hook)
+                    limit = min(_MAX_DECLARATION, remaining) if declaration or package else remaining
+                    content, data = _read(fd, name, info, limit, declaration or package)
                 except _Limit:
                     issue(path, 'SCAN_INCOMPLETE')
                     continue
@@ -408,8 +408,11 @@ def prepare(project_path: str, module_path: str, selection_id: str) -> dict:
                     declarations[name] = data
                 if not name.startswith('.') and name.endswith('.py'):
                     source = source or path
-                    if not test and (python_test_file(name) or (hook and re.search(rb'(?m)^(?:\xef\xbb\xbf)?def[ \t]+load_tests[ \t]*\(', data))):
-                        test = path
+                    if not test and (python_test_file(name) or (package and python_package_tests(data))):
+                        if info.st_size:
+                            test = path
+                        else:
+                            empty_test = empty_test or path
         # A later file may have changed an earlier observation. Recheck through directory
         # handles, including the original name, before publishing a usable revision.
         if scope['state'] == 'met':
@@ -425,8 +428,8 @@ def prepare(project_path: str, module_path: str, selection_id: str) -> dict:
         declaration = declaration_issue
     if incomplete:
         tests = _check('tests', scope['source'], 'unknown', 'TEST_SCOPE_UNKNOWN')
-    elif test:
-        tests = _check('tests', test)
+    elif test or empty_test:
+        tests = _check('tests', test or empty_test)
     else:
         tests = _check('tests', '.', 'missing', 'UNSUPPORTED_SCOPE')
     checks = [_check('identity', '.'), scope, declaration, runtime, tests]

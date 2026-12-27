@@ -100,14 +100,23 @@ def load_ledger(text, status):
         invalid()
         return None
 
-    def rows(parent, key, valid):
+    def rows(parent, key, valid, id_key=None, seen=None):
         items = parent.get(key)
         if not isinstance(items, list):
             invalid()
             parent[key] = []
-        elif not all(valid(item) for item in items):
-            invalid()
-            parent[key] = [item for item in items if valid(item)]
+            return
+        kept = 0
+        for index, item in enumerate(items):
+            if not valid(item) or (id_key and (not item[id_key] or item[id_key] in seen)):
+                invalid()
+                continue
+            if id_key:
+                seen.add(item[id_key])
+            if kept != index:
+                items[kept] = item
+            kept += 1
+        del items[kept:]
 
     def entries(key, upper=sys.maxsize):
         items = state.get(key)
@@ -178,9 +187,11 @@ def load_ledger(text, status):
         entries('alerts', last)
     if 'briefing' in state:
         rows(state, 'briefing', lambda item: fields(item, ('sprint', 'runID'), ('remaining', 'done', 'failed', 'decisions', 'next')))
-    rows(state, 'runs', run_ok)
+    rows(state, 'runs', run_ok, 'runID', set())
+    # Handoff receipts and events identify tasks across runs by taskID alone.
+    task_ids = set()
     for run in state['runs']:
-        rows(run, 'tasks', task_ok)
+        rows(run, 'tasks', task_ok, 'taskID', task_ids)
         # A displayable contract is not necessarily safe to bill or resume.
         tasks = run['tasks']
         if not (fields(run, ('day',), ('retryCost', 'conflicts', 'cancelled')) and 1 <= len(tasks) <= 80

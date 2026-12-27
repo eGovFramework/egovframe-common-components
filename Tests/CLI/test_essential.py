@@ -1,3 +1,4 @@
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,21 @@ class EssentialTests(unittest.TestCase):
         e.git(path, 'config', 'user.email', 'sample@example.invalid')
         e.git(path, 'commit', '-qm', 'first', '--allow-empty')
         return path
+
+    def test_readiness_reads_crlf_and_unterminated_rows(self):
+        for name, spec, data in (
+            ('chezmoi-dotfiles', 'docs/maru-v1.tsv', b'file\tREADME.md\r\ndir\tdocs\r\n'),
+            ('agent-workbench', 'integrations/maru/v1.tsv', b'dir\tintegrations\nfile\tREADME.md'),
+        ):
+            root = self.repo(e.DEFAULT / name, e.HTTPS + e.OWNER + '/' + name + '.git')
+            (root / spec).parent.mkdir(parents=True)
+            (root / spec).write_bytes(data)
+            (root / 'README.md').touch()
+        output = subprocess.check_output([Path(e.__file__).with_name('maru'), 'readiness'],
+                                         env={'HOME':str(self.home)}, text=True)
+        self.assertEqual(output.splitlines(), [
+            '@chezmoi-dotfiles', 'README.md\t파일 확인', 'docs\t폴더 확인',
+            '@agents-workbench', 'integrations\t폴더 확인', 'README.md\t파일 확인'])
 
     def test_missing_saved_path_is_not_silently_redirected(self):
         path = self.home / '선택한 경로'

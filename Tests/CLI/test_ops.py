@@ -241,6 +241,26 @@ class OperationTests(unittest.TestCase):
             self.assertFalse(app["install"] or app["remove"])
             self.assertTrue(tool["install"])
 
+    def test_deeply_nested_records_do_not_hide_the_plan_or_valid_history(self):
+        ident = '20261220-100000-000001'
+        broken = ['selection-public-'+ident+'.json', 'batch-'+ident+'.json']
+        for name in broken:
+            (o.STATE/name).write_text('['*1200+']'*1200)
+        older = '20261219-100000-000001'
+        data = dict(version=1,profile='public',packages=['uv'])
+        o.save(o.STATE/f'selection-public-{older}.json',dict(data=data,checksum=o.digest(data)))
+        o.save(o.STATE/f'batch-{older}.json',dict(profile='public',status='완료',action='install',
+                                                 installed={},completed=['uv'],pending=''))
+        self.spec.write_text(json.dumps(dict(version=1,profiles={'public':['uv','starship']})))
+        with patch.object(o,'profile_root',return_value=self.root), patch.object(o,'REPOS',()):
+            result = o.dispatch(['plan','public'])
+        self.assertEqual([row['id'] for row in result['rows']],['uv','starship'])
+        for key in ('selections','batches'):
+            self.assertEqual([row['id'] for row in result[key]],[older])
+        self.assertCountEqual([error.split(' · ')[-1] for error in result['errors']],broken)
+        with self.assertRaisesRegex(ValueError,'작업 기록'):
+            o.execute(['undo',ident,'old-token'])
+
     def test_batch_retry_ownership(self):
         path = o.STATE/"batch-id.json"
         current = o.plan(self.root,"personal")

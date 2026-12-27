@@ -1,5 +1,4 @@
 """Explicit project editor and local developer engine actions."""
-import difflib
 import json
 import os
 from pathlib import Path
@@ -8,6 +7,7 @@ import subprocess
 import tempfile
 import uuid
 
+from diff_preview import file_diff
 import ops
 import workbench as w
 from workbench import require
@@ -124,8 +124,7 @@ def editor(verb, data):
     message = validate(name,text)
     token = ops.digest([revision,text])
     if verb == "check":
-        diff = "".join(difflib.unified_diff((old or "").splitlines(True),text.splitlines(True),
-                                            fromfile=name,tofile=name,lineterm="\n"))
+        diff = "".join(file_diff(old or "",text,name,name))
         return dict(message=message,diff=diff,token=token)
     require(text != old and data.get("token")==token,"변경 내용을 다시 확인하세요.")
     # Keep creation, replacement and cleanup in the approved directory even if it moves.

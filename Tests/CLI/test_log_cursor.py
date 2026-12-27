@@ -38,6 +38,48 @@ class LogCursorTests(unittest.TestCase):
     def row(self):
         return self.db.execute('SELECT pos,received,errors,identity FROM logs').fetchone()
 
+    def test_format_fault_stays_urgent_until_a_complete_valid_record(self):
+        self.path.write_bytes(b'bad json\n')
+        request=dict(path=str(self.path),kind='audit',interval=60)
+        with mock.patch.object(feed.time,'time',return_value=1000) as clock:
+            result=feed.dispatch(self.db,'register',request)
+            key=result['assets'][0]['id']
+            self.assertEqual(result['assets'][0]['status'],'형식 오류')
+            delivery=feed.dispatch(self.db,'tick',dict(background=True,routes=['local']))
+            self.assertEqual([(r['title'],r['warning'],r['count']) for r in delivery['deliveries']['local']],
+                             [('로그 수집 · 형식 오류',True,1)])
+            clock.return_value=1200  # An idle interval is not evidence of recovery.
+            for data in (b'',b' \n',line('ok').rstrip(b'\n')):
+                with self.path.open('ab') as out:
+                    out.write(data)
+                result=feed.dispatch(self.db,'tick',{})
+                self.assertEqual(result['assets'][0]['status'],'형식 오류')
+                self.assertEqual(self.row()[1:3],(0,1))
+                self.assertEqual([(r['warning'],r['count']) for r in result['rows']],[(True,1)])
+                report=feed.dispatch(self.db,'incident-report',{})
+                self.assertIn('collector.'+key,[c['id'] for c in report['causes']])
+            with self.path.open('ab') as out:
+                out.write(b'\n')
+            for _ in range(2):
+                result=feed.dispatch(self.db,'tick',{})
+                self.assertEqual(result['assets'][0]['status'],'수집 중')
+                self.assertEqual(self.row()[1:3],(1,1))
+                self.assertEqual([(r['title'],r['warning'],r['count']) for r in result['rows']],
+                                 [('로그 수집 재개',False,2)])
+            report=feed.dispatch(self.db,'incident-report',{})
+            self.assertNotIn('collector.'+key,[c['id'] for c in report['causes']])
+
+    def test_format_fault_survives_temporary_access_loss_after_previous_success(self):
+        self.path.write_bytes(line('first')+b'bad json\n')
+        self.register()
+        self.tick()
+        with self.failing_pread(1):
+            self.tick()
+        self.assertEqual(feed.logs(self.db)[0]['status'],'접근 제한·연결 끊김')
+        self.tick()
+        self.assertEqual(feed.logs(self.db)[0]['status'],'형식 오류')
+        self.assertEqual(self.row()[1:3],(1,1))
+
     def test_oversized_record_does_not_block_and_tail_is_not_an_event(self):
         # The tail of the oversized record looks like a valid event; it must be dropped.
         self.path.write_bytes(line('first')+b'A'*(CHUNK+5)+line('fake-tail')+line('after'))
@@ -122,6 +164,51 @@ class LogCursorTests(unittest.TestCase):
         self.tick()
         self.assertEqual(self.row(),before)
         self.assertEqual(feed.setting(self.db,'status.'+self.key),'파일 교체 · 재등록 필요')
+
+    def test_explicit_reregistration_only_resets_a_replaced_source(self):
+        request=dict(path=str(self.path),kind='audit',interval=60)
+        self.path.write_bytes(line('before')+b'bad json\n'+b'X'*(CHUNK+5))
+        first=feed.dispatch(self.db,'register',request)['assets'][0]
+        self.assertEqual(first['discarded'],1)
+        before=self.row()
+        self.path.rename(self.path.with_suffix('.old'))
+        data=line('audit stopped')+line('new')
+        self.path.write_bytes(data)
+        for _ in range(2):
+            waiting=feed.dispatch(self.db,'tick',{})
+            self.assertEqual(waiting['assets'][0]['status'],'파일 교체 · 재등록 필요')
+            self.assertEqual(self.row(),before)
+            self.assertEqual([(r['id'],r['count']) for r in waiting['rows'] if r['id'].startswith('rotation.')],
+                             [('rotation.'+first['id'],1)])
+            self.assertFalse(any(r['id'].startswith('audit.') for r in waiting['rows']))
+        for action in ('register','register','tick'):
+            result=feed.dispatch(self.db,action,request)
+            self.assertEqual([(r['id'],r['status'],r['discarded'],r['backlog']) for r in result['assets']],
+                             [(first['id'],'수집 중',0,0)])
+            self.assertEqual(self.row()[:3],(len(data),2,0))
+            self.assertNotEqual(self.row()[3],before[3])
+            self.assertEqual([(r['id'],r['count']) for r in result['rows'] if r['id'].startswith('audit.')],
+                             [('audit.'+first['id'],1)])
+        with self.path.open('ab') as out:
+            out.write(line('next'))
+        feed.dispatch(self.db,'register',request)
+        self.assertEqual(self.row()[1:3],(3,0))
+
+    def test_direct_reregistration_rejects_link_and_accepts_new_regular_file(self):
+        request=dict(path=str(self.path),kind='audit',interval=60)
+        self.path.write_bytes(line('old'))
+        feed.dispatch(self.db,'register',request)
+        before=self.row()
+        old=self.path.rename(self.path.with_suffix('.old'))
+        self.path.symlink_to(old)
+        with self.assertRaises(ValueError):
+            feed.dispatch(self.db,'register',request)
+        self.assertEqual(self.row(),before)
+        self.path.unlink()
+        self.path.write_bytes(line('one')+line('two'))
+        result=feed.dispatch(self.db,'register',request)
+        self.assertEqual(result['assets'][0]['status'],'수집 중')
+        self.assertEqual(self.row()[:3],(self.path.stat().st_size,2,0))
 
     def test_backlog_is_bounded_per_run_and_reported_separately(self):
         count=(CHUNK*5)//len(line('r'*40))+10

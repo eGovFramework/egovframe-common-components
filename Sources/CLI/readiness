@@ -8,7 +8,8 @@ for role in chezmoi-dotfiles agents-workbench; do
  dir=$(printf '%s\n' "$state" | sed -n 2p)
  if [[ "$role" == chezmoi-dotfiles ]];then spec=docs/maru-v1.tsv;elif [[ -f "$dir/integrations/maru/v1.tsv" ]];then spec=integrations/maru/v1.tsv;else spec=tasks/2026-12-21-maru-integration/maru-v1.tsv;fi
  if [[ ! -f "$dir/$spec" ]];then echo '연동 규격 없음';continue;fi
- while IFS=$'\t' read -r kind item; do
+ while IFS=$'\t' read -r kind item || [[ -n "$item" ]]; do
+   item=${item%$'\r'}
    [[ "$item" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$ && "$item" != *..* ]] || continue
    result='미확인'
    case "$kind" in

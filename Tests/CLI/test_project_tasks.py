@@ -48,6 +48,27 @@ class ProjectTasks(unittest.TestCase):
         self.assertEqual(rows['상태 확인']['status'],'paused')
         self.assertEqual(rows['임시']['kind'],'TODO')
 
+    def test_quoted_fences_exclude_examples_from_list_and_overview(self):
+        readme = self.folder/'README.md'
+        example = '> ```md\n> - [ ] sample\n> ```'
+        for text, expected in [
+            (example, []),
+            (f'- [ ] 시작\n{example}\n> - [ ] `make` 실행\n'
+             '> > ~~~~md\n>> ~~~\n>> - [x] 예제\n> > ~~~~~\n'
+             '>> 1. [x] 검토\n> > - [ ] 배포\n'
+             '> ```\n> - [ ] 미종결 예제\n- [ ] 마침',
+             [('시작', False, 1), ('`make` 실행', False, 5), ('검토', True, 10),
+              ('배포', False, 11), ('마침', False, 14)]),
+        ]:
+            readme.write_text(text)
+            rows = t.command(['list', str(self.folder)])['rows']
+            self.assertEqual([(r['title'], r['closed'], r['detail']) for r in rows],
+                             [(title, closed, f'README.md:{line}') for title, closed, line in expected])
+            with patch.object(overview.project_check, 'inspect', return_value=dict(ready=1, required=1, commands=[])):
+                result = overview.summary(self.folder)
+            pending = [title for title, closed, _ in expected if not closed]
+            self.assertEqual((result['tasks'], result['todos'], result['pending']), (0, len(pending), pending))
+
     def test_source_versions_distinguish_movement_from_line_reuse(self):
         path = self.folder/'main.py'
         text = 'private = 1\n# TODO: verify\npass\n'
@@ -280,6 +301,18 @@ class ProjectTasks(unittest.TestCase):
         self.assertEqual(t.command(['list', str(self.folder)])['rows'], [])
         with self.assertRaises(ValueError):
             self.submit(['preview-recovery', str(moved)], dict(request, revision=result['revision']))
+
+    def test_recovery_preview_and_restored_tasks_agree_on_completion(self):
+        items = [dict(id=f'{n:032x}', title=status+' 작업', status=status)
+                 for n, status in enumerate(('대기', '진행 중', '보류', '완료'))]
+        t.runtime.write(t._legacy_path(self.folder), json.dumps(dict(version=1, items=items)))
+        request = dict(originalPath=str(self.folder), revision=t.load(self.folder)[1])
+        preview = self.submit(['preview-recovery', str(self.folder)], request)
+        request['legacyRevision'] = preview['revision']
+        restored = self.submit(['recover', str(self.folder), '--approve'], request)
+        for result in (preview, restored):
+            self.assertEqual([(r['status'], r['closed']) for r in result['rows']],
+                             [('대기', False), ('진행 중', False), ('보류', False), ('완료', True)])
 
     def test_recovery_checks_both_revisions_and_preserves_edits(self):
         legacy = self.legacy()

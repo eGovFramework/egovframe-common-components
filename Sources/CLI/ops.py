@@ -622,11 +622,21 @@ def checkpoint(root,key,token):
     return f"{len(names)}개 관리 항목 저장 · {ident}"
 
 
+def _operation_record(path,limit):
+    require(not path.is_symlink() and path.is_file() and path.stat().st_size<=limit,"작업 기록 확인 필요")
+    try:
+        record = json.loads(path.read_text())
+    except (ValueError,RecursionError):
+        raise ValueError("작업 기록을 읽을 수 없습니다. 파일 형식을 확인하세요.") from None
+    require(isinstance(record,dict),"작업 기록 확인 필요")
+    return record
+
+
 def recovery(current,path):
     key = current["profile"]
     match = re.fullmatch(r"selection-"+key+r"-(\d{8}-\d{6}-\d{6})\.json",path.name)
-    require(match and not path.is_symlink() and path.is_file() and path.stat().st_size<=8192,"복구 기록 경로 확인 필요")
-    record = json.loads(path.read_text())
+    require(match,"복구 기록 경로 확인 필요")
+    record = _operation_record(path,8192)
     data = record["data"]
     names = data["packages"]
     require(data["version"]==1 and data["profile"]==key and digest(data)==record["checksum"] and
@@ -642,9 +652,8 @@ def recovery(current,path):
 
 
 def batch_status(path,current):
-    require(not path.is_symlink() and path.is_file() and path.stat().st_size<=65536,"작업 기록 확인 필요")
-    log = json.loads(path.read_text())
-    require(isinstance(log,dict) and isinstance(log.get("installed"),dict),"설치 기록 확인 필요")
+    log = _operation_record(path,65536)
+    require(isinstance(log.get("installed"),dict),"설치 기록 확인 필요")
     action = log["action"]
     require(action in ("install","remove"),"작업 유형 확인 필요")
     completed = log["completed"]
@@ -759,8 +768,7 @@ def execute(args):
         return apply(profile_root(args[1],changing=True),*args[1:4],args[4:])
     if len(args)==3 and args[0]=="undo" and re.fullmatch(r"\d{8}-\d{6}-\d{6}",args[1]):
         path=STATE/("batch-"+args[1]+".json")
-        require(not path.is_symlink() and path.stat().st_size<=65536,"작업 기록 확인 필요")
-        log=json.loads(path.read_text())
+        log = _operation_record(path,65536)
         root = profile_root(log["profile"],changing=True)
         current = plan(root,log["profile"])
         require(batch_status(path,current)["undoToken"]==args[2] and digest([path.name,current["token"],log])==args[2],

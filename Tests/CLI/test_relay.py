@@ -326,6 +326,18 @@ class ManagedSession(unittest.TestCase):
         relay.main('clear',dict(id=self.sid))
         self.assertEqual(self.db.sessions(),[])
 
+    def test_unsequenced_memos_still_edit_and_clear_without_changing_counters(self):
+        self.start()
+        self.send('memo',goal='처음')
+        self.send('memo',goal='나중',approved=True,blocked=True,summary='저장하지 않음')
+        saved = self.db.get(self.sid)
+        self.assertEqual((saved['memoGoal'],saved['memoSummary']),('나중',''))
+        self.assertEqual((saved['approvals'],saved['blocked']),(1,0))
+        self.send('memo',goal='')
+        self.assertNotIn('나중',self.db.context(self.sid))
+        with self.assertRaises(ValueError):
+            self.send('memo',goal='다른 실행',sequence=1)
+
     def test_timeline_off_cannot_charge_again_after_shutdown(self):
         model = self.start()
         self.send('record',model,input=5)

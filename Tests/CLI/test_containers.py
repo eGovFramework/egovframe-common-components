@@ -56,6 +56,27 @@ class Containers(unittest.TestCase):
                 s.ct.editor("save",data)
                 self.assertEqual(next((self.root/"support/backups").glob("*/"+file)).read_text(),saved)
 
+    def test_editor_previews_final_newlines_without_changing_saved_bytes(self):
+        path = self.root/"Dockerfile"
+        path.write_text("FROM third:tag")
+        data = dict(folder=str(self.root),file=path.name)
+        marker = "\\ 마지막 줄에 줄바꿈 없음"
+        with patch.object(s.ops,"ROOT",self.root/"support"):
+            for text,expected in [
+                ("FROM fourth:tag",["-FROM third:tag",marker,"+FROM fourth:tag",marker]),
+                ("FROM fourth:tag\n",["-FROM fourth:tag",marker,"+FROM fourth:tag"]),
+                ("FROM fourth:tag",["-FROM fourth:tag","+FROM fourth:tag",marker]),
+            ]:
+                with self.subTest(text=text,expected=expected):
+                    data.update(s.ct.editor("read",data))
+                    self.assertEqual(s.ct.editor("check",data)["diff"],"")
+                    data["text"] = text
+                    preview = s.ct.editor("check",data)
+                    self.assertEqual(preview["diff"].splitlines()[3:],expected)
+                    data["token"] = preview["token"]
+                    s.ct.editor("save",data)
+                    self.assertEqual(path.read_bytes(),text.encode())
+
     def test_invalid_files(self):
         for name,text in (("compose.yaml","services: ["),("Dockerfile","RUN echo no"),("deployment.yaml","test: yes")):
             with self.assertRaises(ValueError):
