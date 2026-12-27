@@ -1,4 +1,5 @@
 """Project tasks: local inventory and explicitly requested forge operations."""
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import itertools
@@ -31,11 +32,24 @@ def row(key, source, title, status, detail='', closed=False, kind='작업'):
     return dict(id=key, kind=kind, source=source, title=title, status=status, detail=detail, closed=closed)
 
 
+_CHANGED = '프로젝트 폴더 또는 작업 목록이 바뀌었습니다. 새로고침 후 다시 수정하세요.'
+_MAX_STATE = 4*1024*1024
+
+
 def state_path(folder):
-    digest = hashlib.sha256(portfolio.path_key(folder).encode()).hexdigest()
-    path = w.STATE.parent/'project-tasks'/(digest+'.json')
+    # A rename changes the path and ctime, not the directory's birth time.
+    info = folder.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_ino, _CHANGED)
+    identity = [info.st_dev, info.st_ino, getattr(info, 'st_birthtime', None)]
+    digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    path = w.STATE.parent/'project-tasks'/('v2-'+digest+'.json')
     require(path.resolve() == path and not path.is_symlink(), '로컬 작업 저장 경로를 확인하세요.')
     return path
+
+
+def _legacy_path(folder):
+    digest = hashlib.sha256(portfolio.path_key(folder).encode()).hexdigest()
+    return w.STATE.parent/'project-tasks'/(digest+'.json')
 
 
 def valid(item):
@@ -45,18 +59,45 @@ def valid(item):
             and not re.search(r'[\x00-\x1f\x7f]', item['title']))
 
 
-def load(folder):
-    path = state_path(folder)
-    if not path.exists():
-        return [], 'new'
+def _read_state(path, legacy=False):
+    # Even a first-write approval must not be transferable to another folder.
+    revision = hashlib.sha256(path.name.encode())
     message = '로컬 작업 기록을 확인하세요. 기존 파일은 변경하지 않았습니다.'
-    require(path.is_file() and path.stat().st_size <= 4*1024*1024, message)
-    data = path.read_bytes()
+    try:
+        with os.fdopen(os.open(path, _READ), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            require(_private(info) and info.st_size <= _MAX_STATE, message)
+            data = stream.read(info.st_size+1)
+    except FileNotFoundError:
+        require(not legacy, '이전 경로에 해당하는 작업 기록이 없습니다. 원래 프로젝트의 절대 경로를 확인하세요.')
+        return [], revision.hexdigest()
+    require(len(data) == info.st_size, message)
     obj = json.loads(data)
-    require(isinstance(obj, dict) and obj.get('version') == 1 and isinstance(obj.get('items'), list), message)
+    require(isinstance(obj, dict) and obj.get('version') == (1 if legacy else 2)
+            and (legacy or obj.get('project') == path.stem) and isinstance(obj.get('items'), list), message)
     items = obj['items']
     require(all(valid(item) for item in items) and len({i['id'] for i in items}) == len(items), message)
-    return items, hashlib.sha256(data).hexdigest()
+    revision.update(data)
+    return items, revision.hexdigest()
+
+
+def load(folder):
+    return _read_state(state_path(folder))
+
+
+@contextmanager
+def _lock(path):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with os.fdopen(os.open(path.with_suffix('.lock'), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _write_state(folder, path, items):
+    text = json.dumps(dict(version=2, project=path.stem, items=items), ensure_ascii=False)
+    require(len(text) <= _MAX_STATE//4 or len(text.encode()) <= _MAX_STATE, '로컬 작업 저장 한도를 초과했습니다.')
+    require(state_path(folder) == path, _CHANGED)
+    runtime.write(path, text)
 
 
 def save(folder, request):
@@ -66,11 +107,9 @@ def save(folder, request):
     require(valid(item), '제목은 1~300자 한 줄, 상태는 대기·진행 중·보류·완료 중 선택하세요.')
     item['title'] = item['title'].strip()
     path = state_path(folder)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with os.fdopen(os.open(path.with_suffix('.lock'), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), 'w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        items, revision = load(folder)
-        require(revision == request.get('revision'), '작업 목록이 바뀌었습니다. 새로고침 후 다시 수정하세요.')
+    with _lock(path):
+        items, revision = _read_state(path)
+        require(revision == request.get('revision'), _CHANGED)
         if key:
             old = next((i for i in items if i['id'] == key), None)
             require(old is not None, '저장된 작업을 찾지 못했습니다.')
@@ -78,7 +117,53 @@ def save(folder, request):
         else:
             require(len(items) < 2000, '프로젝트별 로컬 작업은 최대 2,000개입니다.')
             items.insert(0, item)
-        runtime.write(path, json.dumps(dict(version=1, items=items), ensure_ascii=False))
+        _write_state(folder, path, items)
+    return path
+
+
+def _recovery_snapshot(path, legacy, backup, request):
+    current, revision = _read_state(path)
+    require(request.get('revision') == revision, _CHANGED)
+    # A crash after reserving the old file but before publishing the merge
+    # leaves a backup which only this destination can resume.
+    source = legacy if legacy.exists() else backup
+    old, token = _read_state(source, legacy=True)
+    require(len(old)+len(current) <= 2000, '복구 후 프로젝트별 로컬 작업 한도 2,000개를 초과합니다.')
+    ids = {i['id'] for i in current}
+    require(not any(i['id'] in ids for i in old), '이미 복구했거나 같은 ID의 작업이 있어 복구하지 않았습니다.')
+    return current, old, hashlib.sha256((revision+token).encode()).hexdigest()
+
+
+def recovery(folder, request, approve):
+    # v1 only recorded a path hash. The old path may no longer exist, or
+    # belong to somebody else; never infer ownership or open that directory.
+    require(isinstance(request, dict) and isinstance(request.get('originalPath'), str)
+            and Path(request['originalPath']).is_absolute(), '이전 프로젝트의 절대 경로를 입력하세요.')
+    path = state_path(folder)
+    legacy = _legacy_path(Path(request['originalPath']))
+    backup = legacy.with_suffix('.'+path.stem+'.bak')
+    require(not legacy.is_symlink() and not backup.is_symlink(), '이전 작업 기록 경로를 확인하세요.')
+    if not approve:
+        _, old, token = _recovery_snapshot(path, legacy, backup, request)
+        rows = [row(i['id'], '이전 버전', i['title'], i['status']) for i in old]
+        return dict(rows=rows, notes=[], revision=token, repo='')
+
+    # Serialize with old clients and other recovery targets before locking the destination.
+    with _lock(legacy), _lock(path):
+        current, old, token = _recovery_snapshot(path, legacy, backup, request)
+        require(request.get('legacyRevision') == token, _CHANGED)
+        current.extend(old)
+        reserve = legacy.exists()
+        if reserve:
+            require(not backup.exists() and not backup.is_symlink(), '이미 복구 백업이 있어 덮어쓰지 않았습니다.')
+            legacy.rename(backup)
+        try:
+            _write_state(folder, path, current)
+        except (OSError, ValueError, RuntimeError):
+            if reserve and not legacy.exists() and not legacy.is_symlink():
+                backup.rename(legacy)
+            raise
+    return path
 
 
 def origin(folder):
@@ -288,18 +373,19 @@ def _parse(file, rel, name, markdown):
     return task, matches, hashlib.sha256(data).hexdigest() if matches else None
 
 
-def scan(folder, notes):
+def scan(folder, notes, project):
     try:
         fd = _index_dir(True)
     except OSError:
         return _scan(folder, notes, {}, {})
     try:
         # Bump the key version for changes to parsing or cached record format.
-        name = hashlib.sha256(('v3:'+portfolio.path_key(folder)).encode()).hexdigest()+'.json'
+        name = hashlib.sha256(('v4:'+project).encode()).hexdigest()+'.json'
         previous = _read_index(fd, name)
         current = {}
         result = _scan(folder, notes, previous, current)
         if current != previous:
+            require(state_path(folder).stem == project, _CHANGED)
             try:
                 _publish(fd, name, current)
             except OSError:
@@ -397,12 +483,24 @@ def _scan(folder, notes, previous, current):
     return list(tasks.values())+rows
 
 
-def local_tasks(folder):
-    items, revision = load(folder)
+def local_tasks(folder, expected=None):
+    try:
+        path = state_path(folder)
+    except FileNotFoundError:
+        if expected is not None:
+            raise
+        return dict(rows=[], notes=['프로젝트 폴더에 접근할 수 없습니다.'], revision='', repo='')
+    require(expected is None or expected == path, _CHANGED)
+    items, revision = _read_state(path)
     rows = [row(i['id'], 'MARU', i['title'], i['status'], closed=i['status']=='완료') for i in items]
     notes = []
-    rows.extend(scan(folder, notes))
-    return dict(rows=rows, notes=notes, revision=revision, repo=origin(folder))
+    legacy = _legacy_path(folder)
+    if legacy.exists() or legacy.is_symlink():
+        notes.append('이 경로의 이전 버전 작업은 자동 연결하지 않았습니다. 작업 및 TODO에서 원래 프로젝트를 확인하고 복구하세요.')
+    rows.extend(scan(folder, notes, path.stem))
+    repo = origin(folder)
+    require(state_path(folder) == path, _CHANGED)
+    return dict(rows=rows, notes=notes, revision=revision, repo=repo)
 
 
 QUERY = '''query($owner:String!, $name:String!) {
@@ -459,7 +557,7 @@ def command(args):
         finally:
             os.close(fd)
         return {}
-    require(len(args) in (2, 3), 'project-tasks list 경로 | github 경로 소유자/저장소 | save 경로 --approve | purge-cache')
+    require(len(args) in (2, 3), 'project-tasks list 경로 | github 경로 소유자/저장소 | save 경로 --approve | preview-recovery 경로 | recover 경로 --approve | purge-cache')
     action, path, *extra = args
     folder = Path(path)
     group = portfolio.project_group(folder)
@@ -474,11 +572,14 @@ def command(args):
         return forge.command(folder, action, json.loads(raw))
     if action == 'github' and extra:
         return github(folder, extra[0])
-    if action == 'save':
+    if action == 'preview-recovery' and not extra:
+        return recovery(folder, json.loads(sys.stdin.buffer.read(8193)), approve=False)
+    if action in ('save', 'recover'):
         require(extra == ['--approve'], '로컬 작업 변경 승인이 필요합니다.')
-        save(folder, json.loads(sys.stdin.buffer.read(8193)))
-    else:
-        require(action == 'list' and not extra, '작업 명령과 인수를 확인하세요.')
+        request = json.loads(sys.stdin.buffer.read(8193))
+        target = recovery(folder, request, approve=True) if action == 'recover' else save(folder, request)
+        return local_tasks(folder, expected=target)
+    require(action == 'list' and not extra, '작업 명령과 인수를 확인하세요.')
     return local_tasks(folder)
 
 

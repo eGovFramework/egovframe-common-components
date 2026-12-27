@@ -82,8 +82,16 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
         data = pipe.fileHandleForReading.readDataToEndOfFile()
     }
     p.waitUntilExit()
-    guard p.terminationStatus == 0 else { throw NSError(domain:"MARU", code:Int(p.terminationStatus), userInfo:[NSLocalizedDescriptionKey:detail ? String(decoding:data,as:UTF8.self) : "명령 실행 실패"]) }
-    return data
+    return try commandOutput(data, status:p.terminationStatus, detail:detail,
+                             projectRun:projectRun && p.terminationReason == .exit)
+}
+
+func commandOutput(_ data: Data, status: Int32, detail: Bool, projectRun: Bool) throws -> Data {
+    // A failed build still has a receipt; approval and launch errors do not.
+    if status == 0 || (projectRun && status == ProjectCommandResult.failedExit) { return data }
+    throw NSError(domain:"MARU", code:Int(status), userInfo:[
+        NSLocalizedDescriptionKey:detail ? String(decoding:data,as:UTF8.self) : "명령 실행 실패"
+    ])
 }
 
 @MainActor final class Model:ObservableObject {

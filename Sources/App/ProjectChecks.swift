@@ -1,5 +1,10 @@
 import SwiftUI
 
+extension ProjectCommandResult {
+    static let failedExit: Int32 = 2
+    var succeeded: Bool { status == "성공" && code == 0 }
+}
+
 private struct ProjectInspection: Decodable {
     struct Row: Decodable {
         let label, source, detail, state: String
@@ -67,6 +72,7 @@ private struct ProjectInspection: Decodable {
     let stack: [String]
     let rows: [Row]
     let commands: [Command]
+    let commandBlock: String?
     let java: Bool
     let ready, required: Int
 }
@@ -148,7 +154,7 @@ private struct ProjectInspectionPanel: View {
             }
             if let report = model.report {
                 if tests {
-                    WBNotice("선언에서 찾은 명령만 표시합니다. 승인 전에는 실행하지 않습니다. 비밀값 보호를 위해 출력은 수집하지 않고 종료 코드와 소요 시간만 표시합니다.",symbol:"lock")
+                    WBNotice("점검한 소스나 테스트가 바뀌면 다시 승인해야 합니다. 출력은 수집하지 않고 종료 코드와 소요 시간만 표시합니다.",symbol:"lock")
                 } else {
                     readiness(report)
                 }
@@ -284,7 +290,7 @@ private struct ProjectInspectionPanel: View {
                 SecurityWarning(error.localizedDescription)
                 Button("선언 및 실행 도구 다시 확인") { model.request(path) }.disabled(model.busy)
             case .success(let result):
-                let success = result.status == "성공"
+                let success = result.succeeded
                 HStack {
                     WBBadge(result.status,symbol:success ? "checkmark.circle" : "exclamationmark.triangle",tint:success ? .teal : .orange)
                     Text("종료 코드 \(result.code) · \(result.seconds.formatted())초").monospacedDigit()
@@ -299,7 +305,9 @@ private struct ProjectInspectionPanel: View {
 
     @ViewBuilder private func commands(_ report: ProjectInspection) -> some View {
         Section {
-            if report.commands.isEmpty {
+            if let reason = report.commandBlock {
+                SecurityWarning(reason)
+            } else if report.commands.isEmpty {
                 WBNotice("지원하는 빌드·테스트 명령을 찾지 못했습니다.",symbol:"terminal")
             }
             ForEach(report.commands) { item in

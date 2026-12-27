@@ -23,6 +23,9 @@ renv.lock Manifest.toml flake.lock .terraform.lock.hcl Podfile.lock gradle.lockf
 SOURCE = set('''.java .kt .kts .scala .swift .m .mm .js .jsx .ts .tsx .vue .mjs .cjs .py .go .rs .cs .fs .vb
 .c .cpp .cc .cxx .h .hpp .rb .php .dart .ino .ps1 .psm1 .sh .bash .zsh .md .rst .sql .ipynb .tf .tfvars
 .ex .exs .erl .lua .R .r .jl .zig .bzl .nix .jar .gemspec .rockspec'''.split())
+# Include test helpers and runner configuration even after a language was detected.
+INPUTS = SOURCE | set('.cts .mts .groovy .gradle .mk .cmake .json .toml .yaml .yml .ini .cfg .xml .properties'.split())
+TEST_DIRS = {'test','tests','__tests__','spec','specs','testdata','fixtures'}
 MAX_FILES, MAX_DEPTH, MAX_MODULES = 20000, 12, 64
 
 
@@ -72,6 +75,7 @@ def discover(root, digest):
         if depth and os.path.lexists(folder/'.git'):
             continue
         files, children, xcode = set(), [], ''
+        in_tests = any(part.lower() in TEST_DIRS for part in folder.relative_to(root).parts)
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
@@ -82,6 +86,8 @@ def discover(root, digest):
                     budget -= 1
                     name = entry.name
                     if not name.isprintable() or entry.is_symlink():
+                        if in_tests or name.lower() in TEST_DIRS or name.startswith('test_') or name.endswith('_test.py'):
+                            owner.partial.add(str(folder.relative_to(owner.path)))
                         continue
                     if entry.is_file(follow_symlinks=False):
                         files.add(name)
@@ -105,11 +111,12 @@ def discover(root, digest):
             owner.files, owner.xcode = files, xcode
         for name in sorted(files):
             path = folder/name
-            if name in LOCKS or name.endswith('.lock'):
-                # Also covers binary/large locks. Replacement or in-place edits invalidate approval.
-                info = path.lstat()
-                digest.update(os.fsencode(path)+f':{info.st_ino}:{info.st_size}:{info.st_ctime_ns}'.encode())
             ext = path.suffix
+            if in_tests or not ext or ext in INPUTS or name in LOCKS or ext == '.lock':
+                # Use the bounded scan, not another walk or a read of every source file.
+                # ctime also changes on in-place edits that restore size and mtime.
+                info = path.lstat()
+                digest.update(os.fsencode(path)+f'\0{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}\0'.encode())
             if ext=='.jar':
                 jar = re.fullmatch(r'(.+?)-([0-9]+(?:\.[0-9]+)+)(?:[.-][\w.]+)?\.jar',name)
                 if jar:

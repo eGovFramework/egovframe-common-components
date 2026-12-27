@@ -67,8 +67,9 @@ def matching_lines(folder,words):
 
 
 def retrieve(folder,query):
+    require(isinstance(query,str) and len(query)<=160,"검색어는 160자 이내의 문자열로 입력하세요.")
     words = set(query.casefold().split())
-    require(words and len(words)<=12 and len(query)<=160,"검색어는 160자, 12단어 이내로 입력하세요.")
+    require(words and len(words)<=12,"검색어는 1~12단어로 입력하세요.")
     found = heapq.nsmallest(10,matching_lines(folder,words))
     return "\n".join(f"{path}:{i} · {text}" for _,path,i,text in found)
 

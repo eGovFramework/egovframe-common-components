@@ -50,6 +50,36 @@ struct ProjectFlowTests {
         #expect(runs.latest(path)?.status == "성공")
     }
 
+    @Test func projectRunPreservesChildCodeAndDuration() throws {
+        let cases: [(Int32, String, Int)] = [
+            (0, "성공", 0), (2, "실패", 7), (2, "시간 초과 · 5분 후 중단", -9)
+        ]
+        for (exit, status, code) in cases {
+            let data = Data(#"{"status":"\#(status)","command":"make test","code":\#(code),"seconds":1.25}"#.utf8)
+            let output = try commandOutput(data, status:exit, detail:true, projectRun:true)
+            let result = try JSONDecoder().decode(ProjectCommandResult.self, from:output)
+            #expect(result.status == status)
+            #expect(result.code == code)
+            #expect(result.seconds == 1.25)
+            #expect(result.succeeded == (exit == 0))
+        }
+    }
+
+    @Test func projectRunDoesNotSwallowApprovalOrOtherCommandErrors() {
+        let message = "다시 점검하고 승인하세요."
+        for (status, projectRun, detail) in [(Int32(1), true, true), (2, false, true), (2, false, false)] {
+            do {
+                _ = try commandOutput(Data(message.utf8), status:status, detail:detail, projectRun:projectRun)
+                Issue.record("명령 오류를 정상 결과로 처리했습니다.")
+            } catch {
+                let failure = error as NSError
+                #expect(failure.domain == "MARU")
+                #expect(failure.code == Int(status))
+                #expect(failure.localizedDescription == (detail ? message : "명령 실행 실패"))
+            }
+        }
+    }
+
     @Test func activityDoesNotExposeUnknownCommandsOrDoubleCountBuilds() {
         let monitor = PerformanceMonitor()
         monitor.started("private argument", projectRun: false)

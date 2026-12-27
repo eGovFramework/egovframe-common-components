@@ -110,7 +110,7 @@ final class WorkbenchCache: @unchecked Sendable {
         case "git-accounts": return !["list","author","check"].contains(args.first ?? "")
         case "git-clone": return args.first == "clone"
         case "essential": return args.first != "status"
-        case "project-tasks": return args.first == "save"
+        case "project-tasks": return args.first == "save" || args.first == "recover"
         case "project-check": return args.first == "run"
         case "ai" where args.first == "environments" || args.first == "inspect": return false
         case "models","configure","ai","av","github": return !["list","status","plan","read"].contains(args.first ?? "")

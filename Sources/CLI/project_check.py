@@ -139,11 +139,16 @@ def inspect(folder, active=None):
             if relative!='.':
                 entry['kind'] = relative+' · '+entry['kind']
             commands.append(entry)
+    blocked = None
     if not project_checkout.linked_stamp(folder, digest):
-        commands.clear()
-        rows.append(dict(label='워크트리 판본', source='.git', module='.', detail='원본 저장소와 작업 폴더 연결을 확인할 수 없어 실행을 차단했습니다.',
+        blocked = '원본 저장소와 작업 폴더 연결을 확인할 수 없어 실행을 차단했습니다.'
+        rows.append(dict(label='워크트리 판본', source='.git', module='.', detail=blocked,
                          state='unknown', required=True, route=0, action='워크트리 연결을 복구하고 다시 진단하세요.',
                          evidence=[dict(file='.git', line=1)]))
+    elif commands and any(module.partial for module in inventory):
+        blocked = '소스와 테스트를 모두 확인하지 못해 실행을 차단했습니다. 환경 점검에서 탐색 한도, 권한과 테스트 경로의 링크를 확인하세요.'
+    if blocked:
+        commands.clear()
     fingerprint = digest.digest()
     for entry in commands:
         entry['token'] = hashlib.sha256(fingerprint+json.dumps(entry).encode()).hexdigest()
@@ -154,7 +159,7 @@ def inspect(folder, active=None):
             by_package.setdefault(module.package,[]).append(str(module.path.relative_to(folder)))
     graph = {str(m.path.relative_to(folder)): sorted(path for key in m.dependencies for path in by_package.get(key,()))
              for m in inventory if m.package}
-    return dict(rows=rows,java=java,stack=stack,commands=commands,dependencies=graph,
+    return dict(rows=rows,java=java,stack=stack,commands=commands,commandBlock=blocked,dependencies=graph,
                 required=len(required),ready=sum(row['state']=='ready' for row in required))
 
 
@@ -218,7 +223,7 @@ def _inspect_module(module,relative,active,digest,developer_dir,selected_swift,i
 
     sources = module.sources
     for name in sorted(module.partial):
-        add('소스 폴더',name,'분석 일부 · 탐색 한도 또는 읽기 권한 확인',required=False)
+        add('소스 폴더',name,'분석 일부 · 탐색 한도, 읽기 권한 또는 테스트 경로의 링크 확인',required=False)
 
     def nested(*extensions):
         return min((sources[e] for e in extensions if e in sources), default='')
@@ -765,7 +770,8 @@ def _inspect_module(module,relative,active,digest,developer_dir,selected_swift,i
 def run(folder, ident, token):
     report = inspect(folder,{})
     command = next((c for c in report['commands'] if c['id']==ident and c['token']==token),None)
-    w.require(command and command['available'],'선언·명령 또는 설치 상태가 변경되었습니다. 다시 점검하고 승인하세요.')
+    w.require(command and command['available'],report['commandBlock'] or
+              '소스·테스트·선언·명령 또는 설치 상태가 변경되었습니다. 다시 점검하고 승인하세요.')
     args = list(command['argv'])
     if '/' not in args[0]:
         args[0] = shutil.which(args[0])
@@ -802,7 +808,11 @@ def main(args):
 
 if __name__=='__main__':
     try:
-        print(json.dumps(main(sys.argv[1:]),ensure_ascii=False))
+        result = main(sys.argv[1:])
+        print(json.dumps(result,ensure_ascii=False))
+        if sys.argv[1]=='run' and result['status']!='성공':
+            # The child code (including signals) stays in the JSON receipt.
+            sys.exit(2)
     except (ValueError,OSError,RuntimeError) as exc:
         print(str(exc) if type(exc) is ValueError else '프로젝트 또는 실행 도구 접근 권한을 확인하세요.')
         sys.exit(1)

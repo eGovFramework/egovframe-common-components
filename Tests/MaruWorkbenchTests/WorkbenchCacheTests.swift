@@ -29,6 +29,23 @@ struct WorkbenchCacheTests {
         }
     }
 
+    @Test func taskRecoveryPreviewIsLiveAndOnlyWritesEvictInventory() throws {
+        let cache = WorkbenchCache()
+        let old = Data("old".utf8), current = Data("current".utf8)
+        for action in ["save", "recover"] {
+            cache.invalidate()
+            _ = try cache.read("studio", ["inventory"]) { old }
+            for read in ["list", "preview-recovery"] {
+                let args = [read, "/project"]
+                _ = try cache.read("project-tasks", args) { old }
+                #expect(try cache.read("project-tasks", args) { current } == current)
+            }
+            #expect(try cache.read("studio", ["inventory"]) { current } == old)
+            _ = try cache.read("project-tasks", [action, "/project", "--approve"], eligible: false) { current }
+            #expect(try cache.read("studio", ["inventory"]) { current } == current)
+        }
+    }
+
     @Test func catalogRecoveryReadsAgainAfterReportedFailure() throws {
         let cache = WorkbenchCache()
         let args = ["fleet", "status", "--catalog"]

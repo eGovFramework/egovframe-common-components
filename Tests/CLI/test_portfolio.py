@@ -14,7 +14,7 @@ class Inventory(unittest.TestCase):
         self.home = Path(temp.name).resolve()
         self.project = self.home/"Developer/si/api"
         self.project.mkdir(parents=True)
-        override = patch.object(p.w,"HOME",self.home)
+        override = patch.multiple(p.w,HOME=self.home,STATE=self.home/"state/packages")
         override.start()
         self.addCleanup(override.stop)
         connected = patch("essential.connected",return_value=None)
@@ -150,6 +150,52 @@ class Inventory(unittest.TestCase):
         for path in [alias,self.project.parent,self.home]:
             with self.assertRaises(ValueError):
                 overview.selected(str(path))
+
+    def test_standalone_test_and_make_projects(self):
+        import project_check
+        import project_tasks
+        make = self.project.parent/"builder"
+        make.mkdir()
+        (self.project/"test_local.py").write_text("# TODO: 테스트 보강\n")
+        (make/"Makefile").write_text("# TODO: 빌드 확인\ntest:\n\ttrue\n")
+        inventory = self.cached_inventory()
+        stacks = {row["path"]:row["stack"] for row in inventory["projects"]}
+        self.assertEqual(stacks,{str(self.project):["Python"],str(make):["Make"]})
+        self.assertIn(".py",inventory["watch"]["extensions"])
+        self.assertIn("makefile",inventory["watch"]["markers"])
+        for folder,title,command in ((self.project,"테스트 보강","python3 -m unittest discover"),
+                                     (make,"빌드 확인","make test")):
+            with self.subTest(project=folder.name),patch.object(project_check.shutil,"which",return_value=None):
+                rows = project_tasks.command(["list",str(folder)])["rows"]
+                self.assertEqual([r["title"] for r in rows],[title])
+                checks = project_check.inspect(folder,{})
+                self.assertIn(command,[c["command"] for c in checks["commands"]])
+
+        (self.project/"test_local.py").unlink()
+        (make/"Makefile").unlink()
+        self.assertEqual(self.cached_inventory(inventory)["projects"],[])
+        for folder in (self.project,make):
+            with self.assertRaises(ValueError):
+                project_tasks.command(["list",str(folder)])
+
+    def test_standalone_markers_only_at_project_root(self):
+        (self.project/"helper.py").touch()
+        (self.project/".hidden_test.py").touch()
+        nested = self.project/"Sources"
+        nested.mkdir()
+        for name in ("test_local.py","Makefile"):
+            (nested/name).touch()
+            (self.project/name).symlink_to(nested/name)
+        (self.project/"local_test.py").mkdir()
+        (self.project/"GNUmakefile").mkdir()
+        self.assertEqual(self.cached_inventory()["projects"],[])
+        for name,label in (("other_test.py","Python"),("makefile","Make"),("GNUmakefile","Make")):
+            folder = self.project.parent/name
+            folder.mkdir()
+            (folder/name).touch()
+            with self.subTest(marker=name):
+                self.assertIn(label,next(row["stack"] for row in self.cached_inventory()["projects"]
+                                         if row["path"]==str(folder)))
 
     def test_sources_folder_labels_only_known_projects(self):
         source = self.project/"Sources/App/Main.swift"

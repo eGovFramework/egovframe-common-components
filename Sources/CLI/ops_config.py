@@ -299,7 +299,7 @@ def plan(group,target,ids,report):
         if not transport.network_allowed():
             errors.append('설치는 온라인 개발환경 네트워크 프로필에서만 가능합니다.')
         lines.append('여유 공간 기준은 누락 도구당 1 GiB입니다. 실제 크기는 달라질 수 있습니다. Homebrew 의존성이 함께 설치될 수 있습니다.')
-    else:
+    elif not errors:
         lines.append('새로 설치할 패키지가 없습니다.')
     warning = operating_warning(ids,report)
     if warning:

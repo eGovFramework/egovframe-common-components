@@ -23,6 +23,15 @@ class Documents(unittest.TestCase):
     def call(self,action,**args):
         return d.run(self.project,action,args)
 
+    def test_search_rejects_invalid_questions_before_reading_documents(self):
+        with patch.object(d.knowledge,'markdown_files',side_effect=AssertionError):
+            for query in (None,23,False,[],{},'   ','x'*161):
+                with self.subTest(query=query), self.assertRaisesRegex(ValueError,'검색어'):
+                    self.call('search',question=query)
+            with self.assertRaisesRegex(ValueError,'검색어'):
+                self.call('search')
+        self.assertIn('README.md:2',self.call('search',question='로그인')['text'])
+
     def test_groups_and_optional_initialization(self):
         for group,required in [('personal',2),('si',14),('public',15)]:
             project = self.root/group/'app'
@@ -216,6 +225,8 @@ class Documents(unittest.TestCase):
         args = dict(mode='검토',path='README.md')
         with patch.object(d.ax_fleet,'CONFIG',config), patch.object(d.ax_fleet,'infer') as infer, \
                 patch.object(d.knowledge.network,'read_profile',return_value=('personal',{'valid':True})) as policy:
+            with self.assertRaisesRegex(ValueError,'검색어'):
+                self.call('ai',mode='질의',question=None)
             preview = self.call('ai',**args)
             self.assertIn('REQ-12 로그인',preview['text'])
             self.readme.write_text('원본 변경')

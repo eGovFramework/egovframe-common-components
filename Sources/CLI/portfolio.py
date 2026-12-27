@@ -22,6 +22,7 @@ MARKERS = {"pom.xml":"Maven","build.gradle":"Gradle","build.gradle.kts":"Gradle"
 GROUPS = {"personal":"개인","si":"업무","public":"기여"}
 SOURCE_TYPES = {".swift":"Swift",".csproj":".NET",".fsproj":".NET",".sln":".NET",
                 ".c":"C",".cc":"C++",".cpp":"C++",".xcodeproj":"Xcode",".xcworkspace":"Xcode"}
+MAKEFILES = {"Makefile","makefile","GNUmakefile"}
 VERSION_FILES = {".nvmrc",".node-version",".java-version",".python-version",".tool-versions",
                  "mise.toml",".mise.toml","mise.local.toml",".mise.local.toml","pom.xml",
                  "build.gradle","build.gradle.kts","pyproject.toml","package.json"}
@@ -96,7 +97,14 @@ def _markers(folder):
                 labels.add(MARKERS[name])
             if name in VERSION_FILES or name in WRAPPERS:
                 versions[name] = entry
-            label = SOURCE_TYPES.get(os.path.splitext(name)[1])
+            # Match the root Make and unittest inputs used by project_check, not arbitrary scripts.
+            if name in MAKEFILES:
+                label = "Make"
+            elif (name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+                  and not name.startswith(".") and name.isprintable()):
+                label = "Python"
+            else:
+                label = SOURCE_TYPES.get(os.path.splitext(name)[1])
             if label and (entry.is_dir(follow_symlinks=False) if label=="Xcode"
                           else entry.is_file(follow_symlinks=False)):
                 labels.add(label)
@@ -462,6 +470,6 @@ def inventory(groups):
     if cache is not None:
         result["watch"] = dict(groups=[str(root/group) for group in groups],
                                external=[str(path) for group,path,_ in folders if path.parent!=root/group],
-                               markers=sorted(set(CANONICAL_MARKERS)|set(WRAPPERS.values())),
-                               extensions=sorted(SOURCE_TYPES),home=str(w.HOME))
+                               markers=sorted(set(CANONICAL_MARKERS)|set(WRAPPERS.values())|{n.lower() for n in MAKEFILES}),
+                               extensions=sorted(SOURCE_TYPES.keys()|{".py"}),home=str(w.HOME))
     return result

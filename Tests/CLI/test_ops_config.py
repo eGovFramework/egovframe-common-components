@@ -93,6 +93,19 @@ class Choices(unittest.TestCase):
             self.request('apply',token=token)
         self.assertFalse(self.installs)
 
+    def test_blocked_selection_is_not_reported_as_already_installed(self):
+        self.blocked.add('prometheus')
+        plan = self.request('plan')
+        self.assertTrue(plan['blocked'])
+        self.assertNotIn('token',plan)
+        self.assertIn('설치 차단',plan['preview'])
+        self.assertNotIn('새로 설치할 패키지가 없습니다',plan['preview'])
+        self.blocked.clear()
+        self.ready.add('prometheus')
+        plan = self.request('plan')
+        self.assertFalse(plan['blocked'])
+        self.assertIn('새로 설치할 패키지가 없습니다',plan['preview'])
+
     def test_resource_or_policy_change_blocks_installation(self):
         token = self.request('plan')['token']
         for change in (dict(memory=1024),dict(used=[9090]),dict(free=10)):

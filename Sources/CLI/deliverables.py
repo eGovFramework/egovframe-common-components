@@ -263,10 +263,10 @@ def ai(folder,req,paths,targets):
     require(cfg,'허가된 개인 프로젝트·개발환경 프로필 및 온라인 원격 추론 서버 설정이 필요합니다.')
     mode = req['mode']
     if mode=='질의':
-        question = req['question'].strip()
+        question = req.get('question')
         excerpts = knowledge.retrieve(folder,question)
         require(excerpts,'인용 가능한 자료가 없습니다.')
-        task = '경로와 행 번호를 인용하여 답하세요. 질문: '+question
+        task = '경로와 행 번호를 인용하여 답하세요. 질문: '+question.strip()
     else:
         instructions = {'초안 보완':'부족한 내용을 근거에 따라 Markdown 초안으로 보완하세요.',
                         '검토':'구현과 문서의 불일치, 누락된 요구사항 및 갱신 제안을 나열하세요.',
@@ -288,10 +288,11 @@ def ai(folder,req,paths,targets):
 
 
 def execute(folder,action,req,group,root=None):
+    require(isinstance(req,dict),'산출물 요청 형식을 확인하세요.')
+    if action=='search':
+        return dict(text=knowledge.retrieve(folder,req.get('question')) or '검색 결과 없음')
     paths = [str(p.relative_to(folder)) for p in knowledge.markdown_files(folder)]
     targets = identify(paths)
-    if action=='search':
-        return dict(text=knowledge.retrieve(folder,req['question']) or '검색 결과 없음')
     if action=='ai':
         return ai(folder,req,paths,targets)
     if action in ('read','history'):

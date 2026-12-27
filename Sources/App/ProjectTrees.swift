@@ -49,6 +49,7 @@ private struct TreeManager: View {
     @EnvironmentObject private var store: SprintStore
     @AppStorage("workspaceTreesEnabled") private var treesEnabled = true
     @ViewState private var snapshot: TreeSnapshot?
+    @ViewState private var requestedPath: String?
     @ViewState private var branch = ""
     @ViewState private var busy = false
     @ViewState private var notice = ""
@@ -68,10 +69,15 @@ private struct TreeManager: View {
                 else if busy { ProgressView("처리 중").controlSize(.small) }
                 Button("새로고침",systemImage:"arrow.clockwise") {
                     refresh += 1
-                    load(snapshot?.selected)
+                    load(requestedPath)
                 }.labelStyle(.iconOnly).keyboardShortcut("r").help("워크트리 새로고침 (⌘R)")
             }
-            if !error.isEmpty { WBNotice(error,symbol:"exclamationmark.triangle",tint:.orange).textSelection(.enabled) }
+            if !error.isEmpty {
+                WBNotice(error,symbol:"exclamationmark.triangle",tint:.orange).textSelection(.enabled)
+                if snapshot == nil && requestedPath != nil {
+                    Button("기본 워크트리 불러오기") { load(nil) }
+                }
+            }
             if !notice.isEmpty { WBNotice(notice).textSelection(.enabled) }
             if let snapshot {
                 Picker("브랜치",selection:Binding(get:{snapshot.selected},set:{load($0)})) {
@@ -86,7 +92,7 @@ private struct TreeManager: View {
             }
         }
         .disabled(busy)
-        .onAppear { if snapshot == nil { load(nil) } }
+        .onAppear { if snapshot == nil { load(requestedPath) } }
         .confirmationDialog("워크트리 작업 확인",isPresented:Binding(get:{pending != nil},set:{if !$0 { pending = nil }}),
                             titleVisibility:.visible,presenting:pending) { request in
             Button(request.key == "remove" ? "워크트리 삭제" : "승인 후 실행",
@@ -201,9 +207,11 @@ private struct TreeManager: View {
     }
 
     private func load(_ path:String?) {
+        guard !busy else { return }
+        requestedPath = path
+        patch = ""
         run(["status",root]+(path.map{[$0]} ?? [])) { (result:TreeSnapshot) in
             snapshot = result
-            patch = ""
         }
     }
 
@@ -218,8 +226,12 @@ private struct TreeManager: View {
     private func apply(_ approval:TreeApproval) {
         request(["apply",root,approval.key,approval.value,approval.token]) { response in
             notice = response.message
-            if approval.key == "create" { branch = "" }
-            if approval.key == "create" || approval.key == "remove" { load(nil) }
+            if approval.key == "create" {
+                branch = ""
+                load(requestedPath)
+            } else if approval.key == "remove" {
+                load(nil)
+            }
         }
     }
 
@@ -238,6 +250,7 @@ private struct TreeManager: View {
                 busy = false
                 done(result)
             } catch {
+                if args.first == "status" { snapshot = nil }
                 busy = false
                 self.error = error.localizedDescription
             }

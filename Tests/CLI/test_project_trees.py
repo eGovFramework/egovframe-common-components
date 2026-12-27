@@ -14,13 +14,16 @@ class SprintTreeTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         home = Path(temp.name).resolve()
-        self.root = home/'repo'
+        self.root = home/'Developer/si/repo'
         self.path = home/'feature tree'
-        self.root.mkdir()
+        self.root.mkdir(parents=True)
         for key,value in [('HOME',home),('STATE',home/'state/packages')]:
             setting = patch.object(trees.w,key,value)
             setting.start()
             self.addCleanup(setting.stop)
+        policy = patch.object(trees.studio,'policy',return_value={'projects':['si']})
+        policy.start()
+        self.addCleanup(policy.stop)
         sessions = patch.object(herdr_spaces,'live_snapshots',return_value=[])
         self.snapshots = sessions.start()
         self.addCleanup(sessions.stop)
@@ -49,6 +52,34 @@ class SprintTreeTests(unittest.TestCase):
         self.addCleanup(connection.close)
         connection.execute('CREATE TABLE workspace_links(kind TEXT,id TEXT PRIMARY KEY,position INTEGER,payload BLOB NOT NULL)')
         return connection
+
+    def test_status_requires_an_exact_selection_after_create_and_remove(self):
+        root = str(self.root)
+        selected = str(self.path)
+        created = str(self.root.with_name('repo-topic'))
+        plan = trees.main(['plan',root,'create','topic'])
+        trees.main(['apply',root,'create','topic',plan['token']])
+        refreshed = trees.main(['status',root,selected])
+        self.assertEqual(refreshed['selected'],selected)
+        self.assertEqual(refreshed['detail']['code']['branch'],'feature')
+        self.assertEqual(trees.main(['status',root,created])['detail']['code']['branch'],'topic')
+        plan = trees.main(['plan',root,'remove',created])
+        trees.main(['apply',root,'remove',created,plan['token']])
+        self.assertFalse(Path(created).exists())
+        for args in (['status',root,created],['status',root,''],['diff',root,created],['plan',root,'terminal',created]):
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError,'워크트리'):
+                trees.main(args)
+        primary = trees.main(['status',root])
+        self.assertEqual(primary['selected'],root)
+        self.assertEqual(primary['detail']['code']['branch'],'main')
+
+    def test_create_requires_a_first_commit_in_the_primary_tree(self):
+        empty = self.root.with_name('empty')
+        self.git(self.root,'init','-b','main',str(empty))
+        with self.assertRaisesRegex(ValueError,'첫 커밋') as failure:
+            trees.main(['plan',str(empty),'create','topic'])
+        self.assertNotIn('fatal:',str(failure.exception))
+        self.assertFalse(empty.with_name('empty-topic').exists())
 
     def test_head_is_a_version_conflict_and_detached_state_are_visible(self):
         main,feature = self.inspect(self.root,self.path)

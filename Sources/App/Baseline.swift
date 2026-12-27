@@ -249,7 +249,8 @@ private struct CheckList: View {
                                 })).labelsHidden().toggleStyle(.checkbox).accessibilityLabel(row.id+" 설치 선택")
                             }
                             CheckLine(row:row)
-                            action(row).fixedSize().accessibilityLabel((row.label ?? row.id)+" 관리")
+                            let label = row.label ?? row.id
+                            action(row).fixedSize().accessibilityLabel(label.hasSuffix(" 관리") ? label : label+" 관리")
                         }
                     }
                 }

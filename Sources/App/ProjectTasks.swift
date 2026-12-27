@@ -1,4 +1,5 @@
 import SwiftUI
+import Darwin
 
 struct ProjectTaskRow: Decodable, Identifiable, Equatable {
     let id, kind, source, title, status, detail: String
@@ -25,12 +26,24 @@ private struct ProjectTaskEdit: Encodable {
     var revision: String
 }
 
+private struct TaskRecoveryRequest: Encodable {
+    let originalPath, revision: String
+    let legacyRevision: String?
+}
+
 struct ProjectTasks: View {
     let project: Inventory.Project
     let navigate: (Int, String?) -> Void
 
+    private var panelID: String {
+        var info = stat()
+        guard lstat(project.path, &info) == 0 else { return project.path }
+        let birth = info.st_birthtimespec
+        return "\(project.path):\(info.st_dev):\(info.st_ino):\(birth.tv_sec):\(birth.tv_nsec)"
+    }
+
     var body: some View {
-        ProjectTaskPanel(project: project, navigate: navigate).id(project.path)
+        ProjectTaskPanel(project: project, navigate: navigate).id(panelID)
     }
 }
 
@@ -44,6 +57,8 @@ private struct ProjectTaskPanel: View {
     @ViewState private var remote: ProjectTaskList?
     @ViewState private var draft = ProjectTaskEdit(revision: "")
     @ViewState private var editing = false
+    @ViewState private var recovering = false
+    @ViewState private var preview: ProjectTaskList?
     @ViewState private var approve = false
     @ViewState private var confirmGitHub = false
     @ViewState private var activity = ""
@@ -63,7 +78,7 @@ private struct ProjectTaskPanel: View {
         Section {
             actions
             WBNotice("작업 등록은 이 Mac에만 저장됩니다. 원격 기여는 별도 조회와 게시 승인이 필요합니다.", symbol:"lock")
-            if !error.isEmpty && !editing {
+            if !error.isEmpty && !editing && !recovering {
                 WBNotice(error,symbol:"exclamationmark.triangle",tint:.orange).textSelection(.enabled)
             }
             if let local {
@@ -81,9 +96,26 @@ private struct ProjectTaskPanel: View {
                 if !notes.isEmpty {
                     WBStateNotice(.partial(notes.joined(separator: " · ")))
                 }
+                Button("이전 버전 작업 복구…") {
+                    error = ""
+                    recovering = true
+                }.disabled(busy || editing)
             }
         }
         .sheet(isPresented:$editing) { editor }
+        .sheet(isPresented: $recovering, onDismiss: { preview = nil; error = "" }) {
+            if let local {
+                TaskRecoveryForm(target: project.path, originalPath: project.path,
+                                 preview: $preview, error: error, activity: activity) { path, legacy in
+                    let edit = TaskRecoveryRequest(originalPath: path, revision: local.revision, legacyRevision: legacy)
+                    if legacy != nil {
+                        request("recover", ["--approve"], edit: edit)
+                    } else {
+                        request("preview-recovery", edit: edit)
+                    }
+                }
+            }
+        }
         .sheet(item: $review) { item in
             SprintSourceReview(store: sprint, source: item, baseline: sprint.data) { fresh in
                 local = fresh
@@ -169,6 +201,59 @@ private struct ProjectTaskPanel: View {
                     } message: { Text("\(draft.title)\n상태: \(draft.status)\nMARU의 로컬 작업 기록만 변경합니다.") }
             }
         }.padding(20).frame(width:460).disabled(busy).interactiveDismissDisabled()
+    }
+
+    private struct TaskRecoveryForm: View {
+        let target: String
+        @ViewState var originalPath: String
+        @Binding var preview: ProjectTaskList?
+        let error, activity: String
+        let submit: (String, String?) -> Void
+        @ViewState private var approveRecovery = false
+        @Environment(\.dismiss) private var dismiss
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 12) {
+                WBSectionTitle("이전 버전 작업 복구", symbol: "clock.arrow.circlepath")
+                WBNotice("이전 기록에는 폴더 식별자가 없습니다. 프로젝트를 옮겼다면 이동 전 경로를 입력하고 이 프로젝트의 작업인지 확인하세요.", symbol: "exclamationmark.triangle", tint: .orange)
+                Text("복구 대상: \(target)").textSelection(.enabled)
+                TextField("이전 프로젝트의 절대 경로", text: $originalPath)
+                    .textFieldStyle(.roundedBorder).disabled(preview != nil)
+                if let preview {
+                    List(preview.rows) { row in
+                        HStack {
+                            Text(verbatim: row.title)
+                            Spacer()
+                            Text(verbatim: row.status).foregroundStyle(.secondary)
+                        }
+                    }.frame(height: 200)
+                }
+                if !error.isEmpty {
+                    WBNotice(error, symbol: "exclamationmark.triangle", tint: .orange).textSelection(.enabled)
+                }
+                HStack {
+                    if let preview {
+                        Button("경로 다시 입력") { self.preview = nil }
+                        Text("\(preview.rows.count)건")
+                    }
+                    Spacer()
+                    if !activity.isEmpty { ProgressView(activity).controlSize(.small) }
+                    Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
+                    if let preview {
+                        Button("복구 검토…") { approveRecovery = true }
+                            .buttonStyle(.borderedProminent)
+                            .confirmationDialog("이전 작업 \(preview.rows.count)건을 추가할까요?", isPresented: $approveRecovery, titleVisibility: .visible) {
+                                Button("복구 승인") { submit(originalPath, preview.revision) }
+                            } message: {
+                                Text("이전 경로: \(originalPath)\n복구 대상: \(target)\n현재 작업은 유지하고 이전 기록은 이 Mac에 백업합니다.")
+                            }
+                    } else {
+                        Button("미리보기") { submit(originalPath, nil) }
+                            .buttonStyle(.borderedProminent).disabled(!originalPath.hasPrefix("/"))
+                    }
+                }
+            }.padding(20).frame(width: 500).disabled(!activity.isEmpty).interactiveDismissDisabled()
+        }
     }
 
     private func taskList(_ rows: [ProjectTaskRow]) -> some View {
@@ -287,10 +372,10 @@ private struct ProjectTaskPanel: View {
         editing = true
     }
 
-    private func request(_ action: String, _ extra: [String] = [], edit: ProjectTaskEdit? = nil) {
+    private func request(_ action: String, _ extra: [String] = [], edit: (any Encodable & Sendable)? = nil) {
         guard !busy else { return }
         let args = [action, project.path] + extra
-        activity = action == "save" ? "저장 중" : action == "github" ? "GitHub 조회 중" : "작업 불러오는 중"
+        activity = action == "recover" ? "복구 중" : action == "save" ? "저장 중" : action == "github" ? "GitHub 조회 중" : "작업 불러오는 중"
         error = ""
         Task { @MainActor in
             defer { activity = "" }
@@ -300,17 +385,22 @@ private struct ProjectTaskPanel: View {
                     let data = try queryData("project-tasks", args, input: input)
                     return try JSONDecoder().decode(ProjectTaskList.self, from: data)
                 }.value
+                if action == "preview-recovery" {
+                    preview = response
+                    return
+                }
                 if action == "github" {
                     remote = response
                 } else {
                     local = response
                     if remote?.repo != response.repo { remote = nil }
                     editing = false
+                    recovering = false
                 }
                 if action != "list" {
                     page = 0
                     kind = "전체"
-                    source = action == "save" ? "MARU" : "GitHub"
+                    source = action == "github" ? "GitHub" : "MARU"
                     state = "모든 상태"
                     search = ""
                 }

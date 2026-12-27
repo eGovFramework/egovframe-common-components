@@ -260,7 +260,9 @@ def action(root,rows,key,value,token):
                 '이미 등록된 경로 또는 폴더입니다.')
         require(portfolio.local_git(root,'show-ref','--verify','--quiet','refs/heads/'+value).returncode==1,
                 '이미 존재하는 브랜치이거나 참조 확인에 실패했습니다.')
-        head = git(root,'rev-parse','--verify','HEAD')
+        base = portfolio.local_git(root,'rev-parse','--verify','--quiet','HEAD^{commit}')
+        require(base.returncode==0,'기본 워크트리의 기준 커밋을 확인할 수 없습니다. 첫 커밋 전이라면 먼저 커밋한 뒤 다시 시도하세요.')
+        head = base.stdout.strip()
         def create():
             agents.git(root,'worktree','add','-b',value,str(path),head)
             return '워크트리 생성 완료 · '+str(path)
@@ -326,11 +328,9 @@ def main(args):
     require(verb in ('status','diff') and len(params)<=1,'조회 옵션을 확인하세요.')
     selected = params[0] if params else next(r['path'] for r in rows if r['primary'])
     row = next((r for r in rows if r['path']==selected),None)
+    require(row,'등록된 워크트리가 아닙니다. 워크트리를 다시 선택하세요.')
     if verb=='diff':
-        require(row,'워크트리를 다시 선택하세요.')
         return diff(root,checkout(root,row),row)
-    if not row:
-        row = next(r for r in rows if r['primary'])
     result = dict(trees=rows,selected=row['path'])
     try:
         result['detail'] = detail(root,row)

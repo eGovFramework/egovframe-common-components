@@ -78,6 +78,37 @@ class ProjectCheckTests(unittest.TestCase):
         self.assertEqual(result['code'],7)
         self.assertEqual((self.project/'result').read_text(),'test\n')
 
+    def test_approval_covers_test_edits_additions_and_removals(self):
+        self.write('pyproject.toml','[project]\nname="demo"')
+        self.write('tests/test_a.py','')
+        test = self.write('tests/test_z.py','raise Exception("a")')
+        def approval():
+            return pc.inspect(self.project,{})['commands'][0]
+        first = approval()
+        original = test.stat()
+        test.write_text('raise Exception("b")')
+        os.utime(test,ns=(original.st_atime_ns,original.st_mtime_ns))
+        with self.assertRaisesRegex(ValueError,'다시 점검'):
+            pc.run(self.project,first['id'],first['token'])
+        edited = approval()
+        extra = self.write('tests/helpers/data.csv','one')
+        added = approval()
+        self.assertNotEqual(added['token'],edited['token'])
+        extra.unlink()
+        self.assertNotEqual(added['token'],approval()['token'])
+        self.write('tests/__pycache__/test_a.pyc','ignored')
+        self.assertEqual(edited['token'],approval()['token'])
+
+    def test_incomplete_test_tree_cannot_authorize_execution(self):
+        self.write('pyproject.toml','[project]\nname="demo"')
+        test = self.write('tests/test_demo.py','pass')
+        with patch.object(pc.modules,'MAX_DEPTH',0):
+            report = pc.inspect(self.project,{})
+            self.assertFalse(report['commands'])
+            self.assertIn('차단',report['commandBlock'])
+        (test.parent/'test_link.py').symlink_to(test)
+        self.assertFalse(pc.inspect(self.project,{})['commands'])
+
     def test_multiple_manifests_links_and_ranges(self):
         self.write('pyproject.toml','[project]\nrequires-python = ">=3.10,<3.13"\ndependencies = ["pytest","ruff"]')
         self.write('mise.toml','[tools]\nnode = "20"\n[env]\njava = "PRIVATE"')

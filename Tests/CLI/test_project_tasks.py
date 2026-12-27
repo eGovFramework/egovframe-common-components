@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import io
 import json
 import os
@@ -120,7 +122,7 @@ class ProjectTasks(unittest.TestCase):
         cache = self.home/'Library/Caches/MARU WorkBench/project-tasks'
         self.assertEqual(t.command(['purge-cache']), {})
         (self.folder/'main.py').write_text('unrelated_secret = 123\n# TODO: next')
-        t.save(self.folder, dict(id='',title='private task',status='대기',revision='new'))
+        t.save(self.folder, dict(id='',title='private task',status='대기',revision=t.load(self.folder)[1]))
         rows = t.local_tasks(self.folder)['rows']
         index, = cache.glob('*.json')
         self.assertEqual(cache.stat().st_mode & 0o777, 0o700)
@@ -185,7 +187,7 @@ class ProjectTasks(unittest.TestCase):
         args = ['save',str(self.folder)]
         with self.assertRaises(ValueError):
             t.command(args)
-        change = dict(id='', title='작성', status='진행 중', revision='new')
+        change = dict(id='', title='작성', status='진행 중', revision=t.command(['list',str(self.folder)])['revision'])
         with patch('sys.stdin', io.TextIOWrapper(io.BytesIO(json.dumps(change).encode()))):
             result = t.command(args+['--approve'])
         with self.assertRaises(ValueError):
@@ -198,6 +200,142 @@ class ProjectTasks(unittest.TestCase):
         self.assertEqual(t.local_tasks(self.folder.parent/'other')['rows'], [])
         self.assertEqual(list(self.folder.iterdir()), [self.folder/'.git'])
         self.assertEqual(t.state_path(self.folder).stat().st_mode & 0o777, 0o600)
+
+    def test_tasks_and_edits_follow_directory_not_reused_path(self):
+        original = self.folder
+        (original/'main.py').write_text('# TODO: old source')
+        empty = t.command(['list', str(original)])
+        first = dict(id='', title='원본', status='대기', revision=empty['revision'])
+        t.save(original, first)
+        before = t.command(['list', str(original)])
+        edit = dict(id=before['rows'][0]['id'], title='변경', status='완료', revision=before['revision'])
+        moved = original.rename(original.parent/'moved')
+        (original/'.git').mkdir(parents=True)
+        (original/'main.py').write_text('# TODO: new source')
+        fresh = t.command(['list', str(original)])
+        self.assertEqual([r['title'] for r in fresh['rows']], ['new source'])
+        for stale in (first, edit):
+            with self.assertRaises(ValueError):
+                t.save(original, stale)
+        t.save(original, dict(first, title='별개', revision=fresh['revision']))
+        with patch.object(t, '_parse', wraps=t._parse) as parse:
+            self.assertEqual(t.command(['list', str(moved)])['rows'], before['rows'])
+            parse.assert_not_called()
+        t.save(moved, edit)
+        self.assertEqual([r['title'] for r in t.local_tasks(moved)['rows']], ['변경', 'old source'])
+        self.assertEqual([r['title'] for r in t.local_tasks(original)['rows']], ['별개', 'new source'])
+        with patch.object(overview.project_check, 'inspect', return_value=dict(ready=1, required=1, commands=[])):
+            self.assertEqual(overview.summary(original)['pending'], ['별개', 'new source'])
+            self.assertEqual(overview.summary(moved)['pending'], ['old source'])
+
+    def test_concurrent_first_save_rejects_stale_writer(self):
+        revision = t.load(self.folder)[1]
+        def save(title):
+            try:
+                t.save(self.folder, dict(id='', title=title, status='대기', revision=revision))
+                return title
+            except ValueError:
+                return None
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            winners = [title for title in pool.map(save, ['첫째', '둘째']) if title]
+        self.assertEqual(len(winners), 1)
+        self.assertEqual([i['title'] for i in t.load(self.folder)[0]], winners)
+
+    def legacy(self, title='이전 기록'):
+        name = hashlib.sha256(t.portfolio.path_key(self.folder).encode()).hexdigest()+'.json'
+        path = t.w.STATE.parent/'project-tasks'/name
+        item = dict(id='a'*32, title=title, status='보류')
+        t.runtime.write(path, json.dumps(dict(version=1, items=[item])))
+        return path
+
+    def submit(self, args, request):
+        with patch('sys.stdin', io.TextIOWrapper(io.BytesIO(json.dumps(request).encode()))):
+            return t.command(args)
+
+    def test_legacy_tasks_need_review_and_explicit_target_after_move(self):
+        source = self.legacy()
+        original = source.read_bytes()
+        moved = self.folder.rename(self.folder.parent/'moved')
+        (self.folder/'.git').mkdir(parents=True)
+        replacement = t.command(['list', str(self.folder)])
+        self.assertEqual(replacement['rows'], [])
+        self.assertIn('복구', ' '.join(replacement['notes']))
+        self.assertNotIn('이전 기록', json.dumps(replacement, ensure_ascii=False))
+        self.assertEqual(t.command(['list', str(moved)])['rows'], [])
+        t.save(moved, dict(id='', title='기존 작업', status='대기', revision=t.load(moved)[1]))
+        request = dict(originalPath=str(self.folder), revision=t.load(moved)[1])
+        preview = self.submit(['preview-recovery', str(moved)], request)
+        self.assertEqual([i['title'] for i in preview['rows']], ['이전 기록'])
+        self.assertEqual(source.read_bytes(), original)
+        request.update(legacyRevision=preview['revision'])
+        with self.assertRaises(ValueError):
+            self.submit(['recover', str(moved)], request)
+        with self.assertRaises(ValueError):
+            self.submit(['recover', str(self.folder), '--approve'], dict(request, revision=replacement['revision']))
+        result = self.submit(['recover', str(moved), '--approve'], request)
+        self.assertEqual([(i['title'], i['status']) for i in result['rows']], [('기존 작업', '대기'), ('이전 기록', '보류')])
+        self.assertFalse(source.exists())
+        backup, = source.parent.glob('*.bak')
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(t.command(['list', str(self.folder)])['rows'], [])
+        with self.assertRaises(ValueError):
+            self.submit(['preview-recovery', str(moved)], dict(request, revision=result['revision']))
+
+    def test_recovery_checks_both_revisions_and_preserves_edits(self):
+        legacy = self.legacy()
+        request = dict(originalPath=str(self.folder), revision=t.load(self.folder)[1])
+        request['legacyRevision'] = t.recovery(self.folder, request, False)['revision']
+        self.legacy('다른 창에서 변경')
+        with self.assertRaises(ValueError):
+            t.recovery(self.folder, request, True)
+        request['legacyRevision'] = t.recovery(self.folder, request, False)['revision']
+        t.save(self.folder, dict(id='', title='새 작업', status='완료', revision=request['revision']))
+        with self.assertRaises(ValueError):
+            t.recovery(self.folder, request, True)
+        self.assertEqual(t.load(self.folder)[0][0]['title'], '새 작업')
+        self.assertEqual(json.loads(legacy.read_bytes())['items'][0]['title'], '다른 창에서 변경')
+
+    def test_only_one_destination_can_claim_legacy_tasks(self):
+        self.legacy()
+        other = self.folder.parent/'other'
+        other.mkdir()
+        requests = {}
+        for target in (self.folder, other):
+            request = dict(originalPath=str(self.folder), revision=t.load(target)[1])
+            request['legacyRevision'] = t.recovery(target, request, False)['revision']
+            requests[target] = request
+        def recover(target):
+            try:
+                t.recovery(target, requests[target], True)
+                return True
+            except ValueError:
+                return False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sum(pool.map(recover, requests)), 1)
+        self.assertEqual([item['title'] for target in requests for item in t.load(target)[0]], ['이전 기록'])
+
+    def test_failed_or_interrupted_recovery_keeps_a_resumable_original(self):
+        legacy = self.legacy()
+        original = legacy.read_bytes()
+        request = dict(originalPath=str(self.folder), revision=t.load(self.folder)[1])
+        request['legacyRevision'] = t.recovery(self.folder, request, False)['revision']
+        with patch.object(Path, 'rename', side_effect=OSError), self.assertRaises(OSError):
+            t.recovery(self.folder, request, True)
+        self.assertEqual(legacy.read_bytes(), original)
+        self.assertEqual(t.load(self.folder)[0], [])
+        with patch.object(t.runtime, 'write', side_effect=OSError), self.assertRaises(OSError):
+            t.recovery(self.folder, request, True)
+        self.assertEqual(legacy.read_bytes(), original)
+        self.assertEqual(t.load(self.folder)[0], [])
+        with patch.object(t.runtime, 'write', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            t.recovery(self.folder, request, True)
+        other = self.folder.parent/'other'
+        other.mkdir()
+        with self.assertRaises(ValueError):
+            t.recovery(other, dict(request, revision=t.load(other)[1]), False)
+        request['legacyRevision'] = t.recovery(self.folder, request, False)['revision']
+        t.recovery(self.folder, request, True)
+        self.assertEqual([i['title'] for i in t.load(self.folder)[0]], ['이전 기록'])
 
     def test_macos_normalized_project_name(self):
         import unicodedata
@@ -213,11 +351,12 @@ class ProjectTasks(unittest.TestCase):
         alias.symlink_to(self.folder)
         with self.assertRaises(ValueError):
             t.command(['list',str(alias)])
+        revision = t.load(self.folder)[1]
         path = t.state_path(self.folder)
         path.parent.mkdir(parents=True)
         path.symlink_to(self.folder/'README.md')
         with self.assertRaises(ValueError):
-            t.save(self.folder,dict(id='', title='작성', status='대기', revision='new'))
+            t.save(self.folder,dict(id='', title='작성', status='대기', revision=revision))
         self.assertFalse((self.folder/'README.md').exists())
 
     def test_github_read_only_policy_and_rollup(self):
