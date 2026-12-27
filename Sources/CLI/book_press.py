@@ -44,6 +44,14 @@ def png(value):
     return data
 
 
+def _comparison_text(text):
+    return unicodedata.normalize('NFC', text.replace('\r\n', '\n').replace('\r', '\n'))
+
+
+def _token_key(match):
+    return unicodedata.normalize('NFC', match[2]) if match else None
+
+
 def check_private(book):
     memos = set()
     for chapter in book['chapters']:
@@ -51,11 +59,11 @@ def check_private(book):
             require(section.get('allowed', True), '절 재출판 허가가 필요합니다.')
             memo = section.get('memo', '').strip()
             if memo:
-                memos.add(unicodedata.normalize('NFC', memo))
+                memos.add(_comparison_text(memo))
 
     def check(text):
-        public = unicodedata.normalize('NFC', text)
-        require(not re.search(r'\[private\]|비공개:', public, re.I)
+        public = _comparison_text(text)
+        require(not re.search(r'\[private\]|비공개[:：]', public, re.I)
                 and not any(memo in public for memo in memos),
                 '비공개 메모나 표시가 공개 원고나 메타데이터에 포함됐습니다.')
 
@@ -98,10 +106,10 @@ def compile_book(book, cover):
     refs, targets, labels, calls = {}, {}, {}, collections.defaultdict(list)
     numbers = collections.Counter()
     for ref in book['refs']:
-        key = ref['key']
-        require(re.fullmatch(r'[\w-]+', key) and key not in refs, '중복 또는 잘못된 참조 키: '+key)
-        require(ref['allowed'] and ref['source'].strip(), '재출판 허가와 출처 필요: '+key)
-        require(ref['text'].strip(), '설명 또는 대체 텍스트 필요: '+key)
+        key = unicodedata.normalize('NFC', ref['key'])
+        require(re.fullmatch(r'[\w-]+', ref['key']) and key not in refs, '중복 또는 잘못된 참조 키: '+ref['key'])
+        require(ref['allowed'] and ref['source'].strip(), '재출판 허가와 출처 필요: '+ref['key'])
+        require(ref['text'].strip(), '설명 또는 대체 텍스트 필요: '+ref['key'])
         refs[key] = ref
     # Labels follow reading order. A figure/table/code link must go to its
     # standalone placement, even when an earlier chapter cites it first.
@@ -109,23 +117,23 @@ def compile_book(book, cover):
     for c, chapter in enumerate(chapters, 1):
         require(chapter['title'].strip() and chapter['sections'], '장 제목과 절이 필요합니다.')
         for s, section in enumerate(chapter['sections'], 1):
-            key, body = section['key'], section['body']
-            require(re.fullmatch(r'[\w-]+', key) and key not in refs and key not in targets, '중복 또는 잘못된 절 키: '+key)
-            require(section['title'].strip() and body.strip(), '절 제목과 본문 필요: '+key)
+            key, body = unicodedata.normalize('NFC', section['key']), section['body']
+            require(re.fullmatch(r'[\w-]+', section['key']) and key not in refs and key not in targets, '중복 또는 잘못된 절 키: '+section['key'])
+            require(section['title'].strip() and body.strip(), '절 제목과 본문 필요: '+section['key'])
             targets[key], labels[key] = f'c{c}s{s}.xhtml', f'{c}장 {s}절'
-            require(not re.search(r'!\[|<!--|<img\b|^```', body, re.I | re.M), '미등록 그림·코드: '+key)
-            require(not re.search(r'\[[@^]', TOKEN.sub('', body)), '참조 형식 오류: '+key)
+            require(not re.search(r'!\[|<!--|<img\b|^```', body, re.I | re.M), '미등록 그림·코드: '+section['key'])
+            require(not re.search(r'\[[@^]', TOKEN.sub('', body)), '참조 형식 오류: '+section['key'])
             if fixed:
-                image = TOKEN.fullmatch(body.strip())
-                require(image and refs.get(image[2], {}).get('kind') == '그림' and len(chapter['title']) <= 14 and len(section['title']) <= 14 and len(refs[image[2]]['text']) <= 32,
+                image = _token_key(TOKEN.fullmatch(body.strip()))
+                require(refs.get(image, {}).get('kind') == '그림' and len(chapter['title']) <= 14 and len(section['title']) <= 14 and len(refs[image]['text']) <= 32,
                         '고정형: 각 절에 그림 참조 하나, 장·절 제목 각 14자, 설명 32자 이하가 필요합니다.')
             for line in body.splitlines():
-                placement = TOKEN.fullmatch(line.strip())
-                if placement and refs.get(placement[2], {}).get('kind') in ('그림', '표', '코드'):
-                    require(not fixed or placement[2] not in placements, '고정형 각 절에 서로 다른 그림 키를 사용하세요.')
-                    placements.setdefault(placement[2], targets[key])
+                placement = _token_key(TOKEN.fullmatch(line.strip()))
+                if refs.get(placement, {}).get('kind') in ('그림', '표', '코드'):
+                    require(not fixed or placement not in placements, '고정형 각 절에 서로 다른 그림 키를 사용하세요.')
+                    placements.setdefault(placement, targets[key])
             for match in TOKEN.finditer(body):
-                k = match[2]
+                k = _token_key(match)
                 if k in refs and k not in labels:
                     kind = refs[k]['kind']
                     require(kind in ('각주', '출처', '용어', '그림', '표', '코드'), '자료 유형을 확인하세요.')
@@ -140,16 +148,16 @@ def compile_book(book, cover):
         block('chapter', heading)
         links = []
         for s, section in enumerate(chapter['sections'], 1):
-            name = targets[section['key']]
+            name = targets[unicodedata.normalize('NFC', section['key'])]
             title = f"{c}.{s} {section['title']}"
             links.append(f'<li><a href="{name}">{esc(title)}</a></li>')
             block('section', title)
             content = [f'<h1>{esc(heading)}</h1>' if s == 1 else '', f'<h{2 if s == 1 else 1}>{esc(title)}</h{2 if s == 1 else 1}>']
             for line in section['body'].splitlines():
                 full = TOKEN.fullmatch(line.strip())
-                ref = refs.get(full[2]) if full else None
-                if ref and ref['kind'] in ('그림', '표', '코드') and full[2] not in used:
-                    k = full[2]
+                k = _token_key(full)
+                ref = refs.get(k)
+                if ref and ref['kind'] in ('그림', '표', '코드') and k not in used:
                     require(full[1] == '@', '그림·표·코드는 [@키]로 표시하세요.')
                     used.add(k)
                     anchor = targets[k].split('#')[1]
@@ -157,15 +165,15 @@ def compile_book(book, cover):
                     if ref['kind'] == '그림':
                         files[anchor+'.png'] = png(ref['image'])
                         item = f'<img src="{anchor}.png" alt="{esc(ref["text"])}"/>'
-                        block('image', caption, k)
+                        block('image', caption, ref['key'])
                     else:
                         data = ref['value']
-                        require(data.strip(), '빈 표 또는 코드: '+k)
+                        require(data.strip(), '빈 표 또는 코드: '+ref['key'])
                         if ref['kind'] == '코드':
                             item = '<pre><code>'+esc(data)+'</code></pre>'
                         else:
                             rows = [row.split('|') for row in data.splitlines()]
-                            require(all(len(row) == len(rows[0]) for row in rows), '표의 열 수를 맞추세요: '+k)
+                            require(all(len(row) == len(rows[0]) for row in rows), '표의 열 수를 맞추세요: '+ref['key'])
                             item = '<table><thead><tr>'+''.join('<th scope="col">'+esc(cell)+'</th>' for cell in rows[0])+'</tr></thead><tbody>'
                             item += ''.join('<tr>'+''.join('<td>'+esc(cell)+'</td>' for cell in row)+'</tr>' for row in rows[1:])+'</tbody></table>'
                         block('body', caption+'\n'+data)
@@ -173,10 +181,10 @@ def compile_book(book, cover):
                     continue
                 parts, offset = [], 0
                 for match in TOKEN.finditer(line):
-                    marker, k = match.groups()
-                    require(k in targets, '끊어진 참조: '+k)
+                    k = _token_key(match)
+                    require(k in targets, '끊어진 참조: '+match[2])
                     note = refs.get(k, {}).get('kind') == '각주'
-                    require((marker == '^') == note, '각주 [^키]와 일반 참조 [@키]를 구분하세요: '+k)
+                    require((match[1] == '^') == note, '각주 [^키]와 일반 참조 [@키]를 구분하세요: '+match[2])
                     parts.append(esc(line[offset:match.start()]))
                     attr = ''
                     if targets[k].startswith('notes.'):
@@ -187,7 +195,7 @@ def compile_book(book, cover):
                     offset = match.end()
                 parts.append(esc(line[offset:]))
                 content.append('<p>'+''.join(parts)+'</p>')
-                block('body', TOKEN.sub(lambda m: '['+labels[m[2]]+']', line))
+                block('body', TOKEN.sub(lambda m: '['+labels[_token_key(m)]+']', line))
             page(name, title, ''.join(content))
         toc.append(f'<li><a href="c{c}s1.xhtml">{esc(heading)}</a><ol>'+''.join(links)+'</ol></li>')
     notes = []
@@ -196,7 +204,7 @@ def compile_book(book, cover):
             continue
         ref = refs[k]
         if k not in calls:
-            require(k in used, '그림·표·코드는 별도 행에 한 번 배치하세요: '+k)
+            require(k in used, '그림·표·코드는 별도 행에 한 번 배치하세요: '+ref['key'])
         detail = labels[k]+' · '+(ref['text']+' — ' if k in calls else '')+ref['source']
         block('note', detail)
         attr = ' epub:type="footnote" role="doc-footnote"' if ref['kind'] == '각주' else ''

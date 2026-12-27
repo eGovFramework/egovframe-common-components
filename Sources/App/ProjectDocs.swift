@@ -24,10 +24,14 @@ private struct EditorSession: Identifiable {
 
 private struct MarkdownDraft: Decodable {
     let path, version: String
-    let title: String?
+    let title, evidence: String?
     var body: String
     var name: String { title ?? URL(fileURLWithPath:path).deletingPathExtension().lastPathComponent }
-    var payload: [String:String] { ["path":path,"version":version,"body":body] }
+    var payload: [String:String] {
+        var fields = ["path":path,"version":version,"body":body]
+        fields["evidence"] = evidence
+        return fields
+    }
 }
 
 private struct DocsResponse: Decodable {

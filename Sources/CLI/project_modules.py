@@ -1,4 +1,5 @@
 """Bounded, read-only repository discovery. Never evaluate workspace patterns or manifests."""
+from codecs import BOM_UTF8
 from collections import deque
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
@@ -56,7 +57,8 @@ def _python_test_hook(path):
     # A package can provide its entire suite without any test*.py files.
     try:
         with path.open('rb') as stream:
-            return bool(re.search(rb'(?m)^def[ \t]+load_tests[ \t]*\(', stream.read(524288)))
+            source = stream.read(524288).removeprefix(BOM_UTF8)
+            return bool(re.search(rb'(?m)^def[ \t]+load_tests[ \t]*\(', source))
     except OSError:
         return False
 

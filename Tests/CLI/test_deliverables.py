@@ -104,7 +104,7 @@ class Documents(unittest.TestCase):
 
         def compare():
             drafts = self.call('preview',keys=['requirements','trace'])['docs']
-            # The editor sends only these three fields, including user changes.
+            # A plain Markdown edit may arrive without preview metadata.
             docs = [{k:doc[k] for k in ('path','body','version')} for doc in drafts]
             docs[0]['body'] += '\n담당자 확인\n'
             request = dict(docs=docs,version='missing',state='작성 중')
@@ -127,12 +127,49 @@ class Documents(unittest.TestCase):
         self.assertIn('REQ-452',saved)
         self.assertNotIn('REQ-451',saved)
 
+    def test_recomparison_shows_changed_trace_separately_from_edited_text(self):
+        source = self.project/'test_demo.py'
+        source.write_text('# REQ-991\n')
+        doc = self.call('preview',keys=['trace'])['docs'][0]
+        doc['body'] = doc['body'].replace('REQ-991','담당자 확인 중')+'\n수동 메모\n'
+        args = dict(docs=[doc],version='missing',state='완료')
+        first = self.call('diff',**args)
+        source.write_text('# REQ-992\n')
+        with self.assertRaisesRegex(ValueError,'근거'):
+            self.call('save',approval=first['approval'],**args)
+        again = self.call('diff',**args)
+        comparison,changes = again['text'].split('저장할 본문 변경 사항')
+        self.assertIn('-- REQ-991',comparison)
+        self.assertIn('+- REQ-992',comparison)
+        self.assertIn('test_demo.py:1',comparison)
+        self.assertIn('담당자 확인 중',changes)
+        self.assertNotIn('REQ-992',changes)
+        self.assertFalse((self.project/doc['path']).exists())
+        self.call('save',approval=again['approval'],**args)
+        self.assertEqual((self.project/doc['path']).read_text(),doc['body'])
+
+    def test_recomparison_without_preview_metadata_shows_removed_evidence(self):
+        source = self.project/'test_demo.py'
+        source.write_text('# REQ-991\n')
+        preview = self.call('preview',keys=['trace'])['docs'][0]
+        doc = {k:preview[k] for k in ('path','body','version')}
+        args = dict(docs=[doc],version='missing',state='완료')
+        first = self.call('diff',**args)
+        source.unlink()
+        again = self.call('diff',**args)
+        self.assertNotEqual(first['text'],again['text'])
+        self.assertIn('-- REQ-991',again['text'])
+        self.assertIn('(현재 수집 근거)',again['text'])
+        with self.assertRaisesRegex(ValueError,'근거'):
+            self.call('save',approval=first['approval'],**args)
+        self.assertFalse((self.project/d.CONFIG).exists())
+
     def test_unclosed_block_cannot_swallow_a_draft_or_bypass_approval(self):
         trace = self.project/'docs/requirements/trace.md'
         trace.parent.mkdir(parents=True)
         source = self.project/'test_case.py'
         source.write_text('# REQ-991\n')
-        for opening in ('<!-- 설명','<pre>','~~~','```markdown'):
+        for opening in ('<!-- 설명','<pre>','<pre\n class="demo">','<SCRIPT>','<textarea>','<style>','~~~','```markdown'):
             original = '# 수동 기록\r\n\r\n'+opening+'\r\n예시\r\n'
             trace.write_bytes(original.encode())
             with self.subTest(opening=opening), self.assertRaisesRegex(ValueError,'자동 작성 구간'):
@@ -158,6 +195,19 @@ class Documents(unittest.TestCase):
         self.assertEqual(refreshed.count('<!-- maru:trace -->'),1)
         self.assertIn('REQ-992',refreshed)
         self.assertNotIn('REQ-991',refreshed)
+
+    def test_html_marker_examples_survive_preview_and_save(self):
+        example = '<!-- maru:readme -->\n- REQ-991 예시\n<!-- /maru:readme -->\n'
+        original = '# 소개\n\n'+''.join(opening+'\n'+example+closing+'\n'
+                                    for opening,closing in [('<script>','</script>'),('<textarea>','</textarea>'),
+                                                            ('<pre\n class="demo">','</pre>')])
+        self.readme.write_text(original)
+        args = self.approved('readme')
+        self.call('save',**args)
+        saved = self.readme.read_text()
+        self.assertTrue(saved.startswith(original))
+        self.assertIn('소개 · README.md:1',saved[len(original):])
+        self.assertEqual(self.call('preview',keys=['readme'])['docs'][0]['body'],saved)
 
     def test_bom_does_not_hide_the_first_generated_marker(self):
         path = self.project/'docs/requirements/requirements.md'
@@ -381,6 +431,10 @@ class Documents(unittest.TestCase):
             ('list paragraph', '- 하나의 문단임\n      REQ-22 실제\n\n      REQ-21 예시', 2),
             ('inline HTML', 'a <code>REQ-21 예시</code>\n    REQ-22 실제\n\n    REQ-23 예시', 2),
             ('pre', '<PRE class="sample">\n```\nREQ-21 예시 <!--\n</PRE> REQ-22 실제', 4),
+            ('split pre', '<pre\n class="demo">\nREQ-21 예시\n</pre> REQ-22 실제', 4),
+            ('script', '<SCRIPT>\nREQ-21 예시\n</script> REQ-22 실제', 3),
+            ('textarea', '앞 <textarea\n rows="2">\nREQ-21 예시\n</TEXTAREA> REQ-22 실제', 4),
+            ('style', '<style>\nREQ-21 예시\n</style> REQ-22 실제', 3),
             ('code', '앞 <code>\nREQ-21 예시\n</code> REQ-22 실제 `REQ-23 예시`', 3),
             ('inline comment marker', '`<!--` 표기\n다음 문단\nREQ-22 실제', 3),
             ('escaped comment marker', '\\<!-- 표기\n다음 문단\nREQ-22 실제', 3),
@@ -421,7 +475,7 @@ class Documents(unittest.TestCase):
         folder = self.project/'docs/adr'
         folder.mkdir(parents=True)
         (folder/'001.md').write_text('# 저장소 선택\n')
-        for name in ('README.md','README.markdown','index.md','index.MARKDOWN'):
+        for name in ('README.md','README.markdown','index.md','index.MARKDOWN','decisions.md','Decisions.markdown','adr.md'):
             with self.subTest(name=name):
                 path = folder/name
                 path.write_text('# 수동 목차\n')

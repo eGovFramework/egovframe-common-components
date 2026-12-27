@@ -10,7 +10,7 @@ import relay
 from workbench import require
 
 
-def observe(db, sid, folder, session, event, reply):
+def observation(folder, session, event, reply):
     kind = event['event']
     if kind in ('subagent','memo'):
         return  # A definition is not a running child.
@@ -26,9 +26,10 @@ def observe(db, sid, folder, session, event, reply):
                 event.get('agent',assignment) == assignment, '승인된 위임을 확인하세요.')
         model = bound['model']
     retry = event.get('retryReason')
-    if kind in ('record','rejected') and retry and event.get('provider','')+'/'+event.get('model','') != model:
+    if kind in ('record','rejected') and event.get('provider','')+'/'+event.get('model','') != model:
         # A fallback check may have already rebound this child while the old
         # provider was finishing its usage record.
+        require(retry, '실행과 응답 모델이 다릅니다.')
         return
     if 'blocked' in reply or event.get('blocked'):
         stage = 'failed'
@@ -55,7 +56,7 @@ def observe(db, sid, folder, session, event, reply):
         return
     else:
         stage = {'start':'ready','failure':'retry'}.get(kind,'working')
-    db.advance(sid,parent,assignment,event['sequence'],stage,role,model,_metrics(kind,event,stage))
+    return stage, role, model, _metrics(kind,event,stage)
 
 
 def _metrics(kind, event, stage):
@@ -116,6 +117,20 @@ def _live(run, project, agents):
         return None
 
 
+def _pending(run, lead):
+    if not lead or lead['stage'] != 'approved' or time.time() >= lead['started'] + 90:
+        return False
+    # A consumed approval is not a launch in progress, even during its TTL.
+    folder = relay.ROOT/run['session']
+    try:
+        if folder.resolve() != folder:
+            return False
+        ticket = relay.read(folder/'ticket.json')
+        return ticket['scope']['execution'] == run['id'] and ticket['expires'] >= time.time()
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def _has_tty(scope):
     return (scope is not None and type(scope.get('owner')) is int and scope['owner'] > 1 and
             bool(re.fullmatch('/dev/ttys[0-9]+',scope.get('tty',''))))
@@ -130,7 +145,7 @@ def timeline(db, project):
         agents = run['agents']
         lead = _lead(run)
         scope = None if not lead or _closed(lead['stage']) else _live(run,project,agents)
-        pending = bool(lead and lead['stage'] == 'approved' and time.time() < lead['started'] + 90)
+        pending = scope is None and _pending(run, lead)
         for agent in agents:
             stage = agent['stage']
             if stage.startswith('closed_'):

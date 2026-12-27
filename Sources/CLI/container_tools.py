@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import uuid
 
 import ops
 import workbench as w
@@ -110,13 +111,15 @@ def editor(verb, data):
     require(folder.is_absolute() and folder.resolve()==folder and folder.is_dir() and folder not in (w.HOME,Path("/"))
             and name in FILES,"프로젝트와 파일 이름을 확인하세요.")
     path = folder/name
+    project = folder.lstat()
     old = source(path)
-    revision = ops.digest([str(path),old])
+    revision = ops.digest([str(path),project.st_dev,project.st_ino,getattr(project,"st_birthtime",None),old])
     if verb == "read":
         return dict(text=old if old is not None else template(name,{}),revision=revision,exists=old is not None)
     if verb == "template":
         return dict(text=template(name,data))
-    require(verb in ("check","save") and data["revision"]==revision,"파일이 외부에서 변경되었습니다. 다시 열어 주세요.")
+    changed = "프로젝트 폴더 또는 파일이 변경되었습니다. 다시 열어 주세요."
+    require(verb in ("check","save") and data["revision"]==revision,changed)
     text = data["text"]
     message = validate(name,text)
     token = ops.digest([revision,text])
@@ -125,25 +128,36 @@ def editor(verb, data):
                                             fromfile=name,tofile=name,lineterm="\n"))
         return dict(message=message,diff=diff,token=token)
     require(text != old and data.get("token")==token,"변경 내용을 다시 확인하세요.")
-    with tempfile.NamedTemporaryFile(dir=folder,delete=False) as tmp:
-        tmp.write(text.encode())
-    temp = Path(tmp.name)
+    # Keep creation, replacement and cleanup in the approved directory even if it moves.
+    directory = os.open(folder,os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        require(source(path)==old,"파일이 변경되었습니다. 다시 열어 주세요.")
-        message = name+" 저장 완료"
-        if old is None:
-            os.link(temp,path)
-        else:
-            backup = ops.ROOT/"backups"/("containers-"+ops.stamp())/name
-            backup.parent.mkdir(parents=True,mode=0o700)
-            with backup.open("xb") as handle:
-                handle.write(old.encode())
-            temp.chmod(path.stat().st_mode & 0o777)
-            temp.replace(path)
-            message += " · 원본 백업 "+str(backup)
-        return dict(message=message)
+        require(os.path.samestat(project,os.fstat(directory)),changed)
+        temp = "."+uuid.uuid4().hex+".tmp"
+        fd = os.open(temp,os.O_WRONLY | os.O_CREAT | os.O_EXCL,0o600,dir_fd=directory)
+        try:
+            with os.fdopen(fd,"wb") as tmp:
+                tmp.write(text.encode())
+                if old is not None:
+                    os.fchmod(tmp.fileno(),os.stat(name,dir_fd=directory,follow_symlinks=False).st_mode & 0o777)
+            require(source(path)==old and os.path.samestat(project,folder.lstat()),changed)
+            message = name+" 저장 완료"
+            if old is None:
+                os.link(temp,name,src_dir_fd=directory,dst_dir_fd=directory)
+            else:
+                backup = ops.ROOT/"backups"/("containers-"+ops.stamp())/name
+                backup.parent.mkdir(parents=True,mode=0o700)
+                with backup.open("xb") as handle:
+                    handle.write(old.encode())
+                os.replace(temp,name,src_dir_fd=directory,dst_dir_fd=directory)
+                message += " · 원본 백업 "+str(backup)
+            return dict(message=message)
+        finally:
+            try:
+                os.unlink(temp,dir_fd=directory)
+            except FileNotFoundError:
+                pass
     finally:
-        temp.unlink(missing_ok=True)
+        os.close(directory)
 
 
 def binary(tool):

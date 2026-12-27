@@ -170,6 +170,20 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(op.events(self.db,True))
         self.assertFalse(self.db.execute('SELECT event FROM delivery').fetchall())
 
+    def test_exhausted_count_preserves_delivery_and_can_still_be_acknowledged(self):
+        req=dict(source="service",key="error",urgent=False,title="대기")
+        op.dispatch(self.db,"record",req)
+        self.db.execute("UPDATE events SET total=?",(2**63-2,))
+        op.dispatch(self.db,"record",req)
+        row,=op.claim_deliveries(self.db,["local"])["local"]
+        self.assertEqual(row["count"],2**63-1)
+        with self.assertRaisesRegex(ValueError,"누적 횟수"):
+            op.dispatch(self.db,"record",dict(req,title="새 알림",urgent=True))
+        self.assertEqual(op.events(self.db,True),[row])
+        self.assertEqual(self.db.execute("SELECT event FROM delivery").fetchall(),[(row["id"],)])
+        op.dispatch(self.db,"ack",row)
+        self.assertFalse(op.events(self.db,True))
+
     def test_event_ack_cannot_hide_newer_event(self):
         op.emit(self.db,'test','source','수집 실패')
         first=op.events(self.db)[0]
@@ -238,10 +252,10 @@ class EvidenceTests(unittest.TestCase):
             with self.subTest(field=field),self.assertRaisesRegex(ValueError,'주소'):
                 op.dispatch(self.db,'policy',dict(base,**{field:None}))
 
-    def test_multicast_is_not_a_public_policy_exception(self):
-        for ip in ('ff02::1','ff0e::1','224.0.0.1','239.255.255.255','::ffff:224.0.0.1'):
+    def test_multicast_and_site_local_are_not_public_policy_exceptions(self):
+        for ip in ('ff02::1','ff0e::1','224.0.0.1','239.255.255.255','::ffff:224.0.0.1','fec0::1','feff::1'):
             with self.subTest(ip=ip):
-                rule=dict(address=ip,deny='',permit='224.0.0.0/4,ff00::/8',until=2**40,
+                rule=dict(address=ip,deny='',permit='224.0.0.0/4,ff00::/8,fec0::/10',until=2**40,
                           countries='KR',country='KR',blocked='')
                 self.assertIn('별도 검토',op.dispatch(self.db,'policy',rule)['message'])
                 self.assertTrue(op.decide(dict(rule,deny=rule['permit'],permit='')).startswith('차단'))

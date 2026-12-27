@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import unittest
@@ -74,6 +75,102 @@ class RelayTimeline(unittest.TestCase):
         self.assertEqual((first['input'],first['output'],first['cost'],first['title']),(11,7,0.25,'오류 수정'))
         self.assertEqual((second['input'],second.get('output'),second.get('cost')),(7,None,None))
         self.assertFalse({'input','output','cost','title','tool','file','editing'} & set(lead))
+
+        totals = next(row for row in self.db.metrics() if row['runs'])
+        for usage in (totals,totals['models'][0]):
+            self.assertEqual((usage['runs'],usage['input'],usage['output']),(3,18,7))
+
+    def test_duplicate_blocked_and_late_reports_never_charge_or_reopen(self):
+        self.launch()
+        provider,model = self.db.get(self.sid)['model'].split('/',1)
+        values = dict(provider=provider,model=model,input=8,estimated=0.125,outcome='success')
+        request = dict(id=self.sid,project=self.project,event='record',parent=self.parent,
+                       assignment=self.parent,sequence=1,**values)
+        with relay.lock(relay.ROOT/self.sid/'active'), ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda _:relay.main('event',dict(request)),range(2)))
+            self.assertEqual(sum(r.get('ok',False) for r in replies),1)
+            with self.assertRaises(ValueError):
+                relay.main('event',dict(id=self.sid,project=self.project,event='record',**values))
+        saved = self.db.get(self.sid)
+        for invalid in (0, -1, True, 2**53):
+            with self.assertRaises(ValueError):
+                self.emit('record',invalid,**values)
+        with self.assertRaises(ValueError):
+            self.emit('record',2,blocked=True,**values)
+        with self.assertRaises(ValueError):
+            self.emit('record',2,agent='a'*64,**values)
+        self.assertEqual(self.db.get(self.sid),saved)
+        self.emit('finish',2,outcome='success')
+        final = self.db.get(self.sid)
+        self.assertEqual(final['state'],'completed')
+        self.assertIn('blocked',self.emit('record',3,**values))
+        self.assertIn('blocked',self.emit('turn',4))
+        self.assertIn('blocked',self.emit('finish',5,outcome='failed'))
+        self.assertEqual(self.db.get(self.sid),final)
+        agent, = self.runs()[0]['agents']
+        self.assertEqual((agent['stage'],agent['input'],agent['cost']),('closed_success',8,0.125))
+        totals = next(row for row in self.db.metrics() if row['runs'])
+        self.assertEqual((totals['runs'],totals['input'],totals['estimated']),(1,8,0.125))
+        self.assertEqual(totals['models'][0]['input'],8)
+
+    def test_damaged_cursor_uses_retained_stages_without_replaying_or_losing_finish(self):
+        self.launch()
+        fields = self.worker()
+        self.emit('record',8,input=4,estimated=0.5,**fields)
+        with self.db._db(True) as db:
+            db.execute("UPDATE assignments SET sequence=CAST(x'ff' AS TEXT)")
+        lead,child = self.runs()[0]['agents']
+        self.assertEqual((lead['sequence'],child['sequence'],child['input']),(1,8,4))
+        for seq in (3,8):
+            self.assertIn('blocked',self.emit('record',seq,input=9,estimated=1,**fields))
+        self.emit('record',9,input=2,estimated=0.25,outcome='success',**fields)
+        self.emit('finish',10,outcome='success',**fields)
+        self.assertIn('blocked',self.emit('record',11,input=9,**fields))
+        provider,model = self.db.get(self.sid)['model'].split('/',1)
+        self.emit('record',3,provider=provider,model=model,outcome='success',expectedChildren=1)
+        with self.db._db(True) as db:
+            db.execute("UPDATE assignments SET sequence=CAST(x'ff' AS TEXT) WHERE assignment=?",(self.parent,))
+        self.emit('finish',4,outcome='success',expectedChildren=1)
+        lead,child = self.runs()[0]['agents']
+        self.assertEqual((lead['stage'],lead['sequence']),('closed_success',4))
+        self.assertEqual((child['stage'],child['input'],child['cost']),('closed_success',6,0.75))
+        self.assertEqual(sum(row['input'] for row in self.db.metrics()),6)
+        self.assertEqual(self.db.get(self.sid)['state'],'completed')
+
+    def test_interrupt_before_first_event_consumes_the_pending_approval(self):
+        self.launch()
+        self.assertTrue(self.runs()[0]['active'])
+        with self.assertRaisesRegex(ValueError,'중단'):
+            with relay.approved_session(self.db,relay.ROOT/self.sid,self.sid):
+                raise ValueError('중단')
+        run, = self.runs()
+        self.assertFalse(run['active'] or run['focusable'])
+        self.assertEqual(run['agents'][0]['status'],'disconnected')
+        self.assertEqual(self.db.get(self.sid)['state'],'interrupted')
+        self.launch(resume=True)
+        new,old = self.runs()
+        self.assertTrue(new['active'])
+        self.assertFalse(old['active'])
+
+    def test_duplicate_tool_and_stale_failure_do_not_change_safety_or_routing(self):
+        self.launch()
+        fields = self.worker()
+        tool = dict(name='bash',unsafe=True,approved=True,phase='before')
+        self.emit('tool',5,**tool)
+        self.emit('tool',5,**tool)
+        self.emit('tool',4,name='bash',unsafe=True,phase='after')
+        self.assertTrue(self.db.get(self.sid)['unsafe'])
+        self.emit('tool',6,name='bash',unsafe=True,phase='after')
+        self.assertFalse(self.db.get(self.sid)['unsafe'])
+        self.assertEqual(self.db.get(self.sid)['approvals'],2)
+        lead = self.db.get(self.sid)['model']
+        provider,model = lead.split('/',1)
+        self.assertIn('blocked',self.emit('failure',5,provider=provider,model=model,kind='network'))
+        self.assertEqual(self.db.get(self.sid)['model'],lead)
+        self.assertFalse((relay.ROOT/self.sid/'cooldown.json').exists())
+        self.emit('finish',7,state='completed')
+        self.assertIn('blocked',self.emit('record',2,input=5,**fields))
+        self.assertFalse(any(row['runs'] for row in self.db.metrics()))
 
     def board(self, live=True):
         import agent_board

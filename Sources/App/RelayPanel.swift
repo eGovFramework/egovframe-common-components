@@ -79,14 +79,24 @@ struct RelayStatus: Decodable {
         struct Point: Decodable { let at: Double; let remaining: Double? }
         let id: String
         let runs, completed: Int
-        let input, output, cacheRead, seconds, downtime: Double
-        let estimated: Double?
+        let input, output, cacheRead, estimated: Double?
+        let seconds, downtime: Double
+        var cacheShare: Double? {
+            guard let input, let cacheRead, input > 0, cacheRead > 0 else { return nil }
+            return cacheRead / (input + cacheRead)
+        }
         let transfers, retries, interruptions, recovered, reviewed: Int
         let history: [Point]
         struct Usage: Decodable {
             let model: String
             let runs, completed: Int
-            let input, output, cacheRead, seconds: Double
+            let input, output, cacheRead: Double?
+            let seconds: Double
+            var tokensPerCompletion: Double? {
+                guard completed > 0, let input, let output, let cacheRead else { return nil }
+                let total = input + output + cacheRead
+                return total > 0 ? total / Double(completed) : nil
+            }
         }
         let models: [Usage]
     }
@@ -594,6 +604,11 @@ struct RelayAccountSection: View {
 private struct RelayMetricView: View {
     let metric: RelayStatus.Metric
 
+    private func tokens(_ count: Double?) -> String {
+        guard let count, count > 0 else { return "미제공" }
+        return count.formatted()
+    }
+
     var body: some View {
         let points = metric.history
         if points.lazy.filter({ $0.remaining != nil }).prefix(2).count == 2 {
@@ -612,18 +627,17 @@ private struct RelayMetricView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: row.model).font(.callout.monospaced()).textSelection(.enabled)
                     Text("완료 \(row.completed) / \(row.runs)회 · \(relayNumber(row.seconds))초")
-                    if row.completed > 0 && row.input + row.output + row.cacheRead > 0 {
-                        let mean = (row.input + row.output + row.cacheRead) / Double(row.completed)
+                    if let mean = row.tokensPerCompletion {
                         Text("완료당 \(relayNumber(mean))토큰 · 캐시 읽기 포함")
                     }
                 }.monospacedDigit()
             }
-            if metric.input > 0 && metric.cacheRead > 0 {
-                LabeledContent("입력 중 캐시 읽기", value: (metric.cacheRead / (metric.input + metric.cacheRead)).formatted(.percent.precision(.fractionLength(1))))
+            if let share = metric.cacheShare {
+                LabeledContent("입력 중 캐시 읽기", value: share.formatted(.percent.precision(.fractionLength(1))))
             }
-            LabeledContent("입력 토큰", value: metric.input > 0 ? metric.input.formatted() : "미제공")
-            LabeledContent("출력 토큰", value: metric.output > 0 ? metric.output.formatted() : "미제공")
-            LabeledContent("캐시 읽기 토큰", value: metric.cacheRead > 0 ? metric.cacheRead.formatted() : "미제공")
+            LabeledContent("입력 토큰", value: tokens(metric.input))
+            LabeledContent("출력 토큰", value: tokens(metric.output))
+            LabeledContent("캐시 읽기 토큰", value: tokens(metric.cacheRead))
             LabeledContent("작업 시간", value: "\(relayNumber(metric.seconds))초")
             LabeledContent("인계 / 재시도", value: "\(metric.transfers) / \(metric.retries)")
             LabeledContent("중단 / 복구", value: "\(metric.interruptions) / \(metric.recovered)")

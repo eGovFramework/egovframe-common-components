@@ -517,6 +517,7 @@ struct MenuGroup: Identifiable {
 }
 
 struct Board:View {
+    @Environment(\.openWindow) private var openWindow
  private static let artwork: NSImage = {
     if let url = Bundle.main.url(forResource:"MaruMoon",withExtension:"icns"),
        let image = NSImage(contentsOf:url) { return image }
@@ -754,6 +755,8 @@ struct Board:View {
                     .disabled(m.upcoming.isEmpty).help("다음 화면 (⌘])")
             }
             ToolbarItemGroup(placement:.primaryAction) {
+                Button("프로젝트 작업표", systemImage:"checklist") { openWindow(id:"project-sheet") }
+                    .help("Python 프로젝트 작업표 (⌥⌘T)")
                 WorkbenchFlow(model:m,expert:expert,sprint:sprint)
                 ActivityButton(open:openProject,ops:ops)
             }
@@ -844,10 +847,14 @@ struct Board:View {
  }
  @StateObject var m: Model
  @StateObject var locations=Locations()
+ @StateObject private var workSheet = ProjectSheetModel()
+ @FocusedValue(\.projectSheet) private var focusedSheet
  @Environment(\.openWindow) var open
  private var presenting:Bool { m.creating || m.palette }
  var body:some Scene {
-    Window("MARU WorkBench",id:"main"){Board(m:m,locations:locations)}.defaultSize(width:1120,height:780)
+    Window("MARU WorkBench",id:"main"){
+        Board(m:m,locations:locations).environmentObject(workSheet)
+    }.defaultSize(width:1120,height:780)
         .commands {
             SidebarCommands()
             CommandMenu("이동") {
@@ -866,11 +873,20 @@ struct Board:View {
             }
             CommandGroup(replacing:.newItem) {
                 Button("새 프로젝트…"){open(id:"main"); m.navigate(15)}.keyboardShortcut("n").disabled(presenting)
-                Button("프로젝트 모음"){open(id:"main"); m.navigate(18)}.keyboardShortcut("o").disabled(presenting)
+                Button("프로젝트 작업표"){open(id:"project-sheet")}
+                    .keyboardShortcut("t", modifiers:[.command,.option])
+                if let focusedSheet {
+                    Button("프로젝트 열기…"){ focusedSheet.chooseFolder() }.keyboardShortcut("o")
+                        .disabled(focusedSheet.submitting)
+                } else {
+                    Button("프로젝트 모음"){open(id:"main"); m.navigate(18)}.keyboardShortcut("o").disabled(presenting)
+                }
                 Button("스프린트"){open(id:"main"); m.navigate(WorkPage.sprint.rawValue)}
                     .keyboardShortcut("s",modifiers:[.command,.shift]).disabled(presenting)
             }
         }
+    Window("프로젝트 작업표", id: "project-sheet") { ProjectSheet(model: workSheet) }
+        .defaultSize(width: 940, height: 750)
     Window("북마크", id: "bookmarks") { BookmarkWorkspace() }
         .defaultSize(width: 1000, height: 680)
     Settings {ProjectSettings(locations:locations)}

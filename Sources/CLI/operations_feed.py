@@ -63,10 +63,15 @@ def emit(db,source,key,title,urgent=True):
     if source=='ntfy' and db.execute('SELECT 1 FROM events WHERE id=?',('ntfy.'+key,)).fetchone():
         return False
     now=int(time.time())
-    db.execute('''INSERT INTO events VALUES(?,?,?,?,1,?,0,0)
+    # The count is also the approval version. Never saturate or promote it to REAL.
+    changed=db.execute('''INSERT INTO events VALUES(?,?,?,?,1,?,0,0)
         ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,total=events.total+1,title=excluded.title,
         sent=CASE WHEN events.ack=1 OR excluded.urgent>events.urgent THEN 0 ELSE events.sent END,
-        urgent=excluded.urgent,ack=0''',(source+'.'+key,title,now,now,urgent))
+        urgent=excluded.urgent,ack=0
+        WHERE typeof(events.total)='integer' AND events.total BETWEEN 1 AND ?''',
+        (source+'.'+key,title,now,now,urgent,2**63-2)).rowcount
+    if not changed:
+        raise ValueError('사건 누적 횟수를 더 늘릴 수 없습니다. 기존 기록을 확인하세요.')
     db.execute('DELETE FROM events WHERE updated<?',(now-30*86400,))
     return True
 
@@ -399,7 +404,7 @@ def decide(r):
         return '차단 · 명시한 IP 대역'
     if target.is_multicast:
         return '별도 검토 · 멀티캐스트 주소는 관리 연결로 사용할 수 없음'
-    if not target.is_global:
+    if not target.is_global or (target.version==6 and target.is_site_local):
         return '별도 검토 · 사설·예약 주소는 국가 추정 제외'
     if any(target in net for net in permit) and r.get('until',0)>time.time():
         return '허용 · 기한 내 IP 예외'

@@ -229,13 +229,17 @@ def snapshot(folder,paths,targets,cfg,version,group):
     return dict(paths=paths,rows=rows,version=version)
 
 
-def draft(key,old,lines):
+def evidence_text(lines):
+    return '## 수집 근거 · 검토 필요\n\n'+'\n'.join(
+        '- '+line.replace('<','&lt;').replace('>','&gt;') for line in lines)
+
+
+def draft(key,old,evidence):
     title,_,_,review = CATALOG[key]
     start,end = '<!-- maru:'+key+' -->','<!-- /maru:'+key+' -->'
     markers = list(doc_evidence.generated_markers(old,key))
     require(not markers or [closing for _,closing in markers]==['','/'],'자동 작성 구간을 확인하세요.')
-    items = [str(line).replace('<','&lt;').replace('>','&gt;') for line in lines if str(line).strip()]
-    block = start+'\n## 수집 근거 · 검토 필요\n\n'+'\n'.join('- '+x for x in (items or ['근거 미확인']))+'\n'+end
+    block = start+'\n'+evidence+'\n'+end
     if markers:
         first,last = markers[0][0]-1,markers[1][0]-1
         original = old.splitlines(keepends=True)
@@ -247,6 +251,23 @@ def draft(key,old,lines):
     require([closing for _,closing in doc_evidence.generated_markers(body,key)]==['','/'],
             '자동 작성 구간을 추가할 수 없습니다. 열린 코드 블록이나 HTML 주석·태그를 먼저 닫으세요.')
     return body
+
+
+def evidence_diff(key,doc,lines):
+    # A preview retains its original evidence even if the editor changes or
+    # removes the generated section. For a plain document use its visible block.
+    previous = doc.get('evidence')
+    if previous is None:
+        markers = list(doc_evidence.generated_markers(doc['body'],key))
+        previous = ''
+        if [closing for _,closing in markers]==['','/']:
+            previous = '\n'.join(doc['body'].splitlines()[markers[0][0]:markers[1][0]-1])
+    current = evidence_text(lines)
+    if previous==current:
+        return ''
+    rel = doc['path']
+    return '\n'.join(difflib.unified_diff(previous.splitlines(),current.splitlines(),
+                                          rel+' (초안 근거)',rel+' (현재 수집 근거)',lineterm=''))
 
 
 def ai(folder,req,paths,targets):
@@ -310,12 +331,13 @@ def execute(folder,action,req,group,root=None):
             if key not in keys:
                 continue
             old,digest = content(protected(folder,rel))
+            doc = dict(path=rel,body=old,version=digest,title=CATALOG[key][0])
             if action=='export':
                 require(digest!='missing','미작성 문서: '+rel)
-                body = old
             else:
-                body = draft(key,old,evidence[key])
-            docs.append(dict(path=rel,body=body,version=digest,title=CATALOG[key][0]))
+                doc['evidence'] = evidence_text(evidence[key])
+                doc['body'] = draft(key,old,doc['evidence'])
+            docs.append(doc)
         return dict(docs=docs)
     require(req['version']==version,'설정 변경 감지 · 새로고침하세요.')
     if action=='adr':
@@ -339,7 +361,7 @@ def execute(folder,action,req,group,root=None):
                 and len({d['path'] for d in docs})==len(docs),'문서 선택 확인 필요')
         require(all(isinstance(d.get('body'),str) for d in docs),'문서 본문을 문자열로 입력하세요.')
         changes = []
-        evidence_keys = []
+        evidence_docs = {}
         for d in docs:
             rel,body = d['path'],d['body']
             require(rel in paths or rel in targets.values(),'대상 경로가 변경되었습니다.')
@@ -355,18 +377,28 @@ def execute(folder,action,req,group,root=None):
             if key:
                 # Editing the surrounding Markdown can hide an existing draft
                 # from the parser. Its source evidence still needs approval.
-                if f'<!-- maru:{key} -->' in body:
-                    evidence_keys.append(key)
+                if 'evidence' in d:
+                    require(isinstance(d['evidence'],str) and len(d['evidence'].encode())<=LIMIT,
+                            '초안 근거 형식을 확인하세요.')
+                if 'evidence' in d or f'<!-- maru:{key} -->' in body:
+                    evidence_docs[key] = d
                 state = req['state']
                 require(state in STATES and (state!='완료' or len(docs)==1),'한 번에 한 문서씩 검토 완료하세요.')
                 cfg['reviews'][key] = dict(path=rel,digest=hashlib.sha256(data).hexdigest(),state=state)
         # Bind the comparison to the selected evidence, not to a regenerated
         # document: the user may have edited any part of the proposed body.
-        evidence = doc_evidence.collect(folder) if evidence_keys else {}
+        evidence = doc_evidence.collect(folder) if evidence_docs else {}
         approval = ops.digest([str(folder),version,docs,req['state'],
-                               {key:evidence[key] for key in evidence_keys}])
+                               {key:evidence[key] for key in evidence_docs}])
         if action=='diff':
-            return dict(text=''.join(changes) or '본문 변경 없음',approval=approval)
+            text = ''.join(changes) or '본문 변경 없음'
+            comparisons = [delta for key,doc in evidence_docs.items()
+                           if (delta := evidence_diff(key,doc,evidence[key]))]
+            if comparisons:
+                text = ('초안과 현재 수집 근거가 다릅니다. 승인해도 새 근거를 자동 반영하지 않고 편집한 본문을 그대로 저장합니다.\n'
+                        '근거 비교 · 새 근거를 반영하려면 본문을 수정한 뒤 다시 비교하세요.\n\n'
+                        +'\n\n'.join(comparisons)+'\n\n저장할 본문 변경 사항\n\n'+text)
+            return dict(text=text,approval=approval)
         require(approval==req.get('approval'),'초안 근거와 변경 사항을 다시 확인하고 비교하세요.')
         settings = bool(cfg['reviews'])
     else:

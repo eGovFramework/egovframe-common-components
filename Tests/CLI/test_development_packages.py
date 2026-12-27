@@ -64,6 +64,25 @@ class DevelopmentPackagesTests(unittest.TestCase):
                 self.assertEqual((row['source'], row['route']), ('external', 'hold'))
             self.assertEqual(inv.describe('font-pretendard-std', '')['state'], 'missing')
 
+    def test_kicad_keeps_nested_location_and_requires_product_identity(self):
+        global_apps = self.root/'system/Applications'
+        with patch.object(dev, 'APPLICATIONS', global_apps), \
+                patch.object(w, 'run', side_effect=AssertionError('unexpected brew call')):
+            for base, name in ((global_apps, 'KiCad/KiCad.app'), (w.HOME/'Applications', 'KiCad/KiCad.app'),
+                               (w.HOME/'Applications', 'KiCad.app')):
+                with self.subTest(base=base, name=name):
+                    path = base/name
+                    info = path/'Contents/Info.plist'
+                    info.parent.mkdir(parents=True)
+                    info.write_bytes(plistlib.dumps(dict(CFBundleIdentifier='org.other.product')))
+                    row, = self.review('kicad')
+                    self.assertEqual((row['state'], row['path'], row['route']), ('unknown', '', 'hold'))
+                    info.write_bytes(plistlib.dumps(dict(CFBundleIdentifier='org.kicad.kicad')))
+                    row, = self.review('kicad')
+                    self.assertEqual((row['state'], row['path'], row['source'], row['route']),
+                                     ('installed', str(path), 'external', 'hold'))
+                    info.unlink()
+
     def test_office_apps_without_product_receipts_are_not_retry_targets(self):
         names = ['microsoft-word', 'microsoft-excel', 'microsoft-powerpoint']
         for name in names:
@@ -105,6 +124,69 @@ class DevelopmentPackagesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '다시 검토'):
                 catalog.command(['apply', 'personal', 'custom', name, token])
             terminal.assert_not_called()
+
+    def test_corrupt_approval_is_isolated_and_cannot_resume_terminal_install(self):
+        name, peer = '497799835', '1265704574'
+        context = catalog.policy('personal')
+        context[1]['personal'] = [name, peer]
+        binary = w.CELLAR/'mas/2/bin/mas'
+        binary.parent.mkdir(parents=True)
+        binary.touch(mode=0o755)
+        (self.root/'bin/mas').symlink_to(binary)
+        token = self.review(name)[0]['token']
+        with patch.object(catalog, 'open_terminal', return_value={}):
+            request = catalog.command(['apply', 'personal', 'custom', name, token])['request']
+        record = catalog.approval_record(name)
+        valid = record.read_bytes()
+        other = dict(id=catalog.uuid.uuid4().hex, status='completed')
+        catalog.ops.save(catalog.approval_record(peer), other)
+        args = ['terminal', 'personal', 'custom', name, token+'.'+request]
+        corrupt = (b'{', b'null', b'[]', b'42', b'"waiting"', bytes([255]), b'{}', b'['*1500+b']'*1500,
+                   b'{"id":null,"status":"waiting"}', b'{"id":"x","status":"waiting"}',
+                   json.dumps(dict(id=request, status=[])).encode(), json.dumps(dict(id=request, status='other')).encode(),
+                   b'{"status":"held",'+valid[1:], valid[:-1]+b',"extra":true}', valid+b' '*65536)
+        with patch.object(catalog, 'selection_context', return_value=context), \
+                patch.object(catalog.sys.stdin, 'isatty', return_value=True), patch('builtins.input') as prompt, \
+                patch.object(w, 'logged_change') as change:
+            for raw in corrupt:
+                with self.subTest(raw=raw[:60]):
+                    record.write_bytes(raw)
+                    rows = catalog.command(['selection', 'personal'])['rows']
+                    self.assertEqual({row['id']: row['approval'] for row in rows}, {name: None, peer: other})
+                    with self.assertRaisesRegex(ValueError, '만료'):
+                        catalog.command(args)
+                    self.assertEqual(record.read_bytes(), raw)
+            record.unlink()
+            target = self.root/'elsewhere'
+            target.write_bytes(valid)
+            record.symlink_to(target)
+            with self.assertRaisesRegex(ValueError, '만료'):
+                catalog.command(args)
+            self.assertEqual(target.read_bytes(), valid)
+            record.unlink()
+            record.mkdir()
+            self.assertIsNone(catalog.command(['selection', 'personal'])['rows'][0]['approval'])
+            with self.assertRaisesRegex(ValueError, '만료'):
+                catalog.command(args)
+            prompt.assert_not_called()
+            change.assert_not_called()
+
+    def test_corruption_after_terminal_prompt_revokes_approval(self):
+        name = '497799835'
+        record = catalog.approval_record(name)
+        request = catalog.uuid.uuid4().hex
+        catalog.ops.save(record, dict(id=request, status='waiting'))
+
+        def confirm(prompt):
+            record.write_bytes(b'[')
+            return 'yes'
+
+        with patch.object(catalog.sys.stdin, 'isatty', return_value=True), patch('builtins.input', side_effect=confirm), \
+                patch.object(w, 'logged_change') as change:
+            with self.assertRaisesRegex(ValueError, '만료'):
+                catalog.command(['terminal', 'personal', 'custom', name, 'token.'+request])
+            self.assertEqual(record.read_bytes(), b'[')
+            change.assert_not_called()
 
     def test_mas_rejection_stays_pending_without_purchase_or_login(self):
         binary = w.CELLAR/'mas/2/bin/mas'

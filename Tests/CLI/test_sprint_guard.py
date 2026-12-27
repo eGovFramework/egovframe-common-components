@@ -1,11 +1,25 @@
 from pathlib import Path
 import subprocess
+import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import relay
 import sprint_guard
 import test_relay
+
+
+class SprintInput(unittest.TestCase):
+    def test_timeline_reports_bad_utf8_and_surrogates_without_exposing_codec_errors(self):
+        with tempfile.TemporaryDirectory() as home:
+            for request in (b'{"project":"\xff"}', br'{"project":"/tmp/\ud800"}', br'{"project":"/tmp/\udcff"}'):
+                with self.subTest(request=request):
+                    result = subprocess.run([sys.executable, '-I', '-B', sprint_guard.__file__, 'timeline'],
+                                            input=request, capture_output=True, env={'HOME': home, 'PATH': '/usr/bin:/bin'})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, b'')
+                    self.assertRegex(result.stderr.decode(), r'^프로젝트[^\n]*확인하세요\.\n$')
 
 
 class SprintApproval(unittest.TestCase):
@@ -34,13 +48,16 @@ class SprintApproval(unittest.TestCase):
     def checkpoints(self):
         return sprint_guard.main('checkpoints', self.request)
 
-    def test_nul_in_project_path_is_rejected_before_history_or_approval(self):
-        project = self.project + '\0'
-        for action in ('timeline', 'checkpoints', 'plan'):
-            with self.subTest(action=action), self.assertRaisesRegex(ValueError, '프로젝트'):
-                sprint_guard.main(action, dict(self.request, project=project))
-        with self.assertRaisesRegex(ValueError, '프로젝트'):
-            sprint_guard.repository(project)
+    def test_invalid_project_path_is_rejected_before_history_or_approval(self):
+        for invalid in ('\0', '\ud800', '\udcff'):
+            project = self.project + invalid
+            for action in ('timeline', 'focus-run', 'checkpoints', 'plan'):
+                with self.subTest(action=action, invalid=invalid), self.assertRaisesRegex(ValueError, '프로젝트'):
+                    sprint_guard.main(action, dict(self.request, project=project))
+            with self.assertRaisesRegex(ValueError, '프로젝트'):
+                sprint_guard.repository(project)
+            with self.assertRaisesRegex(ValueError, '프로젝트'):
+                sprint_guard.checkpoints(project)
         self.assertFalse(self.db.sessions())
 
     def test_replaced_project_sees_only_its_own_checkpoints(self):

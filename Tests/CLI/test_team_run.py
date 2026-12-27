@@ -103,6 +103,79 @@ class TeamRun(unittest.TestCase):
             team.dispatch('pause', dict(self.approval, revision=run['revision']))
         self.assertEqual(self.ledger(), original)
 
+    def test_cursor_mismatch_never_replays_events_or_recovers_expired_approval(self):
+        data = json.loads(self.ledger())
+        run = data['runs'][0]
+        run['expires'] = 0
+        events = data['events'][:2]
+        for cursor, history in ((1, events), (3, events), (1, []), (sys.maxsize, events)):
+            with self.subTest(cursor=cursor, history=history):
+                original = self.ledger(dict(data, events=history, eventSequence=cursor))
+                board = team.dispatch('status', {'since': 1})
+                self.assertTrue(board['readOnly'])
+                self.assertEqual(board['eventSequence'], len(history))
+                self.assertEqual(board['events'], history[1:])
+                self.assertTrue(board['runs'][0]['approved'])
+                self.assertFalse(team.authorized(board, board['runs'][0]))
+                for action in ('resume', 'stop', 'wake', 'approve'):
+                    with self.assertRaisesRegex(ValueError, '팀 실행 기록'):
+                        team.dispatch(action, dict(self.approval, revision=run['revision'], since=2))
+                self.assertEqual(self.ledger(), original)
+
+    def test_unordered_events_preserve_only_strictly_increasing_history(self):
+        data = json.loads(self.ledger())
+        first, second, *rest = data['events']
+        for seq in (0, -1, True, 2.5, '3', 2**63, first['seq'], second['seq'], float('nan'), float('inf')):
+            with self.subTest(seq=seq):
+                replay = dict(second, seq=seq, title='중복')
+                original = self.ledger(dict(data, events=[first, second, replay, *rest]))
+                board = team.dispatch('status', {})
+                self.assertTrue(board['readOnly'])
+                self.assertEqual(json.loads(json.dumps(board, allow_nan=False))['events'], data['events'])
+                self.assertEqual(team.dispatch('status', {'since': second['seq']})['events'], rest)
+                with self.assertRaisesRegex(ValueError, '팀 실행 기록'):
+                    team.dispatch('resume', {'actor': 'user'})
+                self.assertEqual(self.ledger(), original)
+
+    def test_invalid_pending_alert_order_cannot_publish_or_drain_the_queue(self):
+        data = json.loads(self.ledger())
+        first = data['events'][0]
+        for seq in (0, first['seq'], data['eventSequence'] + 1):
+            with self.subTest(seq=seq):
+                original = self.ledger(dict(data, alerts=[first, dict(first, seq=seq)]))
+                board = team.dispatch('status', {})
+                self.assertTrue(board['readOnly'])
+                self.assertEqual(board['alerts'], [first])
+                self.assertEqual(board['events'], data['events'])
+                with patch('operations_feed.record') as publish:
+                    team.notify()
+                    publish.assert_not_called()
+                self.assertEqual(self.ledger(), original)
+
+    def test_last_event_fits_but_multi_event_overflow_rolls_back_the_whole_stop(self):
+        data = json.loads(self.ledger())
+        data['events'][-1]['seq'] = data['eventSequence'] = sys.maxsize - 1
+        original = self.ledger(data)
+        with self.assertRaisesRegex(ValueError, '팀 실행 기록'):
+            team.dispatch('stop', {'actor': 'user'})
+        self.assertEqual(self.ledger(), original)
+        board = team.dispatch('resume', {'actor': 'user', 'since': sys.maxsize - 1})
+        self.assertEqual([e['seq'] for e in board['events']], [sys.maxsize])
+        self.assertTrue(board['readOnly'])
+        final = self.ledger()
+        self.assertEqual(json.loads(final)['eventSequence'], sys.maxsize)
+        with self.assertRaisesRegex(ValueError, '팀 실행 기록'):
+            team.dispatch('resume', {'actor': 'user'})
+        self.assertEqual(team.dispatch('status', {'since': sys.maxsize})['events'], [])
+        self.assertEqual(self.ledger(), final)
+
+    def test_invalid_since_is_rejected_before_mutation(self):
+        original = self.ledger()
+        for since in (-1, True, 'bad', 1.5, float('inf'), 2**63):
+            with self.subTest(since=since), self.assertRaisesRegex(ValueError, '순번'):
+                team.dispatch('resume', {'actor': 'user', 'since': since})
+            self.assertEqual(self.ledger(), original)
+
     def test_nonfinite_metadata_preserves_readable_runs_and_strict_json_history(self):
         data = json.loads(self.ledger())
         run = data['runs'][0]

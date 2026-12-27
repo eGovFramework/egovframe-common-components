@@ -109,8 +109,25 @@ def load_ledger(text, status):
             invalid()
             parent[key] = [item for item in items if valid(item)]
 
-    def entry(item):
-        return fields(item, ('title', 'taskID'), ('seq', 'at'))
+    def entries(key, upper=sys.maxsize):
+        items = state.get(key)
+        if not isinstance(items, list):
+            invalid()
+            state[key] = []
+            return 0
+        # Keep the original order and IDs for incremental reads. Never renumber
+        # a damaged history or let a replay hide the following valid records.
+        last = kept = 0
+        for index, item in enumerate(items):
+            if not (fields(item, ('title', 'taskID'), ('seq', 'at')) and last < item['seq'] <= upper):
+                invalid()
+                continue
+            last = item['seq']
+            if kept != index:
+                items[kept] = item
+            kept += 1
+        del items[kept:]
+        return last
 
     def schedule(slot):
         return (fields(slot, ('id', 'owner'), ('last',), ('active', 'conflict'))
@@ -153,9 +170,12 @@ def load_ledger(text, status):
         elif not all(valid(item) for item in group.values()):
             invalid()
             state[key] = {k: v for k, v in group.items() if valid(v)}
-    rows(state, 'events', entry)
+    last = entries('events')
+    if state['eventSequence'] != last or last == sys.maxsize:
+        invalid()
+        state['eventSequence'] = last
     if 'alerts' in state:
-        rows(state, 'alerts', entry)
+        entries('alerts', last)
     if 'briefing' in state:
         rows(state, 'briefing', lambda item: fields(item, ('sprint', 'runID'), ('remaining', 'done', 'failed', 'decisions', 'next')))
     rows(state, 'runs', run_ok)
@@ -221,7 +241,11 @@ def transaction(*, status=False):
 
 
 def event(state, title, task=None, urgent=False):
-    state['eventSequence'] += 1
+    # A single transaction can append several events (e.g. emergency stop).
+    cursor = state['eventSequence']
+    require(not state.get('readOnly') and count(cursor) and cursor < sys.maxsize
+            and cursor == (state['events'][-1]['seq'] if state['events'] else 0), LEDGER_ERROR)
+    state['eventSequence'] = cursor + 1
     record = dict(seq=state['eventSequence'], at=now(), title=title, taskID=task['taskID'] if task else '', urgent=urgent)
     state['events'].append(record)
     if task:
@@ -231,7 +255,9 @@ def event(state, title, task=None, urgent=False):
 
 
 def notify():
-    with transaction() as state:
+    with transaction(status=True) as state:
+        if state.get('readOnly'):
+            return
         alerts = state.pop('alerts', [])
     for record in alerts:
         try:
@@ -944,6 +970,8 @@ def dispatch(action, body):
         info=json.loads(result.stdout)
         require(type(info['total']) is int and type(info['active']) is int and 0<=info['active']<=info['total'], '예약 건수를 확인하세요.')
         return dict(total=info['total'],active=info['active'])
+    since = body.get('since', 0)
+    require(count(since), '팀 실행 기록의 조회 순번을 확인하세요.')
     if remote:
         require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', remote) and re.fullmatch(r'[a-z]+', action), '등록한 SSH 별칭을 확인하세요.')
         cmd = '"$HOME/Applications/MARU WorkBench.app/Contents/Resources/maru" team-run ' + action
@@ -956,7 +984,7 @@ def dispatch(action, body):
         with transaction(status=True) as state:
             if not state.get('readOnly'):
                 recover(state)
-            return snapshot(state, int(body.get('since', 0)))
+            return snapshot(state, since)
     if action == 'hermes':
         require(body.get('actor') == 'user', '사용자 확인 필요')
         read_hermes(force=True)
@@ -992,8 +1020,8 @@ def dispatch(action, body):
     if action in ('approve', 'retry', 'wake'):
         start()
     notify()
-    with transaction() as state:
-        return snapshot(state, int(body.get('since', 0)))
+    with transaction(status=True) as state:
+        return snapshot(state, since)
 
 
 def main():

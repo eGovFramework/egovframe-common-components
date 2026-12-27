@@ -60,7 +60,14 @@ def database(write=False):
     try:
         db.row_factory = sqlite3.Row
         if write:
+            db.execute('PRAGMA foreign_keys=ON')
             db.execute(SCHEMA)
+            # Keep the per-agent high-water mark independent of both seq and
+            # the bounded display history. It expires with the activity row.
+            db.execute('''CREATE TABLE IF NOT EXISTS activity_clock(
+                project TEXT, run TEXT, id TEXT, sequence INTEGER, PRIMARY KEY(project,run,id),
+                FOREIGN KEY(project,run,id) REFERENCES activity(project,run,id) ON DELETE CASCADE
+                ) WITHOUT ROWID''')
             db.execute('''CREATE TABLE IF NOT EXISTS sidebar(
                 project TEXT, run TEXT, sequence INTEGER, published REAL, PRIMARY KEY(project,run))''')
         with db:
@@ -199,7 +206,8 @@ def append(project, pid, birth, event, *, snapshot=None):
         db.text_factory = _display_text
         db.execute('BEGIN IMMEDIATE')
         now = time.time()
-        old = db.execute('SELECT * FROM activity WHERE project=? AND run=? AND id=?',args).fetchone()
+        old = db.execute('''SELECT activity.*, sequence FROM activity
+            LEFT JOIN activity_clock USING(project,run,id) WHERE project=? AND run=? AND id=?''',args).fetchone()
         if old and (old['pid']!=pid or old['birth']!=birth or old['kind']!=kind or old['parent']!=parent):
             return
         if snapshot is not None:
@@ -215,7 +223,12 @@ def append(project, pid, birth, event, *, snapshot=None):
                 return
             if parent:
                 return  # Never recreate a cleared or unobserved child.
-        last = old['seq'] if old and _count(old['seq']) else 0
+        last = 0
+        if old:
+            last = max((old[k] for k in ('seq','sequence') if _count(old[k])),default=0)
+            if not last and 'seq' in event and state not in END:
+                # No trustworthy cursor on an older, already damaged row.
+                return
         seq = event.get('seq',last+1)
         if not _count(seq) or seq<=last:
             return
@@ -269,6 +282,8 @@ def append(project, pid, birth, event, *, snapshot=None):
         db.execute('INSERT OR REPLACE INTO activity VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                    (*args,parent,pid,birth,kind,role,model,title,state,stage,file,old['started'] if old else now,
                     now,seq,*totals,json.dumps(steps[:24],ensure_ascii=False)))
+        if kind=='omp':
+            db.execute('INSERT INTO activity_clock VALUES(?,?,?,?)',(*args,seq))
         if not parent and state in END:
             db.execute("""UPDATE activity SET state='interrupted',stage='stop',updated=?
                           WHERE project=? AND run=? AND state IN (?,?,?)""", (now,project_id,run,*ACTIVE))

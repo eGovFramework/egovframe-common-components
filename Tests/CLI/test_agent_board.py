@@ -134,6 +134,20 @@ class AgentBoard(unittest.TestCase):
         self.assertEqual(unfinished['state'],'interrupted')
         self.assertFalse(any(row['active'] for row in (lead,child,unfinished)))
 
+    def test_damaged_sequence_does_not_recharge_a_replayed_activity(self):
+        self.emit()
+        self.emit('b','a','work',seq=7,input=25,cost=0.25)
+        with store.database(True) as db:
+            db.execute("UPDATE activity SET seq=CAST(x'ff' AS TEXT),steps=x'ff' WHERE id=?",('b'*32,))
+        for seq in (7,1):
+            self.emit('b','a','work',seq=seq,input=25,cost=0.25)
+        self.emit('b','a','finish','done',seq=8,input=5,cost=0.05)
+        _,child = self.rows()
+        self.assertEqual((child['state'],child['input'],child['cost']),('done',30,0.30))
+        board.command(['clear',self.project])
+        self.emit('b','a','work',seq=1,input=7)
+        self.assertEqual(self.rows()[1]['input'],7)
+
     def test_corrupt_overlap_history_does_not_hide_a_live_writer(self):
         self.emit()
         self.emit('b','a','edit',file='file.py')

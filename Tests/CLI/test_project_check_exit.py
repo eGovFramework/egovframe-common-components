@@ -253,6 +253,101 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.run_python(1, 'tests')
         self.assertCountEqual((tests/'seen').read_text(), 'hpfs')
 
+    def test_nested_hooks_forward_each_pattern_and_run_shared_tests_once(self):
+        root = self.python_project()
+        tests = root/'tests'
+        unit = tests/'unit'
+        unit.mkdir(parents=True)
+        for folder in (root, tests):
+            (folder/'requirements.txt').touch()
+        (tests/'helper.py').write_text(
+            'def record(value):\n with open("seen","a") as f: f.write(value)\n')
+        case = ('import unittest\nfrom ..helper import record\nclass Case(unittest.TestCase):\n'
+                ' def test_case(self): record("%s")\n')
+        (unit/'__init__.py').write_text(
+            case % 'h' + 'import os\ndef load_tests(loader, tests, pattern):\n'
+            ' with open("patterns","a") as f: f.write(pattern+"\\n")\n'
+            ' tests.addTests(loader.discover(os.path.dirname(__file__), pattern=pattern))\n'
+            ' return tests\n')
+        (unit/'test_a.py').write_text(case % 'a')
+        (unit/'b_test.py').write_text(case % 'b' + ' def test_failure(self): self.fail()\n')
+        (unit/'test_shared_test.py').write_text(case % 's')
+        for first, second in [('test*.py','*_test.py'), ('*_test.py','test*.py')]:
+            with self.subTest(first=first):
+                (tests/'__init__.py').write_text(
+                    'def load_tests(loader, tests, pattern):\n'
+                    f' for p in {(first, second, first)!r}:\n'
+                    '  tests.addTests(loader.discover(".", pattern=p))\n'
+                    ' return tests\n')
+                self.run_python(1, 'tests')
+                self.assertCountEqual((tests/'seen').read_text(), 'absh')
+                self.assertEqual((tests/'patterns').read_text().splitlines(), [first, second])
+                (tests/'seen').unlink()
+                (tests/'patterns').unlink()
+
+    def test_only_returned_discoveries_run_for_flat_and_package_directories(self):
+        root = self.python_project()
+        tests = root/'tests'
+        flat = tests/'flat'
+        package = tests/'package'
+        flat.mkdir(parents=True)
+        package.mkdir()
+        (package/'__init__.py').touch()
+        (root/'requirements.txt').touch()
+        (tests/'requirements.txt').touch()
+        case = ('import unittest\nclass Case(unittest.TestCase):\n def test_case(self):\n'
+                '  with open("seen","a") as f: f.write("%s")\n')
+        for folder, marker in [(flat,'f'), (package,'p')]:
+            (folder/'test_bad.py').write_text(case % 'x' + '  self.fail()\n')
+            (folder/'test_shared_test.py').write_text(case % marker)
+        (tests/'pass_test.py').write_text(case % 'r')
+        hook = 'import unittest\ndef load_tests(loader, tests, pattern):\n'
+        for first, second in [('test*.py','*_test.py'), ('*_test.py','test*.py')]:
+            with self.subTest(first=first):
+                (tests/'__init__.py').write_text(
+                    hook + f' loader.discover(".", pattern="{first}")\n'
+                    f' return loader.discover(".", pattern="{second}")\n')
+                passing = second == '*_test.py'
+                self.run_python(0 if passing else 1, 'tests')
+                self.assertCountEqual((tests/'seen').read_text(), 'fpr' if passing else 'fpxx')
+                (tests/'seen').unlink()
+        (tests/'__init__.py').write_text(
+            hook + ' loader.discover(".", pattern="*_test.py")\n return unittest.TestSuite()\n')
+        self.run_python(5, 'tests')
+        self.assertFalse((tests/'seen').exists())
+
+    def test_bom_prefixed_hook_discovers_nonstandard_pattern_only_after_approval(self):
+        root = self.python_project()
+        tests = root/'tests'
+        tests.mkdir()
+        (root/'requirements.txt').touch()
+        (tests/'requirements.txt').touch()
+        (tests/'__init__.py').write_text(
+            '\ufeffdef load_tests(loader, tests, pattern):\n'
+            ' with open("seen","a") as f: f.write("hook")\n'
+            ' return loader.discover(".", pattern="spec_*.py")\n')
+        (tests/'spec_bad.py').write_text(
+            'import unittest\nclass T(unittest.TestCase):\n def test_bad(self):\n'
+            '  with open("seen","a") as f: f.write("bad")\n  self.fail()\n')
+        self.run_python(1, 'tests')
+        self.assertEqual((tests/'seen').read_text(), 'hookbad')
+
+    def test_early_exit_cannot_report_success_in_package_module_or_flat_discovery(self):
+        root = self.python_project()
+        tests = root/'tests'
+        flat = tests/'flat'
+        flat.mkdir(parents=True)
+        (tests/'requirements.txt').touch()
+        (tests/'test_ok.py').write_text('import unittest\nclass T(unittest.TestCase):\n def test_ok(self): pass\n')
+        hook = 'def load_tests(loader, tests, pattern): raise SystemExit(0)\n'
+        for path in [tests/'__init__.py', tests/'test_hook.py', flat/'test_hook.py']:
+            with self.subTest(path=path.name, folder=path.parent.name):
+                path.write_text(hook)
+                self.run_python(1, 'tests')
+                path.unlink()
+        (tests/'test_exit.py').write_text('raise SystemExit(0)\n')
+        self.run_python(1, 'tests')
+
     def test_declared_tests_package_owns_its_hook_and_not_the_parent_suite(self):
         folder = self.python_project()
         tests = folder/'tests'

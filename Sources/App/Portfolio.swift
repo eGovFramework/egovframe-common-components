@@ -494,6 +494,42 @@ struct PortfolioBrowser:View {
         model.scope = "all"
     }
 
+    // Inventory refreshes can reorder rows while AppKit is querying the selected
+    // cell. Keep the selection by project path, outside NSTableView callbacks.
+    private func results(_ items:[Inventory.Project], wide:Bool) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing:0) {
+                    ForEach(items,id:\.path) { item in
+                        let selected = item.path == selectedPath
+                        ProjectRow(item:item,model:model,select:select,navigate:navigate,
+                                   favorite:model.favorites.contains(item.path),wide:wide)
+                            .frame(minHeight:60)
+                            .padding(.horizontal,8)
+                            .background(selected ? Color.accentColor.opacity(resultsFocused ? 0.2 : 0.1) : .clear,
+                                        in: RoundedRectangle(cornerRadius:6))
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .overlay(alignment:.bottom) { Divider().padding(.leading,40) }
+                    }
+                }.padding(.horizontal,8)
+            }
+            .focusable().focused($resultsFocused)
+            .onChange(of:selectedPath) { _,path in if let path { proxy.scrollTo(path) } }
+            .onKeyPress(keys:[.upArrow,.downArrow]) { key in
+                guard !items.isEmpty else { return .ignored }
+                let index = items.firstIndex { $0.path == selectedPath }
+                let next = index.map { $0 + (key.key == .upArrow ? -1 : 1) } ?? 0
+                selectedPath = items[max(0,min(next,items.count-1))].path
+                return .handled
+            }
+            .onKeyPress(.return) {
+                guard let item = items.first(where:{$0.path == selectedPath}) else { return .ignored }
+                select(item)
+                return .handled
+            }
+        }
+    }
+
     private var scopes:some View {
         Picker("프로젝트 필터",selection:$model.scope) {
             Text("전체").tag("all")
@@ -586,17 +622,7 @@ struct PortfolioBrowser:View {
                                 .padding(.leading,52).padding(.trailing,16).padding(.vertical,7)
                                 .background(.bar)
                         }
-                        List(items,id:\.path,selection:$selectedPath) { item in
-                            ProjectRow(item:item,model:model,select:select,navigate:navigate,
-                                       favorite:model.favorites.contains(item.path),wide:wide)
-                                .alignmentGuide(.listRowSeparatorLeading) { _ in 32 }
-                        }.listStyle(.inset).environment(\.defaultMinListRowHeight,60)
-                            .focused($resultsFocused)
-                            .onKeyPress(.return) {
-                                guard let item = items.first(where:{$0.path == selectedPath}) else { return .ignored }
-                                select(item)
-                                return .handled
-                            }
+                        results(items,wide:wide)
                     }
                 }
             }

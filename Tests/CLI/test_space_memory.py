@@ -100,7 +100,7 @@ class Checkpoints(unittest.TestCase):
         memory.status(p,'enable')
         secret = unicodedata.normalize('NFD','비밀번호: 합성예시')
         mixed = '토'+unicodedata.normalize('NFD','큰')+'=예시'
-        for text in (secret,mixed):
+        for text in (secret,mixed,unicodedata.normalize('NFD','토큰：합성예시')):
             self.assertIsNone(memory.begin(p,'a',text))
         safe = unicodedata.normalize('NFD','검사 계속')
         memory.begin(p,'a',safe)
@@ -113,8 +113,70 @@ class Checkpoints(unittest.TestCase):
         memory.relay.store(file,data)
         items = memory.status(p)['items']
         self.assertEqual([(i['text'],i['choices']) for i in items],[(safe,[safe])])
+        cleaned = memory.relay.read(file)
+        self.assertEqual(cleaned['items'],{'a':items[0]})
+        self.assertEqual(cleaned['history'],{})
+        self.assertNotIn(secret,file.read_text())
+        self.assertNotIn(mixed,file.read_text())
+        revision = file.stat().st_ino
+        memory.status(p)
+        self.assertEqual(file.stat().st_ino,revision)
         with patch.object(memory.next_task,'suggest',return_value=['다시 검사']):
             self.assertEqual(memory.predict(p,'a','검사','실패',''),['다시 검사'])
+
+    def legacy_history(self):
+        memory.status(self.first,'enable')
+        memory.begin(self.first,'a','유지할 작업')
+        file,_ = memory._location(self.first)
+        data = memory.relay.read(file)
+        data['history'] = {'old':unicodedata.normalize('NFD','비밀번호: 합성예시'),'other':'유지할 추천'}
+        memory.relay.store(file,data)
+        return file
+
+    def test_hidden_history_cleaned_even_with_predictions_off(self):
+        file = self.legacy_history()
+        with patch.object(memory.permissions,'predictions_enabled',return_value=False):
+            self.assertEqual(memory.status(self.first)['items'][0]['text'],'유지할 작업')
+        self.assertEqual(memory.relay.read(file)['history'],{'other':'유지할 추천'})
+
+    def test_refused_operation_and_replaced_project_never_rewrite_legacy_data(self):
+        file = self.legacy_history()
+        original = file.read_bytes()
+        def reject(view):
+            raise ValueError('승인 철회')
+        with self.assertRaisesRegex(ValueError,'승인 철회'):
+            memory.status(self.first,'disable',check=reject)
+        self.assertEqual(file.read_bytes(),original)
+        self.first.rename(self.first.parent/'old')
+        self.first.mkdir()
+        self.assertFalse(memory.status(self.first)['enabled'])
+        self.assertEqual(file.read_bytes(),original)
+
+    def test_cleanup_does_not_replace_a_newer_checkpoint(self):
+        file = self.legacy_history()
+        replacement = memory.relay.read(file)
+        replacement['history'].clear()
+        replacement['items']['a']['text'] = '새로 도착한 작업'
+        def replace(view):
+            memory.relay.store(file,replacement)
+        with self.assertRaisesRegex(ValueError,'변경'):
+            memory.status(self.first,check=replace)
+        self.assertEqual(memory.relay.read(file),replacement)
+
+    def test_cleanup_cannot_rewrite_linked_or_read_only_records(self):
+        file = self.legacy_history()
+        original = file.read_bytes()
+        file.chmod(0o400)
+        with self.assertRaisesRegex(ValueError,'권한'):
+            memory.status(self.first)
+        self.assertEqual(file.read_bytes(),original)
+        file.chmod(0o600)
+        moved = file.rename(self.second/'checkpoint')
+        file.symlink_to(moved)
+        with self.assertRaisesRegex(ValueError,'권한'):
+            memory.status(self.first,'enable')
+        self.assertTrue(file.is_symlink())
+        self.assertEqual(moved.read_bytes(),original)
 
     def test_secret_exclusion_and_separate_agent_records(self):
         p = self.first

@@ -76,12 +76,18 @@ def _active_key():
 
 
 def _valid_timestamp(value):
-    # The collector appends the local %Z (e.g. KST or +0530); older records may omit it.
-    if not isinstance(value, str) or not re.fullmatch(
-            r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?: [A-Za-z0-9+:-]+)?", value):
+    # %Z can be a name, a numeric abbreviation or a named fixed offset.
+    if not isinstance(value, str):
+        return False
+    stamp, zone = value[:19], value[19:]
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}",stamp):
+        return False
+    if zone and not re.fullmatch(
+            r" (?:[A-Za-z]{3,10}|[+-](?:[01][0-9]|2[0-3])(?:[0-5][0-9]){0,2}"
+            r"|(?:GMT|UTC)[+-](?:[01]?[0-9]|2[0-3])(?::[0-5][0-9]){0,2})",zone):
         return False
     try:
-        datetime.datetime.fromisoformat(value[:19])
+        datetime.datetime.fromisoformat(stamp)
     except ValueError:
         return False
     return True
@@ -322,13 +328,16 @@ def atomic(file, data):
 
 
 def _valid_snapshot(entry):
+    def text(value):
+        return isinstance(value,str) and not re.search(r"[\ud800-\udfff]",value)
+
     return (isinstance(entry, dict)
             and _valid_timestamp(entry.get("date"))
-            and isinstance(entry.get("path"), str) and entry["path"]
+            and text(entry.get("path")) and entry["path"]
             and type(entry.get("weekly")) is bool
             and isinstance(entry.get("values"), dict)
-            and all(isinstance(value, str) for value in entry["values"].values())
-            and all(isinstance(entry.get(k), list) and all(isinstance(line, str) for line in entry[k])
+            and all(text(k) and text(v) for k,v in entry["values"].items())
+            and all(isinstance(entry.get(k), list) and all(map(text,entry[k]))
                     for k in ("changes", "notes")))
 
 
@@ -349,6 +358,9 @@ def read_history(key, retain):
         if not _valid_snapshot(entry):
             notice = warning
             continue
+        # Do not forward unchecked extension fields to the UTF-8 writer.
+        if len(entry)>6:
+            entry={k:entry[k] for k in ("date","path","weekly","values","changes","notes")}
         history.append(entry)
         if len(history) == retain:
             break

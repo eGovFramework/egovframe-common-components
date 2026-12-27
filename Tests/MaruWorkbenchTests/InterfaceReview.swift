@@ -28,6 +28,19 @@ import Testing
         try png.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
     }
 
+    @Test func incompleteUsageKeepsValidCountersWithoutInventingAverages() throws {
+        let metric = try JSONDecoder().decode(RelayStatus.Metric.self, from: Data("""
+        {"id":"local","runs":3,"completed":3,"input":null,"output":10,"cacheRead":2,"seconds":12,
+         "downtime":0,"transfers":0,"retries":0,"interruptions":0,"recovered":0,"reviewed":0,"history":[],
+         "models":[{"model":"a","runs":1,"completed":1,"input":null,"output":4,"cacheRead":2,"seconds":2},
+                   {"model":"b","runs":2,"completed":2,"input":2,"output":6,"cacheRead":0,"seconds":10}]}
+        """.utf8))
+        #expect(metric.cacheShare == nil)
+        #expect(metric.output == 10)
+        #expect(metric.models.first?.tokensPerCompletion == nil)
+        #expect(metric.models.last?.tokensPerCompletion == 4)
+    }
+
     @Test func collaborationRequiresModelAccessEvenWithReportedUsage() throws {
         let account = try JSONDecoder().decode(RelayStatus.Account.self, from: Data("""
         {"id":"meta","name":"Meta Model API","plan":"","reason":"","manual":true,"ready":false,

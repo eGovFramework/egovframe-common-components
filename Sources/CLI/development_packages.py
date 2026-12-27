@@ -118,10 +118,13 @@ def probe(*args):
     return None
 
 
-def valid_app(path):
+def valid_app(path, bundle_id=None):
     info = path/'Contents/Info.plist'
     try:
-        return info.is_file() and info.stat().st_size <= 1048576 and bool(plistlib.loads(info.read_bytes()).get('CFBundleIdentifier'))
+        if not info.is_file() or info.stat().st_size > 1048576:
+            return False
+        identifier = plistlib.loads(info.read_bytes()).get('CFBundleIdentifier')
+        return identifier == bundle_id if bundle_id else bool(identifier)
     except (OSError, ValueError, AttributeError, plistlib.InvalidFileException, ExpatError):
         return False
 
@@ -172,13 +175,18 @@ class Inventory:
             target = w.BREW.parent/binary
             path = shutil.which(binary) or (str(target) if target.is_file() and os.access(target, os.X_OK) else '')
             return str(target), path, not path and os.path.lexists(target)
-        target = APPLICATIONS/(APPS[key]+'.app') if key in APPS else None
-        candidates = [target, w.HOME/'Applications'/target.name] if target else []
+        app = APPS[key]+'.app' if key in APPS else None
+        target = APPLICATIONS/app if app else None
+        candidates = [target, w.HOME/'Applications'/app] if app else []
+        bundle_id = None
+        if key == 'kicad':
+            bundle_id = 'org.kicad.kicad'
+            candidates.append(w.HOME/'Applications'/target.name)
         if key == 'macfuse':
             candidates.append(Path('/Library/Filesystems/macfuse.fs'))
         if key == 'gcc-arm-embedded':
             candidates.append(w.BREW.parent/'arm-none-eabi-gcc')
-        path = next((str(p) for p in candidates if p.suffix == '.app' and valid_app(p)), '')
+        path = next((str(p) for p in candidates if p.suffix == '.app' and valid_app(p, bundle_id)), '')
         occupied = any(os.path.lexists(p) for p in candidates)
         if key in RECEIPTS:
             receipt = next((r for r in self.receipts or () if re.fullmatch(RECEIPTS[key], r)), '')

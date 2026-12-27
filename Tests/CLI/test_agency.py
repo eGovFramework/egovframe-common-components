@@ -168,6 +168,48 @@ class AgencyTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(b64decode(result['data']))) as output:
             self.assertEqual(output.read(path).decode(), sheet.replace('{{기관}}', '연구 &amp; 개발'))
 
+    def test_cli_excel_overlong_replacement_returns_no_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / '신청서.xlsx'
+            doc_export.xlsx(path, doc_export.parse('{{항목}}'))
+            original = path.read_bytes()
+            result = self.run_form(original, 'xlsx', values={'항목': '가' * 32768})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, '')
+            self.assertIn('32,767', result.stderr)
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_excel_limit_is_per_filled_string_across_runs_and_repeated_fields(self):
+        for part, start, end in [
+            ('xl/sharedStrings.xml', '<x:si>', '</x:si>'),
+            ('xl/worksheets/sheet1.xml', '<x:c t="inlineStr"><x:is>', '</x:is></x:c>'),
+        ]:
+            with self.subTest(part=part):
+                runs = ('<x:r><x:t>&amp;</x:t></x:r><x:r><x:t>{{항목}}</x:t></x:r>'
+                        '<x:r><x:t>{{항목}}&lt;&gt;</x:t></x:r>')
+                xml = '<root xmlns:x="urn:x">' + (start + runs + end) * 2 + '</root>'
+                data = self.package(part, xml, {'xl/workbook.xml': '<workbook/>'})
+                self.assertEqual(render(data, 'xlsx')['names'], ['항목'])
+                value = '𠀀' * 8191
+                with self.assertRaisesRegex(ValueError, '32,767'):
+                    render(data, 'xlsx', {'항목': value + '가'})
+                result = render(data, 'xlsx', {'항목': value})
+                with zipfile.ZipFile(io.BytesIO(b64decode(result['data']))) as output:
+                    self.assertEqual(output.read(part).decode(), xml.replace('{{항목}}', value))
+
+    def test_excel_reusing_exported_literal_escapes_counts_displayed_units(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / '양식.xlsx'
+            doc_export.xlsx(path, doc_export.parse('_x0041_{{항목}}'))
+            data = path.read_bytes()
+        value = '가' * 32753 + '_x0042_'
+        with self.assertRaisesRegex(ValueError, '32,767'):
+            render(data, 'xlsx', {'항목': value + '가'})
+        result = render(data, 'xlsx', {'항목': value})
+        with zipfile.ZipFile(io.BytesIO(b64decode(result['data']))) as output:
+            root = ET.fromstring(output.read('xl/worksheets/sheet1.xml'))
+            self.assertEqual(root.find('.//{*}t').text, '_x005F_x0041_' + '가' * 32753 + '_x005F_x0042_')
+
     def test_exported_hwpx_table_round_trip(self):
         table = '| 항목 | 값 |\n| --- | --- |\n| 기관 | 고정 |\n'
         for body, row in [('', '| 신청인 | {{이름}} |'), ('{{이름}}\n\n', ''), ('{{이름}}\n\n', '| 신청인 | {{이름}} |')]:

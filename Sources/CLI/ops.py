@@ -23,6 +23,10 @@ ROOT = HOME / "Library/Application Support/MARU WorkBench"
 STATE = ROOT / "operations"
 CONFIG = HOME / ".config"
 FILES = ("ghostty/config.ghostty", "ghostty/themes/Maru", "starship.toml", "herdr/config.toml")
+CONFIG_LIMIT = 1 << 20
+# A control byte can expand to six JSON bytes. Allow the full snapshot plus
+# the fixed keys and checksums, including older backups and restore undo files.
+BACKUP_LIMIT = len(FILES) * CONFIG_LIMIT * 6 + 4096
 CASKS = {"ghostty":"Ghostty", "bruno":"Bruno", "dbeaver-community":"DBeaver", "sourcetree":"Sourcetree",
          "proton-mail":"Proton Mail", "proton-pass":"Proton Pass", "proton-drive":"Proton Drive"}
 PROFILES = ("personal","si","public")
@@ -286,11 +290,13 @@ def config_path(name):
 
 
 def read_config(path):
-    require(path.is_file() and path.stat().st_size<=1048576,"설정 파일 형식 확인 필요")
+    require(path.is_file() and path.stat().st_size<=CONFIG_LIMIT,"설정 파일 형식 확인 필요")
     try:
         # Line endings are part of both the approved content and the backup.
-        with path.open(encoding="utf-8", newline="") as source:
-            return source.read()
+        with path.open("rb") as source:
+            data = source.read(CONFIG_LIMIT+1)
+        require(len(data)<=CONFIG_LIMIT,"설정 파일 형식 확인 필요")
+        return data.decode("utf-8")
     except UnicodeDecodeError:
         raise ValueError("터미널 설정을 읽을 수 없습니다. 파일을 UTF-8로 저장한 뒤 다시 확인하세요.") from None
 
@@ -323,7 +329,7 @@ def backup(token=None):
 
 
 def read_backup(path):
-    require(path.resolve()==path and path.is_file() and path.stat().st_size<10000000,"백업 확인 필요")
+    require(path.resolve()==path and path.is_file() and path.stat().st_size<=BACKUP_LIMIT,"백업 확인 필요")
     try:
         data=json.loads(path.read_text())
     except (ValueError,RecursionError):
@@ -332,7 +338,7 @@ def read_backup(path):
     created=data.get("created",{}) if isinstance(data,dict) else None
     require(isinstance(files,dict) and isinstance(created,dict) and (files or created)
             and not files.keys() & created.keys() and files.keys() | created.keys() <= set(FILES)
-            and all(isinstance(v,str) and len(v.encode())<=1048576 for v in files.values())
+            and all(isinstance(v,str) and len(v.encode())<=CONFIG_LIMIT for v in files.values())
             and all(isinstance(v,str) and re.fullmatch("[0-9a-f]{64}",v) for v in created.values())
             and data.get("checksum")==digest([files,created] if created else files),
             "백업 무결성 확인 실패 · 다른 백업을 선택하세요.")

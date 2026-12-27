@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>작업표 · MARU WorkBench 프로토타입</title>
+  <link rel="stylesheet" href="sheet.css">
+  <link rel="stylesheet" href="picker.css">
+  <script defer src="picker.js"></script>
+  <script defer src="evidence.js"></script>
+  <script defer src="sheet.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="bar-inner">
+      <div class="brand">
+        <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+          <rect width="36" height="36" rx="10" fill="#00695c"/>
+          <path d="M8 25V11l10 11 10-11v14" fill="none" stroke="white" stroke-width="3" stroke-linejoin="round"/>
+          <path d="m15 11 3 3 3-3" stroke="#9be2c2" stroke-width="2.5" fill="none"/>
+        </svg>
+        <strong>MARU <span>WorkBench</span></strong><span class="page-name">작업표</span>
+      </div>
+      <div class="lab">
+        <span class="simulation">모의 실험 · 실제 실행 없음</span>
+        <label class="case-label"><span>예시</span><select id="example" aria-label="체험할 예시"></select></label>
+      </div>
+    </div>
+  </header>
+  <main>
+    <noscript>이 로컬 시안을 조작하려면 브라우저에서 JavaScript를 켜세요.</noscript>
+    <section id="target" aria-label="선택한 프로젝트"></section>
+    <div id="other"></div>
+    <section id="sheet" class="sheet" aria-labelledby="question"></section>
+    <section id="past" aria-label="이전 작업"></section>
+    <footer>
+      <details class="guide">
+        <summary>체험 방법과 키보드 조작</summary>
+        <p><b>프로젝트 열기</b>에서 개인·업무 사본을 비교하거나 아래 예시 폴더를 바로 선택하세요. 위의 <b>예시</b>를 바꾸면 검토하던 내용은 폐기됩니다.</p>
+        <p>준비 확인 → 실행 내용 보기 → 취소 또는 한 번 실행 순으로 진행합니다. 실행 대기 시간은 수 초로 단축했습니다. 모의 기록만 이 탭에서 유지하며 파일·네트워크·실제 명령에 접근하지 않습니다.</p>
+        <p><kbd>⌘ O</kbd> 프로젝트 열기 · <kbd>Tab</kbd> 이동 · <kbd>Space</kbd> 선택한 버튼 누르기 · <kbd>Esc</kbd> 검토 취소. 실행 중 Esc는 중단하지 않습니다.</p>
+      </details>
+      <button type="button" id="restart" class="link">체험 초기화</button>
+    </footer>
+  </main>
+  <div class="sr-only" role="status" id="announce"></div>
+</body>
+</html>

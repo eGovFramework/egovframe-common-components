@@ -482,19 +482,44 @@ def clear_files(folder):
 
 
 def event(db,cfg,sid,data):
+    from relay_timeline import active, observation
     folder = ROOT/sid
-    session = db.get(sid)
-    project = session['project']
-    require(data['project']==project, '다른 프로젝트로 인계할 수 없습니다.')
-    scope = read(folder/'scope.json')
-    if 'parent' in data:
-        from relay_timeline import active, observe
-        require(data['parent'] == scope.get('execution') and scope.get('execution') and active(folder),
-                '실행 승인이 변경되었습니다.')
-    reply = _route_event(db,cfg,sid,data,session,folder,project,scope)
-    if 'parent' in data:
-        observe(db,sid,folder,session,data,reply)
-    return reply
+    # Keep per-launch bindings and the SQLite receipt in the same order. Never
+    # hold a SQLite writer lock across a usage probe or repository inspection.
+    with lock(folder/'routing',True):
+        scope = read(folder/'scope.json')
+        tracked = bool(scope.get('execution'))
+        action = data['event']
+        if tracked:
+            parent = scope['execution']
+            require(data.get('parent') == parent and active(folder), '실행 승인이 변경되었습니다.')
+            if action != 'subagent':
+                assignment = data['assignment']
+                require((assignment==parent) == (data.get('role','lead')=='lead') and
+                        data.get('agent',assignment)==assignment, '실행 단계와 위임 정보를 확인하세요.')
+        else:
+            require(not any(key in data for key in ('parent','assignment','sequence')), '실행 승인이 변경되었습니다.')
+        session = db.get(sid,receipt=data)
+        stale = {'blocked':'이미 처리했거나 종료된 실행입니다.'}
+        if session is None:
+            require(tracked,stale['blocked'])
+            return stale
+        project = session['project']
+        require(data['project']==project, '다른 프로젝트로 인계할 수 없습니다.')
+        reply = _route_event(db,cfg,sid,data,session,folder,project,scope)
+        progress = observation(folder,session,data,reply) if tracked else None
+        if action in ('check','rejected') or ('blocked' in reply and action!='failure'):
+            if progress and not db.advance(sid,parent,assignment,data['sequence'],*progress):
+                return stale
+        elif action not in ('memo','subagent'):
+            if tracked and not progress:
+                return reply  # A late retry report belongs to a superseded binding.
+            route = None
+            if 'model' in reply and reply['model'] != session['model']:
+                route = dict(id=scope['allowed'][reply['model']],model=reply['model'])
+            if db.record(sid,data,route=route,blocked='blocked' in reply,progress=progress) is None:
+                return stale
+        return reply
 
 
 def _route_event(db,cfg,sid,data,session,folder,project,scope):
@@ -513,7 +538,6 @@ def _route_event(db,cfg,sid,data,session,folder,project,scope):
     if action in ('record','tool','finish'):
         require(action!='record' or provider, '허용되지 않은 모델의 응답입니다.')
         db.check_result(data)
-        db.record(sid,data,approved=data.get('approved') is True,blocked=data.get('blocked') is True)
         return {'ok':True}
     require(cfg['enabled'] and ops.digest(cfg)==scope['policy'], '협업 설정 변경 · 새 세션에서 다시 승인하세요.')
     personal()
@@ -533,33 +557,33 @@ def _route_event(db,cfg,sid,data,session,folder,project,scope):
         if role=='lead':
             require(selector==session['model'], '진행 중인 작업과 모델이 다릅니다.')
         else:
-            with lock(folder/'routing',True):
-                bindings = read(delegations) if delegations.exists() else {}
-                key = data['agent']
-                assigned = bindings.get(key)
-                if not assigned and action=='check' and data.get('definition'):
-                    # A definition can spawn several parallel workers. Pin each
-                    # runtime id separately so one failure never retargets peers.
-                    require(re.fullmatch('[0-9a-f]{64}',key),'위임 ID 확인 필요')
-                    assigned = bindings.get(data['definition'])
-                    require(assigned and assigned['model']==selector,'위임 모델을 확인하세요.')
-                    bindings[key] = dict(assigned,runtime=True)
-                    store(delegations,bindings)
-                require(assigned,'위임 기록을 확인하세요.')
-                if action=='check' and data.get('fallbackFrom'):
-                    require(cfg['automatic'] and assigned['model']==data['fallbackFrom'] and
-                            selector in assigned['remaining'] and assigned['role']==role,
-                            '승인된 대체 모델이 아닙니다.')
-                    snap,_ = snapshot(db,cfg)
-                    require(any(row['model']==selector for row in policy.select(cfg,snap,role,scope=scope['allowed'])),
-                            '대체 모델의 잔여량과 연결을 확인하세요.')
-                    # OMP can skip a provider in cooldown. Consume the whole prefix
-                    # so no failed, skipped, or previously used model can be revisited.
-                    chain = assigned['remaining']
-                    assigned = bindings[key] = dict(assigned,model=selector,remaining=chain[chain.index(selector)+1:])
-                    store(delegations,bindings)
-                require(assigned['model']==selector, '위임한 모델과 실행 모델이 다릅니다.')
-                role = assigned['role']
+            bindings = read(delegations) if delegations.exists() else {}
+            key = data['agent']
+            assigned = bindings.get(key)
+            if not assigned and action=='check' and data.get('definition'):
+                # A definition can spawn several parallel workers. Pin each
+                # runtime id separately so one failure never retargets peers.
+                require(re.fullmatch('[0-9a-f]{64}',key),'위임 ID 확인 필요')
+                assigned = bindings.get(data['definition'])
+                require(assigned and assigned['model']==selector,'위임 모델을 확인하세요.')
+                bindings[key] = dict(assigned,runtime=True)
+                store(delegations,bindings)
+            require(assigned,'위임 기록을 확인하세요.')
+            require(not scope.get('execution') or bindings[key].get('runtime'), '승인된 위임을 확인하세요.')
+            if action=='check' and data.get('fallbackFrom'):
+                require(cfg['automatic'] and assigned['model']==data['fallbackFrom'] and
+                        selector in assigned['remaining'] and assigned['role']==role,
+                        '승인된 대체 모델이 아닙니다.')
+                snap,_ = snapshot(db,cfg)
+                require(any(row['model']==selector for row in policy.select(cfg,snap,role,scope=scope['allowed'])),
+                        '대체 모델의 잔여량과 연결을 확인하세요.')
+                # OMP can skip a provider in cooldown. Consume the whole prefix
+                # so no failed, skipped, or previously used model can be revisited.
+                chain = assigned['remaining']
+                assigned = bindings[key] = dict(assigned,model=selector,remaining=chain[chain.index(selector)+1:])
+                store(delegations,bindings)
+            require(assigned['model']==selector, '위임한 모델과 실행 모델이 다릅니다.')
+            role = assigned['role']
         if action=='rejected':
             with lock(ROOT/'usage.lock',True):
                 blocked = rejected_models()
@@ -582,52 +606,46 @@ def _route_event(db,cfg,sid,data,session,folder,project,scope):
     require((action=='subagent') == (role!='lead'), '관리 세션의 역할을 확인하세요.')
     if action=='failure':
         require(provider and data.get('kind') in ('limit','network'), '자동 전환할 수 없는 오류입니다.')
-    with lock(folder/'routing',True):
-        session = db.get(sid)
-        cooldown = folder/'cooldown.json'
-        excluded = read(cooldown) if cooldown.exists() else {}
-        now = time.time()
-        excluded = {k:v for k,v in excluded.items() if v>now}
-        if action=='failure':
-            require(selector==session['model'], '진행 중인 작업과 모델이 다릅니다.')
-            # A rejected model or exhausted family need not disable the other
-            # approved choices on this provider. Never bypass a network outage.
-            blocked = rejected_models()
-            scoped = (provider == 'copilot' and selector in blocked or
-                      provider == 'antigravity' and (selector in blocked or
-                          'quota:'+policy.agy_family(selector) in blocked))
-            if not scoped or data['kind']=='network':
-                excluded[provider]=now+(300 if data['kind']=='limit' else 60)
-                store(cooldown,excluded)
-        snap, _ = snapshot(db,cfg,refresh=action=='failure')
-        permitted = model_access.checker('collaboration')
-        allowed = {m:p for m,p in scope['allowed'].items() if permitted(m)}
-        candidates = policy.select(cfg,snap,role,exclude=excluded,scope=allowed)
-        main = role=='lead' and action!='subagent'
-        current = next((r for r in candidates if r['model']==session['model']),None)
-        if main and current:
-            candidates.remove(current)
-            candidates.insert(0,current)
-        changing = main and not current
-        if not candidates or ((changing or action=='failure') and (not cfg['automatic'] or session['unsafe'])):
-            if action=='failure':
-                db.record(sid,data,blocked=True)
-            return {'blocked':'작업 중지 · 미결 작업, 자동 전환 설정 및 대체 모델 잔여량을 확인하세요.'}
-        picked = candidates[0]
-        context = db.context(sid) if action=='start' and main else ''
-        if action=='subagent':
-            agent = data['agent']
-            require(isinstance(agent,str) and re.fullmatch('[0-9a-f]{64}',agent), '위임 대상을 확인하세요.')
-            bindings = read(delegations) if delegations.exists() else {}
-            chain = [r['model'] for r in candidates[1:]] if cfg['automatic'] else []
-            bindings[agent] = dict(role=role,model=picked['model'],remaining=chain)
-            store(delegations,bindings)
-        else:
-            db.record(sid,data,route=picked if changing else None)
-        return dict(model=picked['model'], priority=[r['model'] for r in candidates],allowed=list(allowed),
-                    automatic=cfg['automatic'],quiet=cfg['quiet'],review=cfg['review'],context=context,
-                    localOnly=set(allowed.values())=={'local'},concurrency=cfg['concurrency'],
-                    notice=('인계 · '+picked['model']+' · '+picked['reason']) if changing else '')
+    cooldown = folder/'cooldown.json'
+    excluded = read(cooldown) if cooldown.exists() else {}
+    now = time.time()
+    excluded = {k:v for k,v in excluded.items() if v>now}
+    if action=='failure':
+        require(selector==session['model'], '진행 중인 작업과 모델이 다릅니다.')
+        # A rejected model or exhausted family need not disable the other
+        # approved choices on this provider. Never bypass a network outage.
+        blocked = rejected_models()
+        scoped = (provider == 'copilot' and selector in blocked or
+                  provider == 'antigravity' and (selector in blocked or
+                      'quota:'+policy.agy_family(selector) in blocked))
+        if not scoped or data['kind']=='network':
+            excluded[provider]=now+(300 if data['kind']=='limit' else 60)
+            store(cooldown,excluded)
+    snap, _ = snapshot(db,cfg,refresh=action=='failure')
+    permitted = model_access.checker('collaboration')
+    allowed = {m:p for m,p in scope['allowed'].items() if permitted(m)}
+    candidates = policy.select(cfg,snap,role,exclude=excluded,scope=allowed)
+    main = role=='lead' and action!='subagent'
+    current = next((r for r in candidates if r['model']==session['model']),None)
+    if main and current:
+        candidates.remove(current)
+        candidates.insert(0,current)
+    changing = main and not current
+    if not candidates or ((changing or action=='failure') and (not cfg['automatic'] or session['unsafe'])):
+        return {'blocked':'작업 중지 · 미결 작업, 자동 전환 설정 및 대체 모델 잔여량을 확인하세요.'}
+    picked = candidates[0]
+    context = db.context(sid) if action=='start' and main else ''
+    if action=='subagent':
+        agent = data['agent']
+        require(isinstance(agent,str) and re.fullmatch('[0-9a-f]{64}',agent), '위임 대상을 확인하세요.')
+        bindings = read(delegations) if delegations.exists() else {}
+        chain = [r['model'] for r in candidates[1:]] if cfg['automatic'] else []
+        bindings[agent] = dict(role=role,model=picked['model'],remaining=chain)
+        store(delegations,bindings)
+    return dict(model=picked['model'], priority=[r['model'] for r in candidates],allowed=list(allowed),
+                automatic=cfg['automatic'],quiet=cfg['quiet'],review=cfg['review'],context=context,
+                localOnly=set(allowed.values())=={'local'},concurrency=cfg['concurrency'],
+                notice=('인계 · '+picked['model']+' · '+picked['reason']) if changing else '')
 
 
 def main(action,data,*,sprint_project=None):

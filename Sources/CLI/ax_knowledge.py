@@ -8,7 +8,7 @@ import re
 import tempfile
 import xml.etree.ElementTree as ET
 import ax_fleet
-from doc_evidence import ADR_INDEXES, MARKDOWN, markdown_lines
+from doc_evidence import ADR_INDEXES, MARKDOWN, REQ, markdown_lines
 import network
 import ops
 import portfolio
@@ -101,7 +101,7 @@ def evidence(folder):
         for i,line in markdown_lines(text.splitlines()):
             if SENSITIVE.search(line):
                 continue
-            for req in re.findall(r"\b(?:REQ|SFR|NFR|FUN)-[0-9]{1,6}\b",line):
+            for req in REQ.findall(line):
                 reqs.append((req,f"{path}:{i}"))
     for file in walk(folder):
         rel = str(file.relative_to(folder))

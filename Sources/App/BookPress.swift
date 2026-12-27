@@ -48,12 +48,45 @@ struct BookDraft: Codable, Equatable {
     }
 
     mutating func invalidateChapters(referencing keys: Set<String>) {
+        let canonicalKeys = keys.map(\.precomposedStringWithCanonicalMapping)
         for index in chapters.indices where chapters[index].stage == "저자 승인" {
             let affected = chapters[index].sections.contains { section in
-                keys.contains { section.body.contains("[^\($0)]") || section.body.contains("[@\($0)]") }
+                let body = section.body.precomposedStringWithCanonicalMapping
+                return canonicalKeys.contains { body.contains("[^\($0)]") || body.contains("[@\($0)]") }
             }
             if affected { chapters[index].stage = "검토 중" }
         }
+    }
+
+    fileprivate var publicationMetadata: [String: String] {
+        ["title": title, "author": author, "description": summary, "category": category,
+         "language": language, "rights": rights, "edition": edition, "price": price,
+         "territory": territory, "release": publication, "preview": preview,
+         "ebookID": ebookID, "printID": printID]
+    }
+
+    fileprivate func checkPrivacy() throws {
+        var memos = Set<String>()
+        for chapter in chapters {
+            for part in chapter.sections {
+                let memo = part.memo.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !memo.isEmpty { memos.insert(memo.bookComparison) }
+            }
+        }
+        func check(_ text: String) throws {
+            let publicText = text.bookComparison
+            if publicText.contains("비공개:") || publicText.contains("비공개：") ||
+                publicText.localizedCaseInsensitiveContains("[private]") ||
+                memos.contains(where: { publicText.contains($0) }) {
+                throw BookIssue("비공개 메모가 공개 원고나 메타데이터에 포함됐습니다.")
+            }
+        }
+        for text in publicationMetadata.values { try check(text) }
+        for chapter in chapters {
+            try check(chapter.title)
+            for part in chapter.sections { try check(part.title); try check(part.body) }
+        }
+        for ref in refs { try check(ref.text); try check(ref.source); try check(ref.value) }
     }
 
     func validated() throws -> Self {
@@ -63,27 +96,29 @@ struct BookDraft: Codable, Equatable {
         guard printLicense && embedLicense else { throw BookIssue("서체의 인쇄와 임베딩 허가를 각각 확인하세요.") }
         guard refs.allSatisfy({ $0.allowed && $0.source.bookFilled }) else { throw BookIssue("각주와 그림 등 각 자료의 공개 출처와 재출판 권리를 확인하세요.") }
         guard (110...240).contains(width), (170...330).contains(height), (12...35).contains(gutter), (0...10).contains(bleed), (40...250).contains(paper), (0...5).contains(glue) else { throw BookIssue("판형과 제본 규격이 범위를 벗어났습니다.") }
+        try checkPrivacy()
         var copy = self
-        var memos = [String]()
         copy.plan = ""; copy.changes = ""; copy.errata = ""
         for i in chapters.indices {
             for j in chapters[i].sections.indices {
                 let part = chapters[i].sections[j]
                 guard part.allowed && part.origin.bookFilled else { throw BookIssue("\(part.title): 열람과 별도로 재출판 권리를 확인하세요.") }
-                if part.memo.bookFilled { memos.append(part.memo.trimmingCharacters(in: .whitespacesAndNewlines)) }
                 copy.chapters[i].sections[j].memo = ""
                 copy.chapters[i].sections[j].proposal = ""
                 copy.chapters[i].sections[j].origin = ""
             }
         }
-        let published = [title, author, edition, rights, summary, category, language, ebookID, printID, price, territory, publication, preview] + chapters.flatMap { [$0.title] + $0.sections.flatMap { [$0.title, $0.body] } } + refs.flatMap { [$0.text, $0.source, $0.value] }
-        guard !published.contains(where: { text in memos.contains(where: { text.contains($0) }) || text.contains("비공개:") || text.localizedCaseInsensitiveContains("[private]") }) else { throw BookIssue("비공개 메모가 공개 원고나 메타데이터에 포함됐습니다.") }
         return copy
     }
 }
 
 extension String {
     var bookFilled: Bool { !trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    fileprivate var bookComparison: String {
+        let text = precomposedStringWithCanonicalMapping
+        guard text.utf8.contains(13) else { return text }
+        return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
 }
 
 struct BookEvent: Codable, Identifiable {
@@ -256,6 +291,7 @@ struct BookReview {
         guard stage == "승인" else { throw BookIssue("제출 묶음에 대한 별도 승인이 필요합니다.") }
         try validate(proof)
         let b = proof.book
+        try b.checkPrivacy()
         let folder = try BookProof.directory(parent, channel)
         var complete = false
         defer { if !complete { try? FileManager.default.removeItem(at: folder) } }
@@ -265,9 +301,9 @@ struct BookReview {
             try bytes.write(to: folder.appendingPathComponent(name), options: .withoutOverwriting)
             sums[name] = proof.hashes[name]
         }
-        var metadata = ["title": b.title, "author": b.author, "description": b.summary, "category": b.category, "language": b.language, "rights": b.rights, "edition": b.edition, "price": b.price, "territory": b.territory, "release": b.publication, "preview": b.preview]
-        if !printOnly { metadata["ebookID"] = b.ebookID }
-        if printOnly || channel == "직접 배포" { metadata["printID"] = b.printID }
+        var metadata = b.publicationMetadata
+        if printOnly { metadata.removeValue(forKey: "ebookID") }
+        if !includesPrint { metadata.removeValue(forKey: "printID") }
         let guide: String
         switch channel {
         case "Apple Books": guide = "https://itunespartner.apple.com/books/support/18-submit-your-book · 표지와 샘플, 분류를 확인하세요."

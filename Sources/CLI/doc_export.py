@@ -30,6 +30,8 @@ def split_row(line):
 
 def parse(markdown):
     lines = markdown.splitlines()
+    if lines:
+        lines[0] = lines[0].removeprefix('\ufeff')
     blocks = []
     fence = None
     i = 0
@@ -136,6 +138,22 @@ def column(index):
     return label
 
 
+def excel_literal(text):
+    # Prevent Excel from interpreting literal _xHHHH_ sequences as escaped characters.
+    return re.sub(r'_(?=x[0-9a-fA-F]{4}_)', '_x005F_', text)
+
+
+def check_excel_cell(runs, *, spreadsheetml=False):
+    # Each SpreadsheetML escape represents one UTF-16 unit, regardless of XML size.
+    units = 0
+    for text in runs:
+        if spreadsheetml and '_x' in text:
+            text = re.sub(r'_x[0-9a-fA-F]{4}_', ' ', text)
+        units += len(text.encode('utf-16-le')) // 2
+        if units > 32767:
+            raise ValueError('Excel의 셀 길이(32,767자) 한도를 초과합니다.')
+
+
 def xlsx(path, blocks):
     namespace = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
     data = []
@@ -143,13 +161,13 @@ def xlsx(path, blocks):
     for block in blocks:
         for row in block['rows']:
             number = len(data) + 1
+            if number > 1048576:
+                raise ValueError('Excel의 행 수 한도를 초과합니다.')
             columns = max(columns, len(row))
             cells = []
             for index, text in enumerate(row, 1):
-                if len(text.encode('utf-16-le')) > 65534 or number > 1048576:
-                    raise ValueError('Excel의 셀 길이(32,767자) 또는 행 수 한도를 초과합니다.')
-                # Inline strings keep formulas inert and preserve literal Excel escape sequences.
-                value = re.sub(r'_(?=x[0-9a-fA-F]{4}_)', '_x005F_', escape(text))
+                check_excel_cell((text,))
+                value = escape(excel_literal(text))
                 cells.append(f'<c r="{column(index)}{number}" t="inlineStr"><is><t xml:space="preserve">{value}</t></is></c>')
             data.append(f'<row r="{number}">' + ''.join(cells) + '</row>')
     parts = {

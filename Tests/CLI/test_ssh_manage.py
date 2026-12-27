@@ -21,6 +21,19 @@ class Keys(unittest.TestCase):
         for name in ('existing','new'):
             subprocess.run(['/usr/bin/ssh-keygen','-q','-t','ed25519','-N','','-f',s.SSH/name],check=True)
 
+    def test_bad_log_entries_leave_adjacent_audit_records_readable(self):
+        s.audit("create","before","ok","local")
+        with (s.STATE/"events.jsonl").open("ab") as out:
+            for line in (b"["*1500+b"]"*1500,b'"abcde"',b'{"a":0,"b":0,"c":0,"d":0,"e":0}',
+                         b'["2026-02-01T02:03:04","create","\\ud800","ok","local"]',
+                         b'["2026-02-01T02:03:04","create","\xff","ok","local"]'):
+                out.write(line+b"\n")
+        s.audit("unload","after","failed","local")
+        rows=s.recent_events()
+        self.assertTrue(rows[0].endswith("에이전트 해제 · 실패\nafter"))
+        self.assertEqual(rows[1:-1],["기록 형식을 확인하세요."]*5)
+        self.assertTrue(rows[-1].endswith("키 생성 · 완료\nbefore"))
+
     def test_invalid_plan_requests(self):
         for body,hint in [('{}','action'),('[]','JSON 객체'),('{"action":','JSON 객체'),
                           ('{"action":"bind"}','키 이름'),('{"action":"bind","name":"existing"}','지문')]:

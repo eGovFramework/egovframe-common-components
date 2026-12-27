@@ -432,6 +432,24 @@ class OperationTests(unittest.TestCase):
             o.restore(undo,preview["token"])
         self.assertEqual(o.snapshot(),{theme:"restored",shell:"restored",other:"restored"})
 
+    def test_escaped_config_backup_is_restorable_in_both_directions(self):
+        text="\x1b"*430000
+        for name in o.FILES:
+            o.replace_text(name,text)
+        source=o.backup(o.dispatch(["backup-plan"])["token"])
+        o.replace_text("starship.toml","changed")
+        undo=self.restore_with_undo(source)
+        self.assertEqual(o.snapshot(),dict.fromkeys(o.FILES,text))
+        o.restore(undo,o.restore_plan(undo)[0]["token"])
+        self.assertEqual(o.snapshot()["starship.toml"],"changed")
+
+    def test_utf8_config_limit_is_in_bytes(self):
+        o.replace_text("starship.toml","한"*349526)
+        for action in ("backup-plan","backup"):
+            with self.assertRaisesRegex(ValueError,"설정 파일"):
+                o.dispatch([action])
+        self.assertFalse(list(o.STATE.glob("config-*.json")))
+
     def test_backup_and_restore_preserve_line_endings_and_require_reapproval(self):
         name="starship.toml"
         original="# 테스트\r\n# 설정\r\n"

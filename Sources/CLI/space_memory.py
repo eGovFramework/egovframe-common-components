@@ -14,7 +14,7 @@ import relay
 import session_permissions as permissions
 import workbench as w
 
-_PRIVATE = re.compile(r'-----BEGIN|://|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|eyJ)|password|passwd|passphrase|bearer|authorization|cookie|secret|credential|private[ _-]?key|api[ _-]?key|비밀|암호|인증키|비밀번호|토큰\s*[:=]|[a-z0-9_+-]{32,}',re.I)
+_PRIVATE = re.compile(r'-----BEGIN|://|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|eyJ)|password|passwd|passphrase|bearer|authorization|cookie|secret|credential|private[ _-]?key|api[ _-]?key|비밀|암호|인증키|비밀번호|토큰\s*[:：=＝]|[a-z0-9_+-]{32,}',re.I)
 
 
 def _safe(text):
@@ -42,6 +42,16 @@ def _location(path):
     return w.STATE.parent/'space-memory'/(key+'.json'), [info.st_dev,info.st_ino]
 
 
+def _revision(file):
+    try:
+        info = file.lstat()
+    except FileNotFoundError:
+        return None
+    w.require(stat.S_ISREG(info.st_mode) and info.st_uid==os.getuid() and info.st_nlink==1
+              and info.st_mode & stat.S_IWUSR,'작업 기억 파일과 권한을 확인하세요.')
+    return info.st_dev,info.st_ino,info.st_ctime_ns
+
+
 @contextmanager
 def _record(path,enable=False,check=None):
     file,identity = _location(path)
@@ -57,12 +67,15 @@ def _record(path,enable=False,check=None):
     info = directory.stat()
     w.require(info.st_uid==os.getuid() and not stat.S_IMODE(info.st_mode)&0o077,'작업 기억 권한을 확인하세요.')
     with relay.lock(directory/'update.lock',True):
-        data = None
-        if file.exists() and not file.is_symlink():
+        revision = _revision(file)
+        data = before = None
+        if revision is not None:
             data = relay.read(file)
             if data['identity']!=identity:
                 data = None
             else:
+                # Commit redaction with the operation, never before its approval.
+                before = repr(data)
                 _filter_legacy(data)
         if check:
             check(_view(data))
@@ -71,11 +84,15 @@ def _record(path,enable=False,check=None):
         if data is None:
             yield None
             return
-        before = repr(data)
         yield data
+        if repr(data)==before:
+            return
+        w.require(_location(path)==(file,identity) and directory.resolve()==directory
+                  and os.path.samestat(directory.stat(),info) and _revision(file)==revision,
+                  '프로젝트나 작업 기억이 변경됐습니다. 다시 확인하세요.')
         if not data:
-            file.unlink(missing_ok=True)
-        elif enable or repr(data)!=before:
+            file.unlink()
+        else:
             relay.store(file,data)
 
 

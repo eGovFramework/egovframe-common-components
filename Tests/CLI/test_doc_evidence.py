@@ -58,6 +58,26 @@ class Evidence(unittest.TestCase):
         for value in ['topSecret','dev@example.com','Issue #13','서비스 environment']:
             self.assertNotIn(value,str(result))
 
+    def test_korean_particles_preserve_requirement_ids_and_trace_boundaries(self):
+        self.put('README.md','REQ-101을 확인\nSFR-103은 필수\nNFR-104가 변경됨\nFUN-105를 검증\n'
+                 'REQ-511이다.\nREQ-512도 적용\nXREQ-1 REQ-12B REQ-14_ REQ-15은A REQ-16도구 REQ-1234567')
+        self.put('src/App.py','# REQ-101은 구현됨\n# FUN-105가 적용됨\n')
+        self.put('tests/test_app.py','# REQ-101을 시험\n# FUN-105도 시험\n')
+        result = docs.collect(self.folder)
+        ids = ['REQ-101','SFR-103','NFR-104','FUN-105','REQ-511','REQ-512']
+        for key in ('requirements','trace'):
+            self.assertEqual([row.split()[0] for row in result[key]],ids)
+        self.assertEqual(result['requirements'][0],'REQ-101 확인 · README.md:1')
+        self.assertIn('REQ-101 · 정의 README.md:1 · 소스 src/App.py:1 · 시험 tests/test_app.py:1',result['trace'])
+        self.assertIn('FUN-105 · 정의 README.md:4 · 소스 src/App.py:2 · 시험 tests/test_app.py:2',result['trace'])
+
+    def test_html_examples_do_not_interrupt_real_markers_or_citations(self):
+        self.put('README.md','설명 `REQ-10 실제\n<script>\n` REQ-11 예시\n</script>\n'
+                 '<pre\n class="demo">\n<!-- maru:readme -->\nREQ-12 예시\n</pre>\n'
+                 '<textarea>REQ-13 예시</textarea> REQ-14 실제\n<prefix>REQ-15 실제')
+        self.assertEqual(docs.collect(self.folder)['requirements'],
+                         ['REQ-10 실제 · README.md:1','REQ-14 실제 · README.md:10','REQ-15 실제 · README.md:11'])
+
     def test_indented_paragraph_continuations_are_not_examples(self):
         self.put('README.md', '실제 문단\n    REQ-35 조회\n\n    REQ-36 예시\n'
                  '# 제목\n    REQ-37 예시\n> 실제 문단\n>     REQ-38 등록\n'

@@ -64,6 +64,71 @@ class BookPressTests(unittest.TestCase):
         files, _ = press.compile_book(self.book, PNG)
         self.assertIn(self.second['body'], files['c2s1.xhtml'])
 
+    def test_multiline_memo_and_fullwidth_marker_in_every_public_surface(self):
+        for obj, key in [(self.second, 'body'), (self.book, 'preview'), (self.note, 'source')]:
+            previous = obj.get(key, '')
+            for memo_break in ('\n', '\r\n', '\r'):
+                self.first['memo'] = '  교정'+memo_break+'메모  '
+                for public_break in ('\n', '\r\n', '\r'):
+                    obj[key] = '앞 '+unicodedata.normalize('NFD', '교정'+public_break+'메모')+' 뒤'
+                    with self.subTest(key=key, memo=memo_break, public=public_break), self.assertRaisesRegex(press.ProofError, '비공개'):
+                        press.compile_book(self.book, PNG)
+            obj[key] = '비'+unicodedata.normalize('NFD', '공개')+'：합성자료'
+            with self.subTest(key=key), self.assertRaisesRegex(press.ProofError, '비공개'):
+                press.compile_book(self.book, PNG)
+            obj[key] = previous
+        self.book['preview'] = '교정 방법'
+        self.second['body'] = unicodedata.normalize('NFD', '일반 원고')
+        files, _ = press.compile_book(self.book, PNG)
+        self.assertIn(self.second['body'], files['c2s1.xhtml'])
+
+    def test_mixed_keys_resolve_one_target_without_rewriting_display_text(self):
+        end = unicodedata.normalize('NFD', '끝')
+        note = unicodedata.normalize('NFD', '빗물')
+        self.first['body'] = f'{note} [@끝] [^{note}]'
+        self.second.update(key=end, title=end, body='다시 [^빗물]')
+        self.note.update(key='빗물', text=note)
+        files, blocks = press.compile_book(self.book, PNG)
+        self.assertIn('href="c2s1.xhtml">[2장 1절]', files['c1s1.xhtml'])
+        self.assertIn(end, files['nav.xhtml'])
+        self.assertIn(note, files['notes.xhtml'])
+        self.assertIn('c1s1.xhtml#back', files['notes.xhtml'])
+        self.assertIn('c2s1.xhtml#back', files['notes.xhtml'])
+        self.assertIn(f'{note} [2장 1절] [각주 1]', [b['text'] for b in blocks])
+        self.assertEqual(self.second['key'], end)
+
+    def test_canonical_duplicates_include_the_shared_section_reference_namespace(self):
+        end = unicodedata.normalize('NFD', '끝')
+        self.first['key'] = '끝'
+        self.second['key'] = end
+        with self.assertRaisesRegex(press.ProofError, '중복.*절 키: '+end):
+            press.compile_book(self.book, PNG)
+        self.second['key'] = 'sea'
+        self.note['key'] = end
+        with self.assertRaisesRegex(press.ProofError, '중복.*절 키: 끝'):
+            press.compile_book(self.book, PNG)
+        self.first['key'] = 'cloud'
+        self.book['refs'].append(dict(self.note, key='끝'))
+        with self.assertRaisesRegex(press.ProofError, '중복.*참조 키: 끝'):
+            press.compile_book(self.book, PNG)
+
+    def test_figure_placement_and_fixed_layout_share_the_declared_key(self):
+        key = unicodedata.normalize('NFD', '삽화')
+        self.note.update(key=key, kind='그림', image=PNG)
+        self.first['body'] = f'그림 [@{key}] 참조'
+        self.second['body'] = '[@삽화]'
+        files, blocks = press.compile_book(self.book, PNG)
+        self.assertIn('href="c2s1.xhtml#', files['c1s1.xhtml'])
+        self.assertEqual([b['key'] for b in blocks if b['kind']=='image'], [key])
+        self.book['fixed'] = True
+        self.first['body'] = f'[@{key}]'
+        with self.assertRaisesRegex(press.ProofError, '서로 다른 그림 키'):
+            press.compile_book(self.book, PNG)
+        self.book['chapters'].pop(0)
+        files, blocks = press.compile_book(self.book, PNG)
+        self.assertIn('alt="빗물"', files['c1s1.xhtml'])
+        self.assertEqual([b['key'] for b in blocks if b['kind']=='image'], [key])
+
     def test_broken_private_and_unauthorized_material(self):
         for text in ['[^missing]', '[@rain]', '[^rain', '[private] 평가', '![그림](photo.png)']:
             self.first['body'] = text

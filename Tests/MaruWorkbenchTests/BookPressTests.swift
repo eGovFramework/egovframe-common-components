@@ -25,6 +25,56 @@ struct BookPressTests {
         #expect(throws: BookIssue.self) { try BookPrinter(book) }
     }
 
+    @Test func manuscriptAndMetadataCannotExposeMultilineNotes() throws {
+        var book = draft()
+        for lineBreak in ["\r\n", "\r", "\n"] {
+            book.chapters[0].sections[0].memo = " 교정\(lineBreak)메모 "
+            book.chapters[1].sections[0].body = "교정\n메모".decomposedStringWithCanonicalMapping
+            #expect(throws: BookIssue.self) { try book.validated() }
+            book.chapters[1].sections[0].body = "공개 본문"
+            book.preview = "일부 교정\r\n메모 포함".decomposedStringWithCanonicalMapping
+            #expect(throws: BookIssue.self) { try book.validated() }
+            book.preview = "1장"
+            book.refs[0].source = "교정\r메모"
+            #expect(throws: BookIssue.self) { try book.validated() }
+            book.refs[0].source = "공개 출처"
+        }
+        book.printID = "비공개：합성자료".decomposedStringWithCanonicalMapping
+        #expect(throws: BookIssue.self) { try book.validated() }
+        book.printID = "공개 식별자"
+        book.summary = "공개\r\n소개".decomposedStringWithCanonicalMapping
+        let clean = try book.validated()
+        #expect(clean.summary.utf8.elementsEqual(book.summary.utf8))
+        #expect(clean.chapters[0].sections[0].memo.isEmpty)
+    }
+
+    @Test func equivalentReferenceKeysInvalidateTheSameChapter() {
+        var book = draft()
+        book.chapters[0].sections[0].body = "[^근거]".decomposedStringWithCanonicalMapping
+        book.invalidateChapters(referencing: ["근거"])
+        #expect(book.chapters[0].stage == "검토 중")
+        #expect(book.chapters[1].stage == "저자 승인")
+    }
+
+    @Test func approvedPackageRechecksPrivateMetadataBeforeWriting() throws {
+        let root = try BookProof.directory(FileManager.default.temporaryDirectory, "BookTest")
+        defer { try? FileManager.default.removeItem(at: root) }
+        var book = draft()
+        book.chapters[0].sections[0].memo = "교정\n메모"
+        book.territory = "교정\r\n메모".decomposedStringWithCanonicalMapping
+        let files = ["interior.pdf", "cover.pdf"]
+        let bytes = Data("교정본".utf8)
+        for file in files { try bytes.write(to: root.appendingPathComponent(file)) }
+        let hashes = Dictionary(uniqueKeysWithValues: files.map { ($0, BookProof.hash(bytes)) })
+        let proof = BookProof(book: book, folder: root, hashes: hashes, pages: 8, spine: 1.4, checked: false, warning: false, report: "")
+        var review = BookReview(channel: "인쇄소", privateCheck: true, contract: true, reviewed: true, merged: true, proofRead: true, colorChecked: true)
+        review.stage = "승인"
+        review.printEvidence = "실물 확인"
+        try review.validate(proof)
+        #expect(throws: BookIssue.self) { try review.package(proof, at: root) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == files.sorted())
+    }
+
     @Test func changedReferenceOnlyInvalidatesApprovedChaptersUsingIt() {
         var book = draft()
         book.invalidateChapters(referencing: ["rain"])

@@ -2,8 +2,10 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -409,14 +411,33 @@ def open_terminal(args):
 
 
 def approval_record(name):
-    return w.STATE/'approvals'/(name+'.json')
+    folder = w.STATE/'approvals'
+    require(not folder.is_symlink(), '승인 기록 폴더를 확인하세요.')
+    return folder/(name+'.json')
 
 
 def approval(name):
-    record = approval_record(name)
-    if not record.is_file() or record.is_symlink():
+    def unique(pairs):
+        data = dict(pairs)
+        require(len(data) == len(pairs), '중복된 승인 정보입니다.')
+        return data
+
+    try:
+        fd = os.open(approval_record(name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            raw = stream.read(4097)
+        if len(raw) > 4096:
+            return None
+        data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
+    except (OSError, ValueError, RecursionError):
         return None
-    return json.loads(record.read_text())
+    if (isinstance(data, dict) and data.keys() == {'id', 'status'}
+            and isinstance(data['id'], str) and re.fullmatch('[0-9a-f]{32}', data['id'])
+            and data['status'] in ('waiting', 'held', 'completed', 'failed')):
+        return data
+    return None
 
 
 def apply_selection(op, name, token):

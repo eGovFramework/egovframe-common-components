@@ -1,5 +1,5 @@
 """Local relay checkpoints. Only typed event metadata crosses the SQLite boundary."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import json
 import math
 import os
@@ -62,6 +62,24 @@ CREATE TABLE IF NOT EXISTS assignment_metrics(
  FOREIGN KEY(parent,assignment) REFERENCES assignments(parent,assignment) ON DELETE CASCADE);
 '''
 
+# The newest retained stage and its assignment are written together. Neither a
+# damaged cursor nor an older replacement may make a receipt replayable.
+_CLOCK = '''(SELECT max(n) FROM (
+    SELECT a.sequence AS n UNION ALL
+    SELECT sequence FROM stages WHERE parent=a.parent AND assignment=a.assignment
+    ) WHERE typeof(n)='integer' AND n>=0 AND n<9007199254740992)'''
+
+
+def _add(name, amount, *, duration=False):
+    # SQLite arithmetic silently treats nonnumeric TEXT and BLOBs as zero.
+    types = "('integer','real')" if duration else "('integer')"
+    return f"{name}=CASE WHEN typeof({name}) IN {types} AND {name}>=0 THEN {name}+{amount} END"
+
+
+_USAGE_INCREMENT = ','.join([_add('runs','1'), *(_add(key, ':'+key, duration=key=='seconds')
+    for key in ('completed','input','output','cacheRead','seconds'))])
+
+
 TOOLS = ('read', 'grep', 'glob', 'find', 'wait', 'edit', 'write', 'ast_edit', 'bash', 'task', 'ask', 'todo', 'eval')
 GOALS = ('보안·권한 점검', '오류 수정', '변경 사항 검토', '동작 검증', '기능 구현', '프로젝트 작업')
 SOURCE = re.compile(r'(?:[\w-]{1,32}/){0,8}[\w-]{1,48}\.(?:swift|py|ts|tsx|js|jsx|rs|go|java|c|cpp|h|sh|css|html)')
@@ -106,7 +124,7 @@ def _delta(raw):
     """Sanitize one reported delta; None means not reported, '' clears the file."""
     if not raw:
         return None
-    count = lambda value: int(value) if _number(value) else None
+    count = lambda value: value if _count(value) else None
     tool = raw.get('tool') if raw.get('tool') in TOOLS else None
     file = (_source(raw['file']) if tool in ('read', 'edit', 'write') else '') if 'file' in raw else None
     editing = (int(raw['editing'] is True and tool in ('edit', 'write') and bool(file))
@@ -181,7 +199,7 @@ OUTCOMES = {'success':'성공 보고', 'failed':'작업 실패', 'refused':'요�
 
 def _usage(event):
     numbers = {key: event.get(key, 0) for key in ('input', 'output', 'cacheRead', 'seconds')}
-    if not all(map(_number, numbers.values())):
+    if not _number(numbers['seconds']) or not all(_count(numbers[k]) for k in ('input','output','cacheRead')):
         raise ValueError('사용량 수치를 확인하세요.')
     estimate = event.get('estimated')
     return dict(numbers, estimated=estimate if _number(estimate) else None,
@@ -247,9 +265,35 @@ class Journal:
                        (sid, os.fspath(project), provider, model, checkpoint, time.time()))
             return _public(_session(db, sid))
 
-    def get(self, sid):
+    def get(self, sid, *, receipt=None):
         with self._db() as db:
-            return _public(_session(db, sid))
+            session = _session(db, sid)
+            if receipt is not None and 'parent' not in receipt:
+                # With the timeline disabled only an approved resume can open
+                # another run. A recoverable routing failure is not a finish.
+                if session['state'] in ('completed','interrupted') and receipt['event']!='memo':
+                    last = db.execute("""SELECT event FROM events WHERE session=? AND role='lead'
+                        AND event IN ('approval','finish') ORDER BY rowid DESC LIMIT 1""",(sid,)).fetchone()
+                    if last and last[0]=='finish':
+                        return None
+            elif receipt is not None:
+                parent, assignment, seq = receipt['parent'], receipt['assignment'], receipt['sequence']
+                if (not _count(seq) or not seq or
+                        (assignment != parent and not re.fullmatch('[a-f0-9]{64}',assignment))):
+                    raise ValueError('실행 단계와 위임 정보를 확인하세요.')
+                # Check before changing routing files, not just before charging.
+                lead = db.execute('''SELECT stage FROM assignments WHERE parent=? AND assignment=parent
+                    AND role='lead' AND parent=(SELECT id FROM executions WHERE session=? ORDER BY rowid DESC LIMIT 1)
+                    AND stage NOT IN ('reported','disconnected') AND stage NOT GLOB 'closed_*' ''',
+                                  (parent,sid)).fetchone()
+                if not lead:
+                    return None
+                current = db.execute(f'''SELECT {_CLOCK} AS seq, stage FROM assignments a
+                    WHERE parent=? AND assignment=?''',(parent,assignment)).fetchone()
+                if current and (current['seq'] is None or seq<=current['seq'] or
+                                current['stage'].startswith('closed_') or current['stage'] in ('reported','disconnected')):
+                    return None
+            return _public(session)
 
     def clear(self, sid):
         with self._db(True) as db:
@@ -300,7 +344,7 @@ class Journal:
         else:
             event['done'] = result == 'success'
 
-    def record(self, sid, event, *, route=None, blocked=False, approved=False):
+    def record(self, sid, event, *, route=None, blocked=False, approved=False, progress=None):
         kind = event['event']
         if kind not in ('start', 'turn', 'subagent', 'check', 'failure', 'record', 'tool', 'finish',
                         'approval', 'memo'):
@@ -309,6 +353,9 @@ class Journal:
         if role not in ('lead', 'worker', 'scout', 'review'):
             raise ValueError('작업 역할을 확인하세요.')
         lead = role == 'lead' and kind != 'subagent'
+        blocked = bool(blocked or event.get('blocked') is True)
+        if blocked and kind in ('record','finish'):
+            raise ValueError('차단된 응답은 실행 결과로 기록할 수 없습니다.')
         usage = _usage(event) if kind == 'record' else None
         # Never hold the database writer lock while inspecting the working tree.
         repo = None
@@ -320,6 +367,10 @@ class Journal:
             s = _session(db, sid)
             if event.get('project', s['project']) != s['project'] or event.get('id', sid) != sid:
                 raise ValueError('작업 기록과 프로젝트가 일치하지 않습니다.')
+            # The cursor, timeline, usage and checkpoint must commit together.
+            if progress and not self.advance(sid, event['parent'], event['assignment'],
+                                             event['sequence'], *progress, connection=db):
+                return None
             now = time.time()
             raw = event.get('provider') or s['provider']
             if not isinstance(raw, str):
@@ -338,7 +389,6 @@ class Journal:
             if tool not in TOOLS:
                 tool = ''
             phase = event.get('phase') if event.get('phase') in ('before', 'after', 'failed') else ''
-            blocked = bool(blocked or event.get('blocked') is True)
             approved = bool(approved or event.get('approved') is True) and not blocked
             s['blocked'] += int(blocked)
             s['approvals'] += int(approved)
@@ -348,18 +398,15 @@ class Journal:
                 elif phase == 'after':
                     s['unsafe'] = max(0, s['unsafe'] - 1)
             if usage:
-                db.execute('''UPDATE totals SET runs=runs+1, completed=completed+:completed,
-                    input=input+:input, output=output+:output, cacheRead=cacheRead+:cacheRead,
-                    seconds=seconds+:seconds, reviewed=reviewed+:reviewed,
+                db.execute(f'''UPDATE totals SET {_USAGE_INCREMENT}, {_add('reviewed',':reviewed')},
                     estimated=CASE WHEN runs=0 THEN :estimated
                         WHEN typeof(estimated) IN ('integer','real') AND estimated>=0
                         THEN estimated+:estimated END
                     WHERE id=:provider''', dict(usage, provider=provider))
-                db.execute('''INSERT INTO models VALUES
+                db.execute(f'''INSERT INTO models VALUES
                     (:provider,:model,1,:completed,:input,:output,:cacheRead,:seconds)
-                    ON CONFLICT(id,model) DO UPDATE SET runs=runs+1,completed=completed+:completed,
-                    input=input+:input,output=output+:output,cacheRead=cacheRead+:cacheRead,
-                    seconds=seconds+:seconds''', dict(usage, provider=provider, model=model))
+                    ON CONFLICT(id,model) DO UPDATE SET {_USAGE_INCREMENT}''',
+                           dict(usage, provider=provider, model=model))
             if kind == 'tool' and s['state'] == 'new':
                 s['state'] = 'running'
             if lead:
@@ -369,20 +416,21 @@ class Journal:
                     s['state'] = 'interrupted'
                     if s['outage'] is None:
                         s['outage'], s['source'] = now, provider
-                        db.execute('UPDATE totals SET interruptions=interruptions+1 WHERE id=?', (provider,))
+                        db.execute(f"UPDATE totals SET {_add('interruptions','1')} WHERE id=?", (provider,))
                 elif kind == 'finish':
                     s['state'] = 'completed'
                 if (usage and s['outage'] is not None and
                         (usage['completed'] or event.get('summary') == '도구 작업 진행 중')):
-                    db.execute('UPDATE totals SET recovered=recovered+1,downtime=downtime+? WHERE id=?',
+                    db.execute(f"""UPDATE totals SET {_add('recovered','1')},
+                               {_add('downtime','?',duration=True)} WHERE id=?""",
                                (max(0, now - s['outage']), s['source']))
                     s['outage'], s['source'] = None, None
                 if route and not blocked:
                     target = _route(route['id'], route['model'])
                     if target != (s['provider'], s['model']):
-                        db.execute('UPDATE totals SET transfers=transfers+1 WHERE id=?', (s['provider'],))
+                        db.execute(f"UPDATE totals SET {_add('transfers','1')} WHERE id=?", (s['provider'],))
                     if kind == 'failure':
-                        db.execute('UPDATE totals SET retries=retries+1 WHERE id=?', (provider,))
+                        db.execute(f"UPDATE totals SET {_add('retries','1')} WHERE id=?", (provider,))
                     s['provider'], s['model'] = target
                 if kind == 'memo':
                     if not s['checkpoint']:
@@ -420,7 +468,7 @@ class Journal:
                     blocked=:blocked, outage=:outage, source=:source, repo=:repo WHERE id=:id''', s)
             return _public(s)
 
-    def advance(self, sid, parent, assignment, sequence, stage, role, model, metrics=None):
+    def advance(self, sid, parent, assignment, sequence, stage, role, model, metrics=None, *, connection=None):
         """One monotonic clock per runtime, independent of concurrent delegations.
 
         Reported metric deltas are accumulated only when the sequence advances."""
@@ -432,17 +480,17 @@ class Journal:
                  ('ready','working','tool','question','delegating','retry','answered','reported','disconnected',
                   'pending_network','pending_limit','pending_unsupported','pending_acp429'))):
             raise ValueError('실행 단계와 위임 정보를 확인하세요.')
-        with self._db(True) as db:
+        with (nullcontext(connection) if connection is not None else self._db(True)) as db:
             if not db.execute('SELECT 1 FROM executions WHERE session=? AND id=?', (sid,parent)).fetchone():
-                return
+                return False
             now = time.time()
             previous = db.execute('SELECT model,stage FROM assignments WHERE parent=? AND assignment=?',
                                   (parent,assignment)).fetchone() if stage == 'retry' else None
-            changed = db.execute('''INSERT INTO assignments VALUES(?,?,?,?,?,?,?,?)
+            changed = db.execute(f'''INSERT INTO assignments AS a VALUES(?,?,?,?,?,?,?,?)
                 ON CONFLICT(parent,assignment) DO UPDATE SET model=excluded.model, updated=excluded.updated,
                 stage=excluded.stage,sequence=excluded.sequence
-                WHERE assignments.sequence < excluded.sequence AND assignments.role=excluded.role
-                AND assignments.stage NOT IN ('reported','disconnected') AND assignments.stage NOT GLOB 'closed_*' ''',
+                WHERE {_CLOCK} < excluded.sequence AND a.role=excluded.role
+                AND a.stage NOT IN ('reported','disconnected') AND a.stage NOT GLOB 'closed_*' ''',
                 (parent,assignment,role,model,now,now,stage,sequence)).rowcount
             if changed:
                 if previous and previous['model'] != model:
@@ -468,14 +516,15 @@ class Journal:
                 db.execute('''DELETE FROM stages WHERE parent=? AND assignment=? AND sequence <
                     (SELECT sequence FROM stages WHERE parent=? AND assignment=?
                      ORDER BY sequence DESC LIMIT 1 OFFSET 23)''', (parent,assignment,parent,assignment))
+            return bool(changed)
 
     def timeline(self, project):
         with self._db() as db:
             db.text_factory = _display_text
             db.execute('BEGIN')
             runs = {}
-            for row in db.execute('''SELECT e.*, a.assignment, a.role, a.model, a.stage, a.started,
-                    a.updated, a.sequence FROM executions e JOIN sessions s ON s.id=e.session
+            for row in db.execute(f'''SELECT e.*, a.assignment, a.role, a.model, a.stage, a.started,
+                    a.updated, {_CLOCK} AS sequence FROM executions e JOIN sessions s ON s.id=e.session
                     JOIN assignments a ON e.id=a.parent WHERE s.project=?
                     ORDER BY e.rowid DESC, a.rowid''', (project,)):
                 # Never promote a child to lead or claim success with a missing assignment.
@@ -525,8 +574,10 @@ class Journal:
             if row is None:
                 raise ValueError('실행 영수증이 없습니다. 작업 공간을 새로고침하세요.')
             result = dict(row)
-            result['agents'] = [dict(agent) for agent in db.execute('''SELECT assignment,role,model,
-                stage,sequence FROM assignments WHERE parent=? ORDER BY rowid''', (execution,))]
+            result['agents'] = [dict(agent) for agent in db.execute(f'''SELECT assignment,role,model,
+                stage,{_CLOCK} AS sequence FROM assignments a WHERE parent=? ORDER BY rowid''', (execution,))]
+            if any(agent['sequence'] is None for agent in result['agents']):
+                raise ValueError('실행 순서를 확인할 수 없습니다.')
             # An external command can detach from the TTY and outlive its reporting agent.
             result['external'] = bool(db.execute('''SELECT 1 FROM events WHERE session=? AND
                 at>=? AND event='tool' AND tool='bash' AND phase='before' AND NOT blocked LIMIT 1''',
@@ -568,16 +619,20 @@ class Journal:
                         (SELECT at FROM history WHERE id=? ORDER BY at DESC LIMIT 1 OFFSET 99)''',
                                (provider, provider))
             db.text_factory = _display_text
-            usage = ('input','output','cacheRead','seconds')
+            tokens = ('input','output','cacheRead')
             counts = ('runs','completed','transfers','retries','interruptions','recovered','reviewed')
             totals = [dict(row) for row in db.execute('SELECT * FROM totals')
-                      if _valid_row(row, ('id',), usage + ('downtime',), counts)]
+                      if _valid_row(row, ('id',), ('seconds','downtime'), counts)]
             for item in totals:
                 if not _number(item['estimated']):
                     item['estimated'] = None
                 item['models'] = [dict(row) for row in db.execute('''SELECT model,runs,completed,
                     input,output,cacheRead,seconds FROM models WHERE id=? ORDER BY runs DESC,model''',
-                    (item['id'],)) if _valid_row(row, ('model',), usage, ('runs','completed'))]
+                    (item['id'],)) if _valid_row(row, ('model',), ('seconds',), ('runs','completed'))]
+                for usage in (item, *item['models']):
+                    for key in tokens:
+                        if not _count(usage[key]):
+                            usage[key] = None
                 item['history'] = [dict(row) for row in db.execute(
                     'SELECT at,remaining FROM history WHERE id=? ORDER BY at', (item['id'],))
                     if _number(row['at']) and (row['remaining'] is None or

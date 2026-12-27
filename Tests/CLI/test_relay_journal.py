@@ -207,6 +207,29 @@ class JournalTests(unittest.TestCase):
         usage = self.totals()['codex']
         self.assertEqual((usage['runs'],usage['input'],usage['output']),(8,32,24))
 
+    def test_bad_provider_and_model_counters_remain_unknown_across_deltas(self):
+        event = dict(event='record',input=48,output=12,cacheRead=7,estimated=0.25,seconds=1.25)
+        self.db.record(self.sid,event)
+        for invalid in ("CAST(x'ff' AS TEXT)","x'31'","-1","NULL","1.5","1e999"):
+            with self.db._db(True) as db:
+                for table in ('totals','models'):
+                    db.execute(f"UPDATE {table} SET input={invalid},output={invalid} WHERE id='codex'")
+            for _ in range(2):
+                self.db.record(self.sid,dict(event,input=2,output=1))
+                provider = self.totals()['codex']
+                for row in (provider,provider['models'][0]):
+                    self.assertIsNone(row['input'],invalid)
+                    self.assertIsNone(row['output'],invalid)
+                    self.assertEqual(row['cacheRead'],row['runs']*7)
+                    self.assertEqual(row['seconds'],row['runs']*1.25)
+        self.assertEqual((provider['runs'],provider['estimated']),(13,3.25))
+        with self.db._db(True) as db:
+            db.execute("UPDATE models SET cacheRead=x'ff'")
+        self.db.record(self.sid,event)
+        provider = self.totals()['codex']
+        self.assertEqual(provider['cacheRead'],98)
+        self.assertIsNone(provider['models'][0]['cacheRead'])
+
     def test_snapshot_deduplication_and_unknown_remaining(self):
         for at, remaining in [(20, 10), (10, 40), (20, 0), (30, None)]:
             self.db.metrics(dict(at=at, accounts=[dict(id='codex', remaining=remaining)]))

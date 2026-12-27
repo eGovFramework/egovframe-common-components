@@ -114,8 +114,16 @@ struct ProjectTests: View {
     let project: Inventory.Project
     let navigate: (Int,String?) -> Void
     var body: some View {
+        Section {
+            Button("이 프로젝트의 Python 작업표 열기", systemImage: "checklist") {
+                openWindow(id: "project-sheet")
+                sheet.inventory(project.path)
+            }.disabled(sheet.submitting)
+        }
         ProjectInspectionPanel(path:project.path, tests:true, navigate:navigate).id(project.path)
     }
+    @Environment(\.openWindow) private var openWindow
+    @EnvironmentObject private var sheet: ProjectSheetModel
 }
 
 private struct ProjectInspectionPanel: View {

@@ -138,6 +138,33 @@ class Containers(unittest.TestCase):
                 s.ct.kubernetes(other)
             self.assertEqual(run.call_count,3)
 
+    def test_replaced_project_needs_a_new_read_and_approval(self):
+        with patch.object(s.ops,"ROOT",self.root/"support"):
+            for existing in (False,True):
+                folder=self.root/str(existing)
+                folder.mkdir()
+                file=folder/"Dockerfile"
+                if existing:
+                    file.write_text("FROM scratch\n")
+                data=dict(folder=str(folder),file=file.name)
+                data.update(s.ct.editor("read",data))
+                data["text"]+="RUN true\n"
+                data["token"]=s.ct.editor("check",data)["token"]
+                folder.rename(self.root/("moved-"+folder.name))
+                folder.mkdir()
+                if existing:
+                    file.write_text("FROM scratch\n")
+                for action in ("check","save"):
+                    with self.subTest(existing=existing,action=action),self.assertRaisesRegex(ValueError,"다시 열어"):
+                        s.ct.editor(action,data)
+                self.assertEqual(s.ct.source(file),"FROM scratch\n" if existing else None)
+                data["revision"]=s.ct.editor("read",data)["revision"]
+                with self.assertRaisesRegex(ValueError,"다시 확인"):
+                    s.ct.editor("save",data)
+                data["token"]=s.ct.editor("check",data)["token"]
+                s.ct.editor("save",data)
+                self.assertEqual(file.read_text(),data["text"])
+
     def test_editor_preserves_concurrent_edit(self):
         path = self.root/"compose.yml"
         path.write_text("services: {}\n")

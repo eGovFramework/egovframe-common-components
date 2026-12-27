@@ -15,6 +15,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from doc_evidence import SENSITIVE, label
+from doc_export import check_excel_cell, excel_literal
 
 LIMIT = 8 * 1024 * 1024
 FIELD = re.compile(r'\{\{([\w .가-힣-]{1,64})\}\}')
@@ -185,6 +186,8 @@ def render(data, ext, values=_ANALYZE):
                 raise ValueError('양식의 모든 필수 항목에 값을 입력하세요.')
             if '{{' in value or '}}' in value or (ext == 'xlsx' and value.lstrip().startswith(('=', '+', '-', '@'))):
                 raise ValueError('필드 표시나 수식으로 해석될 수 있는 값을 확인하세요.')
+            if ext == 'xlsx':
+                value = excel_literal(value)
             if xml:
                 value = escape(value).replace('\r', '&#13;')
             remaining -= len(value.encode(preview_encoding or 'utf-8'))
@@ -237,7 +240,7 @@ def regions(root, ext):
         if depth > 100:
             raise ValueError(UNSUPPORTED)
         tag = local(node.tag)
-        if tag in ('p', 'tc'):
+        if tag in ('p', 'tc') or (ext == 'xlsx' and tag in ('c', 'is', 'si', 'rPh')):
             scope = node
         if tag == 'tbl':
             table += 1
@@ -275,7 +278,7 @@ def regions(root, ext):
                 control = click[1]
                 click = (click[0], control, True, scope)
                 location += ' · 누름틀'
-            yield node, location, control
+            yield node, location, control, scope
         row = column = 0
         for child in node:
             child_location = location
@@ -305,7 +308,8 @@ def fill_runs(root, text, name, ext, fill, values):
     # Keep the original serialization, including prefixes, styles, page settings and unedited runs.
     matches = iter(RUN.finditer(text))
     chunks, cursor = [], 0
-    for number, (node, location, control) in enumerate(regions(root, ext), 1):
+    changed_cells = set()
+    for number, (node, location, control, scope) in enumerate(regions(root, ext), 1):
         match = next(matches, None)
         if not match or len(node):
             raise ValueError(UNSUPPORTED)
@@ -327,7 +331,11 @@ def fill_runs(root, text, name, ext, fill, values):
             raise ValueError(UNSUPPORTED)
         replacement = fill(source, xml=True, location=address, original=displayed if control else None)
         if values is not None:
-            node.text = values[control] if control else FIELD.sub(lambda m: values[m[1]], displayed)
+            if ext == 'xlsx':
+                node.text = FIELD.sub(lambda m: excel_literal(values[m[1]]), displayed)
+                changed_cells.add(scope if scope is not None else node)
+            else:
+                node.text = values[control] if control else FIELD.sub(lambda m: values[m[1]], displayed)
             if match['body'] is None:
                 chunks.append(match[0][:-2] + '>' + replacement + '</' + match['tag'] + '>')
             else:
@@ -338,6 +346,14 @@ def fill_runs(root, text, name, ext, fill, values):
         raise ValueError(UNSUPPORTED)
     if values is None:
         return
+    for cell in changed_cells:
+        # Plain and rich text share one limit. Phonetic guides are separate strings.
+        if local(cell.tag) == 't':
+            runs = (cell.text,)
+        else:
+            runs = (node.text or '' for child in cell if local(child.tag) in ('t', 'r')
+                    for node in child.iter() if local(node.tag) == 't')
+        check_excel_cell(runs, spreadsheetml=True)
     chunks.append(tail)
     content = ''.join(chunks).encode()
     # Reparse: the complete tree must equal the original with only the selected values changed.

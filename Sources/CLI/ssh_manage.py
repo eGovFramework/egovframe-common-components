@@ -129,13 +129,19 @@ def recent_events():
            "start":"터널 연결","stop":"터널 종료"}
     targets={"local":"이 Mac","device":"서버","github":"GitHub","gitlab":"GitLab"}
     rows=[]
-    for line in reversed(runtime.read(STATE/"events.jsonl").splitlines()[-10:]):
+    for line in reversed(runtime.read(STATE/"events.jsonl",errors="surrogateescape").splitlines()[-10:]):
         try:
-            date,action,fp,outcome,target=json.loads(line)
+            row=json.loads(line)
+            if not isinstance(row,list) or len(row)!=5 or not all(
+                    isinstance(v,str) and not re.search(r"[\x00-\x1f\ud800-\udfff]",v) for v in row):
+                raise ValueError()
+            date,action,fp,outcome,target=row
+            if outcome not in ("ok","failed") or datetime.datetime.fromisoformat(date).isoformat()!=date:
+                raise ValueError()
             label=names.get(action.replace("gh-","git-"),action)
             status="완료" if outcome=="ok" else "실패"
             rows.append(f"{date.replace('T',' ')} · {targets.get(target,target)} · {label} · {status}\n{fp}")
-        except (TypeError,ValueError,AttributeError):
+        except (ValueError,RecursionError):
             rows.append("기록 형식을 확인하세요.")
     return rows
 

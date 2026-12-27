@@ -50,7 +50,8 @@ class ManagedSession(unittest.TestCase):
 
     def start(self, **cfg):
         relay.main('save',dict(self.config,**cfg))
-        request = dict(project=self.project,terminal='terminal')
+        # These routing tests exercise the unsequenced, timeline-off protocol.
+        request = dict(project=self.project,terminal='terminal',timeline=False)
         token = relay.main('plan', request)['token']
         relay.main('launch', dict(request, token=token))
         self.sid = self.db.sessions()[0]['id']
@@ -325,6 +326,17 @@ class ManagedSession(unittest.TestCase):
         relay.main('clear',dict(id=self.sid))
         self.assertEqual(self.db.sessions(),[])
 
+    def test_timeline_off_cannot_charge_again_after_shutdown(self):
+        model = self.start()
+        self.send('record',model,input=5)
+        self.send('finish',state='completed')
+        with self.assertRaises(ValueError):
+            self.send('record',model,input=7)
+        with self.assertRaises(ValueError):
+            self.send('start')
+        self.assertEqual(self.db.get(self.sid)['state'],'completed')
+        self.assertEqual(next(m for m in self.db.metrics() if m['id']=='codex')['input'],5)
+
     def test_reserve_on_next_turn_and_role_scope(self):
         self.start()
         self.assertEqual(self.send('subagent',role='scout',agent='a'*64)['model'],LOCAL)
@@ -484,7 +496,7 @@ class ManagedSession(unittest.TestCase):
                    providers=['codex','antigravity','nvidia'], roles=dict(lead=ASTRA,worker=nim,review=agy,scout='off'))
         relay.main('save',cfg)
         relay.permissions.command(['predictions','on'])
-        request = dict(project=self.project,terminal='terminal')
+        request = dict(project=self.project,terminal='terminal',timeline=False)
         plan = relay.main('plan',request)
         self.assertIn('과금',plan['message'])
         self.assertIn('잔여량 미확인',plan['message'])

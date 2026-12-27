@@ -8,6 +8,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZIP_STORED, ZipFile
 
+import doc_export
+
 
 class DocumentExportTests(unittest.TestCase):
     def setUp(self):
@@ -68,6 +70,35 @@ print(pdf.string!)''', str(output / '보고서.pdf')], text=True)
         for text in (word, pdf):
             for value in ('시험 <기준> & 기록', '접근|권한', '=확인', '마지막 검토'):
                 self.assertIn(value, text)
+
+    def test_initial_bom_only_affects_source_not_fenced_table_or_following_heading(self):
+        lines = ['|A|B|', '|---|---|', '|1|2|', '제목\ufeff보존']
+        markdown = '\ufeff```md\r\n' + '\r\n'.join(lines[:3]) + '\r\n```\r\n# ' + lines[-1]
+        result = self.run_export({'예시': markdown})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = Path(result.stdout.strip())
+        self.assertEqual((output / '예시.md').read_bytes(), markdown.encode())
+        for ext, part in [('docx', 'word/document.xml'), ('hwpx', 'Contents/section0.xml'),
+                          ('xlsx', 'xl/worksheets/sheet1.xml')]:
+            with self.subTest(ext=ext), ZipFile(output / f'예시.{ext}') as package:
+                root = ET.fromstring(package.read(part))
+                self.assertIsNone(root.find('.//{*}tbl'))
+                self.assertEqual([node.text for node in root.findall('.//{*}t') if node.text], lines)
+                if ext == 'hwpx':
+                    self.assertEqual(package.read('Preview/PrvText.txt'), markdown.encode())
+        self.assertEqual(doc_export.parse('\ufeff~~~\n# 코드\n~~~\n# 제목'),
+                         [dict(level=0, rows=[['# 코드']]), dict(level=1, rows=[['제목']])])
+
+    def test_excel_direct_utf16_limit_preserves_literal_escapes(self):
+        path = self.parent / '한도.xlsx'
+        value = '𠀀' * 16380 + '_x0041_'
+        with self.assertRaisesRegex(ValueError, '32,767'):
+            doc_export.xlsx(path, doc_export.parse(value + '가'))
+        self.assertFalse(path.exists())
+        doc_export.xlsx(path, doc_export.parse(value))
+        with ZipFile(path) as book:
+            root = ET.fromstring(book.read('xl/worksheets/sheet1.xml'))
+            self.assertEqual(root.find('.//{*}t').text, '𠀀' * 16380 + '_x005F_x0041_')
 
     def test_rejects_conflicting_or_unsafe_names(self):
         for documents in [{'../원본': '본문'}, {'문서\n다른이름': '본문'}, {'a': '본문', 'A': '본문'}, {'한': '본문', '한': '다른 본문'}]:

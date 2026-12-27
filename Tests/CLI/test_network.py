@@ -83,6 +83,24 @@ class NetworkTests(unittest.TestCase):
         self.assertIn("제외",notice)
         self.assertEqual(path.read_text(),raw)
 
+    def test_invalid_zone_and_surrogate_do_not_hide_valid_history(self):
+        stamp="2024-02-29 12:34:56 "
+        valid=[self.record(stamp+z) for z in ("-0330","+03","GMT+05:30","UTC-00:44:30")]
+        bad=[self.record(stamp+z) for z in ("+9999","+","+2400","+0360","UTC-02:90")]
+        bad.extend(dict(valid[0],**fields) for fields in (
+            dict(notes=["\ud800"]),dict(changes=["\udfff"]),dict(values={"\ud800":"yes"}),
+            dict(values={"IPv4":"\ud800"}),dict(path="\ud800")))
+        path=net.STATE/"personal.json"
+        raw=json.dumps(bad+valid)
+        path.write_text(raw)
+        with patch.object(net,"run",return_value=self.connected),contextlib.redirect_stdout(self.output):
+            net.main(["status"])
+        result=json.loads(self.output.getvalue().encode())
+        self.assertEqual(result["history"],valid[:2])
+        self.assertIn("제외",result["notice"])
+        self.assertEqual(net.read_history("personal",4)[0],valid)
+        self.assertEqual(path.read_text(),raw)
+
     def test_invalid_profile_encoding_requires_explicit_reselection(self):
         path = net.STATE/"profile"
         path.write_bytes(b"\xff")

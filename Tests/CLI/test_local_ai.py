@@ -44,6 +44,43 @@ class Endpoints(unittest.TestCase):
                     ai.main(['inspect',bases[2]])
                 check.assert_called_once_with(bases[2],inspect_models=['vendor/a','vendor/b'])
 
+    def test_saved_model_ids_are_filtered_without_rewriting_mixed_or_custom_providers(self):
+        from studio import Page
+        base, peer, invalid, custom = [ai.address('localhost:'+str(port)) for port in range(8099,8103)]
+        good = ['org/Qwen:35b', 'b'*160]
+        bad = [None, False, 42, {}, ['not-an-id'], '', ' ', '!bad', 'a\nb', 'x'*161]
+        mixed = ai.entry(base,[good[0],*bad,good[1]],False)
+        providers = {ai.provider(base):mixed, ai.provider(peer):ai.entry(peer,['demo'],True,legacy=True),
+                     ai.provider(invalid):ai.entry(invalid,bad,False),
+                     ai.provider(custom):dict(ai.entry(custom,['other'],True),apiKey='not-managed')}
+        path = self.home/'.omp/agent/models.yml'
+        path.parent.mkdir(parents=True)
+        original = json.dumps(dict(providers=providers))
+        path.write_text(original)
+        with patch.object(ai,'listing') as listing, patch.object(ai,'key') as key:
+            self.assertEqual(ai.main(['environments']),[dict(base=base,transport='loopback',models=good),
+                                                       dict(base=peer,transport='loopback',models=['demo'])])
+            self.assertEqual(ai.registered(base),good)
+            self.assertEqual(ai.registered(invalid),[])
+            page = Page('fleet')
+            ai.panel(page)
+            self.assertEqual([r['environment'] for r in page.rows],['local','local'])
+            self.assertEqual(set(page.actions),{'unlink-'+ai.provider(peer)})
+            with self.assertRaisesRegex(ValueError,'등록'):
+                ai.main(['inspect',invalid])
+            with self.assertRaisesRegex(ValueError,'등록'):
+                ai.main(['benchmark',base,'!bad'])
+            with self.assertRaisesRegex(ValueError,'추가'):
+                ai.open_model(base,None,False)
+            listing.assert_not_called()
+            key.assert_not_called()
+        with patch.object(ai,'check',return_value=dict(base=base,models=['new'],auth=False)):
+            with self.assertRaisesRegex(ValueError,'보호'):
+                ai.register(base,'new',False)
+        with self.assertRaisesRegex(ValueError,'변경'):
+            ai.remove(ai.provider(base),original)
+        self.assertEqual(path.read_text(),original)
+
     def test_status_and_three_bounded_requests_use_only_the_selected_registration(self):
         base=ai.address('localhost')
         providers={ai.provider(base):ai.entry(base,['demo'],False)}

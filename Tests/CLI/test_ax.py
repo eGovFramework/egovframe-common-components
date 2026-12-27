@@ -229,6 +229,19 @@ class Security(unittest.TestCase):
 
 
 class Knowledge(unittest.TestCase):
+    def test_export_pairs_korean_requirement_ids_with_their_actual_lines(self):
+        import ax_knowledge as a
+        with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)/"out"):
+            folder = Path(tmp).resolve()/"demo"
+            folder.mkdir()
+            (folder/"README.md").write_text("REQ-101을 구현\nSFR-103은 선택\nNFR-104가 필요\nFUN-105를 포함\n"
+                                            "REQ-511이다. REQ-512도 해당\nREQ-10A XREQ-11 REQ-12_ REQ-1234567")
+            evidence = a.evidence(folder)
+            expected = [('REQ-101',1),('SFR-103',2),('NFR-104',3),('FUN-105',4),('REQ-511',5),('REQ-512',5)]
+            self.assertEqual(evidence['01 요구사항 정의서'],[f'{req} · README.md:{line}' for req,line in expected])
+            self.assertEqual(evidence['02 요구사항 추적표'],
+                             [f'{req} | README.md:{line} | 구현·검증 연결 검토 필요' for req,line in expected])
+
     def test_export_quotes_original_lines_not_generated_requirements_or_tests(self):
         import ax_knowledge as a
         with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)/"out"):

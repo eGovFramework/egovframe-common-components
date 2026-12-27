@@ -30,12 +30,15 @@ CATALOG = {
     'handover': ('인수인계서','docs/handover/handover.md',('인수인계 및 완료 보고서','handoff'), '인계 범위, 담당자, 잔여 위험 및 검수 조건'),
     'adr': ('기술 결정 기록','docs/adr/index.md',('adr','decisions'), '결정별 상태와 대안, 근거, 영향과 복구 방안')}
 MARKDOWN = ('.md', '.markdown')
-ADR_INDEXES = {f'docs/adr/{stem}{ext}' for stem in ('index','readme') for ext in MARKDOWN}
+ADR_INDEXES = {f'docs/adr/{stem}{ext}' for stem in ('index','readme',CATALOG['adr'][0],*CATALOG['adr'][2])
+               for ext in MARKDOWN}
 SKIP = {'node_modules','vendor','venv','__pycache__','dist','coverage','deriveddata','pods','out','classes','generated'}
 LANG = {'java':'Java','kt':'Kotlin','swift':'Swift','py':'Python','js':'JavaScript','ts':'TypeScript',
         'tsx':'TSX','jsx':'JSX','go':'Go','rs':'Rust','rb':'Ruby','cs':'C#','cpp':'C++','c':'C','php':'PHP'}
 SENSITIVE = re.compile(r'password|passwd|pwd\b|secret|api[ _-]?key|token|credential|authorization|bearer|private[ _-]?key|cookie|sessionid|비밀번호|암호|비밀키|인증키|gh[pousr]_|github_pat_|sk-|AKIA|AIza|[a-z0-9_+-]{32}|\d{3}[- ]?\d{3,4}[- ]?\d{4}|\d{6}-?\d{7}|://|www\.|@', re.I)
-REQ = re.compile(r'\b(?:REQ|SFR|NFR|FUN)-\d{1,6}\b')
+# Keep the ID separate from Korean particles, but require a boundary after both.
+REQ = re.compile(r'\b((?:REQ|SFR|NFR|FUN)-[0-9]{1,6})'
+                 r'(?:은|는|이|가|을|를|과|와|의|에|에서|에게|로|으로|도|만|이다|입니다)?\b')
 ROUTE = re.compile(r'/[\w/{}.-]{0,150}')
 METHODS = {'get','post','put','patch','delete','head','options','trace'}
 TABLE = re.compile(r'''\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w.`"\[\]]+)''',re.I)
@@ -52,10 +55,13 @@ _QUOTE = re.compile(r' {0,3}> ?')
 _ITEM = re.compile(r' {0,3}(?:[-+*]|([0-9]{1,9})[.)])(?: {1,4}(?=\S)| )')
 _FENCE = re.compile(r' {0,3}(`{3,}|~{3,})')
 _BLOCK = re.compile(r' {0,3}(?:#{1,6}(?: |$)|(?:=+|-+) *$|(?:- *){3,}$|(?:\* *){3,}$|(?:_ *){3,}$)')
-_HTML_BLOCK = re.compile(r' {0,3}(<!--|<pre[ >])', re.I)
-_INLINE = re.compile(r'\\[\\`<]|`+|<!--|<(pre|code)(?:\s[^<>]*)?>', re.I)
-_CLOSE = {'<!--': re.compile('-->'), 'pre': re.compile(r'</pre\s*>', re.I),
-          'code': re.compile(r'</code\s*>', re.I)}
+# Raw HTML blocks can interrupt a paragraph. A tag name at EOL may be
+# followed by attributes on another line, so don't wait for the opening '>'.
+_RAW_TAGS = ('pre','script','style','textarea')
+_HTML_BLOCK = re.compile(r' {0,3}(<!--|<(?:'+'|'.join(_RAW_TAGS)+r')(?=[\s>]|$))', re.I)
+_INLINE = re.compile(r'\\[\\`<]|`+|<!--|<(code|'+'|'.join(_RAW_TAGS)+r')(?=[\s>]|$)', re.I)
+_CLOSE = {tag: re.compile(r'</'+tag+r'\s*>', re.I) for tag in (*_RAW_TAGS,'code')}
+_CLOSE['<!--'] = re.compile('-->')
 _TICKS = re.compile(r'`+')
 _MARKER = re.compile(r' {0,3}<!-- (/?)maru:([\w-]+) -->[ \t]*')
 
@@ -533,9 +539,9 @@ def collect(folder: Path) -> dict[str,list[str]]:
                 continue
             ref = f'{rel}:{i}'
             if doc or source:
-                for req in REQ.findall(line):
-                    title = label(line.partition(req)[2].strip(' :-')) if doc else ''
-                    requirement(req,title,ref,'정의' if doc else '시험' if test else '소스')
+                for match in REQ.finditer(line):
+                    title = label(line[match.end():].strip(' :-')) if doc else ''
+                    requirement(match[1],title,ref,'정의' if doc else '시험' if test else '소스')
             if doc:
                 m = re.match(r'^#{1,6}\s+(.+)',line)
                 title = label(m[1].strip()) if m else ''

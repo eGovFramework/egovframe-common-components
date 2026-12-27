@@ -15,7 +15,7 @@ from workbench import require
 
 def _project_path(project):
     root = Path(project)
-    require('\0' not in str(root), '프로젝트 실제 경로를 확인하세요.')
+    require(not re.search(r'[\0\ud800-\udfff]', str(root)), '프로젝트 실제 경로를 확인하세요.')
     return root
 
 
@@ -138,8 +138,8 @@ def main(action, data):
 
 if __name__ == '__main__':
     try:
-        result = main(sys.argv[1], json.loads(sys.stdin.buffer.read(65536)))
+        result = main(sys.argv[1], json.loads(sys.stdin.buffer.read(65536).decode('utf-8')))
         print(json.dumps(result, ensure_ascii=False, allow_nan=False))
-    except (OSError, ValueError, KeyError, IndexError, TypeError, sqlite3.Error, subprocess.SubprocessError) as exc:
-        sys.exit(str(exc) if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, RecursionError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        sys.exit(str(exc) if type(exc) is ValueError and re.search('[가-힣]', str(exc))
                  else '프로젝트와 협업 기록을 확인하세요.')

@@ -59,9 +59,9 @@ class PolicyTrialTests(unittest.TestCase):
         self.assertTrue(self.call('evaluate', country='KR')['decision'].startswith('차단'))
         self.assertTrue(self.call('evaluate')['decision'].startswith('허용'))
 
-    def test_multicast_cannot_confirm_default_allow(self):
+    def test_non_public_addresses_cannot_confirm_default_allow(self):
         pending = self.call('deploy', countries='', defaultDeny=False, seconds=30)
-        for address in ('ff02::1', '224.0.0.1', '::ffff:224.0.0.1'):
+        for address in ('ff02::1', '224.0.0.1', '::ffff:224.0.0.1', 'fec0::1'):
             with self.subTest(address=address):
                 self.assertIn('별도 검토', self.call('evaluate', address=address)['decision'])
                 self.call('confirm', address=address, confirmed=True, rejected=True)

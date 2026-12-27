@@ -280,6 +280,10 @@ def listing(base,secret=None,*,path="/v1/models"):
         client.close()
 
 
+def valid_model_id(value):
+    return isinstance(value,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}",value) is not None
+
+
 def check(value,candidate=None,*,inspect_models=None,benchmark_model=None):
     base = address(value)
     device = allowed(base)
@@ -295,8 +299,7 @@ def check(value,candidate=None,*,inspect_models=None,benchmark_model=None):
     if status!=200:
         raise ModelUnavailable(f"모델 목록 요청 실패 · HTTP {status} · 서버 설정을 확인하세요.")
     require(isinstance(data,dict) and isinstance(data.get("data"),list),"OpenAI 모델 목록 형식 확인 필요")
-    models = sorted({item["id"] for item in data["data"] if isinstance(item,dict)
-                     and isinstance(item.get("id"),str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}",item["id"])})
+    models = sorted({item["id"] for item in data["data"] if isinstance(item,dict) and valid_model_id(item.get("id"))})
     require(0<len(models)<=512,"사용 가능한 모델 ID가 없거나 512개를 초과합니다.")
     result = dict(base=base,device=device,auth=auth,models=models)
     if benchmark_model in models:
@@ -554,28 +557,53 @@ def provider(base):
     return "maru-"+base.split("://")[1].split("/")[0].replace(".","-").replace(":","-")
 
 
-def entry(base,models,auth,legacy=False):
+def _provider_entry(base,rows,auth,legacy):
     credential = '!/usr/bin/security find-generic-password -s '+service(base)+' -a "$(/usr/bin/id -un)" -w'
     if not legacy:
         credential='!"$HOME/.local/bin/maru" ai guard '+base+' >/dev/null && '+credential[1:]
-    return dict(baseUrl=base,api="openai-completions",apiKey=credential if auth else "maru-local",
-                models=[dict(id=m,name=m,input=["text"]) for m in models])
+    return dict(baseUrl=base,api="openai-completions",apiKey=credential if auth else "maru-local",models=rows)
+
+
+def _model_entry(model):
+    return dict(id=model,name=model,input=["text"])
+
+
+def entry(base,models,auth,legacy=False):
+    return _provider_entry(base,[_model_entry(m) for m in models],auth,legacy)
+
+
+def _registered_models(name,item):
+    """Keep readable IDs separate from permission to replace an entire provider."""
+    try:
+        base = address(item["baseUrl"])
+        rows = item["models"]
+        auth = item["apiKey"]!="maru-local"
+    except (ValueError,KeyError,TypeError,AttributeError):
+        return []
+    if name!=provider(base) or not isinstance(rows,list) or not any(
+            item==_provider_entry(base,rows,auth,legacy) for legacy in (False,True)):
+        return []
+    models = []
+    for row in rows:
+        if not isinstance(row,dict) or not valid_model_id(row.get("id")):
+            continue
+        if row!=_model_entry(row["id"]):
+            return []
+        models.append(row["id"])
+    return models
 
 
 def owned(name,item):
-    try:
-        base = address(item["baseUrl"])
-        models = [m["id"] for m in item["models"]]
-        return name==provider(base) and any(item==entry(base,models,item["apiKey"]!="maru-local",legacy) for legacy in (False,True))
-    except (ValueError,KeyError,TypeError,AttributeError):
-        return False
+    models = _registered_models(name,item)
+    return bool(models) and len(models)==len(item["models"])
 
 
 def registered(base):
     try:
-        item=catalog()[1]["providers"].get(provider(base))
-        if owned(provider(base),item) and item["baseUrl"]==base:
-            return [m["id"] for m in item["models"]]
+        name=provider(base)
+        item=catalog()[1]["providers"].get(name)
+        if isinstance(item,dict) and item.get("baseUrl")==base:
+            return _registered_models(name,item)
     except (ValueError,OSError):
         pass
     return []
@@ -624,13 +652,15 @@ def panel(page):
         page.row("omp 모델 설정",str(error))
         return
     for name,item in data["providers"].items():
-        if not owned(name,item):
+        ids = _registered_models(name,item)
+        if not ids:
             continue
-        models = ", ".join(m["id"] for m in item["models"])
+        models = ", ".join(ids)
         page.row("omp · "+name,item["baseUrl"]+" · "+models)
         page.rows[-1]["environment"] = "local" if transport(item["baseUrl"]) == "loopback" else "remote"
-        page.action("unlink-"+name,"연결 제거","omp에서 이 주소의 등록 모델을 제거합니다. "+models,
-                    lambda n=name:remove(n,raw),ops.digest(raw))
+        if len(ids)==len(item["models"]):
+            page.action("unlink-"+name,"연결 제거","omp에서 이 주소의 등록 모델을 제거합니다. "+models,
+                        lambda n=name:remove(n,raw),ops.digest(raw))
 
 
 def transport(base):
@@ -643,10 +673,10 @@ def transport(base):
 def environments():
     """Read the same MARU-owned registrations as model management, never credentials."""
     for name,item in catalog()[1]["providers"].items():
-        if not owned(name,item):
-            continue
-        base = item["baseUrl"]
-        yield dict(base=base,transport=transport(base),models=[m["id"] for m in item["models"]])
+        models = _registered_models(name,item)
+        if models:
+            base = item["baseUrl"]
+            yield dict(base=base,transport=transport(base),models=models)
 
 
 def main(args):
