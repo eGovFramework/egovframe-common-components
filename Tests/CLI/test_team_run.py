@@ -73,6 +73,75 @@ class TeamRun(unittest.TestCase):
             team.control(state, 'reject', dict(request, generation=1))
             self.assertEqual(task['status'], 'failed')
 
+    def test_cancel_at_generation_limit_preserves_sibling_and_rejects_reassignment(self):
+        data = json.loads(self.ledger())
+        run = data['runs'][0]
+        job = run['tasks'][0]
+        job['generation'] = sys.maxsize
+        sibling = dict(job, taskID='other', path='other.md', generation=0)
+        run['tasks'].append(sibling)
+        self.ledger(data)
+        request = dict(self.approval, revision=run['revision'], taskID=job['taskID'], generation=sys.maxsize)
+        team.dispatch('cancel', request)
+        board = team.dispatch('status', {})
+        self.assertFalse(board.get('readOnly'))
+        cancelled, other = board['runs'][0]['tasks']
+        self.assertEqual((cancelled['status'], cancelled['generation']), ('cancelled', sys.maxsize))
+        self.assertEqual(other, sibling)
+        with team.transaction() as state:
+            with self.assertRaisesRegex(ValueError, '세대'):
+                team.control(state, 'retry', request)
+            self.assertEqual(team.claim(state, 4)[1]['taskID'], sibling['taskID'])
+
+    def test_retry_requires_space_for_the_next_claim(self):
+        with team.transaction() as state:
+            run = state['runs'][0]
+            task = run['tasks'][0]
+            task.update(status='failed', generation=sys.maxsize - 1)
+            request = dict(self.approval, revision=run['revision'], taskID=task['taskID'])
+            with self.assertRaisesRegex(ValueError, '세대'):
+                team.control(state, 'retry', dict(request, generation=task['generation']))
+            self.assertEqual((task['status'], task['generation']), ('failed', sys.maxsize - 1))
+            task['generation'] = sys.maxsize - 2
+            team.control(state, 'retry', dict(request, generation=task['generation']))
+            self.assertEqual(team.claim(state, 4)[1]['generation'], sys.maxsize)
+
+    def test_claim_never_reserves_cost_for_an_exhausted_generation(self):
+        with team.transaction() as state:
+            state['runs'][0]['tasks'][0]['generation'] = sys.maxsize
+            self.assertIsNone(team.claim(state, 4))
+        with team.transaction() as state:
+            run = state['runs'][0]
+            task = run['tasks'][0]
+            self.assertEqual((run['spent'], run['dailySpent'], task['cost'], task['attempt']), (0, 0, 0, 0))
+            self.assertEqual((task['status'], task['generation']), ('hold', sys.maxsize))
+            self.assertFalse(team.pending(state))
+
+    def test_final_generation_worker_is_fenced_on_revocation_or_expiry(self):
+        data = json.loads(self.ledger())
+        data['runs'][0]['tasks'][0]['generation'] = sys.maxsize - 1
+        for action in ('pause', 'expire'):
+            with self.subTest(action=action):
+                self.ledger(data)
+                with team.transaction() as state:
+                    run, task = team.claim(state, 4)
+                    self.assertEqual(task['generation'], sys.maxsize)
+                with team.transaction() as state:
+                    if action == 'pause':
+                        team.control(state, action, dict(self.approval, revision=run['revision']))
+                    else:
+                        state['runs'][0]['tasks'][0]['leaseUntil'] = 0
+                board = team.dispatch('status', {})
+                self.assertFalse(board.get('readOnly'))
+                current = board['runs'][0]['tasks'][0]
+                self.assertEqual((current['status'], current['generation'], current['leaseUntil']), ('hold', sys.maxsize, 0))
+                with team.transaction() as state:
+                    with self.assertRaises(team.Paused):
+                        team.fenced(state, run, task)
+                    if action == 'pause':
+                        with self.assertRaisesRegex(ValueError, '배정 가능한 작업'):
+                            team.control(state, 'approve', dict(self.approval, revision=state['runs'][0]['revision']))
+
     def test_equivalent_git_paths_and_legacy_reservations(self):
         nfc = '가이드.md'
         nfd = unicodedata.normalize('NFD', nfc)

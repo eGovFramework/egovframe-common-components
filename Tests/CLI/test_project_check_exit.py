@@ -329,6 +329,30 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 (root/'seen').unlink()
                 (root/'patterns').unlink()
 
+    def test_overlapping_patterns_keep_each_returned_price(self):
+        root = self.python_project()
+        tests = root/'tests'
+        tests.mkdir()
+        (tests/'test_price_test.py').write_text(
+            'import unittest\nclass Price(unittest.TestCase):\n'
+            ' def test_price(self):\n'
+            '  with open("seen","a") as f: f.write(str(self.price))\n'
+            '  self.assertEqual(self.price, 1)\n'
+            'def load_tests(loader, tests, pattern):\n'
+            ' case, = loader.loadTestsFromTestCase(Price)\n'
+            ' case.price = 1 if pattern == "test*.py" else 2\n'
+            ' return unittest.TestSuite([case])\n')
+        for order, expected in [(('test*.py', '*_test.py'), '12'), (('*_test.py', 'test*.py'), '21')]:
+            with self.subTest(order=order):
+                (tests/'__init__.py').write_text(
+                    'def load_tests(loader, tests, pattern):\n'
+                    f' for pat in {order!r}:\n'
+                    '  tests.addTests(loader.discover("tests", pattern=pat, top_level_dir="."))\n'
+                    ' return tests\n')
+                self.run_python(1)
+                self.assertEqual((root/'seen').read_text(), expected)
+                (root/'seen').unlink()
+
     def test_package_patterns_filter_and_deduplicate_package_and_flat_tests(self):
         tests = self.python_project()/'tests'
         flat = tests/'integration'

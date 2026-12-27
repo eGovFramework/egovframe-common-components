@@ -192,12 +192,21 @@ def _class_structure(data, expected):
     def declared(index):
         return index in classes and not utf8[classes[index]].startswith(b'[')
 
-    _, this, parent, interfaces = struct.unpack_from('>4H', data, pos)
+    access, this, parent, interface_count = struct.unpack_from('>4H', data, pos)
     pos += 8
+    if access & 0x0010 and access & (0x0200 | 0x0400):  # final interface or abstract class
+        return False
     if not declared(this) or utf8[classes[this]] != expected or not declared(parent) or this == parent:
         return False
-    if not all(declared(u2()) for _ in range(interfaces)):
-        return False
+    interfaces = set()
+    for _ in range(interface_count):
+        index = u2()
+        if not declared(index):
+            return False
+        name = utf8[classes[index]]
+        if name in interfaces:
+            return False
+        interfaces.add(name)
 
     names = set()
     descriptors = {}

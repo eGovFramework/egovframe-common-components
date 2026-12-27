@@ -453,11 +453,19 @@ def read_hermes(force=False):
         raise ValueError('Hermes 조회 실패 · 배정을 중단했습니다. 설치 판본과 예약 사본을 다시 대조하세요.') from None
 
 
+def release(task, status='hold'):
+    # Revocation must still work at the last generation. Clearing the active
+    # lease fences that worker; an exhausted task can never be assigned again.
+    task.update(status=status, leaseUntil=0)
+    if task['generation'] < sys.maxsize:
+        task['generation'] += 1
+
+
 def revoke(state, run, reason):
     run.update(approved=False, revision=uuid.uuid4().hex)
     for task in run['tasks']:
-        if task['status'] in ACTIVE + ('waiting','daily'):
-            task.update(status='hold', leaseUntil=0, generation=task['generation'] + 1)
+        if task['status'] in PENDING:
+            release(task)
             event(state, reason, task, run['alerts'])
 
 
@@ -471,7 +479,7 @@ def valid(state, run):
 
 
 def assignable(run, task):
-    return task['status'] in ('waiting', 'hold') and task['attempt'] <= run['retry']
+    return task['status'] in ('waiting', 'hold') and task['attempt'] <= run['retry'] and task['generation'] < sys.maxsize
 
 
 def pending(state):
@@ -535,8 +543,9 @@ def recover(state):
                 projects[identity] = run
         for task in run['tasks']:
             if task['status'] in ACTIVE and task['leaseUntil'] <= now():
-                retry = valid(state, run) and task['attempt'] <= run['retry']
-                task.update(status='waiting' if retry else 'hold', generation=task['generation']+1, leaseUntil=0)
+                release(task)
+                if valid(state, run) and assignable(run, task):
+                    task['status'] = 'waiting'
                 event(state, '작업자 유실 · 권한 회수', task, run['alerts'])
 
 
@@ -578,7 +587,8 @@ def claim(state, capacity):
                 continue
             if not assignable(run, task):
                 task['status'] = 'hold'
-                event(state, '재시도 소진 · 새 계약 필요', task, run['alerts'])
+                reason = '작업 세대 소진' if task['generation'] == sys.maxsize else '재시도 소진'
+                event(state, reason + ' · 새 계약 필요', task, run['alerts'])
                 continue
             if run['spent'] + run['rate'] > run['budget'] - run['reserve']:
                 task['status'] = 'limit'
@@ -963,11 +973,13 @@ def control(state, action, body, *, handoff=False):
             require(task and count(body.get('generation')) and task['generation'] == body['generation'], '이전 세대 작업입니다.')
             if action == 'cancel':
                 require(task['status'] in ACTIVE + ('waiting', 'hold', 'limit','daily'), '취소할 수 없는 상태입니다.')
-                task.update(generation=task['generation']+1, leaseUntil=0, status='cancelled')
+                release(task, 'cancelled')
                 run['cancelled'] += 1
                 event(state, '개별 중지 · 결과 격리', task)
             elif action == 'retry':
                 require(task['status'] in ('cancelled', 'failed', 'hold') and task['attempt'] <= run['retry'], '허용된 재시도 횟수 초과')
+                # Retry and the following claim each consume one generation.
+                require(task['generation'] < sys.maxsize - 1, '작업 세대 소진 · 새 계약 필요')
                 require(authorized(state, run) and head(run['project']) == run['baseSHA'], '계약 승인·기준·만료를 확인하세요.')
                 check_project(state, run)
                 task.update(status='waiting', generation=task['generation']+1)

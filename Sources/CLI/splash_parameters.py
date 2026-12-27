@@ -1,4 +1,5 @@
 """Bounded GGUF directory validation and parameter counts for Splash target tensors."""
+import codecs
 import json
 import math
 from pathlib import Path
@@ -58,6 +59,21 @@ def gguf_parameters(file, size):
         seen.add(value)
         return value
 
+    def validate_string():
+        length, = unpack('Q')
+        chunk = 64 << 10
+        if length <= chunk:
+            read(length).decode('utf-8')
+            return
+        if length > limit - position:
+            raise ValueError('oversized GGUF field')
+        # A code point can span chunks, but never two vocabulary entries.
+        decoder = codecs.getincrementaldecoder('utf-8')()
+        while length > chunk:
+            decoder.decode(read(chunk))
+            length -= chunk
+        decoder.decode(read(length), final=True)
+
     header = read(24)
     order = '>' if header[4] == 0 else '<'
     magic, version, tensors, fields = struct.unpack(order + '4sIQQ', header)
@@ -85,7 +101,7 @@ def gguf_parameters(file, size):
             if strings < 0:
                 raise ValueError('oversized GGUF vocabulary')
             for _ in range(count):
-                skip(unpack('Q')[0])
+                validate_string()
         elif kind < len(widths) and widths[kind]:
             skip(count * widths[kind])
         else:

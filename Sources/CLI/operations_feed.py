@@ -1,5 +1,4 @@
 """Private status, incident and publisher database. All changes use named actions."""
-from datetime import datetime
 import hashlib
 import ipaddress
 import json
@@ -183,40 +182,12 @@ def monitoring_status(db):
     return f'{state} · {check} · {setting(db,"logWorker")}'
 
 
-def observation_time(value):
-    if not isinstance(value,str):
-        return None
-    try:
-        stamp=datetime.fromisoformat(value[:-1]+'+00:00' if value.endswith('Z') else value)
-    except ValueError:
-        return None
-    return stamp if stamp.tzinfo else None
-
-
-def valid_snapshot(data):
-    if (not isinstance(data,dict) or not observation_time(data.get('observed'))
-            or not isinstance(data.get('coverage'),str)):
-        return False
-    for group in (data.get('rows'),data.get('assets',[])):
-        if not isinstance(group,list) or any(
-                not isinstance(row,dict) or type(row.get('warning')) is not bool or
-                not all(isinstance(row.get(key),str) for key in ('id','title','status','detail'))
-                for row in group):
-            return False
-    return True
-
-
 def stored_snapshot(db,role):
     row=db.execute('SELECT observed,data FROM hosts WHERE id=?',(role,)).fetchone()
     if not row:
         return None,None
     observed,raw=row
-    try:
-        data=json.loads(raw)
-    except (TypeError,ValueError,RecursionError):
-        data=None
-    if not valid_snapshot(data) or data['observed']!=observed:
-        return observed,None
+    _,data=service_snapshot.decode_snapshot(observed,raw)
     return observed,data
 
 
@@ -232,15 +203,16 @@ def read_snapshot(db,role):
         data=json.loads(result.stdout)
     else:
         raise ValueError('등록 기기를 선택하세요.')
-    if not valid_snapshot(data):
+    stamp=service_snapshot.validated_observation(data)
+    if stamp is None:
         raise ValueError('기기 상태 관측 형식을 확인하세요.')
     if not db.in_transaction:
         db.execute('BEGIN IMMEDIATE')
     observed,old=stored_snapshot(db,role)
     # A damaged payload cannot supply previous warnings, but its timestamp
     # still guards against replacing the observation with an older probe.
-    last=observation_time(observed)
-    if last and last>=observation_time(data['observed']):
+    last=service_snapshot.observation_time(observed)
+    if last and last>=stamp:
         raise ValueError('이전 시각의 관측입니다. 기기 시간을 확인하세요.')
     previous={r['id']:r for r in old['rows']} if old else {}
     for row in data['rows']:
@@ -253,12 +225,13 @@ def read_snapshot(db,role):
 LOG_CHUNK=1024*1024
 LOG_CHUNKS=4
 LOG_FINGERPRINT=64
+LOG_PREFIX=64*1024
 AUDIT_SIGNAL=re.compile('audit (?:disabled|stopped)|privilege granted|administrator added|감사 중단',re.I)
 
 
 def log_cursor(db,key,status=''):
     # Older cursors recorded format faults only in the visible collector status.
-    cur=dict(discard=False,dropped=0,fp='',backlog=0,malformed=status=='형식 오류')
+    cur=dict(discard=False,dropped=0,fp='',head='',backlog=0,malformed=status=='형식 오류')
     try:
         saved=json.loads(setting(db,'cursor.'+key,'') or '{}')
         if isinstance(saved,dict):
@@ -270,15 +243,21 @@ def log_cursor(db,key,status=''):
     return cur
 
 
-def cursor_fingerprint(fd,key,pos):
-    # Hash only (never store) the min(pos,LOG_FINGERPRINT) bytes that end exactly at the cursor.
-    length=min(pos,LOG_FINGERPRINT)
-    if length<=0:
-        return ''
-    data=os.pread(fd,length,pos-length)
-    if len(data)!=length:
-        return ''
-    return hashlib.sha256(key.encode()+b'\0'+data).hexdigest()
+def cursor_fingerprints(fd,key,pos,full_head=''):
+    # Preserve the old tail digest for upgrades. Cover all earlier bytes up to
+    # a fixed limit, without retaining any log text or sampling past the cursor.
+    def digest(start,length):
+        if not length:
+            return ''
+        data=os.pread(fd,length,start)
+        if len(data)!=length:
+            raise OSError('로그 확인 중 파일 크기가 변경되었습니다.')
+        value=hashlib.sha256(key.encode()+b'\0')
+        value.update(data)
+        return value.hexdigest()
+
+    tail=max(0,pos-LOG_FINGERPRINT)
+    return digest(tail,pos-tail),full_head or digest(0,min(tail,LOG_PREFIX))
 
 
 def audit_signal(record):
@@ -348,11 +327,13 @@ def inspect_log(db,entry):
                 return
             fd=stream.fileno()
             cur=log_cursor(db,key,prior)
-            # Same inode, but the bytes just before our cursor are no longer the ones
-            # we consumed: copytruncate followed by growth past the old size.
-            rewritten=bool(identity and pos>0 and cur['fp'] and
-                           (info.st_size<pos or cursor_fingerprint(fd,key,pos)!=cur['fp']))
-            if not identity or info.st_size<pos or rewritten:
+            # A repeated suffix can hide copytruncate followed by rapid growth.
+            # Tail-only cursors acquire their first prefix without replaying history.
+            reset=not identity or info.st_size<pos
+            if not reset:
+                fp,head=cursor_fingerprints(fd,key,pos)
+                reset=bool((cur['fp'] and fp!=cur['fp']) or (cur['head'] and head!=cur['head']))
+            if reset:
                 if identity:
                     notes.append(('rotation',key,'로그 순환 · 이전 파일의 마지막 구간 확인 필요',False))
                 pos=0
@@ -402,7 +383,11 @@ def inspect_log(db,entry):
             if not seen and not fresh and status=='수집 중':
                 status='레코드 대기'
             identity=current
-            cur['fp']=cursor_fingerprint(fd,key,pos)
+            if reset or pos!=original[1]:
+                # A full prefix already checked on this tick cannot grow on append.
+                full_head=head if not reset and original[1]>=LOG_PREFIX+LOG_FINGERPRINT else ''
+                fp,head=cursor_fingerprints(fd,key,pos,full_head)
+            cur['fp'],cur['head']=fp,head
             cur['backlog']=max(0,os.fstat(fd).st_size-pos)
             put(db,'cursor.'+key,json.dumps(cur))
             put(db,'checked.'+key,str(now))

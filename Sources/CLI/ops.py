@@ -30,6 +30,7 @@ BACKUP_LIMIT = len(FILES) * CONFIG_LIMIT * 6 + 4096
 CASKS = {"ghostty":"Ghostty", "bruno":"Bruno", "dbeaver-community":"DBeaver", "sourcetree":"Sourcetree",
          "proton-mail":"Proton Mail", "proton-pass":"Proton Pass", "proton-drive":"Proton Drive"}
 PROFILES = ("personal","si","public")
+STANDARDS = "maru-standards-v1.json"
 REPOS = ("chezmoi-dotfiles","agent-workbench","maru-workbench")
 APP = HOME / "Applications/MARU WorkBench.app"
 os.umask(0o077)
@@ -152,8 +153,13 @@ def policy_profiles(source,version=1):
         spec = json.loads(source.read_text())
     except (ValueError,RecursionError):
         raise ValueError(error) from None
-    require(isinstance(spec,dict) and spec.get("version")==version and isinstance(spec.get("profiles"),dict),error)
-    return spec["profiles"]
+    require(isinstance(spec,dict) and type(spec.get("version")) is int and spec["version"]==version
+            and isinstance(spec.get("profiles"),dict),error)
+    profiles = spec["profiles"]
+    if source.name==STANDARDS:
+        require(all(isinstance(profile,dict) and _packages(profile.get("required"))
+                    for profile in profiles.values()),error)
+    return profiles
 
 
 def _packages(names):
@@ -188,18 +194,20 @@ def plan(root,key,*,receipts=None):
         require(root.key==key,"설치 프로필을 다시 선택하세요.")
         names = root.names
         bundled = True
-        defaults = w.BASE/"maru-standards-v1.json"
+        defaults = w.BASE/STANDARDS
     else:
         source = root/"docs/maru-install-v1.json"
         bundled = not source.exists() and not source.is_symlink()
         names = _profile(w.BASE/source.name if bundled else source,key)
-        defaults = root/"docs/maru-standards-v1.json"
+        defaults = root/"docs"/STANDARDS
     rows = []
     if not defaults.exists():
         defaults = Path(__file__).resolve().parent/defaults.name
     required = set()
     if defaults.is_file() and not defaults.is_symlink() and defaults.stat().st_size < 8192:
-        required = set(policy_profiles(defaults)[key]["required"])
+        profiles = policy_profiles(defaults)
+        require(key in profiles,"프로필 규격 확인 필요 · "+defaults.name)
+        required = set(profiles[key]["required"])
     mise_pending = False
     for name in names:
         row = _package(root,name,name in required,mise_pending)
@@ -663,8 +671,16 @@ def recovery(current,path):
     return dict(id=match[1],total=len(names),packages=names,versions=versions,missing=missing,skipped=skipped)
 
 
-def batch_status(path,current):
+def _batch_record(path):
     log = _operation_record(path,65536)
+    require(log.get("status") in ("진행 중","중단","완료","일부 성공","실패","되돌림 완료","복구 확인 필요",
+                                  "되돌림 완료 · 필수 도구 유지","복구 확인 필요 · 필수 도구 유지"),
+            "작업 기록 확인 필요 · "+path.name)
+    return log
+
+
+def batch_status(path,current):
+    log = _batch_record(path)
     require(isinstance(log.get("installed"),dict),"설치 기록 확인 필요")
     action = log["action"]
     require(action in ("install","remove"),"작업 유형 확인 필요")
@@ -672,7 +688,7 @@ def batch_status(path,current):
     pending = log["pending"]
     status = log["status"]
     require(log["profile"] in PROFILES and isinstance(completed,list)
-            and isinstance(status,str) and isinstance(pending,str)
+            and isinstance(pending,str)
             and ("finished" not in log or re.fullmatch(r"\d{8}-\d{6}-\d{6}",log["finished"])),
             "작업 항목 확인 필요")
     # Older batches recorded only the completed prefix and the in-flight item.
@@ -789,7 +805,7 @@ def execute(args):
         return apply(profile_root(args[1],changing=True),*args[1:4],args[4:])
     if len(args)==3 and args[0]=="undo" and re.fullmatch(r"\d{8}-\d{6}-\d{6}",args[1]):
         path=STATE/("batch-"+args[1]+".json")
-        log = _operation_record(path,65536)
+        log = _batch_record(path)
         root = profile_root(log["profile"],changing=True)
         current = plan(root,log["profile"])
         require(batch_status(path,current)["undoToken"]==args[2] and digest([path.name,current["token"],log])==args[2],

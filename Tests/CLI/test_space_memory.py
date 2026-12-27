@@ -207,6 +207,42 @@ class Checkpoints(unittest.TestCase):
         self.assertEqual((item['text'],item['choices']), (safe,[safe]))
         self.assertNotIn('synthetic',file.read_text())
 
+    @patch.object(memory.permissions,'predictions_enabled',new=lambda: True)
+    def test_non_list_choices_never_become_characters_or_hide_saved_requests(self):
+        memory.status(self.first,'enable')
+        memory.begin(self.first,'agent','계속할 요청')
+        file,_ = memory._location(self.first)
+        saved = memory.relay.read(file)
+        healthy = saved['items']['agent']
+        other = dict(id='old',agent='other',state='pending',text='다른 요청',at=1)
+        for choices in ('access_token=EXAMPLE',None):
+            with self.subTest(choices=choices):
+                items = dict(agent=healthy,other=dict(other,choices=choices))
+                memory.relay.store(file,dict(saved,items=items))
+                self.assertEqual(memory.status(self.first)['items'],[healthy,other])
+                self.assertEqual(memory.relay.read(file)['items'],dict(agent=healthy,other=other))
+
+    def test_unreadable_neighbors_do_not_hide_or_replace_healthy_memory_or_block_disable(self):
+        other = dict(id='old',agent='other',state='pending',text='다른 요청')
+        for broken in (None,{},dict(other,at='yesterday'),dict(other,at=True)):
+            with self.subTest(broken=broken):
+                memory.status(self.first,'enable')
+                memory.begin(self.first,'agent','이어서 진행')
+                file,_ = memory._location(self.first)
+                data = memory.relay.read(file)
+                healthy = data['items']['agent']
+                data['items']['other'] = broken
+                memory.relay.store(file,data)
+                original = file.read_bytes()
+                self.assertEqual(memory.status(self.first)['items'],[healthy])
+                self.assertEqual(file.read_bytes(),original)
+                memory.begin(self.first,'new','새 요청')
+                saved = memory.relay.read(file)
+                self.assertEqual(saved['items']['agent'],healthy)
+                self.assertEqual(saved['items']['other'],broken)
+                self.assertFalse(memory.status(self.first,'disable')['enabled'])
+                self.assertFalse(file.exists())
+
     def legacy_history(self):
         memory.status(self.first,'enable')
         memory.begin(self.first,'a','유지할 작업')

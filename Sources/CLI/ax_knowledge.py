@@ -9,7 +9,7 @@ import tempfile
 import unicodedata
 import xml.etree.ElementTree as ET
 import ax_fleet
-from doc_evidence import MARKDOWN, REQ, is_adr_index, korean_literals, markdown_lines
+from doc_evidence import KOREAN_CREDENTIALS, MARKDOWN, REQ, is_adr_index, markdown_lines
 import network
 import ops
 import portfolio
@@ -19,7 +19,7 @@ from workbench import require
 ROOT = ops.ROOT/"handover"
 SKIP = {".git","node_modules","vendor","build",".venv",".gradle","dist","coverage"}
 SENSITIVE = re.compile(r"(?i)password|passwd|secret|api.?key|(?:access|refresh)?.?token|authorization|private key|bearer |"
-                       +korean_literals("비밀번호 비밀키")+
+                       +KOREAN_CREDENTIALS+
                        r"|gh[pousr]_|github_pat_|sk-[a-z0-9_-]{12}|AKIA[A-Z0-9]{16}|://[^/\s]+:[^/\s]+@|-----BEGIN|\.env\b")
 
 

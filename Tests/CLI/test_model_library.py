@@ -98,6 +98,31 @@ class ModelLibrary(unittest.TestCase):
                 self.assertEqual(source.read_bytes(),data)
                 self.assertFalse((self.root/'models'/target).exists())
 
+    def test_import_rejects_invalid_utf8_in_metadata_strings_and_vocabulary(self):
+        source=self.root/'text.gguf'
+        target=library.LOCAL_GROUP
+        def string(value):
+            return struct.pack('<Q',len(value))+value
+        def model(key,values):
+            field=struct.pack('<I',8) if len(values)==1 else struct.pack('<IIQ',9,8,len(values))
+            header=(struct.pack('<4sIQQ',b'GGUF',3,1,1)+string(key)+field+b''.join(map(string,values))
+                    +struct.pack('<Q1sIQIQ',1,b'x',1,24,0,0))
+            return header+bytes(-len(header)%32+96)
+        for data in (model(b'general.architecture',[b'\xff']),
+                     model(b'tokenizer.ggml.tokens',[b'one',b'\xff']),
+                     model(b'tokenizer.ggml.tokens',[b'\xed\x95',b'\x9c']),
+                     model(b'general.description',[b'a'*65536+b'\xe2\x82'])):
+            source.write_bytes(data)
+            with self.assertRaisesRegex(ValueError,'GGUF'):
+                self.request('import',target,path=str(source))
+            self.assertEqual(source.read_bytes(),data)
+            self.assertFalse((self.root/'models'/target).exists())
+        data=model(b'tokenizer.ggml.tokens',[b'',b'a'*65535+'한'.encode(),'글'.encode()])
+        source.write_bytes(data)
+        result=self.request('import',target,path=str(source))
+        self.assertEqual([m['bytes'] for m in result['models']],[len(data)])
+        self.assertEqual((self.root/'models'/target/source.name).read_bytes(),data)
+
     def test_import_validates_big_endian_quantized_blocks_with_custom_alignment(self):
         source=self.root/'quantized.gguf'
         key=b'general.alignment'

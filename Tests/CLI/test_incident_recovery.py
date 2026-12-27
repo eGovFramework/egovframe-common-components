@@ -141,6 +141,30 @@ class CauseReport(Recovery):
         when=int(datetime.datetime(2026,1,2,tzinfo=datetime.timezone.utc).timestamp())
         self.assertEqual(when,by['service.local']['observedAt'])
 
+    def test_damaged_hosts_do_not_hide_adjacent_observations_or_create_incidents(self):
+        stamp='2026-10-01T00:00:00+00:00'
+        row=dict(id='gui/task',title='task',status='직전 오류',warning=True,detail='')
+        snap=dict(observed=stamp,coverage='제한',rows=[row])
+        for role,observed in (('brain',stamp),('local','2026-10-01T00:00:00Z')):
+            self.db.execute('INSERT INTO hosts VALUES(?,?,?)',(role,observed,json.dumps(dict(snap,observed=observed))))
+        when=int(datetime.datetime(2026,10,1,tzinfo=datetime.timezone.utc).timestamp())
+        damaged={
+            'null':None,
+            'nested':'['*1500+']'*1500,
+            'warning':json.dumps(dict(snap,rows=[dict(row,warning='false',status='정상')])),
+            'assets':json.dumps(dict(snap,assets=[dict(row,id='방화벽',warning=1)])),
+            'detail':json.dumps(dict(snap,rows=[dict(row,detail=[])])),
+            'mismatch':json.dumps(dict(snap,observed='2026-10-02T00:00:00Z')),
+        }
+        for case,raw in damaged.items():
+            self.db.execute('INSERT OR REPLACE INTO hosts VALUES(?,?,?)',('home',stamp,raw))
+            for action in ('incident-report','recovery-export'):
+                with self.subTest(case=case,action=action):
+                    result=op.dispatch(self.db,action,{})
+                    report=json.loads(result['text'])['report'] if action=='recovery-export' else result
+                    self.assertEqual({'service.brain':when,'service.local':when},
+                                     {cause['id']:cause['observedAt'] for cause in report['causes']})
+
     def test_export_is_redacted_and_read_only(self):
         self.log('c1','audit',NOW-700,'접근 제한·연결 끊김',NOW-500)
         path=Path(self.temp.name)/'private-name'/'secret.log'

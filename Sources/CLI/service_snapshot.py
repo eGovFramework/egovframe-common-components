@@ -10,6 +10,43 @@ import subprocess
 from xml.parsers.expat import ExpatError
 
 
+def observation_time(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.datetime.fromisoformat(value[:-1] + '+00:00' if value.endswith('Z') else value)
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else None
+
+
+def validated_observation(data):
+    """Return the observation time only for a complete, well-typed snapshot."""
+    if not isinstance(data, dict) or not isinstance(data.get('coverage'), str):
+        return None
+    stamp = observation_time(data.get('observed'))
+    if stamp is None:
+        return None
+    for group in (data.get('rows'), data.get('assets', [])):
+        if not isinstance(group, list) or any(
+                not isinstance(row, dict) or type(row.get('warning')) is not bool or
+                not all(isinstance(row.get(key), str) for key in ('id', 'title', 'status', 'detail'))
+                for row in group):
+            return None
+    return stamp
+
+
+def decode_snapshot(observed, raw):
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        return None, None
+    stamp = validated_observation(data)
+    if stamp is None or data['observed'] != observed:
+        return None, None
+    return stamp, data
+
+
 def command(*args):
     # A successful empty Lima listing is distinct from a failed probe.
     try:
@@ -88,6 +125,7 @@ def service(name, domain, output, triggers):
     # Only inspect top-level launchd fields, never arguments or environment.
     fields = {}
     for key, value in re.findall(r'^\t(state|last exit code|last terminating signal|runs) = ([^\r\n]+)\r?$', output or '', re.M):
+        value = value.strip()
         if fields.setdefault(key, value) != value:
             fields[key] = '확인 제한'
     state = fields.get('state')

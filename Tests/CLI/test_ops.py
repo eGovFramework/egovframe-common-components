@@ -258,6 +258,34 @@ class OperationTests(unittest.TestCase):
                 self.assertEqual(result['token'],'')
                 self.assertEqual(result['errors'],['프로필 규격 확인 필요 · '+file.name])
 
+    def test_install_and_standards_versions_must_be_json_integers(self):
+        standards = self.spec.with_name("maru-standards-v1.json")
+        standards.write_text(json.dumps(dict(version=1,profiles={"personal":{"required":["uv"]}})))
+        with patch.object(o,"profile_root",return_value=self.root), patch.object(o,"REPOS",()):
+            for file in (self.spec,standards):
+                spec = json.loads(file.read_text())
+                for version in (True,1.0):
+                    with self.subTest(file=file.name,version=version):
+                        file.write_text(json.dumps(dict(spec,version=version)))
+                        result = o.dispatch(["plan","personal"])
+                        self.assertEqual((result["rows"],result["token"]),([],""))
+                        self.assertEqual(result["errors"],["프로필 규격 확인 필요 · "+file.name])
+                file.write_text(json.dumps(spec))
+            result = o.dispatch(["plan","personal"])
+        self.assertTrue(result["token"])
+        self.assertEqual([row["id"] for row in result["rows"] if row["suggested"]],["uv"])
+
+    def test_missing_or_malformed_required_packages_identify_the_standards_file(self):
+        standards = self.spec.with_name("maru-standards-v1.json")
+        for profiles in ({}, {"personal":{}}, {"personal":{"required":"uv"}},
+                         {"personal":{"required":["uv","uv"]}}, {"personal":{"required":[{}]}}):
+            with self.subTest(profiles=profiles), patch.object(o,"profile_root",return_value=self.root), \
+                    patch.object(o,"REPOS",()):
+                standards.write_text(json.dumps(dict(version=1,profiles=profiles)))
+                result = o.dispatch(["plan","personal"])
+                self.assertEqual((result["rows"],result["token"]),([],""))
+                self.assertEqual(result["errors"],["프로필 규격 확인 필요 · "+standards.name])
+
     def test_deeply_nested_records_do_not_hide_the_plan_or_valid_history(self):
         ident = '20261220-100000-000001'
         broken = [f'selection-public-20261220-100000-{i:06d}.json' for i in range(1,6)]
@@ -298,6 +326,29 @@ class OperationTests(unittest.TestCase):
             result = o.dispatch(['plan','personal'])
         self.assertEqual(result['batches'],[])
         self.assertCountEqual(result['errors'],['작업 기록 확인 필요 · '+name for name in files])
+
+    def test_unknown_batch_status_blocks_undo_without_hiding_older_recovery(self):
+        ident = "20261220-100000-000003"
+        path = o.STATE/f"batch-{ident}.json"
+        o.w.receipt("uv").write_text("installed")
+        log = dict(profile="personal",action="install",status="BROKEN",completed=["git","uv"],
+                   pending="",installed={"uv":o.receipt_id("uv")})
+        o.save(path,log)
+        o.save(o.STATE/"batch-20261220-100000-000002.json",dict(log,status="복구 확인 필요 · 필수 도구 유지"))
+        o.save(o.STATE/"batch-20261220-100000-000001.json",dict(log,status="되돌림 완료 · 필수 도구 유지",installed={}))
+        with patch.object(o,"profile_root",return_value=self.root), patch.object(o,"REPOS",()), \
+                patch.object(o.w,"inspect",return_value=dict(status="MARU 관리")), patch.object(o,"change") as change:
+            self.spec.write_text(json.dumps(dict(version=1,profiles={"personal":["uv"]})))
+            result = o.dispatch(["plan","personal"])
+            self.assertTrue(result["token"])
+            self.assertEqual(result["errors"],["작업 기록 확인 필요 · "+path.name])
+            self.assertEqual([(b["status"],b["undo"]) for b in result["batches"]],
+                             [("복구 확인 필요 · 필수 도구 유지",True),("되돌림 완료 · 필수 도구 유지",False)])
+            token = o.digest([path.name,result["token"],log])
+            with self.assertRaisesRegex(ValueError,"작업 기록 확인 필요"):
+                o.execute(["undo",ident,token])
+            change.assert_not_called()
+        self.assertEqual(json.loads(path.read_text()),log)
 
     def test_batch_retry_ownership(self):
         path = o.STATE/"batch-id.json"

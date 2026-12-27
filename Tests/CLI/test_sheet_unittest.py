@@ -225,6 +225,37 @@ class SheetUnittestTests(unittest.TestCase):
                 ''')
                 self.invoke(1, (3, 1, 0))
 
+    def test_overlap_keeps_parameters_on_reloaded_and_standard_cases(self):
+        self.put('tests/test_price_test.py', '''
+            import unittest
+            class Price(unittest.TestCase):
+                def test_price(self): self.assertEqual(self.price, 1)
+            def load_tests(loader, tests, pattern):
+                case, = loader.loadTestsFromTestCase(Price)
+                case.price = 1 if pattern == 'test*.py' else 2
+                return unittest.TestSuite([case])
+        ''')
+        self.put('tests/test_fee_test.py', '''
+            import unittest
+            class Fee(unittest.TestCase):
+                __slots__ = ('fee',)
+                def test_fee(self): self.assertEqual(self.fee, 1)
+            def load_tests(loader, tests, pattern):
+                group, = tests
+                case, = group
+                case.fee = 1 if pattern == 'test*.py' else 2
+                return tests
+        ''')
+        for order in [('test*.py', '*_test.py'), ('*_test.py', 'test*.py')]:
+            with self.subTest(order=order):
+                self.put('tests/__init__.py', f'''
+                    def load_tests(loader, tests, pattern):
+                        for glob in {order!r}:
+                            tests.addTests(loader.discover('tests', pattern=glob, top_level_dir='.'))
+                        return tests
+                ''')
+                self.invoke(1, (2, 2, 0))
+
     def test_overlapping_patterns_report_a_module_skip_or_import_error_once(self):
         self.put('tests/__init__.py', '''
             def load_tests(loader, tests, pattern):

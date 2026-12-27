@@ -37,7 +37,8 @@ def load():
             data = json.load(f, object_pairs_hook=unique_object)
     except FileNotFoundError:
         return {}
-    if not isinstance(data, dict) or data.get('version') != 1 or not isinstance(data.get('rules'), dict):
+    if (not isinstance(data, dict) or type(data.get('version')) is not int or data['version'] != 1
+            or not isinstance(data.get('rules'), dict)):
         raise ValueError('Invalid model access settings')
     for selector, rule in data['rules'].items():
         _validate(selector, rule)

@@ -37,7 +37,7 @@ def selected(path, create=False):
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW if create else READ
         child = os.open(parts[-1], flags, 0o600, dir_fd=fd)
         try:
-            yield child
+            yield child, fd
         finally:
             os.close(child)
     finally:
@@ -94,12 +94,36 @@ def checksum(fd, info):
     return digest.hexdigest()
 
 
+def manifest_entry(parts, name):
+    # Prefer the exact directory entry on case- or normalization-sensitive volumes.
+    if name in parts:
+        return name
+    normalized = key(name)
+    lower = normalized.lower()
+    folded = normalized.casefold()
+    alias = None
+    rank = 0
+    for part in parts:
+        candidate = key(part)
+        if candidate == normalized:
+            return part
+        # Full folding can conflate separate entries such as MASS and Maß.
+        if candidate.casefold() == folded:
+            priority = 2 if candidate.lower() == lower else 1
+            if priority > rank:
+                alias, rank = part, priority
+            elif priority == rank:
+                alias = None
+    return alias
+
+
 def scan(path, manifest=None, single=False, expected=None):
     baseline = {}
     excluded = None
     if manifest:
-        with selected(manifest) as fd:
+        with selected(manifest) as (fd, parent):
             excluded = os.fstat(fd)
+            manifest_dir = os.fstat(parent)
             if not stat.S_ISREG(excluded.st_mode):
                 raise ValueError('일반 목록 파일을 선택하세요.')
             with os.fdopen(fd, 'rb', closefd=False) as stream:
@@ -110,28 +134,30 @@ def scan(path, manifest=None, single=False, expected=None):
     current = {}
     skipped = 0
 
-    def collect(fd, name):
+    def collect(fd, name, selected_entry):
         nonlocal skipped
         info = os.fstat(fd)
         if stat.S_ISDIR(info.st_mode):
-            for part in os.listdir(fd):
+            parts = os.listdir(fd)
+            omit = None
+            if excluded is not None and os.path.samestat(info, manifest_dir):
+                omit = manifest_entry(parts, os.path.basename(manifest))
+            for part in parts:
                 entry = os.stat(part, dir_fd=fd, follow_symlinks=False)
                 if not (stat.S_ISDIR(entry.st_mode) or stat.S_ISREG(entry.st_mode)):
                     skipped += 1
                     continue
                 child = os.open(part, READ, dir_fd=fd)
                 try:
-                    collect(child, name + '/' + part if name else part)
+                    collect(child, name + '/' + part if name else part, part == omit)
                 finally:
                     os.close(child)
-        elif not (excluded is not None and os.path.samestat(info, excluded)
-                  and (not folder or info.st_nlink == 1 or
-                       key(os.path.abspath(os.path.join(path, name))).casefold() == key(os.path.abspath(manifest)).casefold())):
+        elif not (selected_entry and os.path.samestat(info, excluded)):
             if key(name) in current:
                 raise ValueError('유니코드 정규화 후 중복되는 파일명이 있습니다.')
             current[key(name)] = (name, checksum(fd, info))
 
-    with selected(path) as fd:
+    with selected(path) as (fd, _):
         folder = stat.S_ISDIR(os.fstat(fd).st_mode)
         if folder and single:
             raise ValueError('단일 파일을 선택하세요.')
@@ -140,7 +166,7 @@ def scan(path, manifest=None, single=False, expected=None):
             if not re.fullmatch('[0-9a-fA-F]{64}', expected):
                 raise ValueError('SHA-256은 64자리 16진수입니다.')
             baseline[key(filename)] = (filename, expected.lower())
-        collect(fd, '' if folder else filename)
+        collect(fd, '' if folder else filename, excluded is not None and not folder)
     if not folder and not current:
         raise ValueError('목록 자체는 검사 대상으로 사용할 수 없습니다.')
     if manifest:
@@ -167,7 +193,7 @@ def save(path, data):
     if os.path.basename(path) != 'SHA256SUMS' and not path.lower().endswith('.txt'):
         raise ValueError('TXT 파일로 저장하세요.')
     items = parse(data, crlf=False)
-    with selected(path, create=True) as fd, os.fdopen(fd, 'wb', closefd=False) as stream:
+    with selected(path, create=True) as (fd, _), os.fdopen(fd, 'wb', closefd=False) as stream:
         for name, digest in items.values():
             stream.write(format_line(name, digest).encode('utf-8'))
 

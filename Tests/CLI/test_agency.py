@@ -90,6 +90,7 @@ class AgencyTests(unittest.TestCase):
             ('xlsx', xlsx, {'기관': 123}, strings),
             ('hwpx', hwpx, {}, required),
             ('txt', text, {'기관': ' \t'}, required),
+            ('txt', text, {'기관': 'a\x00b'}, '안전하게 채울 수 없는 서식입니다. 원본을 유지하고 외부 편집기에서 검토하세요.'),
             ('hwpx', split, {'기관': '기관명'}, '한 글자 영역 안에 {{필드명}}을 넣으세요. 분할된 필드는 지원하지 않습니다.'),
         ]:
             with self.subTest(ext=ext, values=values):
@@ -97,6 +98,16 @@ class AgencyTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, '')
                 self.assertEqual(result.stderr.strip(), message)
+
+    def test_text_forms_reject_invalid_output_across_field_boundaries(self):
+        for ext in ('txt', 'md'):
+            with self.subTest(ext=ext):
+                with self.assertRaises(ValueError):
+                    render(b'{{a}}{{b}}', ext, {'a': 'x{', 'b': '{y'})
+                with self.assertRaises(ValueError):
+                    render(b'{{a}}', ext, {'a': 'a\x00b'})
+                result = render(b'{{a}}', ext, {'a': '첫 줄\r\n둘째 줄\t{값}'})
+                self.assertEqual(b64decode(result['data']).decode(), '첫 줄\r\n둘째 줄\t{값}')
 
     def test_only_named_runs_change(self):
         for ext, path in [('hwpx', 'Contents/section0.xml'), ('docx', 'word/document.xml'), ('xlsx', 'xl/sharedStrings.xml')]:
@@ -299,6 +310,28 @@ class AgencyTests(unittest.TestCase):
         self.assertEqual(row['sections'], ['관리자 › 시작'])
         self.assertEqual(row['parts'][0]['procedures'], ['새 화면 확인'])
 
+    def test_impact_keeps_only_visible_steps_across_markdown_containers_and_line_endings(self):
+        raw = b':000000 100644 000 def A\0README.md\0'
+        lines = ['# 시작', '    1. 비공개 예산 확인', '<!--', '# 비공개', '1. 내부 확인', '-->',
+                 '1. 환경 선택', '', '> 1. 화면 확인', '> ~~~', '> 1. 숨긴 명령 실행', '> ~~~',
+                 '', '- 준비', '  1) 도구 설치', '', '~~~', '1. 예제 실행', '~~~', '2. 실행']
+        for newline in ('\n', '\r\n', '\r'):
+            with self.subTest(newline=newline):
+                row = impact(raw, lambda *args: newline.join(lines).encode(), 'before', 'after')[0]
+                self.assertEqual(row['sections'], ['시작'])
+                self.assertEqual(row['parts'][0]['procedures'], ['환경 선택', '화면 확인', '도구 설치', '실행'])
+
+    def test_adding_a_heading_does_not_change_the_previous_section(self):
+        raw = b':100644 100644 abc def M\0README.md\0'
+        before = '# 시작\r1. 환경 선택\r'
+        after = '# 시작\n1. 환경 선택\n# 설정\n1. 도구 설치\n'
+
+        def lookup(*args):
+            return (before if args[-1].startswith('before:') else after).encode()
+
+        row = impact(raw, lookup, 'before', 'after')[0]
+        self.assertEqual(row['sections'], ['설정'])
+
     def test_changed_headings_keep_independent_evidence_and_never_import_fenced_steps(self):
         raw = b':100644 100644 abc def M\0README.md\0'
         versions = {
@@ -316,6 +349,7 @@ class AgencyTests(unittest.TestCase):
         self.assertEqual(first['설치'], second['설치'])
         self.assertEqual(first['설치']['procedures'], ['파일 확인'])
         self.assertNotIn('코드', first)
+        self.assertEqual(first['시작']['procedures'], ['설치 화면 실행'])
         self.assertNotIn('비공개', str(first))
         self.assertNotEqual(first['시작']['fingerprint'], second['시작']['fingerprint'])
         self.assertEqual(second['시작']['procedures'], ['설정 화면 실행'])

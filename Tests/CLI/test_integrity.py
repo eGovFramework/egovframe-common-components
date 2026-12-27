@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 import integrity
@@ -76,16 +77,70 @@ class IntegrityTests(unittest.TestCase):
         rows = integrity.scan(str(self.root), str(manifest))['rows']
         self.assertEqual([(r['path'],r['status']) for r in rows], [('a','정상'),('b\r','정상')])
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS system aliases')
+    def test_manifest_hardlink_across_tmp_aliases(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            alias = Path(directory)
+            physical = Path('/private/tmp') / alias.name
+            (alias / 'a').touch()
+            manifest = alias / 'SHA256SUMS'
+            manifest.write_text(hashlib.sha256(b'').hexdigest() + '  a\r\n', encoding='utf-8')
+            os.link(manifest, alias / 'extra')
+            for root, source in ((physical, alias), (alias, physical)):
+                with self.subTest(root=root):
+                    rows = integrity.scan(str(root), str(source / manifest.name))['rows']
+                    self.assertEqual([(r['path'], r['status']) for r in rows], [('a', '정상'), ('extra', '추가')])
+
     def test_manifest_alias_excluded_but_unrelated_hardlink_is_scanned(self):
         (self.root / 'a').touch()
         manifest = self.root / 'SHA256SUMS'
         manifest.write_bytes(integrity.scan(str(self.root))['text'].encode())
         alias = self.root / 'sha256sums'
-        if not alias.exists():
+        distinct = not alias.exists()
+        if distinct:
             os.link(manifest, alias)
         os.link(manifest, self.root / 'copy')
-        rows = integrity.scan(str(self.root), str(alias))['rows']
-        self.assertEqual([(r['path'],r['status']) for r in rows], [('a','정상'),('copy','추가')])
+        nested = self.root / 'nested'
+        nested.mkdir()
+        os.link(manifest, nested / manifest.name)
+        (self.root / 'other').write_bytes(manifest.read_bytes())
+        for source, other in ((alias, manifest), (manifest, alias)):
+            with self.subTest(source=source):
+                rows = integrity.scan(str(self.root), str(source))['rows']
+                expected = {'a': '정상', 'copy': '추가', 'nested/SHA256SUMS': '추가', 'other': '추가'}
+                if distinct:
+                    expected[other.name] = '추가'
+                self.assertEqual({r['path']: r['status'] for r in rows}, expected)
+
+    def test_case_alias_does_not_hide_distinct_casefold_match(self):
+        (self.root / 'a').touch()
+        manifest = self.root / 'MASS.txt'
+        manifest.write_bytes(integrity.scan(str(self.root))['text'].encode())
+        other = self.root / 'Maß.txt'
+        if other.exists():
+            self.skipTest('Filesystem treats ß and SS as the same name')
+        os.link(manifest, other)
+        alias = self.root / 'mass.txt'
+        source = alias if alias.exists() else manifest
+        rows = integrity.scan(str(self.root), str(source))['rows']
+        self.assertEqual({r['path']: r['status'] for r in rows}, {'a': '정상', 'Maß.txt': '추가'})
+
+    def test_manifest_normalized_name_distinguishes_hardlinks(self):
+        (self.root / 'a').touch()
+        nfc = self.root / '목록.txt'
+        nfd = self.root / unicodedata.normalize('NFD', nfc.name)
+        nfc.write_bytes(integrity.scan(str(self.root))['text'].encode())
+        distinct = not nfd.exists()
+        if distinct:
+            os.link(nfc, nfd)
+        os.link(nfc, self.root / 'extra')
+        for source, other in ((nfc, nfd), (nfd, nfc)):
+            with self.subTest(source=source):
+                rows = integrity.scan(str(self.root), str(source))['rows']
+                expected = {'a': '정상', 'extra': '추가'}
+                if distinct:
+                    expected[other.name] = '추가'
+                self.assertEqual({r['path']: r['status'] for r in rows}, expected)
 
     def test_invalid_paths_and_duplicates(self):
         digest = 'a' * 64 + '  '

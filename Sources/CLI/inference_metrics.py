@@ -18,6 +18,29 @@ def _id(value):
         return value
 
 
+def model_identities(items):
+    """Map each ID to its provider and Splash root; conflicting rows stay ambiguous."""
+    identities = {}
+    for item in items:
+        item = _object(item)
+        model = _id(item.get('id'))
+        if not model:
+            continue
+        owner = item.get('owned_by')
+        owner = owner.lower() if isinstance(owner, str) and len(owner) <= 32 else ''
+        root = _id(item.get('root', model)) if owner == 'splash' else None
+        identity = owner, root
+        if identities.setdefault(model, identity) != identity:
+            identities[model] = None
+    return identities
+
+
+def splash_group(identities, model):
+    identity = identities.get(model)
+    if identity and identity[0] == 'splash' and identities.get(identity[1]) == identity:
+        return identity
+
+
 def _positive(value):
     if type(value) is int and 0 < value <= _MAX:
         return value
@@ -96,12 +119,12 @@ def _counter(value):
         return value
 
 
-def _splash(result, models, roots, status, base):
+def _splash(result, models, identities, status, base):
     # Splash may announce an alias first. /status always names the loaded
     # model; only IDs in its explicit /v1/models root group share the engine.
     model = _id(_object(status.get('instance')).get('model'))
-    root = roots.get(model)
-    if not root or roots.get(root) != root or not any(roots.get(name) == root for name in models):
+    group = splash_group(identities, model)
+    if not group or not any(identities.get(name) == group for name in models):
         return
     if _object(status.get('transport')).get('status_stale') is True:
         return
@@ -118,7 +141,7 @@ def _splash(result, models, roots, status, base):
     quant = _quant(variant) if repo.count('/') == 1 else None
     params = splash_parameters.lookup(model) if base == 'http://127.0.0.1:8000/v1' else None
     for name in models:
-        if roots.get(name) == root:
+        if identities.get(name) == group:
             _update(result, name, 'Splash', loaded=not released if type(released) is bool else None,
                     parameters=_parameters(params), quantization=quant,
                     memory=_positive(_object(status.get('memory_actual')).get('current_bytes')),
@@ -234,7 +257,7 @@ def collect(models, items, get, *, base=None):
         return {}
     result = {}
     owners = set()
-    splash = {}
+    identities = model_identities(items)
     llama = False
     for item in items:
         item = _object(item)
@@ -242,23 +265,21 @@ def collect(models, items, get, *, base=None):
         if isinstance(owner, str) and len(owner) <= 32:
             owners.add(owner.lower())
         model = _id(item.get('id'))
-        if model and isinstance(owner, str) and owner.lower() == 'splash':
-            splash[model] = _id(item.get('root', model))
-        if model not in models:
+        if model not in models or not identities.get(model):
             continue
         meta = _object(item.get('meta'))
         llama |= bool(_positive(meta.get('n_params')))
         source = 'llama.cpp' if 'n_params' in meta else 'OpenAI API'
-        _update(result, model, 'Splash' if model in splash else source,
+        _update(result, model, 'Splash' if identities[model][0] == 'splash' else source,
                 parameters=_parameters(meta.get('n_params')) or _parameters(item.get('parameters')),
                 context=_positive(item.get('max_model_len')) or _positive(meta.get('n_ctx'))
                 or _positive(item.get('context_length')) or _positive(meta.get('n_ctx_train')),
                 quantization=_quant(meta.get('quantization')) or _quant(item.get('quantization'))
                 or _llama_quant(meta.get('ftype')))
 
-    if splash:
-        if not models.isdisjoint(splash):
-            _splash(result, models, splash, _object(get('/status')), base)
+    if 'splash' in owners:
+        if any(splash_group(identities, model) for model in models):
+            _splash(result, models, identities, _object(get('/status')), base)
         return result
 
     # Identify known backends without probing unrelated routes. Generic OpenAI

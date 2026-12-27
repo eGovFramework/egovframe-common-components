@@ -50,8 +50,9 @@ def korean_literals(words):
     return '|'.join(''.join(syllable(c) for c in word) for word in words.split())
 
 
+KOREAN_CREDENTIALS = korean_literals('비밀번호 암호 비밀키 인증키')
 SENSITIVE = re.compile(r'password|passwd|pwd\b|secret|api[ _-]?key|token|credential|authorization|bearer|private[ _-]?key|cookie|sessionid|'
-                       +korean_literals('비밀번호 암호 비밀키 인증키')+
+                       +KOREAN_CREDENTIALS+
                        r'|gh[pousr]_|github_pat_|sk-|AKIA|AIza|[a-z0-9_+-]{32}|\d{3}[- ]?\d{3,4}[- ]?\d{4}|\d{6}-?\d{7}|://|www\.|@', re.I)
 # Keep the ID separate from Korean particles, but require a boundary after both.
 REQ = re.compile(r'\b((?:REQ|SFR|NFR|FUN)-[0-9]{1,6})'

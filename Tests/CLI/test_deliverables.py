@@ -43,6 +43,27 @@ class Documents(unittest.TestCase):
                 self.assertEqual(self.call('search',question=query)['text'],f'README.md:2 · {source} 원문')
                 self.assertEqual(self.call('search',question='다른검색어')['text'],'검색 결과 없음')
 
+    def test_search_and_ai_excerpts_hide_korean_credentials(self):
+        with patch.object(d.knowledge,'brain',return_value={'brain':'mini','model':'base'}):
+            for form in ('NFC','NFD'):
+                with self.subTest(form=form):
+                    private = unicodedata.normalize(form,'REQ-611 인증키=EXAMPLE_ALPHA\nREQ-612 암호: EXAMPLE_GAMMA')
+                    self.readme.write_text('EXAMPLE 공개\n'+private)
+                    self.assertEqual(self.call('search',question='EXAMPLE')['text'],'README.md:1 · EXAMPLE 공개')
+                    prompt = self.call('ai',mode='질의',question='EXAMPLE')['text']
+                    self.assertIn('README.md:1 · EXAMPLE 공개',prompt)
+                    self.assertNotIn('EXAMPLE_ALPHA',prompt)
+                    self.assertNotIn('EXAMPLE_GAMMA',prompt)
+                    for title in private.splitlines():
+                        with self.assertRaisesRegex(ValueError,'ADR 제목'):
+                            self.call('adr',version='missing',title=title)
+                        with self.assertRaisesRegex(ValueError,'기밀'):
+                            self.call('ai',mode='질의',question='EXAMPLE '+title)
+                        self.readme.write_text(title)
+                        with self.assertRaisesRegex(ValueError,'기밀'):
+                            self.call('ai',mode='검토',path='README.md')
+                        self.readme.write_text('EXAMPLE 공개')
+
     def test_decomposed_requirements_keep_original_quotes_without_sensitive_titles(self):
         quote = unicodedata.normalize('NFD','REQ-124를 검토')
         secret = unicodedata.normalize('NFD','비밀번호')

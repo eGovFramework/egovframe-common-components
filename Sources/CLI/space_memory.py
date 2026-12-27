@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import sys
 import time
 import unicodedata
 
@@ -24,13 +25,27 @@ def _safe(text):
     return not contains_private(text,_PRIVATE)
 
 
+def _usable(agent,item):
+    if not isinstance(item,dict):
+        return False
+    at = item.get('at')
+    return (item.get('agent')==agent and isinstance(item.get('id'),str) and item['id']
+            and isinstance(item.get('text'),str) and type(at) in (int,float) and 0<=at<=sys.maxsize
+            and (item.get('state')=='pending' or (item.get('state')=='next' and isinstance(item.get('topic'),str))))
+
+
 def _filter_legacy(data):
     # Older checkpoints may contain decomposed secrets, including learned offers.
     for agent,item in list(data['items'].items()):
         if not _safe(item['text']):
             del data['items'][agent]
         elif 'choices' in item:
-            item['choices'] = [choice for choice in item['choices'] if _safe(choice)]
+            choices = item['choices']
+            if isinstance(choices,list):
+                item['choices'] = [choice for choice in choices if _safe(choice)]
+            else:
+                # A string is one malformed field, not a list of safe characters.
+                del item['choices']
     data['history'] = {key:text for key,text in data['history'].items() if _safe(text)}
 
 
@@ -112,7 +127,13 @@ def _record(path,enable=False,check=None):
         file,records = _records(files,identity,revisions)
         data = records.get(file)
         before = None
+        hidden = {}
         if data is not None:
+            # Isolate unreadable entries without treating a partial view as a repair.
+            items = data['items']
+            for agent,item in list(items.items()):
+                if not _usable(agent,item):
+                    hidden[agent] = items.pop(agent)
             # Commit redaction with the operation, never before its approval.
             before = repr(data)
             _filter_legacy(data)
@@ -135,6 +156,8 @@ def _record(path,enable=False,check=None):
                     other.unlink()
             file.unlink()
         else:
+            for agent,item in hidden.items():
+                data['items'].setdefault(agent,item)
             relay.store(file,data)
 
 

@@ -14,7 +14,7 @@ from xml.sax.saxutils import escape
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from doc_evidence import SENSITIVE, label
+from doc_evidence import SENSITIVE, label, markdown_lines
 from doc_export import check_excel_cell, excel_literal
 
 LIMIT = 8 * 1024 * 1024
@@ -59,33 +59,39 @@ def changes(project, base, target, scope=''):
 def headings(content):
     """Keep source blocks local. A heading inside a code sample is not a procedure."""
     blocks = {}
-    key = fence = None
-    lines, parents = [], []
-    for line in io.StringIO(content.decode('utf-8', 'replace'), newline=''):
-        marker = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
-        if marker:
-            if not fence:
-                fence = marker[1]
-            elif marker[1].startswith(fence) and not line[marker.end():].strip():
-                fence = None
-        title = None if fence else re.match(r'^#{1,6} +([^\n]+)', line)
+    key = None
+    parents = []
+    lines = re.split(r'\r\n?|\n', content.decode('utf-8', 'replace'))
+
+    def finish(end):
+        if key:
+            # Fingerprint the whole section, including changes outside visible procedures.
+            digest = hashlib.sha256('\n'.join(lines[start:end]).encode())
+            if end < len(lines):
+                digest.update(b'\n')
+            blocks[key] = digest.hexdigest(), steps
+
+    for number, line in markdown_lines(lines):
+        title = re.match(r'^ {0,3}(#{1,6}) +(.+)', line)
         if title:
-            if key:
-                blocks[key] = ''.join(lines)
-            depth = line.index(' ')
+            finish(number - 1)
+            depth = len(title[1])
             while parents and parents[-1][0] >= depth:
                 parents.pop()
-            heading = unicodedata.normalize('NFC', label(title[1].strip()))
+            heading = unicodedata.normalize('NFC', label(title[2].strip()))
             if heading:
                 parents.append((depth, heading))
             key = ' › '.join(name for _, name in parents) if heading else ''
             if key and key in blocks:
                 raise ValueError('한 문서에 같은 소제목이 있습니다. 구별되는 소제목으로 나눠 주세요.')
-            lines = []
-        if key:
-            lines.append(line)
-    if key:
-        blocks[key] = ''.join(lines)
+            start, steps = number - 1, []
+        elif key and len(steps) < 20:
+            match = re.match(r'^(?:[ \t]*>|[ \t]*[-+*](?=[ \t]))*[ \t]*[0-9]{1,9}[.)][ \t]+(.+)', line)
+            if match:
+                step = label(match[1].strip())
+                if step and re.search(r'(?:합니다|하세요|십시오|한다|선택|실행|확인|설치|복구)\.?$', step) and '/' not in step:
+                    steps.append(step)
+    finish(len(lines))
     return blocks
 
 
@@ -96,17 +102,8 @@ def changed_parts(old, new):
             continue
         if len(parts) == 20:
             raise ValueError('변경 소제목이 많습니다. 비교 판본을 좁혀 주세요.')
-        block = new.get(key, '')
-        steps = []
-        if '```' not in block and '~~~' not in block:
-            for match in re.finditer(r'^ *\d+[.)] +([^\n]+)', block, re.M):
-                step = label(match[1].strip())
-                if step and re.search(r'(?:합니다|하세요|십시오|한다|선택|실행|확인|설치|복구)\.?$', step) and '/' not in step:
-                    steps.append(step)
-                    if len(steps) == 20:
-                        break
-        parts.append(dict(heading=key, procedures=steps, removed=key not in new,
-                          fingerprint=hashlib.sha256(block.encode()).hexdigest()))
+        fingerprint, steps = new[key] if key in new else (hashlib.sha256(b'').hexdigest(), [])
+        parts.append(dict(heading=key, procedures=steps, removed=key not in new, fingerprint=fingerprint))
     return parts
 
 
@@ -184,6 +181,8 @@ def render(data, ext, values=_ANALYZE):
             value = values.get(key, '')
             if not value.strip():
                 raise ValueError('양식의 모든 필수 항목에 값을 입력하세요.')
+            if '\x00' in value:
+                raise ValueError(UNSUPPORTED)
             if '{{' in value or '}}' in value or (ext == 'xlsx' and value.lstrip().startswith(('=', '+', '-', '@'))):
                 raise ValueError('필드 표시나 수식으로 해석될 수 있는 값을 확인하세요.')
             if ext == 'xlsx':
@@ -197,7 +196,10 @@ def render(data, ext, values=_ANALYZE):
         residue = FIELD.sub('', text)
         if '{{' in residue or '}}' in residue:
             raise ValueError('한 글자 영역 안에 {{필드명}}을 넣으세요. 분할된 필드는 지원하지 않습니다.')
-        return FIELD.sub(replace, text)
+        filled = FIELD.sub(replace, text)
+        if values is not None and ('{{' in filled or '}}' in filled):
+            raise ValueError(UNSUPPORTED)
+        return filled
 
     if ext in ('txt', 'md'):
         text = data.decode('utf-8')

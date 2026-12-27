@@ -114,9 +114,13 @@ class ProjectLoader(unittest.TestLoader):
         # Hooks can change selectors and flatten the returned suite with addTests.
         # Let unittest select afresh and remember only loader-created instances.
         tests = super().loadTestsFromTestCase(testCaseClass)
-        for test in tests:
-            self.cases[id(test)] = test, self.discovery
+        # Parameters in slots aren't visible in the instance dictionary.
+        if not any('__slots__' in vars(base) for base in testCaseClass.__mro__):
+            for test in tests:
+                self.cases[id(test)] = test, self.discovery
         return tests
+
+    _case_fields = frozenset(vars(unittest.TestCase()))
 
     def _deduplicate(self, suite, seen):
         # Collapse overlaps between retained walks, not repeated instances
@@ -124,10 +128,13 @@ class ProjectLoader(unittest.TestLoader):
         kept = 0
         for index, test in enumerate(suite):
             if id(test) in self.cases:
-                _, discovery = self.cases[id(test)]
-                key = type(test), test._testMethodName
-                if seen.setdefault(key, discovery) is not discovery:
-                    continue
+                # Hooks can parameterize the standard suite after loading it.
+                # Only collapse plain cases, without comparing user values.
+                if vars(test).keys() == self._case_fields and not test._cleanups:
+                    _, discovery = self.cases[id(test)]
+                    key = type(test), test._testMethodName
+                    if seen.setdefault(key, discovery) is not discovery:
+                        continue
             elif type(test) in (unittest.TestSuite, DiscoveredSuite):
                 if id(test) in seen:
                     continue

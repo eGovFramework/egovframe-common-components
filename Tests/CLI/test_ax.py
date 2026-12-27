@@ -241,6 +241,19 @@ class Security(unittest.TestCase):
 
 
 class Knowledge(unittest.TestCase):
+    def test_korean_credentials_are_not_handover_evidence(self):
+        import ax_knowledge as a
+        import unicodedata
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            lines = ['REQ-610 공개']
+            for form in ('NFC','NFD'):
+                lines.extend(unicodedata.normalize(form,entry) for entry in
+                             ('REQ-611 인증키=EXAMPLE_ALPHA','REQ-612 암호: EXAMPLE_GAMMA'))
+            (folder/'README.md').write_text('\n'.join(lines))
+            self.assertEqual(a.evidence(folder)['01 요구사항 정의서'],['REQ-610 · README.md:1'])
+            self.assertEqual(a.retrieve(folder,'REQ'),'README.md:1 · REQ-610 공개')
+
     def test_export_pairs_korean_requirement_ids_with_their_actual_lines(self):
         import ax_knowledge as a
         with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)/"out"):

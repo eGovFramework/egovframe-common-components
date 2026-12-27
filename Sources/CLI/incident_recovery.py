@@ -6,13 +6,14 @@ notification delivery hold), made scoped, reviewable, separately approved, verif
 once-only. A review never writes; an approval is bound to action + target + revision + diff + scope +
 expiry and the target is read again inside the write lock right before applying.
 """
-import datetime
 import hashlib
 import json
 import os
 import re
 import sqlite3
 import time
+
+import service_snapshot
 
 ACTIONS=('incident-report','recovery-plan','recovery-apply','recovery-lookup','recovery-rollback','recovery-export')
 KIND='delivery-retry'
@@ -86,13 +87,6 @@ def _int(value):
 
 def _clock(stamp):
     return time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(stamp)) if stamp else '기록 없음'
-
-
-def _iso(text):
-    try:
-        return int(datetime.datetime.fromisoformat(str(text)).timestamp())
-    except (ValueError,OverflowError,OSError):
-        return 0
 
 
 def _digest(value):
@@ -205,31 +199,28 @@ def report(db,now):
             recovery=dict(kind=KIND,route=route,available=offer['status']=='ready',
                           reasons=[b['message'] for b in offer['blockers']]),
             reason=''))
-    for role,observed,data in db.execute('SELECT id,observed,data FROM hosts ORDER BY id').fetchall():
-        try:
-            snap=json.loads(data)
-        except ValueError:
+    for role,observed,raw in db.execute('SELECT id,observed,data FROM hosts ORDER BY id'):
+        if role not in HOSTS:
             continue
-        if not isinstance(snap,dict):
+        stamp,snap=service_snapshot.decode_snapshot(observed,raw)
+        if snap is None:
             continue
-        when=_iso(observed)
-        name=HOSTS.get(role,str(role))
-        rows=[x for x in snap.get('rows',[]) if isinstance(x,dict)] if isinstance(snap.get('rows'),list) else []
-        assets=[x for x in snap.get('assets',[]) if isinstance(x,dict)] if isinstance(snap.get('assets'),list) else []
-        bad=[x for x in rows if x.get('warning')]
+        when=int(stamp.timestamp())
+        name=HOSTS[role]
+        bad=[x for x in snap['rows'] if x['warning']]
         if bad:
             found.append(_cause('service.'+role,'service',f'{name} · 직전 실행 오류 {len(bad)}건',when,
-                [f'관측 시각 {_clock(when)} (마지막 관측값)']+[f'{str(x.get("title","?"))[:80]} · {str(x.get("status",""))[:40]}' for x in bad[:5]]
-                +[str(snap.get('coverage',''))[:200]],
+                [f'관측 시각 {_clock(when)} (마지막 관측값)']+[f'{x["title"][:80]} · {x["status"][:40]}' for x in bad[:5]]
+                +[snap['coverage'][:200]],
                 '직전 종료 오류는 현재 장애가 아닙니다. 상태 확인으로 새로 관측해 실행 여부와 응답을 따로 확인하세요.',
-                related=[str(x.get('id',''))[:80] for x in bad],only=True,
+                related=[x['id'][:80] for x in bad[:8]],only=True,
                 reason='서비스 재시작·설정 변경은 이 앱의 허용 복구가 아닙니다. 진단과 내보내기만 제공합니다.'))
-        weak=[x for x in assets if x.get('id') in PROTECTION and x.get('warning')]
+        weak=[x for x in snap.get('assets',()) if x['id'] in PROTECTION and x['warning']]
         if weak:
             found.append(_cause('protection.'+role,'protection',f'{name} · 보호 설정 확인 필요 {len(weak)}건',when,
-                [f'관측 시각 {_clock(when)} (마지막 관측값)']+[f'{str(x.get("title",""))[:40]} · {str(x.get("status",""))[:80]}' for x in weak],
+                [f'관측 시각 {_clock(when)} (마지막 관측값)']+[f'{x["title"][:40]} · {x["status"][:80]}' for x in weak],
                 '시스템 설정에서 직접 확인하세요. 값이 바뀌면 다음 상태 확인에서 달라진 관측이 보여야 합니다.',
-                related=[str(x.get('id',''))[:40] for x in weak],only=True,
+                related=[x['id'][:40] for x in weak[:8]],only=True,
                 reason='보호·방화벽 설정은 변경하지 않습니다. 진단과 내보내기만 제공합니다.'))
     outside=db.execute("SELECT id,updated,total FROM events WHERE ack=0 AND (id LIKE 'feed.%' OR id LIKE 'evidence.%') ORDER BY updated DESC LIMIT 20").fetchall()
     if outside:

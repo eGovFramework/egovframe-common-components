@@ -221,6 +221,44 @@ class Endpoints(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ai.ask(base,question)
 
+    def test_ambiguous_splash_alias_never_counts_a_question_or_benchmark(self):
+        base = ai.address('localhost:8000')
+        question = dict(prompt='hello',model='chosen',confirmed=base,auth=False)
+        endpoint = dict(base=base,transport='loopback',models=['chosen'])
+        chosen = dict(id='chosen',owned_by='splash')
+        standalone = dict(id='alias',owned_by='splash')
+        linked = dict(standalone,root='chosen')
+        reply = json.dumps(dict(model='alias',choices=[dict(message=dict(content='answer'))],
+                                usage=dict(prompt_tokens=9,completion_tokens=4))).encode()
+        with patch.object(ai,'HTTPConnection') as client,patch.object(ai,'registered',return_value=['chosen']):
+            response = client.return_value.getresponse.return_value
+            response.status = 200
+            for rows in ([standalone,linked],[linked,standalone],[linked,standalone,linked],
+                         [linked,dict(chosen,root='other')],[dict(standalone,owned_by='other'),linked]):
+                with self.subTest(rows=rows):
+                    listing = json.dumps(dict(data=[chosen,*rows])).encode()
+                    response.read.side_effect = [listing,reply,listing,reply]
+                    with self.assertRaisesRegex(ValueError,'응답 모델'):
+                        ai.ask(base,question)
+                    with self.assertRaisesRegex(ValueError,'응답 모델'):
+                        ai.benchmark(endpoint,'chosen')
+                    self.assertEqual(ai._usage(base,['chosen','alias']),{})
+            rows = [linked,chosen,dict(chosen,root='chosen'),dict(linked,owned_by='Splash')]
+            response.read.side_effect = [json.dumps(dict(data=rows)).encode(),reply]
+            self.assertEqual(ai.ask(base,question),dict(model='chosen',answer='answer'))
+            self.assertEqual(ai._usage(base,['chosen','alias']),{'chosen':dict(requests=1,input=9,output=4)})
+
+    def test_duplicate_root_field_cannot_authorize_an_alias(self):
+        base = ai.address('localhost:8000')
+        with patch.object(ai,'HTTPConnection') as client:
+            response = client.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = (b'{"data":[{"id":"chosen","owned_by":"splash"},'
+                                          b'{"id":"alias","owned_by":"splash","root":"alias","root":"chosen"}]}')
+            with self.assertRaisesRegex(ValueError,'중복'):
+                ai.ask(base,dict(prompt='hello',model='chosen',confirmed=base,auth=False))
+            client.return_value.request.assert_called_once_with('GET','/v1/models',headers={})
+
     def test_local_usage_excludes_both_tunnel_schemes(self):
         for address in ('http://localhost:18765','https://localhost:18765','https://100.80.1.2'):
             base = ai.address(address)

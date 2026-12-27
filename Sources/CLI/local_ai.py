@@ -269,7 +269,7 @@ def listing(base,secret=None,*,path="/v1/models"):
             return response.status,None
         raw = response.read(1048577)
         require(len(raw)<=1048576,"모델 목록 크기 초과")
-        return response.status,raw.decode() if path=="/metrics" else json.loads(raw)
+        return response.status,raw.decode() if path=="/metrics" else json.loads(raw,object_pairs_hook=runtime.unique_object)
     except (HTTPException,OSError) as error:
         if path=="/v1/models":
             _check_preparation(base,error)
@@ -434,14 +434,14 @@ def _response_alias(model,reported,entries,base,secret):
     """Only accept aliases linked to the selected ID by this provider."""
     if not valid_model_id(reported):
         return False
-    rows = {row['id']:row for row in entries if isinstance(row,dict) and valid_model_id(row.get('id'))}
-    selected = rows.get(model,{})
-    owner = str(selected.get('owned_by','')).lower()
+    import inference_metrics
+    identities = inference_metrics.model_identities(entries)
+    selected = identities.get(model)
+    if not selected or (reported in identities and not identities[reported]):
+        return False
+    owner = selected[0]
     if owner=='splash':
-        root = selected.get('root',model)
-        return (valid_model_id(root) and root in rows and rows[root].get('root',root)==root
-                and reported in rows and rows[reported].get('root',reported)==root
-                and all(str(rows[key].get('owned_by','')).lower()=='splash' for key in (root,reported)))
+        return inference_metrics.splash_group(identities,reported)==selected
     if owner=='ollama':
         return (':' not in model and reported==model+':latest') or (':' not in reported and model==reported+':latest')
     if not base or owner not in ('organization_owner','lmstudio','lm studio','system'):

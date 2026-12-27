@@ -91,6 +91,18 @@ vllm:avg_generation_throughput_toks_per_s 1e999
             'alias': dict(source='Splash', context=349009, loaded=True, quantization='UD-Q2_K_XL',
                           memory=11033182208, input=125, output=87, tps=141.0956668, active=0)})
 
+    def test_splash_status_cannot_attribute_tokens_to_an_ambiguous_alias(self):
+        chosen = dict(id='chosen', owned_by='splash', context_length=4096)
+        standalone = dict(id='alias', owned_by='splash')
+        linked = dict(standalone, root='chosen')
+        status = dict(instance=dict(model='alias'), cache=dict(prompt_tokens=9), metrics=dict(decode_output_tokens=4))
+        for rows in ([standalone, linked], [linked, standalone], [linked, standalone, linked]):
+            with self.subTest(rows=rows):
+                report = collect(['chosen'], [chosen, *rows], {'/status': status}.__getitem__)
+                self.assertEqual(report, {'chosen': dict(source='Splash', context=4096)})
+        report = collect(['chosen'], [chosen, linked, linked], {'/status': status}.__getitem__)
+        self.assertEqual(report, {'chosen': dict(source='Splash', context=4096, input=9, output=4)})
+
     def test_splash_omits_stale_foreign_or_incomplete_status(self):
         items = [dict(id='a', owned_by='splash', context_length=8192)]
         for status in (None, {}, dict(instance=dict(model='b'), active_requests=[]),

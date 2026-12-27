@@ -15,13 +15,14 @@ import environment_choices
 SQL_SESSION = 'org/apache/ibatis/session/SqlSession'
 
 
-def class_file(name, source=b'Sample.java', *, field=b'I', method=b'(Ljava/lang/String;I)Ljava/util/List;'):
-    """Java 8 interface extending Closeable, with two fields and three methods."""
+def class_file(name, source=b'Sample.java', *, field=b'I', method=b'(Ljava/lang/String;I)Ljava/util/List;',
+               access=0x0601, interfaces=(13,), other_interface=b'java/io/Serializable'):
+    """Java 8 interface with Closeable (#13) and another interface (#25) in its pool."""
     def utf8(value):
         return pack('>BH', 1, len(value)) + value
 
     return b''.join((
-        pack('>IHHH', 0xcafebabe, 0, 52, 25),
+        pack('>IHHH', 0xcafebabe, 0, 52, 27),
         pack('>BH', 7, 2), utf8(name.encode()),
         pack('>BH', 7, 4), utf8(b'java/lang/Object'),
         utf8(b'close'), utf8(b'()V'), utf8(b'SourceFile'), utf8(source),
@@ -31,7 +32,9 @@ def class_file(name, source=b'Sample.java', *, field=b'I', method=b'(Ljava/lang/
         utf8(b'release'), utf8(b'(Ljava/io/Closeable;)V'), utf8(b'Code'),
         utf8(b'MODE'), utf8(b'Ljava/lang/String;'), utf8(b'ConstantValue'),
         pack('>BH', 8, 24), utf8(b'SIMPLE'),
-        pack('>6H', 0x0601, 1, 3, 1, 13, 2),  # this, super, one interface, two fields
+        pack('>BH', 7, 26), utf8(other_interface),
+        pack('>4H', access, 1, 3, len(interfaces)), pack(f'>{len(interfaces)}H', *interfaces),
+        pack('>H', 2),
         pack('>4H', 0x0019, 9, 10, 0),
         pack('>5HIH', 0x0019, 20, 21, 1, 22, 2, 23),  # String MODE = "SIMPLE"
         pack('>H', 3),
@@ -167,6 +170,10 @@ class EgovChecks(unittest.TestCase):
         valid = class_file(SQL_SESSION)
         for case, data in [
             ('empty', b''),
+            ('final interface', class_file(SQL_SESSION, access=0x0611)),
+            ('duplicate interface', class_file(SQL_SESSION, interfaces=(13, 13))),
+            ('duplicate interface name', class_file(SQL_SESSION, interfaces=(13, 25),
+                                                    other_interface=b'java/io/Closeable')),
             ('invalid return type', valid.replace(b'()V', b'()X')),
             ('duplicate method', valid.replace(pack('>4H', 0x0401, 11, 12, 0), pack('>4H', 0x0401, 5, 6, 0))),
             ('duplicate method text', class_file(SQL_SESSION, method=b'()V').replace(b'\x00\x06select', b'\x00\x05close')),
@@ -196,6 +203,13 @@ class EgovChecks(unittest.TestCase):
         self.assertEqual(summary['state'], 'unknown')
         self.assertIn('바이너리 확인 불가', summary['detail'])
 
+    def test_distinct_direct_interfaces_remain_valid(self):
+        data = class_file(SQL_SESSION, interfaces=(13, 25))
+        self.jar('org/mybatis/mybatis', '3.5.18', entry=SQL_SESSION, data=data, compression=ZIP_DEFLATED)
+        row = next(row for row in baseline.main(['si', 'jars']) if row['label'] == 'MyBatis')
+        self.assertEqual(row['state'], 'ready')
+        self.assertEqual(egov.inspect(['mybatis'], {})['mybatis'][0], 'ready')
+
     def test_overloaded_methods_remain_valid(self):
         data = class_file(SQL_SESSION).replace(b'\x00\x06select', b'\x00\x05close')
         self.jar('org/mybatis/mybatis', '3.5.18', entry=SQL_SESSION, data=data)
@@ -207,7 +221,7 @@ class EgovChecks(unittest.TestCase):
             ('field name', '>4H', (0x0019, 9, 10, 0), (0x0019, 3, 10, 0)),
             ('field descriptor', '>4H', (0x0019, 9, 10, 0), (0x0019, 9, 0, 0)),
             ('string constant', '>BH', (8, 24), (8, 13)),
-            ('method name', '>4H', (0x0401, 11, 12, 0), (0x0401, 25, 12, 0)),
+            ('method name', '>4H', (0x0401, 11, 12, 0), (0x0401, 27, 12, 0)),
             ('method descriptor', '>4H', (0x0401, 11, 12, 0), (0x0401, 11, 13, 0)),
             ('attribute name', '>HHI', (1, 19, 19), (1, 16, 19)),
             ('interface owner', '>BHH', (11, 13, 15), (11, 14, 15)),

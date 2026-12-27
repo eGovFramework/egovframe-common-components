@@ -20,6 +20,8 @@ class ServiceEvidenceTests(unittest.TestCase):
     def test_crlf_launchctl_output_preserves_running_and_failure_evidence(self):
         for state, field, status in (
                 ('running', 'last exit code = 2', '실행 중'),
+                ('running ', 'last exit code = 7', '실행 중'),
+                (' \t ', 'last exit code = 7', '미적재·확인 제한'),
                 ('not running', 'last exit code = 2', '직전 오류'),
                 ('not running', 'last terminating signal = SIGKILL(9)', '직전 오류')):
             with self.subTest(state=state, field=field):

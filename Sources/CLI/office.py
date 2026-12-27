@@ -1,11 +1,13 @@
 """Local continuity checklist. No account access, imports, or remote status probes."""
+from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, timedelta, timezone
 import fcntl
 import json
 import os
 from pathlib import Path
+import stat
 import sys
-import tempfile
+import uuid
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -46,6 +48,116 @@ CHECKS = {
 }
 
 
+CHECK_IDS = {provider + "." + item for provider, items in CHECKS.items() for item, _ in items}
+STORE_ERROR = "업무 점검 기록의 저장 위치와 권한을 확인하세요."
+STATE_ERROR = "업무 점검 기록의 형식이 올바르지 않습니다. 기존 파일을 확인하세요."
+READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+def _directory(stack, parent, name, *, exclusive=False):
+    try:
+        os.mkdir(name, 0o700, dir_fd=parent)
+    except FileExistsError:
+        if exclusive:
+            raise
+    fd = os.open(name, READ | os.O_DIRECTORY, dir_fd=parent)
+    stack.callback(os.close, fd)
+    info = os.fstat(fd)
+    if info.st_uid != os.getuid() or info.st_mode & 0o022 or info.st_dev != os.fstat(parent).st_dev:
+        raise ValueError(STORE_ERROR)
+    return fd
+
+
+def _private(info):
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError(STORE_ERROR)
+
+
+@contextmanager
+def _profile(key):
+    # Keep the lock and every profile operation anchored to the same directories.
+    try:
+        with ExitStack() as stack:
+            root = os.open(network.HOME, READ | os.O_DIRECTORY)
+            stack.callback(os.close, root)
+            for part in ROOT.relative_to(network.HOME).parts:
+                root = _directory(stack, root, part)
+            flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+            lock = os.open(".lock", flags, 0o600, dir_fd=root)
+            stack.callback(os.close, lock)
+            _private(os.fstat(lock))
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield _directory(stack, root, key)
+    except OSError:
+        raise ValueError(STORE_ERROR) from None
+
+
+def _stamp(info):
+    return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size
+
+
+def _state_info(directory):
+    try:
+        info = os.stat("state.json", dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    _private(info)
+    return info
+
+
+def _unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError
+    return obj
+
+
+def _load(directory, initial):
+    previous = _state_info(directory)
+    if previous is None:
+        return {"selected": initial, "checks": {}}, None
+    if not 0 < previous.st_size <= 4096:
+        raise ValueError(STATE_ERROR)
+    with os.fdopen(os.open("state.json", READ, dir_fd=directory), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if _stamp(info) != _stamp(previous):
+            raise ValueError(STORE_ERROR)
+        data = stream.read(info.st_size)
+    try:
+        state = json.loads(data.decode(), object_pairs_hook=_unique_object)
+        if (len(data) != info.st_size or not isinstance(state, dict)
+                or state.keys() != {"selected", "checks"} or state["selected"] not in NAMES
+                or not isinstance(state["checks"], dict) or not state["checks"].keys() <= CHECK_IDS):
+            raise ValueError
+        for record in state["checks"].values():
+            if (not isinstance(record, dict) or record.keys() != {"date", "result"}
+                    or record["result"] not in ("pass", "fail")
+                    or date.fromisoformat(record["date"]).isoformat() != record["date"]):
+                raise ValueError
+    except (ValueError, TypeError, RecursionError):
+        raise ValueError(STATE_ERROR) from None
+    return state, _stamp(previous)
+
+
+def _save(directory, state, previous):
+    name = uuid.uuid4().hex + ".tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(name, flags, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(state, stream)
+        current = _state_info(directory)
+        if (current and _stamp(current)) != previous:
+            raise ValueError(STORE_ERROR)
+        os.replace(name, "state.json", src_dir_fd=directory, dst_dir_fd=directory)
+    finally:
+        try:
+            os.unlink(name, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+
+
 def policy(key):
     rc, out, _ = network.run(network.BASE / "repositories", "show", "chezmoi-dotfiles")
     try:
@@ -77,9 +189,8 @@ def app_path(name):
     return None
 
 
-def samples(directory):
-    directory.mkdir(parents=True, exist_ok=True)
-    path = Path(tempfile.mkdtemp(prefix="MARU-", dir=directory))
+def samples(directory, key):
+    path = ROOT / key / "samples" / ("MARU-" + uuid.uuid4().hex)
     now = datetime.now(timezone.utc)
     start = (now + timedelta(days=7)).replace(hour=1, minute=0)
     stamp = "%Y%m%dT%H%M%SZ"
@@ -91,8 +202,13 @@ def samples(directory):
                      "DTSTART:" + start.strftime(stamp), "DTEND:" + (start + timedelta(minutes=15)).strftime(stamp),
                      "SUMMARY:MARU 복구 연습","END:VEVENT","END:VCALENDAR"],
         "maru.txt": ["MARU 복구 연습용 문서", path.name, "다시 내려받은 파일에서 위 식별자를 비교하세요."]}
-    for name, lines in files.items():
-        (path / name).write_bytes(("\r\n".join(lines) + "\r\n").encode())
+    with ExitStack() as stack:
+        parent = _directory(stack, directory, "samples")
+        folder = _directory(stack, parent, path.name, exclusive=True)
+        for name, lines in files.items():
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(("\r\n".join(lines) + "\r\n").encode())
     return path
 
 
@@ -116,39 +232,37 @@ def execute(args):
     roles, days, enabled, valid = policy(key)
     valid = valid and net["valid"]
     enabled = enabled and valid
-    dest = ROOT / key
-    dest.mkdir(parents=True, exist_ok=True)
-    file = dest / "state.json"
-    state = json.loads(file.read_text()) if file.exists() else {"selected":roles[0], "checks":{}}
-    checks = state["checks"]
     note = ""
-    if len(args) == 2 and args[0] == "select" and args[1] in NAMES:
-        state["selected"] = args[1]
-        network.atomic(file, json.dumps(state))
-    elif len(args) == 4 and args[0] == "check" and args[1] in NAMES:
-        _, provider, item, result = args
-        if item not in dict(CHECKS[provider]) or result not in ("pass", "fail", "reset"):
-            raise ValueError("점검 항목 또는 결과를 확인하세요.")
-        ident = provider + "." + item
-        if result == "reset":
-            checks.pop(ident, None)
-        else:
-            checks[ident] = dict(date=date.today().isoformat(), result=result)
-        network.atomic(file, json.dumps(state))
-    elif len(args) == 3 and args[0] == "open":
-        if not enabled:
-            raise ValueError("현재 프로필에서 서비스 열기가 제한됩니다.")
-        choices = {s[0]:s for group in SERVICES.values() for s in group}
-        if args[1] not in choices or args[2] not in ("app","web"):
-            raise ValueError("지원하지 않는 서비스입니다.")
-        _, _, domain, app = choices[args[1]]
-        target = "https://" + domain if args[2] == "web" else app_path(app)
-        if not target or network.run("/usr/bin/open", target)[0]:
-            raise ValueError("서비스를 열 수 없습니다. 설치 상태를 확인하세요.")
-    elif args == ["samples"]:
-        note = str(samples(dest / "samples"))
-    elif args not in (["status"], ["summary"]):
-        raise ValueError("maru office status | select <서비스> | check <서비스> <항목> pass/fail/reset | open <ID> web/app | samples")
+    with _profile(key) as directory:
+        state, previous = _load(directory, roles[0])
+        checks = state["checks"]
+        if len(args) == 2 and args[0] == "select" and args[1] in NAMES:
+            state["selected"] = args[1]
+            _save(directory, state, previous)
+        elif len(args) == 4 and args[0] == "check" and args[1] in NAMES:
+            _, provider, item, result = args
+            ident = provider + "." + item
+            if ident not in CHECK_IDS or result not in ("pass", "fail", "reset"):
+                raise ValueError("점검 항목 또는 결과를 확인하세요.")
+            if result == "reset":
+                checks.pop(ident, None)
+            else:
+                checks[ident] = dict(date=date.today().isoformat(), result=result)
+            _save(directory, state, previous)
+        elif len(args) == 3 and args[0] == "open":
+            if not enabled:
+                raise ValueError("현재 프로필에서 서비스 열기가 제한됩니다.")
+            choices = {s[0]:s for group in SERVICES.values() for s in group}
+            if args[1] not in choices or args[2] not in ("app","web"):
+                raise ValueError("지원하지 않는 서비스입니다.")
+            _, _, domain, app = choices[args[1]]
+            target = "https://" + domain if args[2] == "web" else app_path(app)
+            if not target or network.run("/usr/bin/open", target)[0]:
+                raise ValueError("서비스를 열 수 없습니다. 설치 상태를 확인하세요.")
+        elif args == ["samples"]:
+            note = str(samples(directory, key))
+        elif args not in (["status"], ["summary"]):
+            raise ValueError("maru office status | select <서비스> | check <서비스> <항목> pass/fail/reset | open <ID> web/app | samples")
     groups = []
     for name, role in zip(roles, ("주 업무", "대체 업무", "재해복구")):
         rows = []
@@ -166,10 +280,7 @@ def execute(args):
 
 
 def main(args):
-    ROOT.mkdir(parents=True, exist_ok=True)
-    with (ROOT / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        print(execute(args or ["status"]))
+    print(execute(args or ["status"]))
 
 
 if __name__ == "__main__":

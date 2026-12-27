@@ -81,6 +81,19 @@ class ModelAccessTests(unittest.TestCase):
         self.assertFalse(access.permits(self.selector, 'collaboration'))
         self.assertFalse(access.permits(self.selector, 'public'))
 
+    def test_version_requires_integer_one_before_dispatch_or_save(self):
+        for version in ('true', '1.0', '1e0'):
+            with self.subTest(version=version):
+                original = '{"version":' + version + ',"rules":{}}'
+                access.PATH.write_text(original)
+                for area in access.AREAS:
+                    self.assertFalse(access.permits(self.selector, area))
+                with self.assertRaises(ValueError):
+                    access.save(self.selector, dict(publicOnly=False, areas=['expert']), access.revision({}))
+                self.assertEqual(access.PATH.read_text(), original)
+        access.PATH.write_text('{"version":1,"rules":{}}')
+        self.assertTrue(access.permits(self.selector, 'expert'))
+
     def test_duplicate_keys_deny_all_areas_and_preserve_original_on_save(self):
         for original in (
             '{"version":1,"rules":{"meta/a":{"publicOnly":false,"areas":[]}},"rules":{}}',

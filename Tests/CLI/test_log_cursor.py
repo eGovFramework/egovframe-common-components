@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -157,6 +158,39 @@ class LogCursorTests(unittest.TestCase):
         self.assertEqual(received,2+5)
         self.assertEqual(pos,self.path.stat().st_size)
         self.assertIsNotNone(self.db.execute("SELECT 1 FROM events WHERE id=?",('rotation.'+self.key,)).fetchone())
+
+    def test_copytruncate_with_identical_cursor_tail_collects_alert_and_append_once(self):
+        beats=b'{"event":"heartbeat"}\n'*3
+        old=b'{"event":"agent started"}\n'+beats
+        new=b'{"event":"audit stopped"}\n'+beats+b'{"event":"ok"}\n'
+        self.path.write_bytes(old)
+        request=dict(path=str(self.path),kind='audit',interval=60)
+        key=feed.dispatch(self.db,'register',request)['assets'][0]['id']
+        self.assertEqual(self.row()[:3],(92,4,0))
+        self.path.write_bytes(new)
+        for _ in range(2):
+            result=feed.dispatch(self.db,'tick',{})
+            self.assertEqual(self.row()[:3],(107,9,0))
+            self.assertEqual({r['id']:(r['warning'],r['count']) for r in result['rows']},
+                             {'audit.'+key:(True,1),'rotation.'+key:(False,1)})
+
+    def test_tail_only_cursor_upgrades_without_replay_then_detects_middle_rewrite(self):
+        padding=line('heartbeat')*50
+        old=padding+line('agent started')+padding
+        self.path.write_bytes(old)
+        self.register()
+        self.tick()
+        legacy=hashlib.sha256(self.key.encode()+b'\0'+old[-64:]).hexdigest()
+        feed.put(self.db,'cursor.'+self.key,json.dumps(dict(fp=legacy)))
+        with self.path.open('ab') as out:
+            out.write(line('ok'))
+        self.tick()
+        self.assertEqual(self.row()[1:3],(102,0))
+        self.assertEqual(feed.events(self.db),[])
+        self.path.write_bytes(padding+line('audit stopped')+padding+line('ok'))
+        self.tick()
+        self.assertEqual(self.row()[1:3],(204,0))
+        self.assertIn('audit.'+self.key,[r['id'] for r in feed.events(self.db)])
 
     def test_plain_append_is_not_treated_as_rotation(self):
         self.path.write_bytes(line('a'))
@@ -340,7 +374,7 @@ class LogCursorTests(unittest.TestCase):
         raw=self.cursor_raw()
         with open(self.path,'ab') as f:
             f.write(b'rest '+line('fake-tail')+line('real'))
-        with self.failing_pread(3):  # 1: fingerprint, 2: discard remainder, 3: following chunk
+        with self.failing_pread(4):  # tail, prefix, discard remainder, following chunk
             self.tick()
         self.assertEqual(self.row(),before)
         self.assertEqual(self.cursor_raw(),raw)
