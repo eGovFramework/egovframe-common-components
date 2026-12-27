@@ -133,7 +133,7 @@ class ClaudeHooks(unittest.TestCase):
                 ('로그인 기능을 구현해줘', '기능 구현'), ('저장 오류 고쳐줘', '오류 수정'),
                 ('Please run the tests', '동작 검증'), ('변경 사항을 리뷰해줘', '변경 사항 검토'),
                 ('관련 자료를 조사해줘', '자료 조사'), ('Please address this', '프로젝트 작업'),
-                ('비밀 token abc /Users/me/x', '프로젝트 작업'), ('', '프로젝트 작업'), (None, '프로젝트 작업'),
+                ('비밀 token abc /tmp/example/x', '프로젝트 작업'), ('', '프로젝트 작업'), (None, '프로젝트 작업'),
                 (['구현'], '프로젝트 작업'), ('x' * 5000 + '구현', '프로젝트 작업')):
             event = self.send('UserPromptSubmit', prompt=prompt)
             self.assertEqual(event['title'], title)
