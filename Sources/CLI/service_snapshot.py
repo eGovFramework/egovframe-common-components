@@ -1,13 +1,101 @@
 """Read-only local probe. Also runs over the app's existing pinned SSH transport."""
+from contextlib import ExitStack
+import ctypes
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
+import pwd
 import re
 import shutil
+import stat
 import subprocess
 from xml.parsers.expat import ExpatError
+
+
+def identity():
+    """Bind this observation to the platform and the observing account, not its alias."""
+    # Darwin gethostuuid, as used by the peer identity store. No hardware serial or
+    # account identifier leaves the probe, and an unavailable UUID has no substitute.
+    host = (ctypes.c_ubyte * 16)()
+    timeout = (ctypes.c_long * 2)(1, 0)
+    try:
+        if ctypes.CDLL(None).gethostuuid(host, timeout) or not any(host):
+            return ''
+    except (AttributeError, OSError):
+        return ''
+    return hashlib.sha256(b'maru.node.v1\0' + bytes(host) + str(os.getuid()).encode()).hexdigest()
+
+
+_REPORT_FIELDS = {'version', 'observed', 'freeBytes', 'uptime', 'load', 'pressure',
+                  'boot', 'status', 'scope', 'workload'}
+
+
+def valid_report(value):
+    if not isinstance(value, dict) or value.keys() != _REPORT_FIELDS:
+        return False
+    if any(type(value[key]) is not int or not 0 <= value[key] < 2**63
+           for key in ('version', 'observed', 'freeBytes', 'uptime')):
+        return False
+    load, boot = value['load'], value['boot']
+    return (value['version'] == 1 and value['observed'] > 0 and
+            type(load) in (int, float) and 0 <= load < 2**63 and
+            value['pressure'] in ('normal', 'warning', 'critical', 'unknown') and
+            value['status'] in ('ok', 'warning') and value['scope'] == 'heartbeat' and
+            value['workload'] == 'unknown' and isinstance(boot, str) and
+            re.fullmatch(r'[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}', boot) is not None and
+            boot != '00000000-0000-0000-0000-000000000000')
+
+
+def boot_session():
+    buf = ctypes.create_string_buffer(64)
+    size = ctypes.c_size_t(len(buf))
+    if ctypes.CDLL(None).sysctlbyname(b'kern.bootsessionuuid', buf, ctypes.byref(size), None, 0):
+        return ''
+    return buf.value.decode('ascii').lower()
+
+
+def _report_fields(pairs):
+    report = dict(pairs)
+    if len(report) != len(pairs):
+        raise ValueError()
+    return report
+
+
+def _heartbeat():
+    # Anchor every lookup to a verified directory descriptor. Do not follow
+    # aliases, wait on special files, or accept an old report after a reboot.
+    try:
+        with ExitStack() as opened:
+            parent = None
+            uid = 0
+            for name in ('/Library', 'Application Support', 'MARU WorkBench Node', 'state'):
+                if name == 'state':
+                    uid = pwd.getpwnam('_marunode').pw_uid
+                    if uid <= 0:
+                        return None
+                parent = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                opened.callback(os.close, parent)
+                info = os.fstat(parent)
+                if info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o755:
+                    return None
+            fd = os.open('report.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            opened.callback(os.close, fd)
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1 or
+                    stat.S_IMODE(info.st_mode) != 0o644 or not 0 < info.st_size <= 4096):
+                return None
+            raw = os.read(fd, 4097)
+            if len(raw) != info.st_size:
+                return None
+        report = json.loads(raw, object_pairs_hook=_report_fields)
+        if valid_report(report) and report['boot'].lower() == boot_session():
+            return report
+    except (OSError, KeyError, AttributeError, ValueError, RecursionError):
+        pass
+    return None
 
 
 def observation_time(value):
@@ -131,61 +219,116 @@ def service(name, domain, output, triggers):
     state = fields.get('state')
     last = fields.get('last exit code', '—')
     signal = fields.get('last terminating signal', '')
-    failure = bool(re.fullmatch(r'-?[0-9]{1,10}', last) and int(last) != 0)
-    if signal and re.fullmatch(r'(?:SIG[A-Z0-9]+(?: ?\([0-9]+\))?|[1-9][0-9]*)', signal):
+    result = 'unknown'
+    if re.fullmatch(r'-?[0-9]{1,10}', last):
+        result = 'error' if int(last) else 'zero'
+    else:
+        last = '—'
+    if signal and re.fullmatch(r'(?:SIG[A-Z0-9]{1,16}(?: ?\([0-9]{1,3}\))?|[1-9][0-9]{0,2})', signal):
         last = signal
-        failure = True
+        result = 'error'
+    runs = fields.get('runs', '')
+    if not re.fullmatch(r'[0-9]{1,20}', runs):
+        runs = '—'
     if state == 'running':
         status = '실행 중'
     elif not state or state == '확인 제한':
         status = '미적재·확인 제한'
-    elif failure:
+    elif result == 'error':
         status = '직전 오류'
     else:
         status = '예약·대기' if triggers else '비실행'
     return dict(id=domain+'/'+name, title=name, status=status, warning=status == '직전 오류',
-                detail=f'{domain} · 직전 종료 {last} · {fields.get("runs", "—")}회 · {triggers or "조건 미확인"}')
+                lastResult=result, conditions=triggers.split(', ') if triggers else [],
+                detail=f'{domain} · 직전 종료 {last} · {runs}회 · {triggers or "조건 미확인"}')
 
 
-def snapshot():
+TRIGGERS = ('StartInterval', 'StartCalendarInterval', 'RunAtLoad', 'KeepAlive', 'Sockets', 'WatchPaths')
+
+
+def _registration(node, source, uid, data, raw):
+    # A system daemon may name a different principal. A LaunchAgent runs in
+    # the inspected GUI session even if its registration lives in /Library.
+    if source == 'daemon':
+        principal = data.get('UserName', 'root')
+        if not isinstance(principal, str) or not principal.strip() or not principal.isprintable():
+            raise ValueError()
+        account = 'system' if principal == 'root' else 'specified'
+    else:
+        principal, account = str(os.getuid()), 'session'
+    owner = definition = ''
+    if node:
+        owner = hashlib.sha256(f'{node}\0{source}\0{uid}\0{principal}'.encode()).hexdigest()
+        digest = hashlib.sha256(owner.encode())
+        digest.update(raw)
+        definition = digest.hexdigest()
+    return dict(source=source, account=account, owner=owner, definition=definition)
+
+
+def _read_registration(path):
+    # Bind the owner to the same file as the definition, even during replacement.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 1048576:
+            raise ValueError()
+        raw = os.read(fd, info.st_size + 1)
+        if len(raw) != info.st_size:
+            raise ValueError()
+        return info.st_uid, raw
+    finally:
+        os.close(fd)
+
+
+def snapshot(*, registrations_only=False):
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    node = identity()
     rows, issues, assets = [], [], []
     registrations = {}
+    unreadable = {'system': 0, 'gui': 0}
     coverage = ['시스템 및 현재 계정의 등록 작업 · 별도 계정과 VM 내부는 미확인']
-    roots = [(Path('/Library/LaunchDaemons'),'system'),(Path('/Library/LaunchAgents'),'gui'),(Path.home()/'Library/LaunchAgents','gui')]
-    for folder, domain in roots:
+    roots = [(Path('/Library/LaunchDaemons'), 'system', 'daemon'),
+             (Path('/Library/LaunchAgents'), 'gui', 'globalAgent'),
+             (Path.home()/'Library/LaunchAgents', 'gui', 'userAgent')]
+    for folder, domain, source in roots:
         try:
             paths = sorted(folder.iterdir())
         except FileNotFoundError:
             continue
         except OSError:
+            unreadable[domain] += 1
             issues.append(domain+' 등록 목록 접근 제한')
             continue
         for path in paths:
-            if path.suffix != '.plist' or path.is_symlink():
+            if path.suffix != '.plist':
                 continue
             try:
-                if not path.is_file() or path.stat().st_size > 1048576:
+                uid, raw = _read_registration(path)
+                data = plistlib.loads(raw)
+                name = data.get('Label')
+                if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_.+-]{1,200}', name):
                     raise ValueError()
-                data = plistlib.loads(path.read_bytes())
-                name = data.get('Label', path.stem)
-                trigger = ', '.join(key for key in ('StartInterval','StartCalendarInterval','RunAtLoad','KeepAlive','Sockets','WatchPaths') if data.get(key))
+                record = _registration(node, source, uid, data, raw)
             except (OSError, ValueError, AttributeError, ExpatError, plistlib.InvalidFileException):
+                unreadable[domain] += 1
                 issues.append(domain+' 등록 정보 확인 제한')
-                continue
-            if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_.+-]{1,200}',name):
-                issues.append('잘못된 서비스 레이블 제외')
                 continue
             if (domain, name) in registrations:
                 issues.append(domain+' 중복 등록 · 조건 확인 제한')
-                trigger = ''
-            registrations[domain, name] = trigger
-    for (domain, name), trigger in registrations.items():
+                registrations[domain, name][0].append(record)
+            else:
+                trigger = ', '.join(key for key in TRIGGERS if data.get(key))
+                registrations[domain, name] = ([record], trigger)
+    for (domain, name), (records, trigger) in registrations.items():
         target = 'system' if domain=='system' else f'gui/{os.getuid()}'
-        row = service(name, domain, command('/bin/launchctl', 'print', target+'/'+name), trigger)
+        output = None if registrations_only else command('/bin/launchctl', 'print', target+'/'+name)
+        row = service(name, domain, output, trigger if len(records) == 1 else '')
+        row['registrations'] = records
         if row['status'] == '미적재·확인 제한':
             issues.append(domain+' 일부 작업 미적재·확인 제한')
         rows.append(row)
+    if registrations_only:
+        return dict(observed=now, rows=rows, coverage=coverage[0], nodeID=node, unreadable=unreadable)
     _inventory(rows, coverage)
     for name, args in [('macOS',['/usr/bin/sw_vers','-productVersion']),('FileVault',['/usr/bin/fdesetup','status']),
                        ('SIP',['/usr/bin/csrutil','status']),('Gatekeeper',['/usr/sbin/spctl','--status']),
@@ -205,7 +348,8 @@ def snapshot():
                 assets.append(dict(id=str(len(assets)),title=app.stem,status=str(version)[:80],detail=str(info.get('CFBundleIdentifier',''))[:120],warning=False))
             except (OSError, ValueError, AttributeError, ExpatError, plistlib.InvalidFileException):
                 issues.append('일부 앱 판본 확인 제한')
-    return dict(observed=now, rows=rows, assets=assets,
+    return dict(observed=now, rows=rows, assets=assets, nodeID=node, unreadable=unreadable,
+                heartbeat=_heartbeat(),
                 coverage=' · '.join(coverage + sorted(set(issues))))
 
 

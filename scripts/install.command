@@ -12,7 +12,8 @@ if [[ "${1:-}" == --upgrade ]]; then
     /usr/bin/python3 -I - "$app" "$cli" <<'UPGRADE'
 import datetime, os, pathlib, plistlib, re, runpy, subprocess, sys, tempfile
 
-verify_release = runpy.run_path("signing.py")["verify_release"]
+signing = runpy.run_path("signing.py")
+verify_release = signing["verify_release"]
 
 app, cli = map(pathlib.Path,sys.argv[1:])
 source = pathlib.Path.cwd()/app.name
@@ -45,7 +46,7 @@ check(new>old,"더 높은 빌드만 설치할 수 있습니다.")
 check(cli.is_file() and not cli.is_symlink() and os.access(cli,os.X_OK),"기존 CLI를 확인하세요.")
 root = pathlib.Path.home()/"Library/Application Support/MARU WorkBench/backups"
 root.mkdir(parents=True,exist_ok=True)
-with tempfile.TemporaryDirectory(dir=app.parent) as temp:
+with tempfile.TemporaryDirectory(dir=app.parent) as temp, signing["node_access"](root.parent,replacing=True):
     stage = pathlib.Path(temp)/app.name
     subprocess.run(["/usr/bin/ditto",source,stage],check=True)
     check(inspect(stage)==new,"교체본 확인 실패")

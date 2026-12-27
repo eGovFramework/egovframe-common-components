@@ -15,7 +15,10 @@ class SigningTests(unittest.TestCase):
         self.app = self.home / "MARU WorkBench.app"
         self.helpers = self.app / "Contents/Helpers"
         self.helpers.mkdir(parents=True)
-        for name in ("MaruLabRunner", "MaruKeyStore", "MaruDocPDF", "MaruNextTask"):
+        signer = patch.object(o.signing, "_codesign")
+        signer.start()
+        self.addCleanup(signer.stop)
+        for name in ("MaruLabRunner", "MaruKeyStore", "MaruDocPDF", "MaruNextTask", "MaruNodeProbe"):
             (self.helpers / name).touch(mode=0o700)
 
     def test_preflight_rejects_missing_or_replaced_certificate_and_overrides(self):
@@ -135,7 +138,7 @@ class SigningTests(unittest.TestCase):
             self.assertEqual(o.execute(["versions"]),[])
 
     def test_older_install_may_lack_new_helper_but_update_must_include_it(self):
-        (self.helpers / "MaruNextTask").unlink()
+        (self.helpers / "MaruNodeProbe").unlink()
         with patch.object(o.signing, "_identity", return_value=(None, "")):
             o.signing.verify_release(self.app, installed=True)
             with self.assertRaisesRegex(ValueError, "앱 식별 조건"):

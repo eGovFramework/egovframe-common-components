@@ -23,6 +23,7 @@ struct OperationsBoard: View {
     @ViewState private var assets = false
     @ViewState private var warningOnly = false
     @ViewState private var recovery = false
+    @ViewState private var nodes = false
     @ViewState private var limit = 40
     private var published: OperationResult.Publisher? { result?.sources?.first { $0.id == source } }
 
@@ -42,6 +43,9 @@ struct OperationsBoard: View {
         }.formStyle(.grouped)
             .onAppear { reload() }
             .onWorkbenchRefresh { reload() }
+            .sheet(isPresented: $nodes, onDismiss: { reload() }) {
+                NodePanel(role: page == .incidentLog ? "local" : role, receipts: page == .incidentLog)
+            }
             .sheet(item: $selected) { item in
                 NoticeEditor(item: item, sprint: sprint) { fields in
                     _ = try await OperationsEvent.request("review", fields)
@@ -86,6 +90,10 @@ struct OperationsBoard: View {
                 Button("상태 확인", systemImage:"arrow.clockwise") { run("probe") }.buttonStyle(.borderedProminent)
             }
             Text("마지막 관측값입니다. 직전 종료 결과와 현재 실행 여부는 별개이며, 실행 중이라고 정상 응답을 보장하지 않습니다.").font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Button("서버 전환 대장…", systemImage: "server.rack") { nodes = true }
+                Text("등록 대조 · 역할과 점검 권한 · 격리 복원").font(.callout).foregroundStyle(.secondary)
+            }
         }.disabled(busy)
     }
 
@@ -142,6 +150,7 @@ struct OperationsBoard: View {
         IncidentMonitorSettings(heartbeat: result?.heartbeat, deferred: result?.deferred ?? 0) {
             recovery = true
         }.disabled(busy)
+        Button("노드 점검 영수증·결과 대조…", systemImage:"list.clipboard") { nodes = true }
         Toggle("원인 대조 및 복구 영수증 표시", isOn: $recovery)
         if recovery { IncidentRecoveryPanel { reload() } }
         ChannelSettings()

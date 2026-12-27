@@ -43,7 +43,7 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
     let detail = ["ssh","ai","ops","office","network","av","tasks","open","start","packages","runtime","studio","baseline","models","configure","assistants","security",
                    "git-accounts","remote-browser","git-clone","essential","package-catalog","service-center","relay",
                    "sprint-guard","sprint-proposal","sprint-github","sprint-remote",
-                   "policy-trial","operations-feed","book-press","circuit-lab","volume-desk","team-run","device-desk",
+                   "policy-trial","operations-feed","node","book-press","circuit-lab","volume-desk","team-run","device-desk",
                    "capabilities","spaces","session-permissions","agent-hub","project-overview","project-trees","project-tasks","project-check","integrity","deliverables","doc-export"].contains(command)
     if detail { p.standardError = pipe }
     p.standardOutput = pipe

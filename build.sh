@@ -70,6 +70,8 @@ clang -Os -target arm64-apple-macosx14.0 -framework JavaScriptCore Sources/Helpe
 swift_build -D MARU_KEY_HELPER Sources/App/ModelKey.swift -o "$c/Helpers/MaruKeyStore"
 swift_build Sources/Helpers/DocPDF.swift -o "$c/Helpers/MaruDocPDF"
 swift_build Sources/Helpers/NextTask.swift -o "$c/Helpers/MaruNextTask"
+swift_build Sources/Helpers/NodeProbe.swift -o "$c/Helpers/MaruNodeProbe"
+codesign --force --identifier local.maru.workbench.node --options runtime --sign "$identity" "$c/Helpers/MaruNodeProbe"
 for helper in MaruLabRunner MaruKeyStore MaruDocPDF MaruNextTask; do
     codesign --force --options runtime --sign "$identity" "$c/Helpers/$helper"
 done

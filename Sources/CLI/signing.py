@@ -1,7 +1,10 @@
 """Signing policy shared by source updates, the offline installer and release packaging."""
+from contextlib import contextmanager, closing
+import fcntl
 import hashlib
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -10,7 +13,41 @@ import tempfile
 _LEAF = "80d6a63714d443d06a8322bbd2e62f3aa7860f3f3d9e874432362a3ae899d4b4"
 _REQUIREMENT = ('designated => identifier "local.maru.workbench" and certificate leaf = '
                 'H"fa0c3403b8a58f21aa4c3ce724ba94d19eb4c3bd"')
-_HELPERS = {"MaruLabRunner", "MaruKeyStore", "MaruDocPDF", "MaruNextTask"}
+_HELPERS = {"MaruLabRunner", "MaruKeyStore", "MaruDocPDF", "MaruNextTask", "MaruNodeProbe"}
+
+
+@contextmanager
+def node_access(root, *, replacing=False):
+    """Never replace the CLI while a node operation is running or its result is uncertain."""
+    folder = root / "observations"
+    if replacing and not os.path.lexists(folder):
+        yield
+        return
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        if os.fstat(fd).st_uid != os.getuid():
+            raise ValueError("노드 원장 소유자를 확인하세요.")
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_EX if replacing else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("기기 조사·복원 또는 앱 교체 중입니다. 종료 후 다시 확인하세요.")
+        path = folder / "history.sqlite"
+        if path.is_symlink():
+            raise ValueError("노드 원장 경로를 확인하세요.")
+        if replacing and path.exists():
+            try:
+                with closing(sqlite3.connect(path.absolute().as_uri()+"?mode=ro",uri=True)) as db:
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='node_version'").fetchone():
+                        if db.execute("SELECT version FROM node_version").fetchall() != [(1,)]:
+                            raise ValueError("노드 원장 판본이 다릅니다. 호환성을 확인하고 교체하세요.")
+                        if db.execute("SELECT 1 FROM node_operations WHERE state NOT IN ('completed','failed','aborted','revoked') LIMIT 1").fetchone():
+                            raise ValueError("미종결 노드 요청이 있습니다. 영수증에서 결과를 먼저 대조하세요.")
+            except sqlite3.Error as error:
+                raise ValueError("노드 원장을 확인하지 못해 앱 교체를 중단합니다.") from error
+        yield
+    finally:
+        os.close(fd)
 
 
 def require_personal_key():
@@ -65,6 +102,8 @@ def verify_release(app, *, installed=False):
             raise ValueError(f"{helper.name} 헬퍼 경로를 확인하세요.")
         if _identity(helper)[0] != leaf:
             raise ValueError(f"{helper.name}의 서명 인증서가 앱과 일치하지 않습니다.")
+        if helper.name == "MaruNodeProbe":
+            _codesign(helper, "--verify", "--strict", '-R=identifier "local.maru.workbench.node"')
 
 
 if __name__ == "__main__":

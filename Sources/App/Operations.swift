@@ -538,6 +538,7 @@ struct OperationsPanel: View {
 struct AppMaintenance:View {
     @ObservedObject var ops:Operations
     @ObservedObject var model:Model
+    @ViewState private var showingServiceRestore = false
     var body:some View {
         OperationsSummary(ops:ops) {
             let info=Bundle.main.infoDictionary
@@ -587,6 +588,12 @@ struct AppMaintenance:View {
             } footer: {
                 Text(plan.sourceCheck + "\n변경 파일이 없고 이력이 갈라지지 않은 main만 업데이트합니다.")
             }.disabled(ops.busy || plan.changing == true)
+        }
+        Section("서비스 데이터 복구") {
+            Button("새 기기에 서비스 복구…", systemImage: "externaldrive") { showingServiceRestore = true }
+                .disabled(ops.busy || ops.plan?.changing == true)
+                .sheet(isPresented: $showingServiceRestore) { NodeRestoreView() }
+            WBNotice("독립 백업과 격리 복원 결과를 대조합니다. 이 Mac의 앱 버전은 바뀌지 않습니다.")
         }
         Section("이전 버전 복원") {
             if ops.backupFailure {

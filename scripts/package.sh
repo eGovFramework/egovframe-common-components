@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)
-files=(scripts/install.command Sources/CLI/signing.py docs/install.md docs/studio.md docs/ax.md docs/server-recovery.md)
+files=(scripts/install.command scripts/node-service.command Sources/CLI/signing.py docs/install.md docs/studio.md docs/ax.md docs/server-recovery.md docs/node-service.md)
 if [[ "$version" == *-* ]]; then files+=(scripts/install-preview.command); fi
 
 # 실제 ZIP에서 꺼낸 파일을 배포 전과 오프라인 설치 테스트에서 같은 기준으로 검사한다.
@@ -10,12 +10,13 @@ verify_package() {
     local folder="$1" app="$1/MARU WorkBench.app" helper size icon
     local resources="$app/Contents/Resources"
     test -x "$folder/install.command"
+    test -x "$folder/node-service.command"
     if [[ "$version" == *-* ]]; then test -x "$folder/install-preview.command"; fi
     test -x "$app/Contents/MacOS/MaruWorkbench"
     test -x "$resources/maru"
     if [[ "$version" == *-* ]]; then
         codesign --verify --deep --strict "$app"
-        for helper in MaruLabRunner MaruKeyStore MaruDocPDF MaruNextTask; do
+        for helper in MaruLabRunner MaruKeyStore MaruDocPDF MaruNextTask MaruNodeProbe; do
             test -x "$app/Contents/Helpers/$helper"
             codesign --verify --strict "$app/Contents/Helpers/$helper"
         done

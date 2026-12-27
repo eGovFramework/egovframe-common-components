@@ -522,6 +522,11 @@ def _retirement():
 
 
 def retire(token):
+    with signing.node_access(ROOT,replacing=True):
+        return _retire(token)
+
+
+def _retire(token):
     plan,cli,folder = _retirement()
     require(token==plan['token'],"설치본이 변경됐습니다. 다시 확인하세요.")
     destination = folder/stamp()
@@ -549,6 +554,11 @@ def rollback_plan(ident):
 
 
 def rollback(ident,token):
+    with signing.node_access(ROOT,replacing=True):
+        return _rollback(ident,token)
+
+
+def _rollback(ident,token):
     require(rollback_plan(ident)["token"]==token,"백업 또는 설치본이 변경되었습니다.")
     folder=ROOT/"backups"/ident
     previous=folder/"previous.bundle"
@@ -611,7 +621,7 @@ def deploy(head,token):
         bundle=Path(tmp)/APP.name
         backups=ROOT/"backups"
         backups.mkdir(parents=True,exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=backups) as stage:
+        with tempfile.TemporaryDirectory(dir=backups) as stage, signing.node_access(ROOT,replacing=True):
             candidate=Path(stage)/APP.name
             w.run("/usr/bin/ditto",bundle,candidate)
             staged=inspect_app(candidate,candidate=True)

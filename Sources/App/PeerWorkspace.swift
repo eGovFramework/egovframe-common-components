@@ -83,6 +83,13 @@ struct PeerScrollView<Content: View>: View {
             if !sync.error.isEmpty {
                 HStack { WBNotice(sync.error,symbol:"exclamationmark.triangle",tint:.orange); Button("닫기") {sync.error = ""} }.padding(.horizontal)
             }
+            if tab == 0 {
+                HStack {
+                    Text("기기 공유는 서버 실행 권한을 부여하지 않습니다.").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("역할과 점검 권한") { navigate(WorkPage.serviceHealth.rawValue) }
+                }.padding(.horizontal)
+            }
             switch tab {
             case 1:
                 let schedule = PeerScheduleRow.rows(in: store.data)
