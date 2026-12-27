@@ -302,7 +302,8 @@ def action(root,rows,key,value,token):
                     w.run('/usr/bin/open','-a','Terminal',path)
                     return '터미널 실행 요청 완료'
                 return w.launch_terminal(key,'ghostty',path,binary,permission=mode)
-            page.action(key,'실행',f'{path}\n{key} · 신뢰하는 프로젝트에서만 실행하세요.',launch,[state,binary])
+            notice = '\n병렬 활동 목록에 도구·소스 파일명·보고된 사용량을 기록합니다.' if key=='omp' and mode!='read' else ''
+            page.action(key,'실행',f'{path}\n{key} · 신뢰하는 프로젝트에서만 실행하세요.'+notice,launch,[state,binary])
     return page.execute(key,token)
 
 

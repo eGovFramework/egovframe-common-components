@@ -1,4 +1,4 @@
-"""Device-local Herdr observations. No launch, attach, terminal read or input commands."""
+"""Device-local Herdr observations. Only explicit board splitting can start a new pane."""
 from collections import Counter, defaultdict
 import hashlib
 import json
@@ -27,11 +27,15 @@ def incarnation(path):
     return digest(path,info.st_dev,info.st_ino,info.st_ctime_ns,getattr(info,'st_birthtime',None))
 
 
-def rpc(path,stamp,method,params):
+def rpc(path,stamp,method,params,*,timeout=3):
+    require(method in ('session.snapshot','pane.process_info','pane.report_metadata','workspace.focus','agent.focus'),CHANGED)
+    return _request(path,stamp,method,params,timeout)
+
+
+def _request(path,stamp,method,params,timeout=3):
     # Pin the server before sending. Never resolve a session name again for a focus operation.
-    require(method in ('session.snapshot','pane.process_info','workspace.focus','agent.focus'),CHANGED)
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
-        sock.settimeout(3)
+        sock.settimeout(timeout)
         require(incarnation(path)==stamp,CHANGED)
         sock.connect(path)
         require(incarnation(path)==stamp,CHANGED)
@@ -41,6 +45,32 @@ def rpc(path,stamp,method,params):
             response = json.loads(stream.readline(16*1024*1024))
         require(isinstance(response,dict) and response.get('id')=='maru' and 'result' in response,CHANGED)
         return response['result']
+
+
+def split_board(direction):
+    """Only from a foreground Herdr shell, and only into a fresh sibling in its own tab."""
+    from pathlib import Path
+    socket = os.environ.get('HERDR_SOCKET_PATH','')
+    source = os.environ.get('HERDR_PANE_ID','')
+    tab = os.environ.get('HERDR_TAB_ID','')
+    require(direction in ('right','down') and source and tab and os.environ.get('HERDR_ENV')=='1'
+            and os.path.isabs(socket) and os.isatty(0),'Herdr 탭의 셸에서 maru agents split [right|down]을 실행하세요.')
+    stamp,snap = inspect_session(socket)
+    panes = snap['panes']
+    require(any(p['pane_id']==source and p['tab_id']==tab for p in panes),CHANGED)
+    info = rpc(socket,stamp,'pane.process_info',dict(pane_id=source))['process_info']
+    require(info.get('foreground_process_group_id')==os.getpgrp()==os.tcgetpgrp(0),CHANGED)
+    root = os.getcwd()
+    script = str(Path(__file__).resolve().with_name('agent_board.py'))
+    created = _request(socket,stamp,'pane.split',dict(pane_id=source,direction=direction,cwd=root,
+                       env=dict(MARU_BOARD_SCRIPT=script,MARU_BOARD_ROOT=root),focus=True))['pane']
+    target = created['pane_id']
+    require(target and created['tab_id']==tab and not created.get('agent')
+            and all(target!=p['pane_id'] and created['terminal_id']!=p['terminal_id'] for p in panes),CHANGED)
+    # No caller text, filenames or prompts are interpolated into shell input. exec makes q
+    # close only the view's own pane, without a pane.close on a potentially recycled ID.
+    _request(socket,stamp,'pane.send_input',dict(pane_id=target,keys=['enter'],
+             text='exec /usr/bin/python3 -I -B "$MARU_BOARD_SCRIPT" watch "$MARU_BOARD_ROOT"'))
 
 
 def inspect_session(path):

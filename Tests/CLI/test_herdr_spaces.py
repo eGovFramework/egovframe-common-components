@@ -73,6 +73,7 @@ class HerdrSpaces(unittest.TestCase):
             self.rows.append(dict(path=str(folder),name=folder.name,group=folder.parent.name,worktrees=[]))
         self.rows[0]['worktrees'].append(dict(path=str(self.tree),prunable=False))
         self.patch(patch.object(h.portfolio,'inventory',return_value=dict(projects=self.rows)))
+        self.patch(patch.object(h.portfolio,'project_root',return_value=home))
         self.patch(patch.object(h,'ROOT',home/'receipts'))
         self.patch(patch.object(h.w,'STATE',home/'state/packages'))
         self.patch(patch.object(h.w,'HOME',home))
@@ -629,6 +630,65 @@ class HerdrSpaces(unittest.TestCase):
             h.start(self.projects[0],'omp')
         journal.assert_not_called()
         self.run_cli.assert_not_called()
+
+    def test_agent_board_moves_only_the_managed_pane_without_chat_or_new_windows(self):
+        import agent_panes
+        _,name = self.launch()
+        project = str(self.folder)
+        self.snapshot['agents'].append(dict(self.snapshot['agents'][0],name='external',terminal_id='other',
+                                            pane_id='external-pane'))
+        rows,issues = agent_panes.observe(project)
+        self.assertEqual((len(rows),issues),(2,[]))
+        managed, = [r for r in rows if r['focusable']]
+        unmanaged, = [r for r in rows if not r['focusable']]
+        workspaces,commands = len(self.snapshot['workspaces']),len(self.run_cli.call_args_list)
+        self.assertIsNone(self.focused)
+        for stale in (unmanaged['id'],'f'*64,'not-an-id'):
+            with self.subTest(id=stale[:8]),self.assertRaises(ValueError):
+                agent_panes.focus(project,stale)
+        self.assertIsNone(self.focused)
+        self.assertEqual(agent_panes.focus(project,managed['id']),dict(ok=True))
+        self.assertEqual(self.focused,name)
+        methods = [c.args[2] for c in self.requests.call_args_list]
+        self.assertEqual(methods.count('agent.focus'),1)
+        self.assertEqual((len(self.snapshot['workspaces']),len(self.run_cli.call_args_list)),(workspaces,commands))
+        self.assertEqual(self.messages,[])
+
+    def test_agent_board_id_from_another_generation_never_focuses(self):
+        import agent_panes
+        self.launch()
+        project = str(self.folder)
+        old, = [r['id'] for r in agent_panes.observe(project)[0] if r['focusable']]
+        changes = dict(process=patch.object(h,'_birth',return_value='new'),
+                       session=patch.object(h.mapping,'incarnation',return_value='replaced'),
+                       pid=patch.object(self,'foreground',24))
+        for mode,change in changes.items():
+            with self.subTest(mode=mode),change:
+                rows = agent_panes.observe(project)[0]
+                self.assertFalse([r for r in rows if r['focusable'] or r['id']==old])
+                with self.assertRaises(ValueError):
+                    agent_panes.focus(project,old)
+        self.assertIsNone(self.focused)
+        self.assertEqual(agent_panes.focus(project,old),dict(ok=True))  # unchanged generation still works
+
+    def test_agent_board_managed_name_in_another_session_is_observed_but_not_movable(self):
+        import agent_panes
+        _,name = self.launch()
+        project = str(self.folder)
+        self.other_session()
+        self.session_agents = [dict(self.snapshot['agents'][0])]
+        rows = agent_panes.observe(project)[0]
+        self.assertEqual(len(rows),2)
+        foreign, = [r for r in rows if not r['focusable']]
+        managed, = [r for r in rows if r['focusable']]
+        self.assertNotEqual(foreign['id'],managed['id'])
+        with self.assertRaises(ValueError):
+            agent_panes.focus(project,foreign['id'])
+        self.assertIsNone(self.focused)
+        agent_panes.focus(project,managed['id'])
+        self.assertEqual(self.focused,name)
+        paths = {c.args[0] for c in self.requests.call_args_list if c.args[2]=='agent.focus'}
+        self.assertEqual(paths,{self.server.getsockname()})
 
     def test_unmanaged_omp_rejects_contributor_and_metered_models(self):
         account = dict(id='codex',models=['openai-codex/gpt-5-contributor','openai/gpt-5'],

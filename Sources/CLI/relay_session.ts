@@ -71,11 +71,11 @@ function goalFor(text: string) {
 }
 
 function sourceRef(project: string, name: string, input: unknown) {
-	if (name !== "write" && name !== "edit") return "";
-	if (!input || typeof input !== "object" || !("path" in input)) return "";
-	const path = input.path;
-	if (typeof path !== "string" || path.includes(":") || path.length > 240) return "";
-	const ref = relative(project, resolve(project, path));
+	if (name !== "read" && name !== "write" && name !== "edit") return "";
+	const path = name === "edit" && typeof input === "string" ? /^@@:open ([^\r\n]+)/m.exec(input)?.[1]
+		: input && typeof input === "object" && "path" in input ? input.path : undefined;
+	if (typeof path !== "string" || path.length > 240 || path.split("/").includes("..")) return "";
+	const ref = relative(project, resolve(project, name === "read" ? path.replace(/:\d+(?:[-+]\d*)?(?::raw)?$/, "") : path));
 	return /^(?:[\w-]{1,32}\/){0,8}[\w-]{1,48}\.(?:swift|py|ts|tsx|js|jsx|rs|go|java|c|cpp|h|sh|css|html)$/.test(ref)
 		&& !/secret|token|credential|password|private|[a-z0-9]{24}/i.test(ref) ? ref : "";
 }
@@ -528,7 +528,7 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 		const usage = m.usage;
-		const count = (n: number | undefined) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : 0;
+		const count = (n: number | undefined) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : undefined;
 		const status = stoppedNormally ? {success:"성공 보고", refused:"요청 거절", failed:"작업 실패", unverified:"결과 미확인"}[outcome] :
 			failure ? "연결 또는 사용량 제한으로 중단" :
 			m.stopReason === "toolUse" ? "도구 작업 진행 중" : "작업 중단";

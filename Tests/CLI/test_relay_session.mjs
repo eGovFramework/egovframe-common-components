@@ -90,6 +90,14 @@ test('never replays after a write or passes prompt, path escape, tool contents o
 	assert.equal(timers.length, 0);
 });
 
+test('file observations retain the source path but not read selectors or edit bodies', async t => {
+	const { emit, events } = await open(t);
+	await emit('tool_call', { toolName: 'read', toolCallId: 'r', input: { path: 'src/page.ts:10-20' } });
+	await emit('tool_call', { toolName: 'edit', toolCallId: 'e', input: '@@:open src/page.ts\n@@:find\nSENSITIVE\n@@:rep\nnext' });
+	assert.deepEqual(events().filter(e => e.event === 'tool').map(e => e.ref), ['src/page.ts', 'src/page.ts']);
+	assert.doesNotMatch(JSON.stringify(events()), /SENSITIVE/);
+});
+
 test('one bounded continuation switches providers without replaying the original request', async t => {
 	const { emit, ctx, fail, messages, timers } = await open(t);
 	await emit('tool_call', { toolName: 'read', toolCallId: 'r', input: { path: 'src/app.ts' } });

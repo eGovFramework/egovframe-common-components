@@ -487,6 +487,12 @@ def start(project_id,kind,expected=None,predictions=None,*,focus_agent=False,che
             require(isinstance(expected,str) and unicodedata.normalize('NFC',expected)==row['permission']
                     and predictions is row['predictions'],changed)
         label,args = _arguments(kind,mode,row['predictions'])
+        if kind=='claude':
+            import agent_claude
+            # Inline hooks exceed the canonical terminal input limit while a new shell starts.
+            config = ROOT/('claude-'+project_id+'.json')
+            relay.store(config,json.loads(agent_claude.settings(row['path'])))
+            args = [*args,'--settings',str(config)]
         model = args[args.index('--model')+1] if kind=='omp' else None
         if check:
             check()

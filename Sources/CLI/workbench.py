@@ -444,6 +444,11 @@ def launch_terminal(name, terminal, root, binary, selector=None, *, spaces=False
     if name in SESSION_TOOLS:
         import session_permissions as permissions
         command.extend(permissions.arguments(name,permission or permissions.effective(root)))
+        if name=='omp' and permission and permission!='read':
+            command.extend(['--trusted-extension',str(BASE/'agent_activity.ts')])
+        elif name=='claude' and permission:
+            import agent_claude
+            command.extend(['--settings',agent_claude.settings(root)])
     if terminal == "ghostty":
         ghostty = Path("/Applications/Ghostty.app")
         require((ghostty/"Contents/MacOS/ghostty").is_file(),"Ghostty가 필요합니다.")

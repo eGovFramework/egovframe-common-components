@@ -2,9 +2,11 @@ import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent';
+import agentActivity from './agent_activity.ts';
 
 // Only the requesting MARU process listens. No transcripts or prompts on disk.
 export default function (pi: ExtensionAPI) {
+    agentActivity(pi);
     const parent = `/private/tmp/maru-omp-${process.pid}`;
     let socket = '';
     // The mobile receipt authorizes the launch selector, not a later /model change.

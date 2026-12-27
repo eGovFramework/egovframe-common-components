@@ -55,7 +55,19 @@ def observe(db, sid, folder, session, event, reply):
         return
     else:
         stage = {'start':'ready','failure':'retry'}.get(kind,'working')
-    db.advance(sid,parent,assignment,event['sequence'],stage,role,model)
+    db.advance(sid,parent,assignment,event['sequence'],stage,role,model,_metrics(kind,event,stage))
+
+
+def _metrics(kind, event, stage):
+    """Raw reported deltas; the journal validates every field before storing."""
+    if kind == 'turn':
+        return dict(title=event.get('goal'))
+    if kind == 'record':
+        return dict(title=event.get('goal'),input=event.get('input'),output=event.get('output'),
+                    cost=event.get('estimated'))
+    if kind == 'tool':
+        before = event.get('phase') == 'before' and stage != 'failed'
+        return dict(tool=event.get('name'),editing=before,**({'file':event.get('ref')} if before else {}))
 
 
 def active(folder):
@@ -126,6 +138,8 @@ def timeline(db, project):
                 agent['status'] = 'waiting'
             else:
                 agent['status'] = 'running'
+            if 'editing' in agent:
+                agent['editing'] &= agent['status'] == 'running'
         result.append(dict(id=run['id'],terminal=run['terminal'],agents=agents,
                            active=scope is not None or pending,focusable=_has_tty(scope)))
     return result

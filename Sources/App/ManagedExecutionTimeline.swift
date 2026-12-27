@@ -55,23 +55,9 @@ struct ManagedRun: Decodable, Identifiable, Equatable, Sendable {
          "closed_unverified":"세션 종료", "failed":"작업 실패", "disconnected":"중단됨"][stage] ?? "미확인"
     }
 
-    // The CLI uses HOME, which can differ from the app's isolated preferences directory.
-    private static let journal = (ProcessInfo.processInfo.environment["HOME"].map { URL(fileURLWithPath: $0) }
-        ?? FileManager.default.homeDirectoryForCurrentUser)
-        .appendingPathComponent("Library/Application Support/MARU WorkBench/relay/sessions.sqlite3").path
-
-    static func modification() -> timespec? {
-        var info = stat()
-        guard lstat(journal, &info) == 0 else { return nil }
-        return info.st_mtimespec
-    }
-
     static func load(_ project: String) async throws -> [ManagedRun] {
-        try await Task.detached {
-            let input = try JSONEncoder().encode(["project":project])
-            let result = try queryData("sprint-guard", ["timeline"], input: String(decoding: input, as: UTF8.self))
-            return try JSONDecoder().decode([ManagedRun].self, from: result)
-        }.value
+        let input = try JSONEncoder().encode(["project": project])
+        return try await AgentActivityFeed.read("sprint-guard", ["timeline"], input: String(decoding: input, as: UTF8.self))
     }
 }
 
@@ -130,17 +116,17 @@ private struct RunList: View {
     let refresh: Int
     var selected: SprintTask?
     @Environment(\.scenePhase) private var phase
-    @ViewState private var runs: [ManagedRun] = []
-    @ViewState private var checked: Date?
-    @ViewState private var issue = ""
+    @StateObject private var feed = AgentActivityFeed()
     @ViewState private var actionIssue = ""
-    @ViewState private var reload = 0
     @ViewState private var review: RunCompletionReview?
     private struct Poll: Equatable {
-        let active: Bool
+        let active, expanded: Bool
         let refresh, reload, linkCount: Int
         let project: String
     }
+
+    private var runs: [ManagedRun] { feed.runs }
+    private var issue: String { feed.issue.isEmpty ? feed.receiptIssue : feed.issue }
 
     private var tasks: [SprintTask] {
         if let selected { return [selected] }
@@ -152,16 +138,20 @@ private struct RunList: View {
     }
 
     var body: some View {
+        let checked = issue.isEmpty ? feed.checked : nil
         let links = (store.data.workspaceLinks ?? []).filter { $0.project == project && $0.kind == "run" }
         let associated = Dictionary(grouping: links, by: \.taskID)
         let linkedIDs = Set(links.map(\.key))
         let unlinked = runs.filter { !linkedIDs.contains($0.id) }
         VStack(alignment: .leading, spacing: 8) {
+            if selected == nil { AgentActivityMonitor(project: project, feed: feed) }
             HStack {
                 Text("실행 영수증 · \(project)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if let checked { Text(checked, style: .time).font(.caption) }
-                Button("새로고침", systemImage: "arrow.clockwise") { reload += 1 }.controlSize(.small)
+                if !feed.expanded {
+                    Button("새로고침", systemImage: "arrow.clockwise") { feed.reload += 1 }.controlSize(.small)
+                }
             }
             if !issue.isEmpty { Text("이전 기록 · \(issue)").foregroundStyle(.orange) }
             if !actionIssue.isEmpty { Text(actionIssue).foregroundStyle(.orange) }
@@ -187,31 +177,9 @@ private struct RunList: View {
                 ForEach(unlinked) { run in runRow(run, task: nil, link: nil) }
             }
         }
-        .task(id: Poll(active: phase == .active, refresh: refresh, reload: reload, linkCount: links.count, project: project)) {
-            guard phase == .active else { return }
-            repeat {
-                // Sample before the query so a write during it is not lost.
-                let before = ManagedRun.modification()
-                do {
-                    let updated = try await ManagedRun.load(project)
-                    try Task.checkCancellation()
-                    if updated != runs { runs = updated }
-                    checked = Date()
-                    issue = ""
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    issue = error.localizedDescription
-                }
-                let live = runs.contains(where: \.active) || !issue.isEmpty
-                let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-                repeat {
-                    do { try await Task.sleep(for: .milliseconds(live ? 250 : 750)) }
-                    catch { return }
-                    let now = ManagedRun.modification()
-                    if now?.tv_sec != before?.tv_sec || now?.tv_nsec != before?.tv_nsec { break }
-                    // Lock loss can change liveness without writing to the journal.
-                } while !live || ContinuousClock.now < deadline
-            } while !Task.isCancelled
+        .task(id: Poll(active: phase == .active, expanded: feed.expanded, refresh: refresh,
+                       reload: feed.reload, linkCount: links.count, project: project)) {
+            if phase == .active { await feed.observe(project) }
         }
         .confirmationDialog("작업 완료 및 남은 예약 취소", isPresented: Binding(
             get: { review != nil }, set: { if !$0 { review = nil } }), titleVisibility: .visible, presenting: review) { item in
@@ -285,7 +253,7 @@ private struct RunList: View {
                     }
                 }.padding(.leading, lead ? 0 : 18)
             }
-            ExecutionHandoff(project: project, taskID: run.id) { reload += 1 }
+            ExecutionHandoff(project: project, taskID: run.id) { feed.reload += 1 }
                 .id(run.id)
         }.padding(.vertical, 4)
     }
@@ -305,7 +273,7 @@ private struct RunList: View {
                         kind: "run", key: id, revision: id, label: "관리형 OMP"))
                 }) { actionIssue = store.error }
             } catch { actionIssue = error.localizedDescription }
-            reload += 1
+            feed.reload += 1
         }
     }
 
@@ -316,7 +284,7 @@ private struct RunList: View {
                 let current = try await ManagedRun.load(project).first { $0.id == item.run.id }
                 if !store.update({ try item.approve(current: current, in: &$0) }) { actionIssue = store.error }
             } catch { actionIssue = error.localizedDescription }
-            reload += 1
+            feed.reload += 1
         }
     }
 

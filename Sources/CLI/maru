@@ -13,6 +13,7 @@ if [[ -f "$base/../Info.plist" && "$base" == */Contents/Resources ]]; then
     fi
 fi
 case "${1:-status}" in
+ agents) shift; exec /usr/bin/python3 -I -B "$base/agent_board.py" "$@" ;;
  policy-trial|operations-feed|book-press|circuit-lab|volume-desk|team-run|device-desk|\
  capabilities|session-permissions|spaces|project-overview|project-trees|project-tasks|project-check|integrity|deliverables|doc-export|agent-hub|relay|essential|git-accounts|git-clone|remote-browser|service-center|package-catalog|sprint-guard|sprint-proposal|sprint-github|sprint-remote)
   script=${1//-/_}
@@ -55,5 +56,5 @@ case "${1:-status}" in
   for tool in brew chezmoi git gh ssh herdr omp mise starship clamscan freshclam tailscale; do
    printf '%s\t%s\n' "$tool" "$(command -v "$tool" || echo '경로에서 찾지 못함')"
   done ;;
- *) echo 'maru status | report | security | tools | repos | github | essential | git-accounts | git-clone | remote-browser | service-center | package-catalog | readiness | packages | tasks | open | start | av | network | office | ops | runtime | ai | ssh | studio | baseline | models | configure | assistants | control | project-overview | project-trees | project-tasks | project-check | integrity | deliverables | doc-export | agent-hub | relay | spaces' >&2; exit 2 ;;
+ *) echo 'maru status | report | security | tools | repos | github | essential | git-accounts | git-clone | remote-browser | service-center | package-catalog | readiness | packages | tasks | open | start | av | network | office | ops | runtime | ai | ssh | studio | baseline | models | configure | assistants | control | project-overview | project-trees | project-tasks | project-check | integrity | deliverables | doc-export | agent-hub | relay | spaces | agents' >&2; exit 2 ;;
 esac

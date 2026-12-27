@@ -51,6 +51,91 @@ class RelayTimeline(unittest.TestCase):
         for private in (self.sid,self.project,'private-path','goal','summary','tty'):
             self.assertNotIn(private,json.dumps(rows,ensure_ascii=False))
 
+    def worker(self, key='b'*64):
+        self.emit('start',1)
+        definition = 'a'*64
+        provider,model = self.emit('subagent',2,role='worker',agent=definition)['model'].split('/',1)
+        fields = dict(role='worker',agent=key,provider=provider,model=model)
+        self.emit('check',1,definition=definition,**fields)
+        return fields
+
+    def test_usage_is_summed_once_per_assignment(self):
+        self.launch()
+        fields = self.worker()
+        other = dict(fields,agent='c'*64)
+        self.emit('check',1,definition='a'*64,**other)
+        work = dict(summary='도구 작업 진행 중',goal='오류 수정')
+        self.emit('record',2,input=10,output=5,estimated=0.25,**work,**fields)
+        self.emit('record',2,input=999,output=999,estimated=9,**work,**fields)  # replay
+        self.emit('record',1,input=999,**work,**fields)  # stale
+        self.emit('record',3,input=1,output=2,**work,**fields)
+        self.emit('record',2,input=7,**work,**other)
+        lead,first,second = self.runs()[0]['agents']
+        self.assertEqual((first['input'],first['output'],first['cost'],first['title']),(11,7,0.25,'오류 수정'))
+        self.assertEqual((second['input'],second.get('output'),second.get('cost')),(7,None,None))
+        self.assertFalse({'input','output','cost','title','tool','file','editing'} & set(lead))
+
+    def board(self, live=True):
+        import agent_board
+        if not live:
+            return {r['id']:r for r in agent_board._managed(self.runs())}
+        with relay.lock(relay.ROOT/self.sid/'active'):
+            return {r['id']:r for r in agent_board._managed(self.runs())}
+
+    def test_agent_board_links_child_to_parent_with_usage_and_pending_question(self):
+        self.launch()
+        fields = self.worker()
+        self.emit('record',2,input=10,output=5,estimated=0.25,summary='도구 작업 진행 중',goal='오류 수정',**fields)
+        self.emit('tool',3,name='ask',phase='before',ref='private-path',**fields)
+        rows = self.board()
+        lead,child = rows[self.parent],rows[fields['agent']]
+        self.assertEqual((lead['parent'],lead['run'],lead['state']),('',self.parent,'waiting'))
+        self.assertEqual((child['parent'],child['run'],child['role']),(self.parent,self.parent,'worker'))
+        self.assertEqual((child['state'],child['stage'],child['title']),('blocked','확인 요청','오류 수정'))
+        self.assertEqual((child['input'],child['output'],child['cost']),(10,5,0.25))
+        self.assertTrue(child['active'])
+        self.assertEqual((child['file'],child['editing']),('',False))
+        self.assertFalse({'input','output','cost'} & set(lead))
+        for private in (self.sid,self.project,'private-path'):
+            self.assertNotIn(private,json.dumps(rows,ensure_ascii=False))
+
+    def test_agent_board_marks_lost_connection_interrupted_and_inactive(self):
+        self.launch()
+        fields = self.worker()
+        self.assertTrue(self.board()[fields['agent']]['active'])
+        for row in self.board(live=False).values():
+            self.assertEqual((row['state'],row['stage'],row['active']),('interrupted','연결 끊김',False))
+
+    def test_tool_file_and_editing_only_for_verified_source_files(self):
+        self.launch()
+        fields = self.worker()
+        def last(sequence, name, phase, ref=''):
+            self.emit('tool',sequence,name=name,phase=phase,ref=ref,**fields)
+            with relay.lock(relay.ROOT/self.sid/'active'):
+                return self.runs()[0]['agents'][1]
+        agent = last(2,'write','before','Sources/app.py')
+        self.assertEqual((agent['tool'],agent['file'],agent['editing']),('write','Sources/app.py',True))
+        agent = last(3,'write','after','Sources/app.py')
+        self.assertEqual((agent['file'],agent['editing']),('Sources/app.py',False))
+        agent = last(4,'read','before','Sources/read.ts')
+        self.assertEqual((agent['tool'],agent['file'],agent['editing']),('read','Sources/read.ts',False))
+        for number,bad in enumerate(('/etc/passwd.py','../a.py','.env.py','src/secret.py','notes.txt','a:1.py'),5):
+            agent = last(number,'edit','before',bad)
+            self.assertEqual(('file' in agent,agent['editing']),(False,False),bad)
+        agent = last(30,'bash','before','Sources/app.py')
+        self.assertEqual((agent['tool'],'file' in agent,agent['editing']),('bash',False,False))
+
+    def test_journal_drops_unsafe_metric_values(self):
+        self.launch()
+        fields = self.worker()
+        model = fields['model']
+        self.db.advance(self.sid,self.parent,fields['agent'],90,'working','worker',fields['provider']+'/'+model,
+                        dict(input=-1,output=float('nan'),cost=float('inf'),title='임의 요약',
+                             tool='rm',file='/abs/a.py',editing=True))
+        agent = self.db.timeline(self.project)[0]['agents'][1]
+        self.assertFalse({'input','output','cost','title','tool','file'} & set(agent))
+        self.assertFalse(agent['editing'])
+
     def test_pending_is_not_failure_and_only_a_confirmed_switch_is_retained(self):
         self.launch()
         self.emit('start',1)

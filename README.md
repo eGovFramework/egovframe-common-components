@@ -68,9 +68,9 @@ maru project-check "$HOME/Developer/personal/<프로젝트>"
 [비공개 정식 릴리스](https://github.com/leejongyoung/maru-workbench/releases/latest)에서 Apple Silicon용 ZIP과 SHA-256 파일을 같은 폴더에 내려받으세요. 로컬 서명 빌드이며 Apple 공증은 받지 않았습니다. 파일명은 내려받은 버전에 맞추세요.
 
 ```bash
-shasum -a 256 -c MARU-WorkBench-11.18.0-arm64.zip.sha256
-ditto -x -k MARU-WorkBench-11.18.0-arm64.zip .
-cd MARU-WorkBench-11.18.0-arm64
+shasum -a 256 -c MARU-WorkBench-11.19.0-arm64.zip.sha256
+ditto -x -k MARU-WorkBench-11.19.0-arm64.zip .
+cd MARU-WorkBench-11.19.0-arm64
 # 처음 설치하는 경우
 ./install.command --offline
 # 기존 정식판이 있다면 앱을 종료하고 위 설치 명령 대신 아래 명령 사용
@@ -341,6 +341,12 @@ maru studio containers status --section kube --namespace default
 **LLM 환경 → 로컬 LLM 또는 원격 LLM → 에이전트 → 세션 권한 → 자동 완성**에서 다음 요청 추천을 켜거나 끕니다. 직접 선택한 값이 없으면 꺼져 있습니다. 켜면 새 관리형 OMP와 Herdr OMP에서 답변마다 전체 대화를 현재 모델에 한 번 더 보내므로 사용량이 추가될 수 있습니다. 이미 열린 세션에는 이전 설정이 유지됩니다. 후보는 최대 4개이며 선택만으로 전송되지 않습니다. 일반 OMP 터미널은 OMP 자체 설정을 따릅니다.
 
 ## Herdr 공간과 모바일 채팅
+
+**병렬 에이전트 · 작업과 하위 활동**을 펼치면 프로젝트별 실행과 하위 작업, 최근 단계, 확인 요청과 동시 편집 경고가 표시됩니다. 시작한 터미널이 없는 하위 작업은 상위 실행 창으로 이동합니다. 이동은 확인된 실행에서만 가능하며 새 창을 열거나 입력하지 않습니다. 활동 종료는 스프린트 완료 승인이 아닙니다.
+
+- 프로젝트 루트에서 `maru agents`로 현황을 봅니다. Herdr 셸에서는 `maru agents split`으로 같은 탭 오른쪽에, `maru agents split down`으로 아래에 엽니다. `↑`/`↓` 선택, `Enter` 기존 창 이동, `h` 이력, `q` 종료입니다. 분할 명령으로 연 현황판은 `q`로 그 칸만 닫습니다.
+- 일반 셸 분할은 `Ctrl+B`를 놓고 `V`(오른쪽) 또는 `-`(아래)입니다. 선택한 칸만 닫으려면 `Ctrl+B` 다음 `X`를 누릅니다. 실행 중인 프로그램도 종료될 수 있습니다. `Shift+X`는 탭 전체를 닫습니다.
+- Herdr 기본 Agents는 실제 터미널 기준입니다. 새 WorkBench 실행에서 OMP·Claude가 보고한 하위 작업 수를 부모에 표시합니다. 이전 실행이나 직접 연 터미널은 감지된 상태만 표시될 수 있습니다. 모델·토큰·추정 비용은 제공된 값만 표시합니다. `maru agents list`는 JSON 조회, `maru agents clear`는 현재 프로젝트의 종료된 활동 이력만 삭제하며 관리형 실행 영수증은 유지합니다.
 
 **LLM 환경 → 로컬 LLM 또는 원격 LLM → 에이전트 → 실행**에서 프로젝트와 기본 터미널을 고르고 **관리형 Herdr 실행**을 누릅니다. `maru-spaces` 세션에서 해당 공간을 선택하고 없을 때만 만듭니다. 에이전트는 자동으로 시작하지 않습니다. **Spaces · Agents**는 같은 프로젝트의 Herdr 공간으로 이동합니다. Agents 목록에는 이 공간에서 감지한 상태가 표시되며, 다른 세션은 프로젝트 전체 집계에만 포함합니다. 직접 실행한 에이전트에는 채팅 권한이 생기지 않습니다.
 

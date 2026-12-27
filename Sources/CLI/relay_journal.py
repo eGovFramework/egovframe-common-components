@@ -56,7 +56,15 @@ CREATE TABLE IF NOT EXISTS model_switches(
  parent TEXT, assignment TEXT, sequence INTEGER, previous TEXT, current TEXT, reason TEXT, at REAL,
  PRIMARY KEY(parent,assignment,sequence),
  FOREIGN KEY(parent,assignment) REFERENCES assignments(parent,assignment) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS assignment_metrics(
+ parent TEXT, assignment TEXT, input INTEGER, output INTEGER, cost REAL,
+ title TEXT, tool TEXT, file TEXT, editing INTEGER, PRIMARY KEY(parent,assignment),
+ FOREIGN KEY(parent,assignment) REFERENCES assignments(parent,assignment) ON DELETE CASCADE);
 '''
+
+TOOLS = ('read', 'grep', 'glob', 'find', 'wait', 'edit', 'write', 'ast_edit', 'bash', 'task', 'ask', 'todo', 'eval')
+GOALS = ('보안·권한 점검', '오류 수정', '변경 사항 검토', '동작 검증', '기능 구현', '프로젝트 작업')
+SOURCE = re.compile(r'(?:[\w-]{1,32}/){0,8}[\w-]{1,48}\.(?:swift|py|ts|tsx|js|jsx|rs|go|java|c|cpp|h|sh|css|html)')
 
 # Discard a suspected secret's entire field, not just a potentially incomplete match.
 PRIVATE = re.compile(
@@ -86,6 +94,27 @@ def _ref(value):
             not re.fullmatch(r'[\w ./+-]{1,180}', value)):
         return ''
     return value
+
+
+def _source(value):
+    ref = _ref(value)
+    return ref if SOURCE.fullmatch(ref) and not re.search(
+        r'(?i)secret|token|credential|password|private|[a-z0-9]{24}', ref) else ''
+
+
+def _delta(raw):
+    """Sanitize one reported delta; None means not reported, '' clears the file."""
+    if not raw:
+        return None
+    count = lambda value: int(value) if _number(value) else None
+    tool = raw.get('tool') if raw.get('tool') in TOOLS else None
+    file = (_source(raw['file']) if tool in ('read', 'edit', 'write') else '') if 'file' in raw else None
+    editing = (int(raw['editing'] is True and tool in ('edit', 'write') and bool(file))
+               if 'editing' in raw else None)
+    return dict(input=count(raw.get('input')), output=count(raw.get('output')),
+                cost=raw['cost'] if _number(raw.get('cost')) else None,
+                title=raw.get('title') if raw.get('title') in GOALS else None,
+                tool=tool, file=file, editing=editing)
 
 
 def _route(provider, model):
@@ -177,10 +206,10 @@ class Journal:
             os.close(fd)
         with self._db() as db:
             version = db.execute('PRAGMA user_version').fetchone()[0]
-            if version < 5:
+            if version < 6:
                 db.executescript('BEGIN IMMEDIATE;' + (SCHEMA if not version else '') + TIMELINE)
                 db.executemany('INSERT OR IGNORE INTO totals(id) VALUES (?)', ((p,) for p in PROVIDERS))
-                db.execute('PRAGMA user_version=5')
+                db.execute('PRAGMA user_version=6')
 
     @contextmanager
     def _db(self, write=False):
@@ -286,8 +315,7 @@ class Journal:
             _route(provider, model)
             reason = event.get('kind') if event.get('kind') in ('limit', 'network') else ''
             tool = event.get('name') if kind == 'tool' else ''
-            if tool not in ('read', 'grep', 'glob', 'find', 'wait', 'edit', 'write', 'ast_edit',
-                            'bash', 'task', 'ask', 'todo', 'eval'):
+            if tool not in TOOLS:
                 tool = ''
             phase = event.get('phase') if event.get('phase') in ('before', 'after', 'failed') else ''
             blocked = bool(blocked or event.get('blocked') is True)
@@ -342,8 +370,7 @@ class Journal:
                     if 'goal' in event:
                         s['memoGoal'] = _memo(event['goal'])
                 elif s['checkpoint']:
-                    if event.get('goal') in ('보안·권한 점검', '오류 수정', '변경 사항 검토',
-                                              '동작 검증', '기능 구현', '프로젝트 작업'):
+                    if event.get('goal') in GOALS:
                         s['goal'] = event['goal']
                     if event.get('summary') in OUTCOMES.values() or event.get('summary') in (
                             '응답 완료', '연결 또는 사용량 제한으로 중단', '도구 작업 진행 중', '작업 중단'):
@@ -371,8 +398,10 @@ class Journal:
                     blocked=:blocked, outage=:outage, source=:source, repo=:repo WHERE id=:id''', s)
             return _public(s)
 
-    def advance(self, sid, parent, assignment, sequence, stage, role, model):
-        """One monotonic clock per runtime, independent of concurrent delegations."""
+    def advance(self, sid, parent, assignment, sequence, stage, role, model, metrics=None):
+        """One monotonic clock per runtime, independent of concurrent delegations.
+
+        Reported metric deltas are accumulated only when the sequence advances."""
         if (not re.fullmatch('[a-f0-9]{32}', parent) or
                 (assignment != parent and not re.fullmatch('[a-f0-9]{64}', assignment)) or
                 (role == 'lead') != (assignment == parent) or role not in ('lead','worker','scout','review') or
@@ -399,6 +428,16 @@ class Journal:
                     db.execute('INSERT INTO model_switches VALUES(?,?,?,?,?,?,?)',
                                (parent,assignment,sequence,previous['model'],model,reason,now))
                 db.execute('INSERT INTO stages VALUES(?,?,?,?,?)', (parent,assignment,sequence,stage,now))
+                delta = _delta(metrics)
+                if delta and any(value is not None for value in delta.values()):
+                    db.execute('''INSERT INTO assignment_metrics VALUES(:parent,:assignment,:input,:output,
+                        :cost,:title,:tool,:file,:editing) ON CONFLICT(parent,assignment) DO UPDATE SET
+                        input=coalesce(input+excluded.input,input,excluded.input),
+                        output=coalesce(output+excluded.output,output,excluded.output),
+                        cost=coalesce(cost+excluded.cost,cost,excluded.cost),
+                        title=coalesce(excluded.title,title), tool=coalesce(excluded.tool,tool),
+                        file=coalesce(excluded.file,file), editing=coalesce(excluded.editing,editing)''',
+                               dict(delta, parent=parent, assignment=assignment))
                 db.execute('''DELETE FROM stages WHERE parent=? AND assignment=? AND sequence <
                     (SELECT sequence FROM stages WHERE parent=? AND assignment=?
                      ORDER BY sequence DESC LIMIT 1 OFFSET 23)''', (parent,assignment,parent,assignment))
@@ -420,6 +459,12 @@ class Journal:
                 agent['switches'] = [dict(change) for change in db.execute('''SELECT sequence,previous,current,reason,at
                     FROM model_switches WHERE parent=? AND assignment=? ORDER BY sequence DESC LIMIT 24''',
                     (item['id'],agent['assignment']))]
+                used = db.execute('''SELECT input,output,cost,title,tool,file,editing FROM assignment_metrics
+                    WHERE parent=? AND assignment=?''', (item['id'],agent['assignment'])).fetchone()
+                if used:
+                    agent.update({k:used[k] for k in ('input','output','cost','title','tool','file') if used[k] not in (None,'')})
+                    if used['editing'] is not None:
+                        agent['editing'] = bool(used['editing'])
                 run['agents'].append(agent)
             return list(runs.values())
 

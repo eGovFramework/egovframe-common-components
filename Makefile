@@ -32,8 +32,8 @@ issue-check:
 	$(MAKE) ci
 
 test-session:
-	$(UNITTEST) test_agent_hub test_herdr_spaces test_mobile_server test_relay test_relay_policy test_relay_journal test_next_task test_space_memory test_essential
-	node --test Tests/CLI/test_relay_session.mjs Tests/CLI/test_relay_commit.mjs
+	$(UNITTEST) test_agent_hub test_agent_board test_agent_claude test_herdr_spaces test_mobile_server test_relay test_relay_policy test_relay_journal test_relay_timeline test_next_task test_space_memory test_essential
+	node --test Tests/CLI/test_agent_activity.mjs Tests/CLI/test_relay_session.mjs Tests/CLI/test_relay_commit.mjs
 
 .PHONY: ci venv build test-cli test-build test package check upgrade-check ui-review candidate
 ui-review:

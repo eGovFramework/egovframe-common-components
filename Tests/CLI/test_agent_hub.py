@@ -75,7 +75,8 @@ class AgentHub(unittest.TestCase):
         config = args[args.index('--config')+1]
         self.assertEqual(args,['exec','/usr/bin/env','-C',str(self.project),
                          'PATH='+os.environ['PATH'],str(self.binary),'--offline','--model','provider/test',
-                         '--config',config,'--approval-mode','always-ask-cached'])
+                         '--config',config,'--approval-mode','always-ask-cached',
+                         '--trusted-extension',str(hub.w.BASE/'agent_activity.ts')])
         overlay = json.loads(Path(config).read_text())
         self.assertEqual(overlay['enabledModels'],['provider/test'])
         self.assertEqual(set(overlay['modelRoles'].values()),{'provider/test'})

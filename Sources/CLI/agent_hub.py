@@ -169,6 +169,8 @@ def launch(args, token=None):
         mode = permissions.effective(root)
         state.append(permissions.arguments(name,mode))
         message += '\n세션 권한 · '+permissions.LABELS[mode]
+        if name=='claude' or (name=='omp' and mode!='read'):
+            message += '\n이 Mac의 병렬 활동 목록에 도구·소스 파일명·보고된 사용량을 기록합니다. 대화 원문은 저장하지 않습니다.'
         if name in ('copilot','agy'):
             message += '\nCLI에 저장된 도구 권한과 신뢰 설정이 적용될 수 있습니다. 다른 권한 설정은 OMP를 이용하세요.'
     page.action(name,TOOLS[name],message,lambda:w.launch_terminal(name,terminal,root,binary,selector,permission=mode),state)

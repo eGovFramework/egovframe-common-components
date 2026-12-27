@@ -394,6 +394,21 @@ struct HerdrLaunchControls: View {
     }
 }
 
+private struct HerdrActivity: View {
+    let project: String
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isEnabled) private var enabled
+    @StateObject private var feed = AgentActivityFeed()
+
+    var body: some View {
+        let active = phase == .active && enabled && feed.expanded
+        AgentActivityMonitor(project: project, feed: feed)
+            .task(id: active ? feed.reload : nil) {
+                if active { await feed.observe(project) }
+            }
+    }
+}
+
 struct HerdrPanel:View {
     private static let launchers: [(id:String,name:String,native:Bool)] = [
         ("omp","OMP",false), ("claude","Claude",false), ("codex","Codex",false),
@@ -406,6 +421,7 @@ struct HerdrPanel:View {
     @AppStorage("workspaceTerminal") private var terminal:String?
     @AppStorage("herdrTracking") private var tracking = true
     @AppStorage("workspaceSpacesEnabled") private var spacesEnabled = true
+    @AppStorage("workspaceTimelineEnabled") private var timelineEnabled = true
     @ViewState private var selection = ""
     @ViewState private var action:[String] = []
     @ViewState private var mobileTarget = ""
@@ -476,6 +492,7 @@ struct HerdrPanel:View {
                 }
             }.buttonStyle(.bordered).disabled(model.readError)
             WBNotice("Antigravity·Copilot CLI는 직접 승인에서만 시작합니다.", symbol: "lock")
+            WBNotice("OMP·Claude는 도구 활동, 안전한 프로젝트 상대 경로와 보고된 사용량만 이 Mac에 7일간 기록합니다. 대화 내용은 활동 기록에 저장하지 않습니다. 프로젝트 루트에서 maru agents clear로 종료 기록을 지울 수 있습니다.", symbol: "internaldrive")
             DisclosureGroup("OMP 모델 선택 안내") {
                 WBNotice("Herdr 자동 선택은 유료 API를 제외합니다. Meta Model API와 NVIDIA NIM은 에이전트 실행 → 직접 실행에서 OMP 모델로 선택하세요.", symbol: "cpu")
                 HStack {
@@ -501,6 +518,7 @@ struct HerdrPanel:View {
             }
             if let p = selected {
                 Text(verbatim:p.path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                if timelineEnabled { HerdrActivity(project: p.path).id(p.path).disabled(model.readError) }
                 if spacesEnabled { WorkspacePanel(project:p).disabled(model.readError) }
                 ManagedTerminalChoice(selection:$terminal)
                 HerdrLaunchControls(space:p.space, working:p.working, personal:p.personalAllowed,
