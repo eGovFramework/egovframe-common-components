@@ -1,5 +1,6 @@
 from pathlib import Path
 import tempfile
+import unicodedata
 import unittest
 from unittest.mock import patch
 import space_memory as memory
@@ -92,6 +93,28 @@ class Checkpoints(unittest.TestCase):
             self.assertEqual(memory.predict(p,'agent','결과 확인','실패',''),[])
             memory.complete(p,'agent',token,dict(state='idle',text='실패'))
         self.assertEqual(memory.status(p),dict(enabled=True,items=[]))
+
+    @patch.object(memory.permissions,'predictions_enabled',new=lambda: True)
+    def test_decomposed_secrets_excluded_from_new_and_legacy_memory(self):
+        p = self.first
+        memory.status(p,'enable')
+        secret = unicodedata.normalize('NFD','비밀번호: 합성예시')
+        mixed = '토'+unicodedata.normalize('NFD','큰')+'=예시'
+        for text in (secret,mixed):
+            self.assertIsNone(memory.begin(p,'a',text))
+        safe = unicodedata.normalize('NFD','검사 계속')
+        memory.begin(p,'a',safe)
+        memory.begin(p,'b','이전 작업')
+        file,_ = memory._location(p)
+        data = memory.relay.read(file)
+        data['items']['b']['text'] = secret
+        data['items']['a']['choices'] = [mixed,safe]
+        data['history'][memory._topic('실패')] = secret
+        memory.relay.store(file,data)
+        items = memory.status(p)['items']
+        self.assertEqual([(i['text'],i['choices']) for i in items],[(safe,[safe])])
+        with patch.object(memory.next_task,'suggest',return_value=['다시 검사']):
+            self.assertEqual(memory.predict(p,'a','검사','실패',''),['다시 검사'])
 
     def test_secret_exclusion_and_separate_agent_records(self):
         p = self.first

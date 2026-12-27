@@ -41,7 +41,7 @@ class NetworkTests(unittest.TestCase):
 
     def test_environment_selection_uses_existing_histories_and_limits(self):
         for name, key in (("development","personal"), ("execution","si"), ("operations","public")):
-            records = [self.record(key + str(i)) for i in range(3)]
+            records = [self.record(f"2024-02-29 18:00:0{i} KST") for i in (2,1,0)]
             (net.STATE/(key + ".json")).write_text(json.dumps(records))
             result = io.StringIO()
             with patch.object(net,"run",return_value=self.connected), contextlib.redirect_stdout(result):
@@ -54,9 +54,9 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(status["policy"]["processNames"],key == "personal")
 
     def test_status_keeps_valid_snapshots_before_applying_retention(self):
-        first, second = self.record("first"), self.record("second")
+        first, second = self.record("2024-02-29 00:00:00 +0530"), self.record("2024-02-28 10:00:00")
         mixed = [None, dict(first, values={"IPv4":None}), dict(first, changes=[None]),
-                 dict(first, weekly=1), dict(first, notes="bad"), first, {}, second, self.record("last")]
+                 dict(first, weekly=1), dict(first, notes="bad"), first, {}, second, self.record("2024-01-01 00:00:00 UTC")]
         (net.STATE/"profile").write_text("public")
         path = net.STATE/"public.json"
         for raw, expected in (("[null]", []), ("[{", []), ("{}", []), (json.dumps(mixed), [first, second])):
@@ -71,11 +71,35 @@ class NetworkTests(unittest.TestCase):
                 self.assertIn("다시 점검", state["notice"])
                 self.assertEqual(path.read_text(), raw)
 
+    def test_invalid_dates_do_not_displace_real_observations(self):
+        records = [self.record("2024-02-29 23:59:59 KST"), self.record("2024-02-29 00:00:00")]
+        invalid = ["2024-02-30 00:00:00","x","1900-02-29 00:00:00 UTC","2024-01-01 23:60:00",
+                   "2024-1-01 00:00:00","2024-01-01 00:00:00Z"]
+        raw = json.dumps([self.record(value) for value in invalid]+records)
+        path = net.STATE/"personal.json"
+        path.write_text(raw)
+        history, notice = net.read_history("personal",2)
+        self.assertEqual(history,records)
+        self.assertIn("제외",notice)
+        self.assertEqual(path.read_text(),raw)
+
+    def test_invalid_profile_encoding_requires_explicit_reselection(self):
+        path = net.STATE/"profile"
+        path.write_bytes(b"\xff")
+        with patch.object(net,"run",return_value=self.connected) as run, contextlib.redirect_stdout(self.output):
+            for action in ("status","scope","github"):
+                with self.assertRaisesRegex(ValueError,"프로필"):
+                    net.main([action])
+            run.assert_not_called()
+            self.assertEqual(path.read_bytes(),b"\xff")
+            net.main(["profile","operations"])
+        self.assertEqual(json.loads(self.output.getvalue())["profile"],"public")
+
     def test_collect_recovers_unreadable_history(self):
         (net.STATE/"profile").write_text("public")
         path = net.STATE/"public.json"
         report = self.root/"report.md"
-        previous = self.record("previous")
+        previous = self.record("2024-02-29 12:00:00 UTC")
         def run(*args, **kwargs):
             if args[0] == net.BASE/"repositories":
                 return self.connected
@@ -91,7 +115,7 @@ class NetworkTests(unittest.TestCase):
                 history = json.loads(path.read_text())
                 self.assertEqual(history[0]["values"]["IPv4"], "en0")
                 self.assertIn("이전 네트워크 점검 기록", report.read_text())
-                if "previous" in raw:
+                if previous["date"] in raw:
                     self.assertEqual(history[1:], [previous])
                     self.assertIn("IPv4 · en1 → en0", history[0]["changes"])
                 else:
@@ -177,7 +201,7 @@ class NetworkTests(unittest.TestCase):
         folder = net.ROOT/"antivirus/reports"
         folder.mkdir(parents=True)
         (folder/"20240229-test.txt").write_text("today\nresult\n갱신 실패 · secret\nprivate path")
-        items = [self.record("previous"), self.record("older")]
+        items = [self.record("2024-02-29 12:00:00 UTC"), self.record("2024-02-28 12:00:00 UTC")]
         items[0]["values"]["TCP 소켓"] = "9"
         def run(*args, **kwargs):
             if args[0] == net.BASE/"security-report":

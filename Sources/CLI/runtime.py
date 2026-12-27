@@ -121,9 +121,9 @@ def uninstall(tool):
     receipt(tool).unlink()
 
 
-def read(path):
+def read(path, *, errors="replace"):
     if path.is_file() and not path.is_symlink() and path.stat().st_size <= 262144:
-        return path.read_text(errors="replace")
+        return path.read_text(errors=errors)
     return ""
 
 
@@ -424,6 +424,31 @@ def project_identity(folder):
     return [info.st_dev,info.st_ino,getattr(info,"st_birthtime",None)]
 
 
+def read_backup(path):
+    error = "런타임 백업을 확인하세요."
+    require(not path.is_symlink() and path.is_file(), error)
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ValueError(error) from exc
+    require(isinstance(record, dict) and "project" in record, error)
+    dest = record.get("dest")
+    require(isinstance(dest, str) and "\0" not in dest and Path(dest).is_absolute()
+            and path.name == digest(dest)+".backup", error)
+    project = record["project"]
+    if dest == str(GLOBAL):
+        require(project is None, error)
+    else:
+        require(Path(dest).name == ".mise.local.toml" and isinstance(project, list) and len(project) == 3
+                and type(project[0]) is int and type(project[1]) is int
+                and (project[2] is None or type(project[2]) in (int, float)), error)
+    for key in ("before", "after"):
+        values = record.get(key)
+        require(isinstance(values, dict) and set(values) <= set(TOOLS)
+                and all(isinstance(v, str) and re.fullmatch(PIN, v) for v in values.values()), error)
+    return record
+
+
 def change(action,ident,folder,token=None):
     choices,warning = inventory()
     require(action!="defaults" or not warning,warning)
@@ -446,11 +471,10 @@ def change(action,ident,folder,token=None):
         after = before.copy()
         if action=="restore":
             require(history.is_file(),"복원할 기록이 없습니다.")
-            record = json.loads(history.read_text())
-            require(record.get("project")==project and before==record["after"] and record["dest"]==str(dest),
+            record = read_backup(history)
+            require(record["project"]==project and before==record["after"] and record["dest"]==str(dest),
                     "변경된 프로젝트 또는 설정 보호")
             after = record["before"]
-            require(set(after)<=set(TOOLS) and all(re.fullmatch(PIN,v) for v in after.values()),"백업 오류")
             # Restores check the exact saved versions, even if no longer in the catalog.
             batch = [dict(name=name,version=version) for name,version in after.items()]
         else:
@@ -477,7 +501,7 @@ def change(action,ident,folder,token=None):
         for config in [GLOBAL,GLOBAL.with_name("20-maru.toml")]:
             require(t["version"] not in read(config),"전역 설정에서 사용 중입니다.")
         for file in ROOT.glob("*.backup"):
-            rec = json.loads(file.read_text())
+            rec = read_backup(file)
             require(t["version"] not in read(Path(rec["dest"])) and t["version"] not in rec["before"].values(),"설정 또는 백업에서 사용 중입니다.")
     labels = dict(install="설치만",remove="제거",default="전역 지정",project="프로젝트 지정",
                   defaults="전역 기준 적용",restore="프로젝트 복원" if folder else "전역 복원")

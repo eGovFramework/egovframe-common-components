@@ -1,7 +1,6 @@
 """Private, bounded observations, never launch receipts or dialogue."""
 from contextlib import contextmanager
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -120,9 +119,14 @@ def _label(value, pattern):
 
 
 def _delta(amount, name, previous):
-    if (type(amount) is int or name=='cost' and type(amount) is float) and 0 <= amount < 10**12 and math.isfinite(amount):
-        return (previous or 0) + amount
-    return previous
+    from relay_journal import _count, _number
+    valid = _number if name=='cost' else _count
+    if not valid(amount) or amount>=10**12:
+        return previous
+    # NULL means no report yet. A damaged total cannot be rebuilt from a delta.
+    if previous is None:
+        return amount
+    return previous + amount if valid(previous) else previous
 
 
 def _child_title(db, project, run, role, old, file):
@@ -180,7 +184,7 @@ def published(project,run,sequence):
 
 
 def append(project, pid, birth, event, *, snapshot=None):
-    from relay_journal import _display_text
+    from relay_journal import _count, _display_text
     run, agent = event['run'], event['id']
     parent, kind, role = event['parent'], event['kind'], event['role']
     stage, state = event['stage'], event['state']
@@ -211,13 +215,14 @@ def append(project, pid, birth, event, *, snapshot=None):
                 return
             if parent:
                 return  # Never recreate a cleared or unobserved child.
-        seq = event.get('seq',old['seq']+1 if old else 1)
-        if type(seq) is not int or not 0 < seq < 2**53:
+        last = old['seq'] if old and _count(old['seq']) else 0
+        seq = event.get('seq',last+1)
+        if not _count(seq) or seq<=last:
             return
         # A failed/interrupted Claude turn may be followed by a fresh prompt in the same session.
         restarting = (kind=='claude' and not parent and state=='running' and old
                       and old['state'] in ('failed','interrupted'))
-        if old and (old['seq']>=seq or (old['state'] in END and not restarting)):
+        if old and old['state'] in END and not restarting:
             return
         if old and kind=='claude' and stage=='start' and old['stage']!='start' and (parent or state=='waiting'):
             return  # Delayed startup hooks cannot undo a tool or an approval request.

@@ -13,8 +13,14 @@ from relay_journal import _display_text, _number, _ref
 from workbench import require
 
 
-def repository(project):
+def _project_path(project):
     root = Path(project)
+    require('\0' not in str(root), '프로젝트 실제 경로를 확인하세요.')
+    return root
+
+
+def repository(project):
+    root = _project_path(project)
     require(root.is_absolute() and root.resolve() == root and root.is_dir() and
             not (root/'.git').is_symlink(), '프로젝트 실제 경로를 확인하세요.')
     top = portfolio.local_git(root, 'rev-parse', '--show-toplevel')
@@ -93,7 +99,7 @@ def _checkpoint(row, project, identity):
 def checkpoints(project):
     import relay
     require(relay.ROOT.resolve() == relay.ROOT, '협업 기록 경로를 확인하세요.')
-    info = Path(project).stat()
+    info = _project_path(project).stat()
     identity = [info.st_dev, info.st_ino]
     db = relay.Journal(relay.ROOT/'sessions.sqlite3')
     with db._db() as conn:
@@ -113,7 +119,7 @@ def checkpoints(project):
 def main(action, data):
     import agent_hub, relay
     project = data['project']
-    root = Path(project)
+    root = _project_path(project)
     require(root.is_absolute() and root.resolve() == root and root.is_dir() and
             root not in (relay.w.HOME, Path('/')) and project in agent_hub.projects()[0] and
             portfolio.personal_project(root), '등록된 개인 프로젝트 경로와 분류를 확인하세요.')

@@ -130,6 +130,19 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                     '    self.assertEqual(value, 1)\n')
                 self.run_python(expected)
 
+    def test_nested_skip_requires_a_reported_success(self):
+        test = self.python_project()/'test_cases.py'
+        source = ('import unittest\nclass T(unittest.TestCase):\n def test_values(self):\n'
+                  '  with self.subTest("outer"):\n'
+                  '   with self.subTest("inner"): self.skipTest("not available")\n')
+        # A bare assertion does not yield a successful case or subtest to unittest.
+        test.write_text(source + '   self.assertTrue(True)\n')
+        self.run_python(5)
+        test.write_text(source + '   with self.subTest("other"): self.assertTrue(True)\n')
+        self.run_python(0)
+        test.write_text(source + '   self.fail()\n')
+        self.run_python(1)
+
     def test_separate_flat_module_runs_nested_failures_despite_empty_inputs(self):
         folder = self.python_project()
         (folder/'test_control.py').write_text('import unittest\nclass T(unittest.TestCase):\n def test_ok(self): pass\n')
@@ -140,6 +153,41 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         (nested/'test_bad.py').write_text('import unittest\nclass T(unittest.TestCase):\n def test_bad(self): self.fail()\n')
         self.run_python(0, '.')
         self.run_python(1, 'tests')
+
+    def test_bom_only_first_test_cannot_hide_nested_failure(self):
+        tests = self.python_project()/'tests'
+        (tests/'api').mkdir(parents=True)
+        (tests/'requirements.txt').touch()
+        (tests/'test_00.py').write_text('\ufeff')
+        (tests/'api/test_bad.py').write_text(
+            'import unittest\nclass T(unittest.TestCase):\n def test_bad(self): self.fail()\n')
+        self.run_python(1, 'tests')
+
+    def test_manifest_below_tests_keeps_deep_discovery_in_its_own_command(self):
+        root = self.python_project()
+        tests = root/'tests'
+        module = tests/'integration'
+        api = module/'api'
+        api.mkdir(parents=True)
+        for base in (root, tests, module):
+            (base/'requirements.txt').touch()
+        passing = 'import unittest\nclass T(unittest.TestCase):\n def test_ok(self): pass\n'
+        for base in (root, tests):
+            (base/'test_ok.py').write_text(passing)
+        failing = ('import unittest\nclass T(unittest.TestCase):\n def test_bad(self):\n'
+                   '  with open("seen","a") as f: f.write("bad")\n  self.fail()\n')
+        (api/'test_bad.py').write_text(failing)
+        self.run_python(0, '.')
+        self.run_python(0, 'tests')
+        self.run_python(1, 'tests/integration')
+        (module/'test_ok.py').write_text(passing)
+        self.run_python(1, 'tests/integration')
+        for base in (tests, module, api):
+            (base/'__init__.py').touch()
+        (tests/'helper.py').write_text('VALUE = 1\n')
+        (api/'test_bad.py').write_text('from ...helper import VALUE\n' + failing)
+        self.run_python(1, 'tests/integration')
+        self.assertEqual((module/'seen').read_text(), 'badbadbad')
 
     def test_package_hook_alone_provides_a_suite(self):
         folder = self.python_project()
@@ -178,6 +226,32 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 f'  with open("seen","a") as f: f.write("{marker}")\n')
         self.run_python(0)
         self.assertCountEqual((tests/'seen').read_text(), 'abcd')
+
+    def test_custom_patterns_reach_flat_and_package_files_without_repeating_hooks(self):
+        tests = self.python_project()/'tests'
+        for name in ['flat','package','hook','separate']:
+            (tests/name).mkdir(parents=True)
+        (tests/'requirements.txt').touch()
+        (tests/'__init__.py').write_text(
+            'import os\n'
+            'def load_tests(loader, tests, pattern):\n'
+            ' for p in ("spec_*.py", "*_test.py"):\n'
+            '  tests.addTests(loader.discover(os.path.dirname(__file__), pattern=p))\n'
+            ' return tests\n')
+        case = ('import unittest\nclass T(unittest.TestCase):\n def test_selected(self):\n'
+                '  with open("seen","a") as f: f.write("%s")\n')
+        (tests/'hook/__init__.py').write_text(
+            case % 'h' + 'def load_tests(loader, tests, pattern): return tests\n')
+        (tests/'hook/spec_hidden.py').write_text(case % 'x')
+        (tests/'package/__init__.py').touch()
+        (tests/'package/pass_test.py').write_text(case % 'p')
+        (tests/'flat/spec_bad.py').write_text(case % 'f' + '  self.fail()\n')
+        (tests/'spec_bad.py').write_text(case % 's' + '  self.fail()\n')
+        (tests/'test_unselected.py').write_text(case % 'x')
+        (tests/'separate/requirements.txt').touch()
+        (tests/'separate/spec_other.py').write_text(case % 'x')
+        self.run_python(1, 'tests')
+        self.assertCountEqual((tests/'seen').read_text(), 'hpfs')
 
     def test_declared_tests_package_owns_its_hook_and_not_the_parent_suite(self):
         folder = self.python_project()

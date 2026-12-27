@@ -193,6 +193,20 @@ class JournalTests(unittest.TestCase):
         self.assertEqual([m['model'] for m in usage['models']],['openai-codex/gpt-5-mini'])
         self.assertEqual(usage['history'],[dict(at=20,remaining=0)])
 
+    def test_later_deltas_cannot_reconstruct_a_damaged_estimate(self):
+        event = dict(event='record',input=4,output=3,estimated=0.25)
+        self.db.record(self.sid,event)
+        self.db.record(self.sid,event)
+        self.assertEqual(self.totals()['codex']['estimated'],0.5)
+        for value in ("CAST(x'ff' AS TEXT)","x'3130'","-0.25"):
+            with self.db._db(True) as db:
+                db.execute(f"UPDATE totals SET estimated={value} WHERE id='codex'")
+            for _ in range(2):
+                self.db.record(self.sid,event)
+                self.assertIsNone(self.totals()['codex']['estimated'],value)
+        usage = self.totals()['codex']
+        self.assertEqual((usage['runs'],usage['input'],usage['output']),(8,32,24))
+
     def test_snapshot_deduplication_and_unknown_remaining(self):
         for at, remaining in [(20, 10), (10, 40), (20, 0), (30, None)]:
             self.db.metrics(dict(at=at, accounts=[dict(id='codex', remaining=remaining)]))

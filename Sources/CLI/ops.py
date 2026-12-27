@@ -57,10 +57,12 @@ def cask_record(name):
 
 def cask_state(name):
     path = cask_path(name)
-    record = cask_record(name)
-    if record.exists():
+    record = w.read_receipt(cask_record(name), cask=True)
+    if record == {}:
+        return "설치 확인 불가"
+    if record is not None:
         if (path.is_dir() and not path.is_symlink() and (path/"Contents/Info.plist").is_file()
-                and w.fingerprint(path/"Contents/Info.plist") == json.loads(record.read_text())["file"]):
+                and w.fingerprint(path/"Contents/Info.plist") == record["file"]):
             return "MARU 관리"
         return "설치 기록 확인 필요"
     if (path.exists() or path.is_symlink() or (HOME/"Applications"/path.name).exists()

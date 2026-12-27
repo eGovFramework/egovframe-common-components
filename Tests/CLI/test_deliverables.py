@@ -127,6 +127,55 @@ class Documents(unittest.TestCase):
         self.assertIn('REQ-452',saved)
         self.assertNotIn('REQ-451',saved)
 
+    def test_unclosed_block_cannot_swallow_a_draft_or_bypass_approval(self):
+        trace = self.project/'docs/requirements/trace.md'
+        trace.parent.mkdir(parents=True)
+        source = self.project/'test_case.py'
+        source.write_text('# REQ-991\n')
+        for opening in ('<!-- 설명','<pre>','~~~','```markdown'):
+            original = '# 수동 기록\r\n\r\n'+opening+'\r\n예시\r\n'
+            trace.write_bytes(original.encode())
+            with self.subTest(opening=opening), self.assertRaisesRegex(ValueError,'자동 작성 구간'):
+                self.call('preview',keys=['trace'])
+            self.assertEqual(trace.read_bytes(),original.encode())
+
+        # A draft already open in the editor may still contain hidden markers.
+        doc = self.call('read',path='docs/requirements/trace.md')['docs'][0]
+        doc['body'] += '\n<!-- maru:trace -->\n- REQ-991 시험\n<!-- /maru:trace -->\n'
+        args = dict(docs=[doc],version='missing',state='검토 필요')
+        approval = self.call('diff',**args)['approval']
+        source.write_text('# REQ-992\n')
+        with self.assertRaisesRegex(ValueError,'근거'):
+            self.call('save',approval=approval,**args)
+        self.assertEqual(trace.read_bytes(),original.encode())
+        self.assertFalse((self.project/d.CONFIG).exists())
+
+        repaired = original+'```\r\n'
+        trace.write_bytes(repaired.encode())
+        self.call('save',**self.approved('trace'))
+        refreshed = self.call('preview',keys=['trace'])['docs'][0]['body']
+        self.assertTrue(refreshed.startswith(repaired))
+        self.assertEqual(refreshed.count('<!-- maru:trace -->'),1)
+        self.assertIn('REQ-992',refreshed)
+        self.assertNotIn('REQ-991',refreshed)
+
+    def test_bom_does_not_hide_the_first_generated_marker(self):
+        path = self.project/'docs/requirements/requirements.md'
+        path.parent.mkdir(parents=True)
+        path.write_text('\ufeff<!-- maru:requirements -->\nREQ-671 생성\n<!-- /maru:requirements -->\nREQ-672 직접 작성\n')
+        args = self.approved('requirements')
+        body = args['docs'][0]['body']
+        self.assertTrue(body.startswith('\ufeff<!-- maru:requirements -->'))
+        self.assertTrue(body.endswith('REQ-672 직접 작성\n'))
+        self.assertEqual(body.count('<!-- maru:requirements -->'),1)
+        evidence = d.knowledge.evidence(self.project)
+        for text in (body,self.call('search',question='REQ')['text'],
+                     '\n'.join(evidence['01 요구사항 정의서']),'\n'.join(evidence['02 요구사항 추적표'])):
+            self.assertNotIn('REQ-671',text)
+            self.assertIn('requirements.md:4',text)
+        self.call('save',**args)
+        self.assertEqual(path.read_bytes(),body.encode())
+
     def test_saved_trace_does_not_turn_test_only_ids_into_definitions(self):
         (self.project/'test_demo.py').write_text('# REQ-917\n')
         args = self.approved('requirements','trace')
@@ -304,6 +353,21 @@ class Documents(unittest.TestCase):
                         self.assertIn(f'REQ-{number}',text)
                         self.assertIn(f'docs/spec.markdown:{line}',text)
 
+    def test_lazy_ordered_text_and_standalone_comments_have_distinct_boundaries(self):
+        self.readme.write_text('> 문단 `REQ-701 예시\n2. REQ-702 예시` REQ-703 실제\n\n'
+                               '> 본문 `REQ-704 실제\n<!-- 설명 -->\nREQ-705 실제` REQ-706 실제\n')
+        search = self.call('search',question='REQ')['text']
+        previews = self.call('preview',keys=['requirements','trace'])['docs']
+        expected = ((703,2),(704,4),(705,6),(706,6))
+        for text in (search,previews[0]['body'],previews[1]['body']):
+            self.assertNotIn('REQ-701',text)
+            self.assertNotIn('REQ-702',text)
+            for number,line in expected:
+                self.assertIn(f'REQ-{number}',text)
+                self.assertIn(f'README.md:{line}',text)
+        self.assertEqual(d.knowledge.evidence(self.project)['01 요구사항 정의서'],
+                         [f'REQ-{n} · README.md:{i}' for n,i in expected])
+
     def test_markdown_containers_and_comments_keep_real_line_numbers(self):
         for case, body, line in [
             ('quote', '> ```\n> REQ-21 예시\n> ```\nREQ-22 실제', 4),
@@ -352,6 +416,24 @@ class Documents(unittest.TestCase):
                 self.assertNotIn(example,text)
         self.assertEqual(self.call('search',question='예제')['text'],'검색 결과 없음')
         self.assertIn('README.md:11',self.call('search',question='실제')['text'])
+
+    def test_adr_indexes_are_editable_but_not_decision_evidence(self):
+        folder = self.project/'docs/adr'
+        folder.mkdir(parents=True)
+        (folder/'001.md').write_text('# 저장소 선택\n')
+        for name in ('README.md','README.markdown','index.md','index.MARKDOWN'):
+            with self.subTest(name=name):
+                path = folder/name
+                path.write_text('# 수동 목차\n')
+                doc = self.call('preview',keys=['adr'])['docs'][0]
+                self.assertEqual(doc['path'],'docs/adr/'+name)
+                self.assertTrue(doc['body'].startswith('# 수동 목차\n'))
+                self.assertNotIn(doc['path'],doc['body'])
+                self.assertIn('저장소 선택 · docs/adr/001.md:1',doc['body'])
+                changes = d.knowledge.evidence(self.project)['08 변경 관리 대장']
+                self.assertNotIn(doc['path'],changes)
+                self.assertIn('docs/adr/001.md',changes)
+                path.unlink()
 
     def test_adr_and_export(self):
         result = self.call('adr',title='큐 도입',version='missing')

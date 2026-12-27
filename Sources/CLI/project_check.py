@@ -248,10 +248,8 @@ def _inspect_module(module,relative,active,digest,developer_dir,selected_swift,i
     def found(name):
         return executable(name) is not None
 
-    def command(kind, source, *args):
-        if source not in cache:
-            read(source)
-        if not cache[source]:
+    def command(kind, source, *args, require_text=True):
+        if not read(source) and require_text:
             return
         available = found(args[0])
         if available:
@@ -572,7 +570,11 @@ def _inspect_module(module,relative,active,digest,developer_dir,selected_swift,i
                     break
                 top = top.parent
             discovery = ('.',os.path.relpath(top,folder)) if top != folder else ()
-            command('테스트',source,*test_python,runner,*discovery)
+            if module.python_tree:
+                discovery = ('--test-tree',*discovery)
+            # A test path is evidence of discovery, not a declaration. Decoding
+            # the first file to empty text must not hide the rest of the suite.
+            command('테스트',source,*test_python,runner,*discovery,require_text=False)
 
     swift_root = first('Package.swift','Package.resolved') or (nested('.swift') if '/' not in nested('.swift') else '')
     swift = swift_root or nested('.swift')

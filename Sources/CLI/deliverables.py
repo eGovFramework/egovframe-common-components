@@ -48,7 +48,7 @@ def identify(paths):
         matches = [p for p in paths if normal(Path(p).stem) in names and
                    (key!='readme' or '/' not in p)]
         if key=='adr':
-            matches += [p for p in paths if p.lower() in ('docs/adr/readme.md','docs/adr/readme.markdown','docs/adr/index.markdown')]
+            matches += [p for p in paths if p.lower() in doc_evidence.ADR_INDEXES]
         result[key] = next((p for p in paths if p.casefold()==dest.casefold()),
                            min(matches,key=lambda p:(p.count('/'),p),default=dest))
     return result
@@ -242,7 +242,11 @@ def draft(key,old,lines):
         original[first:last+1] = [original[first].partition(start)[0]+block+original[last].partition(end)[2]]
         return ''.join(original)
     prefix = old+'\n\n' if old else '# '+title+'\n\n'
-    return prefix+block+'\n\n## 수동 확인 항목\n\n- '+review+'\n'
+    body = prefix+block+'\n\n## 수동 확인 항목\n\n- '+review+'\n'
+    # An unclosed fence or HTML block can swallow both appended markers.
+    require([closing for _,closing in doc_evidence.generated_markers(body,key)]==['','/'],
+            '자동 작성 구간을 추가할 수 없습니다. 열린 코드 블록이나 HTML 주석·태그를 먼저 닫으세요.')
+    return body
 
 
 def ai(folder,req,paths,targets):
@@ -349,7 +353,9 @@ def execute(folder,action,req,group,root=None):
                 changes.extend(difflib.unified_diff(old.splitlines(True),body.splitlines(True),rel,rel+' (새 내용)'))
             key = next((k for k,v in targets.items() if v==rel),None)
             if key:
-                if any(not closing for _,closing in doc_evidence.generated_markers(body,key)):
+                # Editing the surrounding Markdown can hide an existing draft
+                # from the parser. Its source evidence still needs approval.
+                if f'<!-- maru:{key} -->' in body:
                     evidence_keys.append(key)
                 state = req['state']
                 require(state in STATES and (state!='완료' or len(docs)==1),'한 번에 한 문서씩 검토 완료하세요.')

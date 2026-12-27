@@ -9,6 +9,7 @@ import signal
 import socket
 import tempfile
 import threading
+import unicodedata
 import unittest
 from unittest.mock import ANY, Mock, patch
 
@@ -404,6 +405,22 @@ class MobileTests(unittest.TestCase):
             self.assertEqual(self.request('/api/suggest', data), (200, {'suggestions': []}))
             self.assertEqual(self.request('/api/suggest', dict(data, project='si'))[0], 403)
             suggest.assert_not_called()
+
+    def test_file_search_normalizes_only_comparisons(self):
+        def nfd(text):
+            return unicodedata.normalize('NFD', text)
+
+        for name in (nfd('비밀.py'), '비'+nfd('밀번호.md'), nfd('인증서')+'/App.swift'):
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+        folder = self.root / nfd('문서')
+        folder.mkdir()
+        (folder / ('안'+nfd('내.md'))).touch()
+        actual = str(next(folder.iterdir()).relative_to(self.root))
+        for query in ('', '안내', nfd('안내'), '문서/'+nfd('안내')):
+            with self.subTest(query=query):
+                self.assertEqual(mobile.files(PROJECT, query), [actual])
 
     def test_file_search_never_walks_links_hidden_or_sensitive_paths(self):
         for path in ['src/App.swift', 'README.md', '.git/info.py', 'secret.py', 'keys/data.ts',

@@ -124,6 +124,24 @@ class RelayTimeline(unittest.TestCase):
             self.assertEqual(db.execute('SELECT cost FROM assignment_metrics WHERE assignment=?',
                                         (fields['agent'],)).fetchone()[0],float('inf'))
 
+    def test_later_usage_preserves_unknown_assignment_totals_and_valid_counters(self):
+        self.launch()
+        worker = self.worker()
+        self.emit('tool',2,name='read',phase='before',**worker)
+        self.emit('record',3,input=10,output=5,estimated=0.25,**worker)
+        self.emit('record',4,input=2,output=1,estimated=0.5,**worker)
+        child = self.board()[worker['agent']]
+        self.assertEqual((child['input'],child['output'],child['cost']),(12,6,0.75))
+        with self.db._db(True) as db:
+            db.execute("UPDATE assignment_metrics SET cost=CAST(x'ff' AS TEXT),output=-1 WHERE assignment=?",
+                       (worker['agent'],))
+        for seq in (5,6):
+            self.emit('record',seq,input=2,output=3,estimated=0.25,**worker)
+            child = self.board()[worker['agent']]
+            self.assertNotIn('cost',child)
+            self.assertNotIn('output',child)
+        self.assertEqual(child['input'],16)
+
     def test_invalid_utf8_is_isolated_to_the_cost_step_or_incomplete_run(self):
         import agent_board
         previous = self.launch()

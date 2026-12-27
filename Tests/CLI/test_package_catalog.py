@@ -49,6 +49,42 @@ class CatalogTests(unittest.TestCase):
     def review(self, *names):
         return {row['id']:row for row in catalog.command(['review', 'personal', *names])['rows']}
 
+    def test_corrupt_receipt_holds_only_affected_selection_and_blocks_old_approval(self):
+        self.declare_mise_and_omp()
+        self.profiles['si'] = self.profiles['personal']
+        self.save_profiles()
+        w.STATE.mkdir()
+        receipt = w.receipt('mise')
+        info = dict(formulae=[dict(name=name, tap='homebrew/core', versions=dict(stable='1'))
+                              for name in ('mise', 'git-lfs')])
+        with patch.object(w, 'run', return_value=json.dumps(info)):
+            token = self.review('mise')['mise']['token']
+            for content in (b'{', b'{}', b'\xff', b'[]', b'{"version":"1","file":[]}'):
+                with self.subTest(content=content):
+                    receipt.write_bytes(content)
+                    for rows in (self.rows(), self.rows('si'), self.rows(op='selection')):
+                        row = rows['mise']
+                        self.assertEqual((row['state'], row['actions']), ('unknown', []))
+                        self.assertIn('install', rows['git-lfs']['actions'])
+                    rows = self.review('omp', 'mise', 'git-lfs')
+                    self.assertEqual([rows[key]['route'] for key in ('omp', 'mise', 'git-lfs')],
+                                     ['hold', 'hold', 'install'])
+                    with self.assertRaisesRegex(ValueError, '다시 검토'):
+                        catalog.command(['apply', 'personal', 'custom', 'mise', token])
+                    self.assertEqual(receipt.read_bytes(), content)
+
+    def test_unreadable_records_are_not_install_or_repair_targets(self):
+        self.declare_mise_and_omp()
+        w.STATE.mkdir()
+        w.receipt('omp').write_text('{}')
+        w.receipt('mise').symlink_to('missing')
+        ops.cask_record(catalog.GCM).mkdir()
+        ops.cask_record('figcraft').write_bytes(b'\xff')
+        rows = self.rows()
+        for key in ('mise', 'omp', catalog.GCM, 'figcraft'):
+            self.assertEqual((rows[key]['state'], rows[key]['actions']), ('unknown', []))
+        self.assertIn('install', rows['git-lfs']['actions'])
+
     def test_missing_homebrew_holds_mise_and_omp_in_either_order(self):
         self.declare_mise_and_omp()
         w.BREW.unlink()

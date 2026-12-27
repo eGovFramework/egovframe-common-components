@@ -117,6 +117,23 @@ class AgentBoard(unittest.TestCase):
         self.assertEqual(steps['e'*32][1:],[valid])
         self.assertEqual(steps['0'*32][1]['label'],'작업 중')
 
+    def test_bad_sequence_and_usage_do_not_drop_updates_or_stop(self):
+        self.emit(input=7,cost=0.5)
+        self.emit('b','a','work',input=5,output=2,cost=0.25)
+        self.emit('c','a','work')
+        with store.database(True) as db:
+            db.execute("UPDATE activity SET seq=CAST(x'ff' AS TEXT) WHERE id=?",(self.lead,))
+            db.execute("UPDATE activity SET seq=NULL,output=-1,cost=CAST(x'ff' AS TEXT) WHERE id=?",('b'*32,))
+        self.emit('b','a','read',seq=4,input=3,output=2,cost=0.25)
+        self.emit('b','a','read',seq=4,input=99)
+        self.emit('b','a','finish','done',input=1,output=3,cost=0.5)
+        self.emit(stage='stop',state='done',input=2,cost=0.25)
+        lead,child,unfinished = self.rows()
+        self.assertEqual((lead['state'],lead['input'],lead['cost']),('done',9,0.75))
+        self.assertEqual((child['state'],child['input'],child['output'],child['cost']),('done',9,None,None))
+        self.assertEqual(unfinished['state'],'interrupted')
+        self.assertFalse(any(row['active'] for row in (lead,child,unfinished)))
+
     def test_corrupt_overlap_history_does_not_hide_a_live_writer(self):
         self.emit()
         self.emit('b','a','edit',file='file.py')

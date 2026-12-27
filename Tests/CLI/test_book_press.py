@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import unicodedata
 import unittest
 import zipfile
 
@@ -39,6 +40,29 @@ class BookPressTests(unittest.TestCase):
                 notes = archive.read('EPUB/notes.xhtml').decode()
                 self.assertIn('c1s1.xhtml#back', notes)
                 self.assertIn('c2s1.xhtml#back', notes)
+
+    def test_private_memo_and_markers_across_normalization_forms(self):
+        memo = '교정메모'
+        decomposed = unicodedata.normalize('NFD', memo)
+        self.first['memo'] = memo
+        self.second['body'] = '본문 '+decomposed
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT), folder], text=True,
+                                    input=json.dumps(dict(book=self.book, cover=PNG)), capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('비공개 메모', result.stderr)
+            self.assertFalse((Path(folder)/'book.epub').exists())
+        self.first['memo'] = decomposed
+        self.second['body'] = unicodedata.normalize('NFD', '일반 본문')
+        for obj, key, text in [(self.book, 'summary', memo), (self.note, 'source', memo),
+                               (self.second, 'body', '비'+unicodedata.normalize('NFD', '공개: 예시'))]:
+            previous = obj[key]
+            obj[key] = text
+            with self.subTest(key=key), self.assertRaisesRegex(press.ProofError, '비공개'):
+                press.compile_book(self.book, PNG)
+            obj[key] = previous
+        files, _ = press.compile_book(self.book, PNG)
+        self.assertIn(self.second['body'], files['c2s1.xhtml'])
 
     def test_broken_private_and_unauthorized_material(self):
         for text in ['[^missing]', '[@rain]', '[^rain', '[private] 평가', '![그림](photo.png)']:

@@ -9,26 +9,47 @@ import unittest
 from project_modules import EXAMPLES, MANIFESTS, SKIP, python_test_file, python_test_tree
 
 
+class DefaultPattern(str):
+    """A forwarded default still means both project conventions, not every .py file."""
+
+
 class ProjectLoader(unittest.TestLoader):
-    def __init__(self):
+    def __init__(self, test_tree):
         super().__init__()
         self.root = Path.cwd()
+        self.test_tree = test_tree
         self.flat = {}
         self.loaded = set()
+        self.packages = {}
+
+    def _matches(self, name, full_path, pattern):
+        if isinstance(pattern, DefaultPattern):
+            return python_test_file(name)
+        return (name.endswith('.py') and name != '__init__.py'
+                and self._match_path(name, full_path, pattern))
+
+    def _package(self, full_path, pattern, *args, **kwargs):
+        # Load __init__ once. Plain packages still need to be walked again
+        # for each pattern; packages with load_tests own their own traversal.
+        if full_path in self.packages:
+            return None, self.packages[full_path]
+        tests, recurse = super()._find_test_path(full_path, pattern, *args, **kwargs)
+        self.packages[full_path] = recurse
+        return tests, recurse
 
     def _find_test_path(self, full_path, pattern, *args, **kwargs):
         path = Path(full_path)
         if path == self.root:
             # This package's manifest approved it as the start directory.
             # unittest owns load_tests, including any recursive discover call.
-            return super()._find_test_path(full_path, pattern, *args, **kwargs)
+            return self._package(full_path, pattern, *args, **kwargs)
         if path.name.startswith('.') or path.is_symlink() or self.root not in path.parents:
             return None, False
         if path.is_dir():
             if path.name in SKIP or path.name.lower() in EXAMPLES or os.path.lexists(path/'.git'):
                 return None, False
             package = (path/'__init__.py').is_file()
-            if not package and not python_test_tree(self.root, path):
+            if not package and not self.test_tree and not python_test_tree(self.root, path):
                 return None, False
             candidate = False
             with os.scandir(path) as entries:
@@ -36,16 +57,17 @@ class ProjectLoader(unittest.TestLoader):
                     if entry.name in MANIFESTS and entry.is_file(follow_symlinks=False):
                         return None, False  # Separate module with its own approval.
                     if not package and not candidate and not entry.name.startswith('.'):
-                        candidate = python_test_file(entry.name) or (
+                        candidate = self._matches(entry.name, entry.path, pattern) or (
                             entry.name not in SKIP and entry.is_dir(follow_symlinks=False))
             if not package:
                 if candidate:
-                    self.flat.setdefault(full_path, {})[pattern] = None
+                    key = '' if isinstance(pattern, DefaultPattern) else pattern
+                    self.flat.setdefault(full_path, {})[key] = None
                 return None, False
             # Preserve package load_tests hooks and relative imports.
-            return super()._find_test_path(full_path, pattern, *args, **kwargs)
-        if (not python_test_file(path.name) or full_path in self.loaded
-                or not self._match_path(path.name, full_path, pattern) or not path.is_file()):
+            return self._package(full_path, pattern, *args, **kwargs)
+        if (full_path in self.loaded or not self._matches(path.name, full_path, pattern)
+                or not path.is_file()):
             return None, False
         self.loaded.add(full_path)
         # unittest's filename prefilter rejects Unicode-leading module names.
@@ -75,17 +97,15 @@ class ProjectResult(unittest.TextTestResult):
         super().addSubTest(test, subtest, err)
 
 
-def run(start='.', top_level_dir=None, *patterns):
+def run(start='.', top_level_dir=None, *patterns, test_tree=False):
     sys.path[0] = os.getcwd()
-    loader = ProjectLoader()
-    # python_test_file accepts both naming conventions. Hooks may narrow
-    # discovery further, including overlapping patterns in the same import root.
-    suite = unittest.TestSuite(loader.discover(start, pattern, top_level_dir)
-                               for pattern in patterns or ('*.py',))
+    loader = ProjectLoader(test_tree)
+    suite = unittest.TestSuite(loader.discover(start, pattern or DefaultPattern('*.py'), top_level_dir)
+                               for pattern in patterns or ('',))
     # Each flat directory is a new import root. Keep sibling tests and their
     # helpers isolated, but in the same cwd and approved timeout group.
     codes = {subprocess.run([sys.executable, '-B', '-X', 'pycache_prefix='+os.devnull,
-                             __file__, folder, folder, *filters]).returncode
+                             __file__, '--test-tree', folder, folder, *filters]).returncode
              for folder, filters in loader.flat.items()}
     result = unittest.TextTestRunner(resultclass=ProjectResult).run(suite)
     if not result.wasSuccessful() or codes - {0, 5}:
@@ -94,4 +114,5 @@ def run(start='.', top_level_dir=None, *patterns):
 
 
 if __name__ == '__main__':
-    sys.exit(run(*sys.argv[1:]))
+    test_tree = sys.argv[1:2] == ['--test-tree']
+    sys.exit(run(*sys.argv[2 if test_tree else 1:], test_tree=test_tree))

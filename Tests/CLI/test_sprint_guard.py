@@ -34,6 +34,15 @@ class SprintApproval(unittest.TestCase):
     def checkpoints(self):
         return sprint_guard.main('checkpoints', self.request)
 
+    def test_nul_in_project_path_is_rejected_before_history_or_approval(self):
+        project = self.project + '\0'
+        for action in ('timeline', 'checkpoints', 'plan'):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, '프로젝트'):
+                sprint_guard.main(action, dict(self.request, project=project))
+        with self.assertRaisesRegex(ValueError, '프로젝트'):
+            sprint_guard.repository(project)
+        self.assertFalse(self.db.sessions())
+
     def test_replaced_project_sees_only_its_own_checkpoints(self):
         root = Path(self.project)
         (root/'original.txt').write_text('original')

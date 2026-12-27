@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import shlex
 import plistlib
 import subprocess
@@ -115,6 +116,34 @@ def receipt(name):
     return STATE / (name + ".json")
 
 
+def read_receipt(path, *, cask=False):
+    """Only None means absent; an unreadable or invalid record reserves its slot."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return {}
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    proof = data.get("file") if isinstance(data, dict) else None
+    if not (isinstance(proof, list) and len(proof) == 4 and isinstance(proof[0], str)
+            and proof[0].startswith("/") and all(type(n) is int for n in proof[1:])):
+        return {}
+    if not cask:
+        version = data.get("version")
+        if not isinstance(version, str) or not version.strip():
+            return {}
+        if path.stem == "omp" and not all(isinstance(v, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v)
+                                          for v in (version, data.get("slot", version))):
+            return {}
+    return data
+
+
 def fingerprint(path):
     info = path.stat()
     return [str(path.resolve()), info.st_ino, info.st_mtime_ns, info.st_size]
@@ -158,7 +187,7 @@ def inspect(root, name, declarations=None):
         path = str(plugin) if plugin.is_file() else None
     else:
         path = shutil.which(BINARIES.get(name, name))
-    record = receipt(name)
+    previous = None if name in REQUIRED else read_receipt(receipt(name))
     version = ""
     status = "설치 가능"
     if name in REQUIRED:
@@ -175,8 +204,9 @@ def inspect(root, name, declarations=None):
                 parts = binary.resolve().relative_to(CELLAR/name).parts
                 if len(parts)==3 and parts[1:]==("bin",name):
                     version, status = parts[0], "Homebrew 관리"
-    elif record.exists():
-        previous = json.loads(record.read_text())
+    elif previous == {}:
+        status = "설치 확인 불가"
+    elif previous is not None:
         version = previous["version"]
         if (path and fingerprint(Path(path)) == previous["file"] and
                 (name != "omp" or (Path(path) == LINK and LINK.is_symlink()))):
@@ -189,7 +219,7 @@ def inspect(root, name, declarations=None):
         status = "mise 필요"
     elif name != "omp" and not BREW.is_file():
         status = "Homebrew 필요"
-    if name == "omp" and status != "MARU 관리":
+    if name == "omp" and status not in ("MARU 관리", "설치 확인 불가"):
         version = _omp_version(path) if path else ""
     listed = declared(root, name, declarations)
     if status == "설치 가능" and not listed:
@@ -208,7 +238,8 @@ def repair_omp():
     record=receipt("omp")
     require(record.is_file() and not record.is_symlink() and LINK.is_symlink() and
             shutil.which("omp")==str(LINK) and LINK.is_file(),"기존 MARU 실행 경로를 확인하세요.")
-    previous=json.loads(record.read_text())
+    previous=read_receipt(record)
+    require(previous, "OMP 설치 기록을 확인하세요.")
     slot=previous.get("slot",previous["version"])
     require(re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+",slot),"설치 버전을 확인하세요.")
     folder=STATE/"mise/installs/github-can1357-oh-my-pi"/slot
@@ -255,7 +286,9 @@ def change(root, action, name):
     require(action == "remove" or current["declared"], "dotfiles 선언을 확인하세요.")
     if name == "omp":
         if action == "remove":
-            mise("uninstall", OMP + "@" + json.loads(receipt(name).read_text()).get("slot",current["version"]))
+            previous = read_receipt(receipt(name))
+            require(previous, "OMP 설치 기록을 확인하세요.")
+            mise("uninstall", OMP + "@" + previous.get("slot",current["version"]))
             LINK.unlink()
         else:
             if action=="update":

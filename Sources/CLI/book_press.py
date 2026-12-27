@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -43,6 +44,34 @@ def png(value):
     return data
 
 
+def check_private(book):
+    memos = set()
+    for chapter in book['chapters']:
+        for section in chapter['sections']:
+            require(section.get('allowed', True), '절 재출판 허가가 필요합니다.')
+            memo = section.get('memo', '').strip()
+            if memo:
+                memos.add(unicodedata.normalize('NFC', memo))
+
+    def check(text):
+        public = unicodedata.normalize('NFC', text)
+        require(not re.search(r'\[private\]|비공개:', public, re.I)
+                and not any(memo in public for memo in memos),
+                '비공개 메모나 표시가 공개 원고나 메타데이터에 포함됐습니다.')
+
+    for key in ('title', 'author', 'edition', 'rights', 'summary', 'category', 'language',
+                'ebookID', 'printID', 'price', 'territory', 'publication', 'preview'):
+        check(book.get(key, ''))
+    for chapter in book['chapters']:
+        check(chapter['title'])
+        for section in chapter['sections']:
+            check(section['title'])
+            check(section['body'])
+    for ref in book['refs']:
+        for key in ('text', 'source', 'value'):
+            check(ref.get(key, ''))
+
+
 def compile_book(book, cover):
     lang = book['language']
     require(re.fullmatch('[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*', lang), '언어 태그를 확인하세요.')
@@ -65,12 +94,7 @@ def compile_book(book, cover):
     page('cover.xhtml', book['title'], '<section epub:type="cover"><img class="cover" src="cover.png" alt="'+esc(book['title']+' · '+book['author'])+'"/></section>')
     chapters = book['chapters']
     require(chapters, '장을 추가하세요.')
-    for chapter in chapters:
-        for section in chapter['sections']:
-            require(section.get('allowed', True), '절 재출판 허가가 필요합니다.')
-            memo = section.get('memo', '').strip()
-            if memo:
-                require(not any(memo in item['body'] for part in chapters for item in part['sections']), '비공개 메모가 본문에 포함됐습니다.')
+    check_private(book)
     refs, targets, labels, calls = {}, {}, {}, collections.defaultdict(list)
     numbers = collections.Counter()
     for ref in book['refs']:
@@ -89,7 +113,7 @@ def compile_book(book, cover):
             require(re.fullmatch(r'[\w-]+', key) and key not in refs and key not in targets, '중복 또는 잘못된 절 키: '+key)
             require(section['title'].strip() and body.strip(), '절 제목과 본문 필요: '+key)
             targets[key], labels[key] = f'c{c}s{s}.xhtml', f'{c}장 {s}절'
-            require(not re.search(r'!\[|<!--|<img\b|\[private\]|비공개:|^```', body, re.I | re.M), '비공개 표시 또는 미등록 그림·코드: '+key)
+            require(not re.search(r'!\[|<!--|<img\b|^```', body, re.I | re.M), '미등록 그림·코드: '+key)
             require(not re.search(r'\[[@^]', TOKEN.sub('', body)), '참조 형식 오류: '+key)
             if fixed:
                 image = TOKEN.fullmatch(body.strip())

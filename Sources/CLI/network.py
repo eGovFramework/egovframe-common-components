@@ -71,6 +71,20 @@ def _active_key():
         return _private_read(STATE / "profile", 32)[0].strip()
     except FileNotFoundError:
         return "personal"
+    except (ValueError, OSError):
+        raise ValueError("네트워크 프로필을 읽을 수 없습니다. 파일 형식과 권한을 확인하고 환경을 다시 선택하세요.") from None
+
+
+def _valid_timestamp(value):
+    # The collector appends the local %Z (e.g. KST or +0530); older records may omit it.
+    if not isinstance(value, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?: [A-Za-z0-9+:-]+)?", value):
+        return False
+    try:
+        datetime.datetime.fromisoformat(value[:19])
+    except ValueError:
+        return False
+    return True
 
 
 def latest():
@@ -81,6 +95,8 @@ def latest():
             return None
         data, updated = _private_read(STATE / (key + ".json"), 1 << 20)
         entry = json.loads(data)[0]
+        if not _valid_timestamp(entry["date"]):
+            return None
         path = Path(entry["path"])
         if (path.parent != HOME / "Library/Logs/dotfiles-security" or str(path) != entry["path"]
                 or not re.fullmatch(r"[0-9]{8}-[0-9]{6}\.[A-Za-z0-9]{6}\.md", path.name)):
@@ -307,7 +323,8 @@ def atomic(file, data):
 
 def _valid_snapshot(entry):
     return (isinstance(entry, dict)
-            and all(isinstance(entry.get(k), str) and entry[k] for k in ("date", "path"))
+            and _valid_timestamp(entry.get("date"))
+            and isinstance(entry.get("path"), str) and entry["path"]
             and type(entry.get("weekly")) is bool
             and isinstance(entry.get("values"), dict)
             and all(isinstance(value, str) for value in entry["values"].values())

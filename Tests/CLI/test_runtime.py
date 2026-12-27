@@ -46,6 +46,25 @@ class Runtimes(unittest.TestCase):
         self.assertEqual(r.owned(self.root/".mise.local.toml"),{"node":"1.0"})
         self.assertFalse(r.GLOBAL.exists())
 
+    def test_malformed_backup_rejects_plan_and_old_approval_without_writes(self):
+        self.apply("project","node@1",self.root)
+        config = self.root/".mise.local.toml"
+        original = config.read_bytes()
+        token = r.change("restore","all",self.root)["token"]
+        history = next(r.ROOT.glob("*.backup"))
+        valid = json.loads(history.read_text())
+        for record in ([], {}, dict(valid,before=[]), dict(valid,before={"node":[]}),
+                       dict(valid,before={"node":"../unsafe"}), dict(valid,after={"node":{}}),
+                       dict(valid,project=[[],0,None]), dict(valid,dest=[])):
+            with self.subTest(record=record):
+                content = json.dumps(record)
+                history.write_text(content)
+                for approval in (None,token):
+                    with self.assertRaisesRegex(ValueError,"백업"):
+                        r.change("restore","all",self.root,approval)
+                    self.assertEqual(config.read_bytes(),original)
+                    self.assertEqual(history.read_text(),content)
+
     def test_restore_requires_saved_launchers_at_plan_and_apply(self):
         self.tools["node@2"] = dict(name="node",id="node@2",version="2.0",default=False)
         self.launcher(r.target(self.tools["node@2"])/"bin/node")

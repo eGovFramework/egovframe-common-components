@@ -88,10 +88,12 @@ def cask_info(root, name):
         declaration = None if isinstance(root, w.BundledProfile) else root/'Brewfile.optional'
         declared = name == AGY or (not isinstance(root, w.BundledProfile) and declaration.is_file() and not declaration.is_symlink() and
                     f'cask "{name}"' in declaration.read_text().splitlines())
-        record = ops.cask_record(name)
-        if record.exists():
+        record = w.read_receipt(ops.cask_record(name), cask=True)
+        if record == {}:
+            status = '설치 확인 불가'
+        elif record is not None:
             owned = (version and path == str(target) and os.access(target, os.X_OK) and
-                     json.loads(record.read_text())['file'] == w.fingerprint(target))
+                     record['file'] == w.fingerprint(target))
             status = 'MARU 관리' if owned else '설치 기록 확인 필요'
         elif path or os.path.lexists(target) or (w.BREW.parent.parent/'Caskroom'/name).exists():
             status = '외부 관리'
@@ -102,10 +104,12 @@ def cask_info(root, name):
         declared = True
         path = next((str(p) for p in (target, w.HOME/'Applications'/target.name)
                      if (p/'Contents/Info.plist').is_file()), '')
-        record = ops.cask_record(name)
-        if record.exists():
+        record = w.read_receipt(ops.cask_record(name), cask=True)
+        if record == {}:
+            status = '설치 확인 불가'
+        elif record is not None:
             owned = (version and path == str(target) and not target.is_symlink() and
-                     json.loads(record.read_text())['file'] == w.fingerprint(target/'Contents/Info.plist'))
+                     record['file'] == w.fingerprint(target/'Contents/Info.plist'))
             status = 'MARU 관리' if owned else '설치 기록 확인 필요'
         elif path or os.path.lexists(target) or os.path.lexists(w.HOME/'Applications'/target.name) or os.path.lexists(w.BREW.parent.parent/'Caskroom'/name):
             status = '외부 관리'
@@ -150,7 +154,8 @@ def describe(context, profile, name, declarations=None, inventory=None):
             source = 'external'
     elif name == 'git' and Path('/usr/bin/git').is_file():
         row['path'], source = '/usr/bin/git', 'system'
-    unknown = ((status == '설치 기록 확인 필요' and not (name == 'omp' and path and row['version'])) or
+    unknown = (status == '설치 확인 불가' or
+               (status == '설치 기록 확인 필요' and not (name == 'omp' and path and row['version'])) or
                (status == '외부 관리' and not path) or
                bool(path and (not cask or name in (GCM, AGY)) and name not in w.PLUGINS and not os.access(path, os.X_OK)))
     if unknown and not path:

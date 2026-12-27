@@ -30,6 +30,7 @@ CATALOG = {
     'handover': ('인수인계서','docs/handover/handover.md',('인수인계 및 완료 보고서','handoff'), '인계 범위, 담당자, 잔여 위험 및 검수 조건'),
     'adr': ('기술 결정 기록','docs/adr/index.md',('adr','decisions'), '결정별 상태와 대안, 근거, 영향과 복구 방안')}
 MARKDOWN = ('.md', '.markdown')
+ADR_INDEXES = {f'docs/adr/{stem}{ext}' for stem in ('index','readme') for ext in MARKDOWN}
 SKIP = {'node_modules','vendor','venv','__pycache__','dist','coverage','deriveddata','pods','out','classes','generated'}
 LANG = {'java':'Java','kt':'Kotlin','swift':'Swift','py':'Python','js':'JavaScript','ts':'TypeScript',
         'tsx':'TSX','jsx':'JSX','go':'Go','rs':'Rust','rb':'Ruby','cs':'C#','cpp':'C++','c':'C','php':'PHP'}
@@ -48,10 +49,10 @@ DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 _QUOTE = re.compile(r' {0,3}> ?')
-_ITEM = re.compile(r' {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?: {1,4}(?=\S)| )')
+_ITEM = re.compile(r' {0,3}(?:[-+*]|([0-9]{1,9})[.)])(?: {1,4}(?=\S)| )')
 _FENCE = re.compile(r' {0,3}(`{3,}|~{3,})')
 _BLOCK = re.compile(r' {0,3}(?:#{1,6}(?: |$)|(?:=+|-+) *$|(?:- *){3,}$|(?:\* *){3,}$|(?:_ *){3,}$)')
-_HTML_BLOCK = re.compile(r' {0,3}(?:<!--|<pre[ >])', re.I)
+_HTML_BLOCK = re.compile(r' {0,3}(<!--|<pre[ >])', re.I)
 _INLINE = re.compile(r'\\[\\`<]|`+|<!--|<(pre|code)(?:\s[^<>]*)?>', re.I)
 _CLOSE = {'<!--': re.compile('-->'), 'pre': re.compile(r'</pre\s*>', re.I),
           'code': re.compile(r'</code\s*>', re.I)}
@@ -80,14 +81,26 @@ def _span_end(lines, i, opening, containers, block):
     pos = opening.end()
     width = pos - opening.start()
     for n in range(i, (i if block else len(lines)) + 1):
-        line = lines[n-1]
-        if n != i:
+        if n == i:
+            line = opening.string
+        else:
+            line = lines[n-1]
             text = line.expandtabs(4)
             # A paragraph may continue without repeating quote/list prefixes.
-            start, _ = _prefix(text, containers)
+            start, depth = _prefix(text, containers)
             if (not text[start:].strip() or _BLOCK.match(text, start)
-                    or _QUOTE.match(text, start) or _ITEM.match(text, start) or _FENCE.match(text, start)):
+                    or _QUOTE.match(text, start) or _FENCE.match(text, start)):
                 break
+            if item := _ITEM.match(text, start):
+                # Only 1 can start an ordered list mid-paragraph, but an
+                # existing list's next item can have any number.
+                if not item[1] or int(item[1]) == 1 or (depth < len(containers) and containers[depth]):
+                    break
+            if html := _HTML_BLOCK.match(text, start):
+                # A standalone comment ends the paragraph, unlike an inline
+                # comment followed by more of the code span on the same line.
+                if html[1] != '<!--' or not text.partition('-->')[2].strip():
+                    break
             pos = 0
         for ticks in _TICKS.finditer(line, pos):
             if ticks.end() - ticks.start() == width:
@@ -95,8 +108,7 @@ def _span_end(lines, i, opening, containers, block):
     return None
 
 
-def _prose(lines, i, containers, block, hidden, span):
-    line = lines[i-1]
+def _prose(lines, i, line, containers, block, hidden, span):
     if not hidden and not span and '`' not in line and '<' not in line:
         return line, None, None
     if span and i < span[0]:
@@ -141,6 +153,8 @@ def _markdown(lines):
     hidden = span = None
     paragraph = False
     for i, line in enumerate(lines, 1):
+        if i == 1:
+            line = line.removeprefix('\ufeff')
         text = line.expandtabs(4)
         pos, depth = _prefix(text, containers)
         if depth < len(containers) and not span:
@@ -179,7 +193,7 @@ def _markdown(lines):
                 continue
         block = _BLOCK.match(text, pos)
         html_block = hidden or _HTML_BLOCK.match(text, pos)
-        visible, hidden, span = _prose(lines, i, containers, block, hidden, span)
+        visible, hidden, span = _prose(lines, i, line, containers, block, hidden, span)
         # Indented code cannot interrupt a paragraph in the same container.
         paragraph = not hidden and not block and bool(
             visible.strip() if html_block else text[pos:].strip())
@@ -201,7 +215,7 @@ def markdown_lines(lines):
     # New documents also have a template title and review prompt outside the
     # replaceable block. Never discard a user-edited title or review answer.
     if len(lines) >= 3 and not lines[1] and (first := _MARKER.fullmatch(lines[2])):
-        if not first[1] and first[2] in CATALOG and lines[0] == '# ' + CATALOG[first[2]][0]:
+        if not first[1] and first[2] in CATALOG and lines[0].removeprefix('\ufeff') == '# ' + CATALOG[first[2]][0]:
             skip_until = 1
     for i, visible, marker in _markdown(lines):
         if marker:
@@ -471,7 +485,7 @@ def collect(folder: Path) -> dict[str,list[str]]:
                 elif head=='ref: '+rel[5:]:
                     add('changes handover','Git HEAD '+text[:12],rel)
             continue
-        if low in ('docs/adr/index.md','docs/adr/index.markdown'):
+        if low in ADR_INDEXES:
             continue
         if ext in ('json','xml'):
             try:

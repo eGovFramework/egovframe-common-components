@@ -68,11 +68,12 @@ class Evidence(unittest.TestCase):
 
     def test_lazy_code_span_stops_at_paragraph_and_item_boundaries(self):
         self.put('README.markdown', '# 안내\n> 시작 `REQ-31 본문\n\n끝` REQ-32 본문\n\n'
-                 '- 시작 `REQ-33 본문\n- 끝` REQ-34 본문\n')
+                 '- 시작 `REQ-33 본문\n- 끝` REQ-34 본문\n\n'
+                 '> 1. 시작 `REQ-35 본문\n> 2. 끝` REQ-36 본문\n')
         self.put('AGENTS.MARKDOWN', '# 배포 절차')
         result = docs.collect(self.folder)
         self.assertEqual([row.split()[0] for row in result['requirements']],
-                         ['REQ-31', 'REQ-32', 'REQ-33', 'REQ-34'])
+                         ['REQ-31', 'REQ-32', 'REQ-33', 'REQ-34', 'REQ-35', 'REQ-36'])
         self.assertIn('안내 · README.markdown:1',result['readme'])
         self.assertIn('배포 절차 · AGENTS.MARKDOWN:1',result['operations'])
 
@@ -120,6 +121,7 @@ class Evidence(unittest.TestCase):
         self.put('pytest-report.json',{'summary':{'total':8,'passed':7,'failed':1}})
         self.put('gitleaks.json',[{'RuleID':'abc','Secret':'neverprint'}])
         self.put('trivy.json',{'Results':[{'Vulnerabilities':[{'Severity':'CRITICAL','Title':'neverprint'},{'Severity':'LOW'}]}]})
+        self.put(docs.ops.ROOT/'supply'/'corrupt.summary','['*1800+']'*1800)
         for name,project in [('ours',self.folder),('other',self.base)]:
             self.put(docs.ops.ROOT/'supply'/(name+'.summary'),dict(tool='trivy',date='2026-12-20',count=7,warning=True,project=docs.ops.digest(str(project))[:12]))
         result = docs.collect(self.folder)

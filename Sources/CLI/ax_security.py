@@ -236,14 +236,21 @@ def scan(tool,folder,db=None):
     return TOOLS[tool]+" · "+history_detail(entry)
 
 
+def report_date(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",value):
+        raise ValueError("날짜 형식 확인 필요")
+    return date.fromisoformat(value)
+
+
 def read_entry(file):
-    entry = json.loads(runtime.read(file))
-    require(isinstance(entry,dict) and entry.get("tool") in TOOLS and type(entry.get("count")) is int
-            and entry["count"]>=0 and isinstance(entry.get("date"),str),"보안 집계 형식 확인 필요")
     try:
-        entry["date"] = date.fromisoformat(entry["date"]).isoformat()
-    except ValueError:
-        raise ValueError("검사 기록의 날짜 형식을 확인하세요.") from None
+        entry = json.loads(runtime.read(file,errors="strict"))
+        if (not isinstance(entry,dict) or not isinstance(entry.get("tool"),str) or entry["tool"] not in TOOLS
+                or type(entry.get("count")) is not int or not 0<=entry["count"]<2**63):
+            return None
+        report_date(entry.get("date"))
+    except (OSError,ValueError,RecursionError):
+        return None
     project = entry.get("project")
     if not isinstance(project,str) or not re.fullmatch("[a-f0-9]{6,12}",project):
         entry["project"] = "미확인"
@@ -272,11 +279,14 @@ def history_detail(item):
 def summary_between(start,end):
     require(start<=end<=date.today(),"오늘까지의 시작일과 종료일을 확인하세요.")
     totals = {name:[0,0] for name in TOOLS}
-    flagged = 0
+    flagged = excluded = 0
     reasons = {}
+    first,last = start.isoformat(),end.isoformat()
     for file in ROOT.glob("*.summary"):
         row = read_entry(file)
-        if start<=date.fromisoformat(row["date"])<=end:
+        if row is None:
+            excluded+=1
+        elif first<=row["date"]<=last:
             target = totals[row["tool"]]
             target[0]+=1
             target[1]+=row["count"]
@@ -296,16 +306,24 @@ def summary_between(start,end):
             notice=f.readline(1024)
         scans[antivirus.scan_kind(title)]+=1
         scans["updateFailed"]+=int("실패" in notice)
-    return dict(start=start.isoformat(),end=end.isoformat(),days=(end-start).days+1,
+    return dict(start=first,end=last,days=(end-start).days+1,excluded=excluded,
                 totals=totals,warnings=flagged,reasons=reasons,scans=scans,antivirus=antivirus.health())
 
 
+def exclusion_notice(count):
+    return f"읽을 수 없는 공급망 검사 기록 {count}건을 제외했습니다. 결과 폴더에서 원본을 확인하세요."
+
+
 def markdown(result):
-    lines=["# MARU · 보안 점검",f"{result['start']} ~ {result['end']} · {result['days']}일","",
-           "## 공급망 검사","검사 횟수가 0이면 미검사입니다. 누적 건수에는 반복 결과가 포함됩니다.",
-           "| 점검 도구 | 실행 | 누적 결과 |","| --- | --- | --- |"]
+    lines=["# MARU · 보안 점검",f"{result['start']} ~ {result['end']} · {result['days']}일","","## 공급망 검사"]
+    if result["excluded"]:
+        lines.extend(["> 경고 · "+exclusion_notice(result["excluded"]),
+                      "제외 건수는 기간 판정 전 전체 기록 기준입니다. 검사 횟수가 0이어도 미검사로 단정할 수 없습니다."])
+    else:
+        lines.append("검사 횟수가 0이면 미검사입니다.")
+    lines.extend(["누적 건수에는 반복 결과가 포함됩니다.","| 점검 도구 | 실행 | 누적 결과 |","| --- | --- | --- |"])
     for key,(runs,count) in result["totals"].items():
-        outcome=str(count)+("개 구성요소" if key=="syft" else "건 발견") if runs else "미검사"
+        outcome=str(count)+("개 구성요소" if key=="syft" else "건 발견") if runs else ("기록 미확인" if result["excluded"] else "미검사")
         lines.append(f"| {TOOLS[key]} | {runs}회 | {outcome} |")
     if result["warnings"]:
         lines.append(f"> 경고 포함 검사 {result['warnings']}회 · 검사 누락 가능성을 확인하세요. 한 검사에 여러 경고 유형이 포함될 수 있습니다.")
@@ -351,7 +369,7 @@ def command(args):
         require(len(args)==3 and args[0] in ("preview","export"),
                 "maru security preview|export YYYY-MM-DD YYYY-MM-DD")
         try:
-            start,end=date.fromisoformat(args[1]),date.fromisoformat(args[2])
+            start,end=report_date(args[1]),report_date(args[2])
         except ValueError:
             raise ValueError("시작일과 종료일에 실제 달력 날짜를 YYYY-MM-DD 형식으로 입력하세요.") from None
         result=summary_between(start,end)
@@ -404,8 +422,12 @@ def panel(page):
     if ROOT.is_dir():
         page.action("folder","결과 폴더 열기",str(ROOT),lambda:w.run("/usr/bin/open",ROOT))
     latest = {}
-    for record in sorted(ROOT.glob("*.summary"),reverse=True)[:5]:
+    shown = excluded = 0
+    for record in sorted(ROOT.glob("*.summary"),reverse=True):
         item = read_entry(record)
+        if item is None:
+            excluded+=1
+            continue
         tool = item["tool"]
         detail = history_detail(item)
         findings = tool in FOLLOW_UP and item["count"]>0
@@ -418,6 +440,12 @@ def panel(page):
                 detail += f"\n이후 같은 경로의 최근 검사({newer['date']}) · {follow} · 해결 여부는 별도 확인하세요."
         page.row(TOOLS[tool],detail)
         page.rows[-1].update(kind="history",warning=bool(item["reasons"]),findings=findings)
+        shown+=1
+        if shown==5:
+            break
+    if excluded:
+        page.row("최근 검사 기록",exclusion_notice(excluded))
+        page.rows[-1].update(kind="history",status="일부 기록 미확인",warning=True)
 
 
 if __name__=="__main__":

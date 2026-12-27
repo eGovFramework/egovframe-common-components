@@ -9,6 +9,7 @@ import socketserver
 import subprocess
 import threading
 import time
+import unicodedata
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -55,7 +56,7 @@ def files(project_id, query):
     if not isinstance(query, str) or len(query) > 256:
         raise ValueError('파일 검색어를 확인하세요.')
     root = herdr_spaces.personal_path(project_id)
-    needle = query.casefold()
+    needle = unicodedata.normalize('NFC', query).casefold()
     matches = []
     remaining = 6000
 
@@ -70,13 +71,14 @@ def files(project_id, query):
                     remaining -= 1
                     part = entry.name
                     if (part.startswith(('.', '-')) or not re.fullmatch(r'[\w.-]+', part)
-                            or part.casefold() in SKIP or PRIVATE.search(part)):
+                            or part.casefold() in SKIP or PRIVATE.search(unicodedata.normalize('NFC', part))):
                         continue
                     relative = prefix + part
                     try:
                         if depth < 8 and entry.is_dir(follow_symlinks=False):
                             visit(part, fd, relative + '/', depth + 1)
-                        elif (needle in relative.casefold() and part.rpartition('.')[2].lower() in SOURCE
+                        elif (part.rpartition('.')[2].lower() in SOURCE
+                              and (not needle or needle in unicodedata.normalize('NFC', relative).casefold())
                               and entry.is_file(follow_symlinks=False)):
                             matches.append(relative)
                     except OSError:

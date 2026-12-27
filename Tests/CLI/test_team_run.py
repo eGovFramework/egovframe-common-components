@@ -103,6 +103,29 @@ class TeamRun(unittest.TestCase):
             team.dispatch('pause', dict(self.approval, revision=run['revision']))
         self.assertEqual(self.ledger(), original)
 
+    def test_nonfinite_metadata_preserves_readable_runs_and_strict_json_history(self):
+        data = json.loads(self.ledger())
+        run = data['runs'][0]
+        for metadata, invalid_events in ((dict(created=float('nan')), [None]), (dict(extra=[float('inf')]), [])):
+            with self.subTest(metadata=metadata):
+                original = self.ledger(dict(data, runs=[dict(run, **metadata)], events=data['events'] + invalid_events))
+                board = team.dispatch('status', {})
+                self.assertTrue(board['readOnly'])
+                self.assertEqual(board['runs'][0]['tasks'], run['tasks'])
+                self.assertEqual(json.loads(json.dumps(board, allow_nan=False))['events'], data['events'])
+                with self.assertRaisesRegex(ValueError, '기록'):
+                    team.dispatch('resume', {'actor': 'user'})
+                self.assertEqual(self.ledger(), original)
+
+    def test_invalid_utf8_is_a_ledger_error_and_never_reset(self):
+        with closing(sqlite3.connect(team.ROOT / 'team.sqlite')) as db:
+            db.execute("UPDATE ledger SET data=CAST(x'ff' AS TEXT) WHERE id=1")
+            db.commit()
+            for action in ('status', 'resume'):
+                with self.subTest(action=action), self.assertRaisesRegex(ValueError, '팀 실행 기록'):
+                    team.dispatch(action, {'actor': 'user'})
+            self.assertEqual(db.execute('SELECT hex(data) FROM ledger WHERE id=1').fetchone()[0], 'FF')
+
     def test_inconsistent_cost_and_approval_are_not_execution_authority(self):
         data = json.loads(self.ledger())
         run = data['runs'][0]

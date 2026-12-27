@@ -36,6 +36,7 @@ class Module:
     sources: dict = field(default_factory=dict)
     xcode: str = ''
     python_test: str = ''
+    python_tree: bool = False
     partial: set = field(default_factory=set)
     optional: bool = False
     jars: dict = field(default_factory=dict)
@@ -123,7 +124,9 @@ def discover(root, digest):
             if len(modules) >= MAX_MODULES:
                 base.partial.add('.')
                 continue
-            owner = Module(folder,optional=owner.optional or folder.name.lower() in EXAMPLES)
+            # A manifest changes the approval owner, not the surrounding tests/ scope.
+            owner = Module(folder,optional=owner.optional or folder.name.lower() in EXAMPLES,
+                           python_tree=owner.python_tree or python_test_tree(owner.path,folder))
             modules.append(owner)
         if folder == owner.path:
             owner.files, owner.xcode = files, xcode
@@ -136,7 +139,7 @@ def discover(root, digest):
                 info = path.lstat()
                 digest.update(os.fsencode(path)+f'\0{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}\0'.encode())
                 if (not owner.python_test and ext == '.py' and info.st_size and not name.startswith('.')
-                        and (folder == owner.path or python_test_tree(owner.path, folder))
+                        and (folder == owner.path or owner.python_tree or python_test_tree(owner.path, folder))
                         and (python_test_file(name) or
                              (name == '__init__.py' and folder != root and _python_test_hook(path)))):
                     owner.python_test = str(path.relative_to(owner.path))

@@ -8,7 +8,7 @@ import re
 import tempfile
 import xml.etree.ElementTree as ET
 import ax_fleet
-from doc_evidence import MARKDOWN, markdown_lines
+from doc_evidence import ADR_INDEXES, MARKDOWN, markdown_lines
 import network
 import ops
 import portfolio
@@ -95,7 +95,7 @@ def adr(folder,title):
 
 
 def evidence(folder):
-    docs = list(documents(folder))
+    docs = [doc for doc in documents(folder) if doc[0].lower() not in ADR_INDEXES]
     reqs,tests,apis,tables,programs = [],[],[],[],[]
     for path,text in docs:
         for i,line in markdown_lines(text.splitlines()):

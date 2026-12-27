@@ -151,10 +151,36 @@ class Delivery(unittest.TestCase):
 class Security(unittest.TestCase):
     def test_impossible_report_dates(self):
         import ax_security as a
-        for args in (["preview","2024-02-30","2024-03-01"],["export","2024-02-29","2024-02-30"]):
+        for args in (["preview","2024-02-30","2024-03-01"],["export","2024-02-29","2024-02-30"],
+                     ["preview","20240229","2024-03-01"],["preview","2024-W09-4","2024-03-01"]):
             with self.subTest(args=args),self.assertRaisesRegex(SystemExit,"YYYY-MM-DD") as raised:
                 a.command(args)
             self.assertNotIn("out of range",str(raised.exception))
+
+    def test_damaged_summaries_do_not_hide_valid_interval_or_imply_clean_scan(self):
+        import ax_security as a
+        with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)),patch.object(a.antivirus,"REPORTS",Path(tmp)),patch.object(a.antivirus,"health",return_value=[]):
+            day=a.date(2024,2,29)
+            good=dict(tool="trivy",date=day.isoformat(),count=2,warning=True)
+            a.runtime.write(a.ROOT/"prior.summary",json.dumps(dict(good,date="2024-02-28")))
+            bad=[b'{',b'['*1500+b']'*1500,b'{"tool":"trivy","date":"2024-02-29","count":9,"project":"\xff"}']
+            bad.extend(json.dumps(dict(good,**fields)).encode() for fields in (
+                dict(date="2023-02-29"),dict(date="20240229"),dict(tool=[]),dict(count=True)))
+            for i,raw in enumerate(bad):
+                (a.ROOT/f"private-{i}.summary").write_bytes(raw)
+            empty=a.summary_between(day,day)
+            self.assertEqual(empty["totals"]["trivy"],[0,0])
+            self.assertIn("기록 미확인",a.markdown(empty))
+            a.runtime.write(a.ROOT/"good.summary",json.dumps(good))
+            directory=Path(a.save_report(a.summary_between(day,day)))
+            result=json.loads((directory/"summary.json").read_text())
+            self.assertEqual(result["totals"]["trivy"],[1,2])
+            self.assertEqual((result["excluded"],result["warnings"]),(len(bad),1))
+            text=(directory/"summary.md").read_text()
+            self.assertIn(f"{len(bad)}건을 제외",text)
+            self.assertNotIn("private-",text)
+            self.assertIn("trivy,1,2",(directory/"summary.csv").read_text())
+            self.assertEqual([(a.ROOT/f"private-{i}.summary").read_bytes() for i in range(len(bad))],bad)
 
     def test_invalid_report_filename_in_valid_interval(self):
         import ax_security as a

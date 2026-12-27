@@ -351,7 +351,9 @@ class Journal:
                 db.execute('''UPDATE totals SET runs=runs+1, completed=completed+:completed,
                     input=input+:input, output=output+:output, cacheRead=cacheRead+:cacheRead,
                     seconds=seconds+:seconds, reviewed=reviewed+:reviewed,
-                    estimated=CASE WHEN runs=0 THEN :estimated ELSE estimated+:estimated END
+                    estimated=CASE WHEN runs=0 THEN :estimated
+                        WHEN typeof(estimated) IN ('integer','real') AND estimated>=0
+                        THEN estimated+:estimated END
                     WHERE id=:provider''', dict(usage, provider=provider))
                 db.execute('''INSERT INTO models VALUES
                     (:provider,:model,1,:completed,:input,:output,:cacheRead,:seconds)
@@ -450,11 +452,16 @@ class Journal:
                 db.execute('INSERT INTO stages VALUES(?,?,?,?,?)', (parent,assignment,sequence,stage,now))
                 delta = _delta(metrics)
                 if delta and any(value is not None for value in delta.values()):
+                    # SQLite adds malformed TEXT/BLOB as zero. Only a NULL field may
+                    # start with the new delta; preserve corrupt totals as unknown.
                     db.execute('''INSERT INTO assignment_metrics VALUES(:parent,:assignment,:input,:output,
                         :cost,:title,:tool,:file,:editing) ON CONFLICT(parent,assignment) DO UPDATE SET
-                        input=coalesce(input+excluded.input,input,excluded.input),
-                        output=coalesce(output+excluded.output,output,excluded.output),
-                        cost=coalesce(cost+excluded.cost,cost,excluded.cost),
+                        input=coalesce(CASE WHEN typeof(input)='integer' AND input>=0
+                            THEN input+excluded.input END,input,excluded.input),
+                        output=coalesce(CASE WHEN typeof(output)='integer' AND output>=0
+                            THEN output+excluded.output END,output,excluded.output),
+                        cost=coalesce(CASE WHEN typeof(cost) IN ('integer','real') AND cost>=0
+                            THEN cost+excluded.cost END,cost,excluded.cost),
                         title=coalesce(excluded.title,title), tool=coalesce(excluded.tool,tool),
                         file=coalesce(excluded.file,file), editing=coalesce(excluded.editing,editing)''',
                                dict(delta, parent=parent, assignment=assignment))

@@ -82,7 +82,7 @@ def task_ok(task):
             and task['kind'] in TYPES and task['status'] in PENDING + ('review', 'done', 'hold', 'limit', 'cancelled', 'failed'))
 
 
-def check_ledger(state, status):
+def load_ledger(text, status):
     """Only status may see a partial ledger. Never commit that projection or pass it to a worker."""
     damaged = False
 
@@ -90,6 +90,15 @@ def check_ledger(state, status):
         nonlocal damaged
         require(status, LEDGER_ERROR)
         damaged = True
+
+    def number(raw):
+        # Unchecked metadata is also returned to the board. Catch both NaN/Infinity
+        # and numeric literals that overflow a double, without losing sibling rows.
+        value = float(raw)
+        if math.isfinite(value):
+            return value
+        invalid()
+        return None
 
     def rows(parent, key, valid):
         items = parent.get(key)
@@ -116,6 +125,8 @@ def check_ledger(state, status):
         return (fields(item, numbers=('slots', 'survivors')) and
                 (count(item.get('seconds')) or (type(item.get('seconds')) is float and math.isfinite(item['seconds']))))
 
+    state = json.loads(text, parse_constant=number, parse_float=number)
+    require(isinstance(state, dict), LEDGER_ERROR)
     if 'readOnly' in state:
         # This flag belongs to the response, never to a writable ledger.
         invalid()
@@ -165,7 +176,7 @@ def check_ledger(state, status):
         state['readOnly'] = True
         # Old schedule entries only acquire a revision during normal recovery.
         state['schedules'] = {k: v for k, v in state['schedules'].items() if 'revision' in v}
-    return not damaged
+    return state
 
 
 @contextmanager
@@ -190,17 +201,18 @@ def transaction(*, status=False):
             path.chmod(0o600)
         db.execute('CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
         db.execute('BEGIN IMMEDIATE')
-        row = db.execute('SELECT data FROM ledger WHERE id=1').fetchone()
+        # SQLite's default TEXT decoder reports bad UTF-8 as an OperationalError.
+        db.text_factory = bytes.decode
         try:
-            state = json.loads(row[0]) if row else initial()
+            row = db.execute('SELECT data FROM ledger WHERE id=1').fetchone()
+            state = load_ledger(row[0], status) if row else initial()
         except (ValueError, TypeError, RecursionError):
             raise ValueError(LEDGER_ERROR) from None
-        require(isinstance(state, dict), LEDGER_ERROR)
-        if row and not check_ledger(state, status):
+        if state.get('readOnly'):
             yield state
             return
         yield state
-        text = json.dumps(state, ensure_ascii=False, separators=(',', ':'))
+        text = json.dumps(state, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
         if not row or row[0] != text:
             db.execute('INSERT OR REPLACE INTO ledger VALUES(1,?)', (text,))
         db.commit()
@@ -992,7 +1004,7 @@ def main():
             serve()
             return
         body = json.loads(sys.stdin.buffer.read(2**20) or b'{}')
-        print(json.dumps(dispatch(action, body), ensure_ascii=False))
+        print(json.dumps(dispatch(action, body), ensure_ascii=False, allow_nan=False))
     except ValueError as error:
         message = str(error)
         print(json.dumps({'error': message if type(error) is ValueError and re.search('[가-힣]', message) and len(message) <= 120 else '입력 형식을 확인하세요.'}))

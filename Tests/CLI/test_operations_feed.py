@@ -158,6 +158,18 @@ class EvidenceTests(unittest.TestCase):
         op.dispatch(self.db,'delivered',receipt)
         self.assertFalse(op.events(self.db,True))
 
+    def test_invalid_ack_keeps_event_and_pending_delivery(self):
+        op.emit(self.db,'service','error','오류')
+        row,=op.claim_deliveries(self.db,['local'])['local']
+        for count in (True,False,'1',1.0,None,0,-1,2**63,10**24,[],{}):
+            with self.subTest(count=count),self.assertRaisesRegex(ValueError,'누적 횟수'):
+                op.dispatch(self.db,'ack',dict(row,count=count))
+        self.assertEqual(op.events(self.db,True),[row])
+        self.assertEqual(self.db.execute('SELECT event FROM delivery').fetchall(),[(row['id'],)])
+        op.dispatch(self.db,'ack',row)
+        self.assertFalse(op.events(self.db,True))
+        self.assertFalse(self.db.execute('SELECT event FROM delivery').fetchall())
+
     def test_event_ack_cannot_hide_newer_event(self):
         op.emit(self.db,'test','source','수집 실패')
         first=op.events(self.db)[0]

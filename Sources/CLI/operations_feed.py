@@ -123,6 +123,10 @@ def claim_deliveries(db,routes):
     return batches
 
 
+def valid_event_count(key,count):
+    return (isinstance(key,str) and bool(key) and type(count) is int and 1<=count<2**63)
+
+
 def accept_delivery(db,request):
     route=request.get('route')
     routes=request.get('routes')
@@ -131,8 +135,7 @@ def accept_delivery(db,request):
         raise ValueError('알림 경로를 확인하세요.')
     counts=request.get('counts')
     if not isinstance(counts,dict) or not counts or any(
-            not isinstance(key,str) or not key or type(count) is not int or not 1<=count<2**63
-            for key,count in counts.items()):
+            not valid_event_count(key,count) for key,count in counts.items()):
         raise ValueError('알림 사건별 누적 횟수를 확인하세요.')
     tickets=request.get('recoveryTickets',{})
     if not isinstance(tickets,dict) or any(key not in counts or not isinstance(ticket,str) or not ticket
@@ -531,6 +534,8 @@ def dispatch(db,action,r):
         if not emit(db,r.get('source'),r.get('key'),r.get('title'),r.get('urgent')):
             return out
     elif action=='ack':
+        if not valid_event_count(r.get('id'),r.get('count')):
+            raise ValueError('확인할 사건과 누적 횟수를 확인하세요.')
         db.execute('UPDATE events SET ack=1 WHERE id=? AND total=?',(r['id'],r['count']))
     elif action=='delivered':
         accept_delivery(db,r)

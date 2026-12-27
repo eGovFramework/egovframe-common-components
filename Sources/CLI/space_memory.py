@@ -7,6 +7,7 @@ import re
 import secrets
 import stat
 import time
+import unicodedata
 
 import next_task
 import relay
@@ -17,7 +18,20 @@ _PRIVATE = re.compile(r'-----BEGIN|://|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs
 
 
 def _safe(text):
-    return isinstance(text,str) and 0<len(text)<=4000 and text.isprintable() and not _PRIVATE.search(text)
+    if not isinstance(text,str) or not 0<len(text)<=4000 or not text.isprintable():
+        return False
+    normalized = unicodedata.normalize('NFC',text)
+    return not _PRIVATE.search(normalized) and (normalized==text or not _PRIVATE.search(text))
+
+
+def _filter_legacy(data):
+    # Older checkpoints may contain decomposed secrets, including learned offers.
+    for agent,item in list(data['items'].items()):
+        if not _safe(item['text']):
+            del data['items'][agent]
+        elif 'choices' in item:
+            item['choices'] = [choice for choice in item['choices'] if _safe(choice)]
+    data['history'] = {key:text for key,text in data['history'].items() if _safe(text)}
 
 
 def _location(path):
@@ -48,6 +62,8 @@ def _record(path,enable=False,check=None):
             data = relay.read(file)
             if data['identity']!=identity:
                 data = None
+            else:
+                _filter_legacy(data)
         if check:
             check(_view(data))
         if enable and data is None:

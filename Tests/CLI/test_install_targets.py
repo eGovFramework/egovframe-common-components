@@ -258,6 +258,19 @@ class InstallTargets(unittest.TestCase):
         self.assertIn("탐지 0건",prior["detail"])
         self.assertIn("해결 여부는 별도 확인",prior["detail"])
 
+    def test_history_keeps_five_readable_scans_after_invalid_records(self):
+        root = s.ax_security.ROOT
+        root.mkdir()
+        for i in range(6):
+            (root/f"{i}.summary").write_text(json.dumps(dict(tool="syft",count=i,date="2024-02-29")))
+        (root/"z.summary").write_text("["*1500+"]"*1500)
+        (root/"y.summary").write_text(json.dumps(dict(tool="syft",count=99,date="2024-02-30")))
+        rows = s.main(["security","status"])["rows"]
+        history = [row for row in rows if row.get("kind")=="history"]
+        self.assertEqual([row["detail"].split("구성요소 ")[1] for row in history if not row["warning"]],
+                         [f"{i}개" for i in range(5,0,-1)])
+        self.assertIn("2건을 제외",next(row["detail"] for row in history if row["warning"]))
+
     def test_supply_history_distinguishes_inventory_and_partial_scan(self):
         root = s.ax_security.ROOT
         root.mkdir()

@@ -173,9 +173,9 @@ class Studio(unittest.TestCase):
         self.assertNotIn("github",p.actions)
 
     def test_access_skips_damaged_network_records(self):
-        snapshot = dict(date="yesterday",path="/report.md",weekly=False,values={"Tailscale":"실행 중"},
+        snapshot = dict(date="2024-02-29 12:00:00 KST",path="/report.md",weekly=False,values={"Tailscale":"실행 중"},
                         changes=["IPv4 · en1 → en0"],notes=[])
-        (self.root/"public.json").write_text(s.json.dumps([None,snapshot]))
+        (self.root/"public.json").write_text(s.json.dumps([None,dict(snapshot,date="2024-02-30 12:00:00"),snapshot]))
         with patch.object(s.network,"read_profile",return_value=("public",{"github":False})), \
              patch.object(s.w,"HOME",self.root),patch.multiple(s.network,HOME=self.root,STATE=self.root):
             page = s.Page("access")
@@ -183,7 +183,8 @@ class Studio(unittest.TestCase):
         details = {row["title"]:row["detail"] for row in page.rows}
         self.assertIn("다시 점검",details["진단 기록"])
         self.assertEqual(details["Tailscale"],"실행 중")
-        self.assertEqual(details["yesterday"],"IPv4 · en1 → en0")
+        self.assertEqual(details[snapshot["date"]],"IPv4 · en1 → en0")
+        self.assertEqual(details["최근 네트워크 기록"],snapshot["date"])
 
     def test_health(self):
         import antivirus as av
