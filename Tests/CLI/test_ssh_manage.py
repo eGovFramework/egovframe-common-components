@@ -28,6 +28,32 @@ class Keys(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,hint):
                     s.main(['plan'])
 
+    def test_invalid_read_and_open_requests(self):
+        for command,body,hint in [('open','[]','JSON 객체'),('open','{"action":','JSON 객체'),
+                                  ('open','{}','action'),('read','{"action":"copy"}','키 이름'),
+                                  ('read','{"action":"copy","name":"new"}','지문'),
+                                  ('read','{"action":"copy","name":[],"fp":"bad"}','키 이름'),
+                                  ('read','{"action":"git-list"}','호스트'),
+                                  ('read','{"action":"git-list","host":[]}','호스트'),
+                                  ('read','{"action":"git-test"}','호스트')]:
+            with self.subTest(body=body),patch.object(s.sys,'stdin',io.StringIO(body)), \
+                 patch.object(s,'run') as run,patch.object(s.git_accounts,'token') as token:
+                with self.assertRaisesRegex(ValueError,hint):
+                    s.main([command])
+                run.assert_not_called()
+                token.assert_not_called()
+                self.assertFalse((s.STATE/'session.json').exists())
+
+    def test_copy_verifies_public_key_without_requiring_private_file(self):
+        fp,key=s.public('existing')
+        (s.SSH/'existing').unlink()
+        request=dict(action='copy',name='existing',fp=fp)
+        with patch.object(s.sys,'stdin',io.StringIO(json.dumps(request))):
+            self.assertEqual(s.main(['read'])['message'],key)
+        with patch.object(s.sys,'stdin',io.StringIO(json.dumps(dict(request,fp='changed')))):
+            with self.assertRaisesRegex(ValueError,'지문'):
+                s.main(['read'])
+
     def test_local(self):
         (s.SSH/'link.pub').symlink_to(s.SSH/'existing.pub')
         with patch.object(s,'agent',return_value=set()):

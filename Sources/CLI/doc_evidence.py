@@ -11,7 +11,25 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ops
 
-KEYS = 'readme install requirements trace architecture programs api tables unit integration security changes operations user handover adr'.split()
+# Title, canonical destination, other common basenames, manual review questions.
+CATALOG = {
+    'readme': ('README','README.md',(), '목적과 대상, 시작 절차, 문의 경로'),
+    'install': ('설치 및 실행 가이드','docs/operation/install.md',('setup','getting-started','설치 가이드'), '필수 버전, 설치·실행 명령, 환경 변수 이름과 종료 방법'),
+    'requirements': ('요구사항 정의서','docs/requirements/requirements.md',('srs','요구사항'), '식별자별 범위, 우선순위, 인수 조건'),
+    'trace': ('요구사항 추적표','docs/requirements/trace.md',('traceability','rtm'), '요구사항 ID → 구현 위치 → 시험 ID 및 결과'),
+    'architecture': ('시스템 구성도','docs/architecture/architecture.md',('구성도','system-architecture'), '구성 요소별 연결 방향, 망 경계와 배포 환경'),
+    'programs': ('프로그램 목록','docs/design/programs.md',('program-list',), '프로그램별 책임, 입출력, 호출 관계'),
+    'api': ('인터페이스 정의서','docs/api/api.md',('interfaces','openapi','api-spec'), '요청·응답 형식, 인증 방식, 오류 코드'),
+    'tables': ('테이블 정의서','docs/database/tables.md',('database','schema','data-dictionary'), '컬럼 타입과 제약, 기본키·외래키, 개인정보 보존 기간'),
+    'unit': ('단위 테스트 결과서','docs/testing/unit.md',('unit-tests','단위 시험 결과서'), '대상 함수, 조건, 기대값과 실제값, 실패 조치'),
+    'integration': ('통합 테스트 결과서','docs/testing/integration.md',('integration-tests','통합 시험 결과서'), '연계 시나리오, 검증 환경, 결과 및 재시험'),
+    'security': ('보안 점검 결과서','docs/security/security.md',('security-report',), '점검 기준일, 범위, 취약점별 조치·재검증'),
+    'changes': ('변경 관리 대장','docs/operation/changes.md',('changelog','history'), '버전·변경 사유, 영향, 승인자 및 복구 방법'),
+    'operations': ('운영자 매뉴얼','docs/operation/operations.md',('runbook','operation','ops'), '시작·중지, 모니터링, 백업 및 장애 복구 절차'),
+    'user': ('사용자 매뉴얼','docs/operation/user.md',('user-guide','manual'), '역할별 접근, 주요 사용 흐름, 오류 해결 방법'),
+    'handover': ('인수인계서','docs/handover/handover.md',('인수인계 및 완료 보고서','handoff'), '인계 범위, 담당자, 잔여 위험 및 검수 조건'),
+    'adr': ('기술 결정 기록','docs/adr/index.md',('adr','decisions'), '결정별 상태와 대안, 근거, 영향과 복구 방안')}
+MARKDOWN = ('.md', '.markdown')
 SKIP = {'node_modules','vendor','venv','__pycache__','dist','coverage','deriveddata','pods','out','classes','generated'}
 LANG = {'java':'Java','kt':'Kotlin','swift':'Swift','py':'Python','js':'JavaScript','ts':'TypeScript',
         'tsx':'TSX','jsx':'JSX','go':'Go','rs':'Rust','rb':'Ruby','cs':'C#','cpp':'C++','c':'C','php':'PHP'}
@@ -38,6 +56,7 @@ _INLINE = re.compile(r'\\[\\`<]|`+|<!--|<(pre|code)(?:\s[^<>]*)?>', re.I)
 _CLOSE = {'<!--': re.compile('-->'), 'pre': re.compile(r'</pre\s*>', re.I),
           'code': re.compile(r'</code\s*>', re.I)}
 _TICKS = re.compile(r'`+')
+_MARKER = re.compile(r' {0,3}<!-- (/?)maru:([\w-]+) -->[ \t]*')
 
 
 def _prefix(text, containers):
@@ -64,8 +83,9 @@ def _span_end(lines, i, opening, containers, block):
         line = lines[n-1]
         if n != i:
             text = line.expandtabs(4)
-            start, depth = _prefix(text, containers)
-            if (depth < len(containers) or not text[start:].strip() or _BLOCK.match(text, start)
+            # A paragraph may continue without repeating quote/list prefixes.
+            start, _ = _prefix(text, containers)
+            if (not text[start:].strip() or _BLOCK.match(text, start)
                     or _QUOTE.match(text, start) or _ITEM.match(text, start) or _FENCE.match(text, start)):
                 break
             pos = 0
@@ -114,20 +134,16 @@ def _prose(lines, i, containers, block, hidden, span):
     return ' '.join(visible), None, None
 
 
-def markdown_lines(lines, *, exclude_generated=False):
-    """Yield visible prose with original line numbers, excluding code and comments."""
+def _markdown(lines):
+    """Emit visible prose and standalone MARU markers, never examples of markers."""
     containers = []  # 0: explicit quote prefix; positive: list item's content indent.
-    fence = generated_end = ''
+    fence = ''
     hidden = span = None
     paragraph = False
     for i, line in enumerate(lines, 1):
-        if generated_end:
-            if line.strip() == generated_end:
-                generated_end = ''
-            continue
         text = line.expandtabs(4)
         pos, depth = _prefix(text, containers)
-        if depth < len(containers):
+        if depth < len(containers) and not span:
             del containers[depth:]
             fence = ''
             hidden = span = None
@@ -157,12 +173,10 @@ def markdown_lines(lines, *, exclude_generated=False):
                 fence = match[1]
                 paragraph = False
                 continue
-            if exclude_generated and '<!-- maru:' in line:
-                marker = re.fullmatch(r'<!-- maru:([\w-]+) -->', line.strip())
-                if marker:
-                    generated_end = f'<!-- /maru:{marker[1]} -->'
-                    paragraph = False
-                    continue
+            if not containers and '<!--' in line and (marker := _MARKER.fullmatch(line)):
+                yield i, '', marker
+                paragraph = False
+                continue
         block = _BLOCK.match(text, pos)
         html_block = hidden or _HTML_BLOCK.match(text, pos)
         visible, hidden, span = _prose(lines, i, containers, block, hidden, span)
@@ -170,6 +184,37 @@ def markdown_lines(lines, *, exclude_generated=False):
         paragraph = not hidden and not block and bool(
             visible.strip() if html_block else text[pos:].strip())
         if visible.strip():
+            yield i, visible, None
+
+
+def generated_markers(text, key):
+    if f'maru:{key} -->' in text:
+        for i, _, marker in _markdown(text.splitlines()):
+            if marker and marker[2] == key:
+                yield i, marker[1]
+
+
+def markdown_lines(lines):
+    """Keep original line numbers and user additions outside generated evidence."""
+    generated = None
+    skip_until = 0
+    # New documents also have a template title and review prompt outside the
+    # replaceable block. Never discard a user-edited title or review answer.
+    if len(lines) >= 3 and not lines[1] and (first := _MARKER.fullmatch(lines[2])):
+        if not first[1] and first[2] in CATALOG and lines[0] == '# ' + CATALOG[first[2]][0]:
+            skip_until = 1
+    for i, visible, marker in _markdown(lines):
+        if marker:
+            closing, key = marker.groups()
+            if not closing and not generated:
+                generated = key
+            elif closing and generated == key:
+                generated = None
+                if key in CATALOG and lines[i:i+2] == ['', '## 수동 확인 항목']:
+                    skip_until = i + 2
+                    if lines[i+2:i+4] == ['', '- ' + CATALOG[key][3]]:
+                        skip_until = i + 4
+        elif not generated and i > skip_until:
             yield i, visible
 
 
@@ -233,7 +278,7 @@ def files(folder, supply=False):
                         continue
                 elif rel.startswith('.git/'):
                     pass
-                elif ext not in LANG and ext not in ('md','sql','ddl','xml','json','yaml','yml','gradle','kts') and lower not in ('readme','dockerfile','requirements.txt'):
+                elif ext not in LANG and not lower.endswith(MARKDOWN) and ext not in ('sql','ddl','xml','json','yaml','yml','gradle','kts') and lower not in ('readme','dockerfile','requirements.txt'):
                     continue
                 elif ext=='json' and not re.search(r'openapi|swagger|issues|trivy|gitleaks|pytest|report|^api\.',lower):
                     continue
@@ -303,7 +348,7 @@ def counts(data, names):
 
 
 def collect(folder: Path) -> dict[str,list[str]]:
-    result = {key:[] for key in KEYS}
+    result = {key:[] for key in CATALOG}
     limited = set()
     refs = {}
     head = ''
@@ -396,7 +441,7 @@ def collect(folder: Path) -> dict[str,list[str]]:
 
     for rel,text in files(folder):
         if rel is None:
-            limited.update(KEYS)
+            limited.update(CATALOG)
             continue
         low = rel.lower()
         name = low.rsplit('/',1)[-1]
@@ -426,7 +471,7 @@ def collect(folder: Path) -> dict[str,list[str]]:
                 elif head=='ref: '+rel[5:]:
                     add('changes handover','Git HEAD '+text[:12],rel)
             continue
-        if low=='docs/adr/index.md':
+        if low in ('docs/adr/index.md','docs/adr/index.markdown'):
             continue
         if ext in ('json','xml'):
             try:
@@ -457,18 +502,19 @@ def collect(folder: Path) -> dict[str,list[str]]:
         test = bool(re.search(r'(?:^|/)(?:tests?|integrationtest)/|(?:^|/)test_|_test\.|(?:Test|Tests|IT)\.',rel))
         if source:
             add('programs',LANG[ext]+(' 시험 코드' if test else ' 소스'),rel)
-        doc = ext=='md' or name=='readme'
+        doc = name.endswith(MARKDOWN) or name=='readme'
         adr = bool(re.search(r'(?:^|/)adr(?:/|-|\.)',low))
-        guide = name in ('readme','readme.md','agents.md')
+        guide = doc and name.rsplit('.',1)[0] in ('readme','agents')
         if guide:
-            add('readme install user handover' if name!='agents.md' else 'readme install handover','개발 지침' if name=='agents.md' else '프로젝트 안내',rel)
+            agents = name.startswith('agents.')
+            add('readme install handover' if agents else 'readme install user handover','개발 지침' if agents else '프로젝트 안내',rel)
         if adr:
             add('adr changes handover','기술 결정 기록',rel)
         prefix = ''
         in_class = False
         table = ''
         pending = ''
-        for i,line in (markdown_lines(lines, exclude_generated=True) if doc else enumerate(lines,1)):
+        for i,line in (markdown_lines(lines) if doc else enumerate(lines,1)):
             if len(line)>1024 or not line.strip():
                 continue
             ref = f'{rel}:{i}'

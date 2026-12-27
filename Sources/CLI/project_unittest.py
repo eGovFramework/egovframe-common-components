@@ -6,14 +6,15 @@ import subprocess
 import sys
 import unittest
 
-from project_modules import EXAMPLES, MANIFESTS, SKIP, python_test_file
+from project_modules import EXAMPLES, MANIFESTS, SKIP, python_test_file, python_test_tree
 
 
 class ProjectLoader(unittest.TestLoader):
     def __init__(self):
         super().__init__()
         self.root = Path.cwd()
-        self.flat = []
+        self.flat = {}
+        self.loaded = set()
 
     def _find_test_path(self, full_path, pattern, *args, **kwargs):
         path = Path(full_path)
@@ -27,8 +28,7 @@ class ProjectLoader(unittest.TestLoader):
             if path.name in SKIP or path.name.lower() in EXAMPLES or os.path.lexists(path/'.git'):
                 return None, False
             package = (path/'__init__.py').is_file()
-            in_tests = self.root.name == 'tests' or path.relative_to(self.root).parts[0] == 'tests'
-            if not package and not in_tests:
+            if not package and not python_test_tree(self.root, path):
                 return None, False
             candidate = False
             with os.scandir(path) as entries:
@@ -40,12 +40,14 @@ class ProjectLoader(unittest.TestLoader):
                             entry.name not in SKIP and entry.is_dir(follow_symlinks=False))
             if not package:
                 if candidate:
-                    self.flat.append(full_path)
+                    self.flat.setdefault(full_path, {})[pattern] = None
                 return None, False
             # Preserve package load_tests hooks and relative imports.
             return super()._find_test_path(full_path, pattern, *args, **kwargs)
-        if not python_test_file(path.name) or not path.is_file():
+        if (not python_test_file(path.name) or full_path in self.loaded
+                or not self._match_path(path.name, full_path, pattern) or not path.is_file()):
             return None, False
+        self.loaded.add(full_path)
         # unittest's filename prefilter rejects Unicode-leading module names.
         name = self._get_name_from_path(full_path)
         try:
@@ -67,15 +69,24 @@ class ProjectResult(unittest.TextTestResult):
         self.passed = True
         super().addSuccess(test)
 
+    def addSubTest(self, test, subtest, err):
+        if err is None:
+            self.passed = True
+        super().addSubTest(test, subtest, err)
 
-def run(start='.', top_level_dir=None):
+
+def run(start='.', top_level_dir=None, *patterns):
     sys.path[0] = os.getcwd()
     loader = ProjectLoader()
-    suite = loader.discover(start, top_level_dir=top_level_dir)
+    # python_test_file accepts both naming conventions. Hooks may narrow
+    # discovery further, including overlapping patterns in the same import root.
+    suite = unittest.TestSuite(loader.discover(start, pattern, top_level_dir)
+                               for pattern in patterns or ('*.py',))
     # Each flat directory is a new import root. Keep sibling tests and their
     # helpers isolated, but in the same cwd and approved timeout group.
     codes = {subprocess.run([sys.executable, '-B', '-X', 'pycache_prefix='+os.devnull,
-                             __file__, folder]).returncode for folder in loader.flat}
+                             __file__, folder, folder, *filters]).returncode
+             for folder, filters in loader.flat.items()}
     result = unittest.TextTestRunner(resultclass=ProjectResult).run(suite)
     if not result.wasSuccessful() or codes - {0, 5}:
         return 1

@@ -297,14 +297,9 @@ def recent_backup():
         if not re.fullmatch(r'config-\d{8}-\d{6}-\d{6}',path.stem):
             continue
         try:
-            if path.resolve()!=path or not path.is_file() or path.stat().st_size>=10000000:
-                continue
-            data = json.loads(path.read_bytes())
-            files = data['files']
-            if (isinstance(files,dict) and files and set(files)<=set(ops.FILES) and all(isinstance(v,str) for v in files.values())
-                    and data['checksum']==ops.digest(files)):
-                stamp = datetime.datetime.strptime(path.stem[7:],'%Y%m%d-%H%M%S-%f')
-                return stamp.strftime('최근 무결성 확인본 · %Y-%m-%d %H:%M:%S')
+            ops.read_backup(path)
+            stamp = datetime.datetime.strptime(path.stem[7:],'%Y%m%d-%H%M%S-%f')
+            return stamp.strftime('최근 무결성 확인본 · %Y-%m-%d %H:%M:%S')
         except (OSError,KeyError,TypeError,ValueError,RecursionError):
             continue
     return '최근 20개 중 무결성 확인본 없음'

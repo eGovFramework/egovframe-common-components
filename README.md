@@ -6,7 +6,7 @@
 
 **개발 환경과 에이전트를 관리하고, 문서에서 찾은 근거를 스프린트 작업으로 연결합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `11.20.4`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `11.20.5`　 `Private`
 
 [설치와 업데이트](#설치와-업데이트) · [패키지 관리](#패키지-관리) · [프로젝트 진단](#프로젝트-진단) · [기기 연결](#작업-계획과-재개) · [CLI](#cli) · [소스에서 빌드](#빠른-시작) · [변경 기록](CHANGELOG.md)
 
@@ -72,9 +72,9 @@ Python 프로젝트에서 pytest를 선언하지 않았다면 모듈 루트와 `
 [비공개 정식 릴리스](https://github.com/leejongyoung/maru-workbench/releases/latest)에서 Apple Silicon용 ZIP과 SHA-256 파일을 같은 폴더에 내려받으세요. 로컬 서명 빌드이며 Apple 공증은 받지 않았습니다. 파일명은 내려받은 버전에 맞추세요.
 
 ```bash
-shasum -a 256 -c MARU-WorkBench-11.20.4-arm64.zip.sha256
-ditto -x -k MARU-WorkBench-11.20.4-arm64.zip .
-cd MARU-WorkBench-11.20.4-arm64
+shasum -a 256 -c MARU-WorkBench-11.20.5-arm64.zip.sha256
+ditto -x -k MARU-WorkBench-11.20.5-arm64.zip .
+cd MARU-WorkBench-11.20.5-arm64
 # 처음 설치하는 경우
 ./install.command --offline
 # 기존 정식판이 있다면 앱을 종료하고 위 설치 명령 대신 아래 명령 사용
@@ -420,6 +420,7 @@ maru studio containers status --section kube --namespace default
 - 실패 시 같은 작업에서 설치를 완료한 선택 도구만 역순으로 제거합니다. 실패한 항목의 일부 파일이나 공유 의존성은 남을 수 있습니다. 사용자가 직접 제거한 패키지는 자동 재설치하지 않습니다.
 - GitHub 원격 확인은 세 저장소에서 main을 가져옵니다. 선택한 저장소만 fast-forward 하며 강제 갱신, 자동 push, 전체 chezmoi apply는 하지 않습니다.
 - Ghostty 설정과 Maru 테마, Starship과 Herdr의 UTF-8 설정 파일만 로컬 백업합니다. 원래 줄바꿈을 유지하며 줄바꿈만 바뀌어도 다시 승인해야 합니다. 복원 직전 현재 상태도 백업합니다. SSH 키와 Git 자격 증명, 작업 데이터, 전체 홈 디렉터리는 대상에 포함하지 않습니다.
+- 복원 전 자동 백업을 선택하면 이전 복원에서 새로 만든 파일도 되돌릴 수 있습니다. 미리보기에서 **삭제**로 표시된 파일만 승인 후 제거합니다. 이후 편집한 파일은 유지합니다. 일반 백업이나 이전 버전의 백업에 없다는 이유만으로 파일을 지우지는 않습니다.
 
 ```sh
 maru ops plan personal

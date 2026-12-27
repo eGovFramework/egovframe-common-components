@@ -54,14 +54,21 @@ def put(db,key,value):
 
 
 def emit(db,source,key,title,urgent=True):
-    if not IDENT.fullmatch(source) or not IDENT.fullmatch(key) or not 0<len(title)<=160:
+    if (not isinstance(source,str) or not IDENT.fullmatch(source) or
+            not isinstance(key,str) or not IDENT.fullmatch(key) or
+            not isinstance(title,str) or not title.strip() or len(title)>160):
         raise ValueError('사건 식별자 또는 제목을 확인하세요.')
+    if type(urgent) is not bool:
+        raise ValueError('긴급 여부는 true 또는 false로 지정하세요.')
+    if source=='ntfy' and db.execute('SELECT 1 FROM events WHERE id=?',('ntfy.'+key,)).fetchone():
+        return False
     now=int(time.time())
     db.execute('''INSERT INTO events VALUES(?,?,?,?,1,?,0,0)
         ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,total=events.total+1,title=excluded.title,
         sent=CASE WHEN events.ack=1 OR excluded.urgent>events.urgent THEN 0 ELSE events.sent END,
-        urgent=excluded.urgent,ack=0''',(source+'.'+key,title,now,now,bool(urgent)))
+        urgent=excluded.urgent,ack=0''',(source+'.'+key,title,now,now,urgent))
     db.execute('DELETE FROM events WHERE updated<?',(now-30*86400,))
+    return True
 
 
 def record(source,key,title,urgent=True):
@@ -117,13 +124,21 @@ def claim_deliveries(db,routes):
 
 
 def accept_delivery(db,request):
-    route=request['route']
-    if route not in ('local','ntfy') or route not in request['routes']:
+    route=request.get('route')
+    routes=request.get('routes')
+    if (not isinstance(routes,list) or route not in routes or
+            any(item not in ('local','ntfy') for item in routes)):
         raise ValueError('알림 경로를 확인하세요.')
+    counts=request.get('counts')
+    if not isinstance(counts,dict) or not counts or any(
+            not isinstance(key,str) or not key or type(count) is not int or not 1<=count<2**63
+            for key,count in counts.items()):
+        raise ValueError('알림 사건별 누적 횟수를 확인하세요.')
     tickets=request.get('recoveryTickets',{})
-    if not isinstance(tickets,dict):
+    if not isinstance(tickets,dict) or any(key not in counts or not isinstance(ticket,str) or not ticket
+                                           for key,ticket in tickets.items()):
         raise ValueError('복구 영수증을 확인하세요.')
-    for key,count in request['counts'].items():
+    for key,count in counts.items():
         changed=db.execute('''UPDATE delivery SET accepted=1 WHERE event=? AND route=? AND accepted=0
             AND EXISTS (SELECT 1 FROM events WHERE id=? AND total=? AND ack=0)
             AND coalesce((SELECT ticket FROM recovery_targets
@@ -360,9 +375,16 @@ def address(text):
 
 
 def decide(r):
-    target=address(r['address'])
-    deny=[ipaddress.ip_network(x.strip()) for x in r['deny'].split(',') if x.strip()]
-    permit=[ipaddress.ip_network(x.strip()) for x in r['permit'].split(',') if x.strip()]
+    if (not all(isinstance(r.get(key),str) for key in ('address','deny','permit','countries','blocked'))
+            or not isinstance(r.get('country',''),str) or type(r.get('defaultDeny',True)) is not bool
+            or type(r.get('until',0)) is not int):
+        raise ValueError('주소와 접근 정책 입력 형식을 확인하세요.')
+    try:
+        target=address(r['address'])
+        deny=[ipaddress.ip_network(x.strip()) for x in r['deny'].split(',') if x.strip()]
+        permit=[ipaddress.ip_network(x.strip()) for x in r['permit'].split(',') if x.strip()]
+    except ValueError:
+        raise ValueError('주소와 허용·차단 대역을 확인하세요.') from None
     if any(a.overlaps(b) for a in deny for b in permit):
         raise ValueError('허용 예외와 차단 대역이 겹칩니다.')
     allowed={x.upper() for x in r['countries'].replace(',',' ').split()}
@@ -372,9 +394,11 @@ def decide(r):
         raise ValueError('국가 코드는 중복되지 않는 영문 두 자리로 지정하세요.')
     if any(target in net for net in deny):
         return '차단 · 명시한 IP 대역'
+    if target.is_multicast:
+        return '별도 검토 · 멀티캐스트 주소는 관리 연결로 사용할 수 없음'
     if not target.is_global:
         return '별도 검토 · 사설·예약 주소는 국가 추정 제외'
-    if any(target in net for net in permit) and int(r.get('until',0))>time.time():
+    if any(target in net for net in permit) and r.get('until',0)>time.time():
         return '허용 · 기한 내 IP 예외'
     if country in blocked:
         return '차단 · 국가 차단 목록'
@@ -455,6 +479,8 @@ def refresh_evidence(db):
 
 
 def dispatch(db,action,r):
+    if not isinstance(r,dict):
+        raise ValueError('요청 형식을 확인하세요.')
     if action in recovery.ACTIONS:
         # R38 O01/O02: cause report and the guarded recovery live in incident_recovery.py.
         return recovery.dispatch(db,action,r)
@@ -502,9 +528,8 @@ def dispatch(db,action,r):
         out['message']=decide(r)
         return out
     if action=='record':
-        if r['source']=='ntfy' and db.execute('SELECT 1 FROM events WHERE id=?',('ntfy.'+r['key'],)).fetchone():
+        if not emit(db,r.get('source'),r.get('key'),r.get('title'),r.get('urgent')):
             return out
-        emit(db,r['source'],r['key'],r['title'],r['urgent'])
     elif action=='ack':
         db.execute('UPDATE events SET ack=1 WHERE id=? AND total=?',(r['id'],r['count']))
     elif action=='delivered':

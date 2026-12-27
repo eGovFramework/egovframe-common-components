@@ -14,6 +14,7 @@ struct NetworkState: Decodable {
     let profile: String
     let policy: Policy
     let history: [NetworkSnapshot]
+    let notice: String?
 }
 @MainActor final class NetworkActions: ObservableObject {
     @Published var lulu: URL?
@@ -60,6 +61,9 @@ struct NetworkPanel: View {
         if let state = model.diagnostics {
             Section {
                 if model.busy { WBInlineProgress("네트워크 갱신 중…") }
+                if let notice = state.notice, !notice.isEmpty {
+                    SecurityWarning(notice)
+                }
                 Picker("환경", selection: Binding(get: { state.profile }, set: { actions.perform(["profile",$0],model:model) })) {
                     Text("개발환경").tag("personal")
                     Text("실행환경").tag("si")

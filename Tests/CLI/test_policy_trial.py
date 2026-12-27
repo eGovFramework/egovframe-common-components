@@ -29,6 +29,7 @@ class PolicyTrialTests(unittest.TestCase):
         if rejected:
             self.assertNotEqual(client.returncode, 0)
             self.assertNotIn('Traceback', client.stderr)
+            self.assertRegex(client.stderr, '[가-힣]')
             return
         self.assertEqual(client.returncode, 0, client.stderr)
         result = json.loads(client.stdout)
@@ -57,6 +58,24 @@ class PolicyTrialTests(unittest.TestCase):
         self.call('status')
         self.assertTrue(self.call('evaluate', country='KR')['decision'].startswith('차단'))
         self.assertTrue(self.call('evaluate')['decision'].startswith('허용'))
+
+    def test_multicast_cannot_confirm_default_allow(self):
+        pending = self.call('deploy', countries='', defaultDeny=False, seconds=30)
+        for address in ('ff02::1', '224.0.0.1', '::ffff:224.0.0.1'):
+            with self.subTest(address=address):
+                self.assertIn('별도 검토', self.call('evaluate', address=address)['decision'])
+                self.call('confirm', address=address, confirmed=True, rejected=True)
+                self.assertEqual(pending, self.call('status'))
+        self.call('confirm', confirmed=True)
+        self.assertFalse(self.call('restore')['canRestore'])
+
+    def test_invalid_deployment_input_does_not_create_a_policy_or_incident(self):
+        for field in ('address', 'permit', 'until', 'defaultDeny'):
+            with self.subTest(field=field):
+                self.call('deploy', rejected=True, **{field: None})
+        with sqlite3.connect(self.history.as_uri() + '?mode=ro', uri=True) as db:
+            self.assertIsNone(db.execute('SELECT value FROM settings WHERE key=?', (policy_trial.SLOT,)).fetchone())
+            self.assertIsNone(db.execute('SELECT id FROM events').fetchone())
 
     def test_approval_revision_and_manual_restore(self):
         self.call('deploy', rejected=True, approved=False)

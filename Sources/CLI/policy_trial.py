@@ -27,16 +27,15 @@ def save(db, state, status):
 
 
 def decide(policy, request):
-    return feed.decide(dict(policy, address=request['address'], country=request.get('country', '')))
+    return feed.decide(dict(policy, address=request.get('address'), country=request.get('country', '')))
 
 
 def candidate(request):
-    policy = {key: request[key] for key in (*BASE, *TARGET)}
+    policy = {key: request.get(key) for key in (*BASE, *TARGET)}
+    decide(policy, request)
     if (not all(isinstance(policy[key], str) and policy[key].strip() for key in TARGET)
-            or type(policy['defaultDeny']) is not bool or type(policy['until']) is not int
             or (policy['permit'].strip() and policy['until'] <= time.time())):
         raise ValueError('대상·담당자·사유와 예외 만료 시각을 확인하세요.')
-    decide(policy, request)
     return policy
 
 
@@ -47,7 +46,7 @@ def arm(revision):
     with worker.stdout as pipe:
         if pipe.readline() != b'ready\n':
             worker.wait()
-            raise ValueError('독립 복원 타이머를 시작할 수 없어 배포하지 않았습니다.')
+            raise RuntimeError('독립 복원 타이머를 시작할 수 없어 배포하지 않았습니다.')
 
 
 def expire(db, state):
@@ -82,6 +81,8 @@ def watch(revision):
 
 
 def dispatch(action, request):
+    if not isinstance(request, dict):
+        raise ValueError('격리 정책 요청 형식을 확인하세요.')
     decision = ''
     with feed.database() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -127,7 +128,9 @@ if __name__ == '__main__':
             watch(sys.argv[2])
         else:
             print(json.dumps(dispatch(sys.argv[1], json.load(sys.stdin)), ensure_ascii=False))
-    except (OSError, sqlite3.Error, subprocess.SubprocessError, IndexError, KeyError, TypeError, AttributeError, ValueError) as error:
-        if sys.argv[1:2] in (['_watch'], ['restore'], ['deploy']):
+    except (OSError, sqlite3.Error, subprocess.SubprocessError, IndexError, KeyError, TypeError, RuntimeError, ValueError) as error:
+        if sys.argv[1:2] == ['_watch'] or (sys.argv[1:2] in (['restore'], ['deploy']) and not isinstance(error, ValueError)):
             feed.record('policy', 'failure', '격리 접근 정책 작업 실패 · 현재 정책과 복원 상태를 확인하세요.')
-        sys.exit(str(error) if isinstance(error, ValueError) else '격리 정책 입력과 저장소 권한을 확인하세요.')
+        if isinstance(error, (ValueError, RuntimeError)) and str(error) and not str(error)[0].isascii():
+            sys.exit(str(error))
+        sys.exit('격리 정책 입력과 저장소 권한을 확인하세요.')

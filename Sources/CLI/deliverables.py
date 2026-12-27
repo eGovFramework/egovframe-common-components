@@ -20,6 +20,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import ax_fleet
 import ax_knowledge as knowledge
 import doc_evidence
+from doc_evidence import CATALOG
 import ops
 import portfolio
 from workbench import require
@@ -28,24 +29,6 @@ LIMIT = 262144
 CONFIG = '.maru/deliverables.json'
 LEVELS = ('필수','권장','선택')
 STATES = ('작성 중','검토 필요','완료')
-# Title, canonical destination, other common basenames, manual review questions.
-CATALOG = {
-    'readme': ('README','README.md',(), '목적과 대상, 시작 절차, 문의 경로'),
-    'install': ('설치 및 실행 가이드','docs/operation/install.md',('setup','getting-started','설치 가이드'), '필수 버전, 설치·실행 명령, 환경 변수 이름과 종료 방법'),
-    'requirements': ('요구사항 정의서','docs/requirements/requirements.md',('srs','요구사항'), '식별자별 범위, 우선순위, 인수 조건'),
-    'trace': ('요구사항 추적표','docs/requirements/trace.md',('traceability','rtm'), '요구사항 ID → 구현 위치 → 시험 ID 및 결과'),
-    'architecture': ('시스템 구성도','docs/architecture/architecture.md',('구성도','system-architecture'), '구성 요소별 연결 방향, 망 경계와 배포 환경'),
-    'programs': ('프로그램 목록','docs/design/programs.md',('program-list',), '프로그램별 책임, 입출력, 호출 관계'),
-    'api': ('인터페이스 정의서','docs/api/api.md',('interfaces','openapi','api-spec'), '요청·응답 형식, 인증 방식, 오류 코드'),
-    'tables': ('테이블 정의서','docs/database/tables.md',('database','schema','data-dictionary'), '컬럼 타입과 제약, 기본키·외래키, 개인정보 보존 기간'),
-    'unit': ('단위 테스트 결과서','docs/testing/unit.md',('unit-tests','단위 시험 결과서'), '대상 함수, 조건, 기대값과 실제값, 실패 조치'),
-    'integration': ('통합 테스트 결과서','docs/testing/integration.md',('integration-tests','통합 시험 결과서'), '연계 시나리오, 검증 환경, 결과 및 재시험'),
-    'security': ('보안 점검 결과서','docs/security/security.md',('security-report',), '점검 기준일, 범위, 취약점별 조치·재검증'),
-    'changes': ('변경 관리 대장','docs/operation/changes.md',('changelog','history'), '버전·변경 사유, 영향, 승인자 및 복구 방법'),
-    'operations': ('운영자 매뉴얼','docs/operation/operations.md',('runbook','operation','ops'), '시작·중지, 모니터링, 백업 및 장애 복구 절차'),
-    'user': ('사용자 매뉴얼','docs/operation/user.md',('user-guide','manual'), '역할별 접근, 주요 사용 흐름, 오류 해결 방법'),
-    'handover': ('인수인계서','docs/handover/handover.md',('인수인계 및 완료 보고서','handoff'), '인계 범위, 담당자, 잔여 위험 및 검수 조건'),
-    'adr': ('기술 결정 기록','docs/adr/index.md',('adr','decisions'), '결정별 상태와 대안, 근거, 영향과 복구 방안')}
 
 
 def default_level(group,key):
@@ -65,7 +48,7 @@ def identify(paths):
         matches = [p for p in paths if normal(Path(p).stem) in names and
                    (key!='readme' or '/' not in p)]
         if key=='adr':
-            matches += [p for p in paths if p.lower()=='docs/adr/readme.md']
+            matches += [p for p in paths if p.lower() in ('docs/adr/readme.md','docs/adr/readme.markdown','docs/adr/index.markdown')]
         result[key] = next((p for p in paths if p.casefold()==dest.casefold()),
                            min(matches,key=lambda p:(p.count('/'),p),default=dest))
     return result
@@ -249,11 +232,15 @@ def snapshot(folder,paths,targets,cfg,version,group):
 def draft(key,old,lines):
     title,_,_,review = CATALOG[key]
     start,end = '<!-- maru:'+key+' -->','<!-- /maru:'+key+' -->'
-    require(old.count(start)==old.count(end)<=1 and old.find(start)<=old.find(end),'자동 작성 구간을 확인하세요.')
+    markers = list(doc_evidence.generated_markers(old,key))
+    require(not markers or [closing for _,closing in markers]==['','/'],'자동 작성 구간을 확인하세요.')
     items = [str(line).replace('<','&lt;').replace('>','&gt;') for line in lines if str(line).strip()]
     block = start+'\n## 수집 근거 · 검토 필요\n\n'+'\n'.join('- '+x for x in (items or ['근거 미확인']))+'\n'+end
-    if start in old:
-        return old[:old.index(start)]+block+old[old.index(end)+len(end):]
+    if markers:
+        first,last = markers[0][0]-1,markers[1][0]-1
+        original = old.splitlines(keepends=True)
+        original[first:last+1] = [original[first].partition(start)[0]+block+original[last].partition(end)[2]]
+        return ''.join(original)
     prefix = old+'\n\n' if old else '# '+title+'\n\n'
     return prefix+block+'\n\n## 수동 확인 항목\n\n- '+review+'\n'
 
@@ -309,8 +296,10 @@ def execute(folder,action,req,group,root=None):
     if action=='list':
         return snapshot(folder,paths,targets,cfg,version,group)
     if action in ('preview','export'):
-        keys = req['keys']
-        require(keys and all(k in CATALOG for k in keys),'산출물을 선택하세요.')
+        keys = req.get('keys')
+        require(isinstance(keys,list) and 0<len(keys)<=len(CATALOG)
+                and all(isinstance(k,str) and k in CATALOG for k in keys)
+                and len(set(keys))==len(keys),'산출물을 선택하세요.')
         evidence = doc_evidence.collect(folder) if action=='preview' else None
         docs = []
         for key,rel in targets.items():
@@ -346,6 +335,7 @@ def execute(folder,action,req,group,root=None):
                 and len({d['path'] for d in docs})==len(docs),'문서 선택 확인 필요')
         require(all(isinstance(d.get('body'),str) for d in docs),'문서 본문을 문자열로 입력하세요.')
         changes = []
+        evidence_keys = []
         for d in docs:
             rel,body = d['path'],d['body']
             require(rel in paths or rel in targets.values(),'대상 경로가 변경되었습니다.')
@@ -359,13 +349,19 @@ def execute(folder,action,req,group,root=None):
                 changes.extend(difflib.unified_diff(old.splitlines(True),body.splitlines(True),rel,rel+' (새 내용)'))
             key = next((k for k,v in targets.items() if v==rel),None)
             if key:
+                if any(not closing for _,closing in doc_evidence.generated_markers(body,key)):
+                    evidence_keys.append(key)
                 state = req['state']
                 require(state in STATES and (state!='완료' or len(docs)==1),'한 번에 한 문서씩 검토 완료하세요.')
                 cfg['reviews'][key] = dict(path=rel,digest=hashlib.sha256(data).hexdigest(),state=state)
-        approval = ops.digest([str(folder),req['version'],docs,req['state']])
+        # Bind the comparison to the selected evidence, not to a regenerated
+        # document: the user may have edited any part of the proposed body.
+        evidence = doc_evidence.collect(folder) if evidence_keys else {}
+        approval = ops.digest([str(folder),version,docs,req['state'],
+                               {key:evidence[key] for key in evidence_keys}])
         if action=='diff':
             return dict(text=''.join(changes) or '본문 변경 없음',approval=approval)
-        require(approval==req.get('approval'),'변경 사항을 먼저 비교하세요.')
+        require(approval==req.get('approval'),'초안 근거와 변경 사항을 다시 확인하고 비교하세요.')
         settings = bool(cfg['reviews'])
     else:
         raise ValueError('알 수 없는 산출물 작업')

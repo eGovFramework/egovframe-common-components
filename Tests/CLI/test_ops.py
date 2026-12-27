@@ -369,6 +369,69 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(o.snapshot()["starship.toml"],"before")
         self.assertEqual(len(list(o.STATE.glob("config-*.json"))),2)
 
+    def restore_with_undo(self,ident):
+        old=set(o.STATE.glob("config-*.json"))
+        o.restore(ident,o.restore_plan(ident)[0]["token"])
+        saved,=set(o.STATE.glob("config-*.json"))-old
+        return saved.stem[7:]
+
+    def test_undo_from_empty_config_and_preserve_later_edits(self):
+        theme,shell="ghostty/themes/Maru","starship.toml"
+        o.replace_text(theme,"color\r\n")
+        o.replace_text(shell,"initial")
+        source=o.backup()
+        for name in (theme,shell):
+            (o.CONFIG/name).unlink()
+        undo=self.restore_with_undo(source)
+        preview=o.dispatch(["preview",undo])
+        self.assertCountEqual(preview["remove"],[theme,shell])
+        o.replace_text(shell,"user edit")
+        with self.assertRaises(ValueError):
+            o.restore(undo,preview["token"])
+        self.assertEqual(o.snapshot(),{theme:"color\r\n",shell:"user edit"})
+        preview=o.dispatch(["preview",undo])
+        self.assertEqual((preview["remove"],preview["keep"]),([theme],[shell]))
+        redo=self.restore_with_undo(undo)
+        self.assertEqual(o.snapshot(),{shell:"user edit"})
+        self.restore_with_undo(redo)
+        self.assertEqual(o.snapshot(),{theme:"color\r\n",shell:"user edit"})
+
+    def test_restore_never_infers_deletion_from_absent_or_changed_metadata(self):
+        theme,shell="ghostty/themes/Maru","starship.toml"
+        o.replace_text(theme,"theme")
+        source=o.backup()
+        (o.CONFIG/theme).unlink()
+        o.replace_text(shell,"existing")
+        self.assertEqual(o.restore_plan(source)[0]["remove"],[])
+        undo=self.restore_with_undo(source)
+        file=o.STATE/("config-"+undo+".json")
+        data=json.loads(file.read_text())
+        data["created"][shell]=o.digest("existing")
+        data["checksum"]=o.digest([data["files"],data["created"]])
+        file.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError,"무결성"):
+            o.restore_plan(undo)
+        self.assertEqual(o.snapshot(),{theme:"theme",shell:"existing"})
+
+    def test_failed_removal_rolls_back_file_deletion_and_content(self):
+        theme,shell,other="ghostty/themes/Maru","starship.toml","herdr/config.toml"
+        for n in (theme,shell,other):
+            o.replace_text(n,"restored")
+        source=o.backup()
+        for n in (theme,shell):
+            (o.CONFIG/n).unlink()
+        o.replace_text(other,"different")
+        undo=self.restore_with_undo(source)
+        preview=o.restore_plan(undo)[0]
+        original=Path.unlink
+        def denied(path):
+            if path==o.CONFIG/shell:
+                raise PermissionError("denied")
+            original(path)
+        with patch.object(Path,"unlink",denied),self.assertRaises(PermissionError):
+            o.restore(undo,preview["token"])
+        self.assertEqual(o.snapshot(),{theme:"restored",shell:"restored",other:"restored"})
+
     def test_backup_and_restore_preserve_line_endings_and_require_reapproval(self):
         name="starship.toml"
         original="# 테스트\r\n# 설정\r\n"

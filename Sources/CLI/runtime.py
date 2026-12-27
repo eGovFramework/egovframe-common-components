@@ -93,11 +93,16 @@ def write(path, text):
     Path(f.name).replace(path)
 
 
-def managed(tool):
+def managed(tool,warnings=None):
     folder = target(tool)
     record = receipt(tool)
-    return (record.is_file() and folder.is_dir() and not folder.is_symlink() and
-            json.loads(record.read_text()) == w.fingerprint(folder))
+    try:
+        return (record.is_file() and not record.is_symlink() and folder.is_dir() and not folder.is_symlink() and
+                json.loads(record.read_text()) == w.fingerprint(folder))
+    except (OSError,ValueError,RecursionError):
+        if warnings is not None:
+            warnings.append("런타임 설치 기록을 읽을 수 없습니다 · "+record.name)
+        return False
 
 
 def install(tool):
@@ -393,7 +398,7 @@ def status(folder):
             warnings.append("기존 설치 경로에서 실행 파일을 확인할 수 없습니다 · "+str(path))
             if "@installed:" in t["id"]:
                 continue
-        rows.append(dict(t,installed=installed,managed=installed and managed(t),
+        rows.append(dict(t,installed=installed,managed=installed and managed(t,warnings),
                          active=installed and active.get(t["name"])==t["version"],path=str(path),
                          source="mise",usage=consumers(t,projects)))
     try:
@@ -446,13 +451,18 @@ def change(action,ident,folder,token=None):
                     "변경된 프로젝트 또는 설정 보호")
             after = record["before"]
             require(set(after)<=set(TOOLS) and all(re.fullmatch(PIN,v) for v in after.values()),"백업 오류")
+            # Restores check the exact saved versions, even if no longer in the catalog.
+            batch = [dict(name=name,version=version) for name,version in after.items()]
         else:
             if folder:
                 require(not (folder/"mise.local.toml").exists(),"기존 mise.local.toml 보호")
             after.update({t["name"]:t["version"] for t in batch})
     missing = [t for t in batch if not has_runtime(t["name"],target(t))]
-    require(not any("@installed:" in t["id"] or target(t).is_symlink() or target(t).exists() for t in missing),
-            "기존 설치 경로에서 실행 파일을 확인할 수 없습니다. 설치 상태를 확인하세요.")
+    if action=="restore":
+        require(not missing,"복원할 버전의 실행 파일을 확인할 수 없습니다. 설치 상태를 확인하세요.")
+    else:
+        require(not any("@installed:" in t["id"] or target(t).is_symlink() or target(t).exists() for t in missing),
+                "기존 설치 경로에서 실행 파일을 확인할 수 없습니다. 설치 상태를 확인하세요.")
     if before==after and after is not None:
         require(missing,"이미 같은 설정입니다.")
         after = None

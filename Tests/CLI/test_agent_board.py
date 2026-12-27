@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -89,6 +90,84 @@ class AgentBoard(unittest.TestCase):
         row, = self.rows()
         self.assertEqual((row['steps'],row['input'],row['output']),([valid],None,None))
 
+    def test_corrupt_steps_do_not_block_termination_or_later_stream_events(self):
+        self.emit()
+        names = 'bcdef0'
+        for name in names:
+            self.emit(name,'a','work',input=7)
+        valid = dict(at=20,label='확인 요청')
+        with store.database(True) as db:
+            db.executemany('UPDATE activity SET steps=? WHERE id=?',[
+                ('{}','b'*32),('{','c'*32),('['*1500+']'*1500,'d'*32),
+                (json.dumps([None,dict(valid,failure='bogus'),dict(at=1,label='\ud800')]),'e'*32)])
+            db.execute("UPDATE activity SET steps=CAST(x'ff' AS TEXT) WHERE id=?",('f'*32,))
+        events = [self.event(name,'a','finish','done',output=3) for name in names]
+        events.append(self.event(stage='stop',state='done'))
+        stream = ('['*1500+']'*1500+'\n'+'\n'.join(map(json.dumps,events))).encode()
+        with patch.object(board.os,'getppid',return_value=self.pid), \
+                patch.object(board.os,'getcwd',return_value=self.project), \
+                patch.object(board.sys,'stdin') as stdin:
+            stdin.buffer = io.BytesIO(stream)
+            board.command(['stream',str(self.pid)])
+        lead,*children = self.rows()
+        self.assertEqual(lead['state'],'done')
+        self.assertEqual([(r['state'],r['input'],r['output']) for r in children],[('done',7,3)]*6)
+        self.assertEqual([r['steps'][0]['label'] for r in children],['응답 종료']*6)
+        steps = {row['id']:row['steps'] for row in children}
+        self.assertEqual(steps['e'*32][1:],[valid])
+        self.assertEqual(steps['0'*32][1]['label'],'작업 중')
+
+    def test_corrupt_overlap_history_does_not_hide_a_live_writer(self):
+        self.emit()
+        self.emit('b','a','edit',file='file.py')
+        with store.database(True) as db:
+            db.execute("UPDATE activity SET steps='{}' WHERE id=?",('b'*32,))
+        self.emit('c','a','edit',file='file.py')
+        _,first,second = self.rows()
+        for writer in (first,second):
+            self.assertTrue(writer['conflict'])
+            self.assertEqual(writer['steps'][0]['label'],'동시 편집 · file.py')
+
+    def test_bad_intermediate_parent_keeps_healthy_descendants_in_their_run(self):
+        self.emit()
+        self.emit('b','a')
+        self.emit('c','b','read',input=4)
+        self.emit('d','c','work')
+        for invalid in ("'bogus'","CAST(x'ff' AS TEXT)"):
+            with store.database(True) as db:
+                db.execute(f'UPDATE activity SET state={invalid} WHERE id=?',('b'*32,))
+            lead,child,worker = self.rows()
+            self.assertEqual((child['id'],child['parent'],child['input']),('c'*32,lead['id'],4))
+            self.assertEqual((worker['id'],worker['parent']),('d'*32,child['id']))
+            with store.database() as db:
+                self.assertEqual(db.execute('SELECT parent FROM activity WHERE id=?',('c'*32,)).fetchone()[0],'b'*32)
+
+    def test_foreign_parent_does_not_link_or_retain_another_run(self):
+        self.emit()
+        self.emit('b','a')
+        other = 'e'*32
+        board.record(self.project,self.pid,dict(self.event('e',stage='stop',state='done'),run=other),self.birth)
+        with store.database(True) as db:
+            db.execute('UPDATE activity SET parent=? WHERE id=?',(other,'b'*32))
+        rows = self.rows()
+        self.assertEqual([(r['id'],r['parent']) for r in rows],[(self.lead,''),('b'*32,self.lead),(other,'')])
+        board.command(['clear',self.project])
+        self.assertEqual([r['id'] for r in self.rows()],[self.lead,'b'*32])
+
+    def test_cycle_with_reused_worker_ids_has_one_finite_branch_per_run(self):
+        for name in ('a','e'):
+            self.lead = name*32
+            self.emit(name)
+            self.emit('b',name)
+            self.emit('c','b')
+        with store.database(True) as db:
+            db.execute('UPDATE activity SET parent=? WHERE id=? AND run=?',('c'*32,'b'*32,self.lead))
+        rows = self.rows()
+        self.assertEqual(len({row['id'] for row in rows}),6)
+        for name in ('a','e'):
+            lead,first,second = [r for r in rows if r['run']==name*32]
+            self.assertEqual((lead['parent'],first['parent'],second['parent']),('',lead['id'],first['id']))
+
     def test_process_reuse_and_project_replacement_do_not_inherit_activity(self):
         board.record(self.project,self.pid,self.event(),'other process')
         self.assertEqual(self.rows()[0]['state'],'interrupted')
@@ -178,8 +257,10 @@ class AgentBoard(unittest.TestCase):
         self.assertEqual([step['label'] for step in row['steps']],['시작'])
         board.record(self.project,self.pid,dict(event,state='blocked',stage='ask'),self.birth)
         store.claude_usage(self.project,self.pid,self.lead,self.lead,120,7,0.02)
+        store.claude_usage(self.project,self.pid,self.lead,self.lead,None,None,model='claude-opus-5-6')
         row, = self.rows()
         self.assertEqual((row['state'],row['stage'],row['input'],row['cost']),('blocked','확인 요청',120,0.02))
+        self.assertEqual(row['model'],'claude-opus-5-6')
 
     def test_claude_child_names_and_late_usage_stay_with_the_right_worker(self):
         def emit(name,parent='',stage='start',state='running',**kwargs):

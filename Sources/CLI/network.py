@@ -305,7 +305,40 @@ def atomic(file, data):
     temp.replace(file)
 
 
-def collect(key, policy, history, weekly):
+def _valid_snapshot(entry):
+    return (isinstance(entry, dict)
+            and all(isinstance(entry.get(k), str) and entry[k] for k in ("date", "path"))
+            and type(entry.get("weekly")) is bool
+            and isinstance(entry.get("values"), dict)
+            and all(isinstance(value, str) for value in entry["values"].values())
+            and all(isinstance(entry.get(k), list) and all(isinstance(line, str) for line in entry[k])
+                    for k in ("changes", "notes")))
+
+
+def read_history(key, retain):
+    try:
+        data, _ = _private_read(STATE / (key + ".json"), 1 << 20)
+        entries = json.loads(data)
+    except FileNotFoundError:
+        return [], ""
+    except (ValueError, OSError, RecursionError):
+        return [], "네트워크 점검 기록을 읽을 수 없습니다. 기록 파일의 형식과 권한을 확인하고 다시 점검하세요."
+    warning = "손상된 네트워크 점검 기록을 제외했습니다. 네트워크에서 다시 점검하세요."
+    if not isinstance(entries, list):
+        return [], warning
+    history = []
+    notice = ""
+    for entry in entries:
+        if not _valid_snapshot(entry):
+            notice = warning
+            continue
+        history.append(entry)
+        if len(history) == retain:
+            break
+    return history, notice
+
+
+def collect(key, policy, history, weekly, notice=""):
     with ThreadPoolExecutor(max_workers=6) as pool:
         report = pool.submit(run, BASE / "security-report", timeout=35)
         antivirus = pool.submit(run, sys.executable, "-I", BASE / "antivirus.py", "network-health")
@@ -320,6 +353,8 @@ def collect(key, policy, history, weekly):
     values = snapshot(check, observations)
     previous = history[0]["values"] if history else {}
     notes = hints(values)
+    if notice:
+        notes.append("읽을 수 없는 이전 네트워크 점검 기록을 제외했습니다. 기존 보고서 파일을 확인하세요.")
     if policy["valid"]:
         notes.extend(_environment(key, values, previous, text))
     else:
@@ -368,16 +403,15 @@ def main(args):
             atomic(STATE/"profile", selected)
             args = ["status"]
         key, policy = read_profile()
-        path = STATE / (key + ".json")
-        history = []
-        if args in (["collect"], ["weekly"], ["status"]) and path.exists():
-            with path.open() as stream:
-                history = json.load(stream)
-            del history[policy["retain"]:]
-        if args in (["collect"], ["weekly"]):
-            collect(key,policy,history,args == ["weekly"])
-        elif args == ["status"]:
-            print(json.dumps(dict(profile=key, policy=policy, history=history), ensure_ascii=False))
+        if args in (["collect"], ["weekly"], ["status"]):
+            history, notice = read_history(key, policy["retain"])
+            if args == ["status"]:
+                status = dict(profile=key, policy=policy, history=history)
+                if notice:
+                    status["notice"] = notice
+                print(json.dumps(status, ensure_ascii=False))
+            else:
+                collect(key, policy, history, args == ["weekly"], notice)
         elif args == ["github"] and policy["github"]:
             print(github())
         elif args == ["processes"] and policy["processNames"]:

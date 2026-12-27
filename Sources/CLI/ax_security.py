@@ -32,6 +32,7 @@ WARNINGS = {
     "severity":"심각도 출처 차이 · 공급사 권고와 수정 버전을 대조하세요.",
     "java":"Java 의존성 분석 제한 · 승인된 로컬 Java DB와 Maven 의존성 정보를 확인하세요.",
     "dependencies":"의존성 분석 제한 · 잠금 파일과 로컬 의존성 정보를 확인하세요.",
+    "python_license":"Python 라이선스 검사 생략 · site-packages를 찾지 못했습니다. 프로젝트의 가상환경과 설치된 패키지 경로를 확인하세요. 이 경고 자체는 취약점 탐지가 아닙니다.",
     "deprecated":"지원 종료 예정인 형식 또는 옵션 · 도구 버전과 지원 형식을 확인하세요.",
     "access":"파일 접근 제한 · 검사 대상과 읽기 권한을 확인하세요.",
     "other":"도구 경고 · 원인 미확인. 검사 범위와 도구 버전을 확인한 뒤 다시 검사하세요.",
@@ -176,6 +177,8 @@ def warning_codes(stderr,tool,count):
             code = "deprecated"
         elif b"permission denied" in line or b"access denied" in line:
             code = "access"
+        elif tool=="trivy" and b"site-packages" in line and b"not found" in line and b"license" in line:
+            code = "python_license"
         elif re.search(rb"\b(java|pom|maven|jar)\b",line):
             code = "java"
         elif re.search(rb"dependenc|lock[ -]?file|package[ -]?manager",line):
@@ -283,7 +286,7 @@ def summary_between(start,end):
     scans=dict(clear=0,alert=0,empty=0,partial=0,updateFailed=0)
     low,high=start.strftime("%Y%m%d"),end.strftime("%Y%m%d")
     for file in antivirus.REPORTS.glob("*.txt"):
-        if not file.name[:8].isdigit() or not low<=file.name[:8]<=high:
+        if not low<=file.name[:8]<=high or antivirus.report_date(file.name) is None:
             continue
         if file.is_symlink() or not file.is_file():
             continue

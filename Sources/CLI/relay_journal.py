@@ -464,6 +464,7 @@ class Journal:
 
     def timeline(self, project):
         with self._db() as db:
+            db.text_factory = _display_text
             db.execute('BEGIN')
             runs = {}
             for row in db.execute('''SELECT e.*, a.assignment, a.role, a.model, a.stage, a.started,
@@ -559,6 +560,7 @@ class Journal:
                     db.execute('''DELETE FROM history WHERE id=? AND at <
                         (SELECT at FROM history WHERE id=? ORDER BY at DESC LIMIT 1 OFFSET 99)''',
                                (provider, provider))
+            db.text_factory = _display_text
             usage = ('input','output','cacheRead','seconds')
             counts = ('runs','completed','transfers','retries','interruptions','recovered','reviewed')
             totals = [dict(row) for row in db.execute('SELECT * FROM totals')

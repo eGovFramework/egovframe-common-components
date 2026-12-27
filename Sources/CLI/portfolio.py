@@ -35,8 +35,8 @@ CANONICAL_MARKERS = {name.lower():name for name in DIRECT_MARKERS}
 
 def validate_root(folder):
     w.require(folder.is_absolute() and folder not in (w.HOME,Path("/"))
-              and folder.resolve()==folder and not folder.is_symlink()
-              and not any(ord(c)<32 for c in str(folder)), "프로젝트 전용 폴더를 선택하세요. 링크는 사용할 수 없습니다.")
+              and not any(ord(c)<32 for c in str(folder))
+              and folder.resolve()==folder and not folder.is_symlink(), "프로젝트 전용 폴더를 선택하세요. 링크는 사용할 수 없습니다.")
     w.require(folder.is_dir() or (folder==w.HOME/"Developer" and not folder.exists()),
               "저장된 프로젝트 폴더에 접근할 수 없습니다. 설정에서 경로를 변경하세요.")
     for group in GROUPS:
@@ -60,9 +60,13 @@ def location(args):
         w.require(not args,"maru studio root [set <folder> | reset]")
     folder = default
     if path.exists():
-        obj = json.loads(runtime.read(path))
-        w.require(isinstance(obj,dict) and obj.get("version")==1 and isinstance(obj.get("root"),str),
-                  "프로젝트 설정을 초기화하세요.")
+        recovery = "프로젝트 설정(projects.json)을 읽을 수 없습니다. 파일을 복구하거나 ‘maru studio root reset’으로 기본 폴더를 사용하세요."
+        try:
+            obj = json.loads(runtime.read(path))
+        except (ValueError,RecursionError):
+            raise ValueError(recovery) from None
+        w.require(isinstance(obj,dict) and type(obj.get("version")) is int and obj["version"]==1
+                  and isinstance(obj.get("root"),str) and obj["root"],recovery)
         folder = Path(obj["root"])
     return dict(root=str(validate_root(folder)),custom=folder!=default)
 

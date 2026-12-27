@@ -343,6 +343,7 @@ def review(context, names):
             route = 'hold'
         row.update(route=route, dependencies=dependencies, release='', license='미확인')
     metadata = brew_metadata(rows)
+    blocked, dependents = [], {}
     for row in rows:
         key = row['id']
         if row['route'] in ('install', 'terminal') and key != 'omp':
@@ -350,9 +351,25 @@ def review(context, names):
                 row.update(route='hold', status='공식 출처·의존성 확인 실패')
             else:
                 row.update(metadata[key])
+        if row['route'] == 'hold':
+            if row['state'] != 'installed':
+                blocked.append(key)
+        else:
+            for dependency in row['dependencies']:
+                dependents.setdefault(dependency, []).append(row)
+
+    # Only selected, unsatisfied dependencies block the plan. Homebrew handles unselected ones.
+    while blocked:
+        dependency = blocked.pop()
+        for row in dependents.get(dependency, ()):
+            if row['route'] != 'hold':
+                row.update(route='hold', status='의존성 보류 · '+dependency)
+                blocked.append(row['id'])
+
+    for row in rows:
         # The approved dependency may have been installed earlier in this same run.
         proof = dict(row)
-        if key == 'omp' and row['route'] == 'install':
+        if row['id'] == 'omp' and row['route'] == 'install':
             proof.pop('status')
             proof.pop('actions')
         root = context[0]

@@ -136,6 +136,14 @@ def _is_claude(model):
     return provider_id('anthropic/' + model) == 'claude'
 
 
+def _model(value):
+    if isinstance(value,str) and len(value)<=64:
+        model=value.removesuffix('[1m]')
+        if _optional(_is_claude,model):
+            return model
+    return ''
+
+
 def _category(prompt):
     text = prompt[:4000] if isinstance(prompt, str) else ''
     for label,pattern in json.loads(Path(__file__).with_name('agent_titles.json').read_text()):
@@ -181,8 +189,10 @@ def status(data,identity,launch):
         return
     run = _id(launch,session)
     import agent_activity
+    model = data.get('model')
     agent_activity.claude_usage(Path(root),os.getppid(),run,run,context.get('total_input_tokens'),
-                                context.get('total_output_tokens'),cost.get('total_cost_usd'))
+                                context.get('total_output_tokens'),cost.get('total_cost_usd'),
+                                model=_model(model.get('id')) if isinstance(model,dict) else '')
 
 
 def _id(scope, value):
@@ -247,11 +257,9 @@ def hook(data, identity, launch):
         if not (isinstance(prompt,str) and prompt.lstrip().startswith('<task-notification>')):
             event['title'] = _optional(_category,prompt) or DEFAULT_TITLE
             event['newTurn'] = True
-    model = data.get('model')
-    if isinstance(model, str) and len(model) <= 64:
-        model = model.removesuffix('[1m]')
-        if _optional(_is_claude, model):
-            event['model'] = model
+    model = _model(data.get('model'))
+    if model:
+        event['model'] = model
     event.update(state=state, stage=stage)
     import agent_board
     agent_board.record(str(project), pid, event)

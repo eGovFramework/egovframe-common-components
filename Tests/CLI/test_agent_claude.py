@@ -198,11 +198,20 @@ class ClaudeHooks(unittest.TestCase):
                     cost=dict(total_cost_usd=0.002),context_window=dict(total_input_tokens=80,total_output_tokens=9))
         with patch('agent_activity.claude_usage') as report:
             claude.status(data,*args)
-            report.assert_called_once_with(self.project,os.getppid(),lead['run'],lead['run'],80,9,0.002)
+            report.assert_called_once_with(self.project,os.getppid(),lead['run'],lead['run'],80,9,0.002,model='')
             self.project.rename(self.home/'before')
             self.project.mkdir()
             claude.status(data,*args)
             self.assertEqual(report.call_count,1)
+
+    def test_status_uses_reported_model_id_not_display_name_or_alias(self):
+        args = shlex.split(self.settings['statusLine']['command'])[-3:-1]
+        data = dict(session_id='private-session',workspace=dict(project_dir=str(self.project)))
+        with patch('agent_activity.claude_usage') as report:
+            for value,expected in [('claude-opus-5-6[1m]','claude-opus-5-6'),('claude-sonnet-5-6','claude-sonnet-5-6'),
+                                   ('opus',''),('private',''),(None,'')]:
+                claude.status(dict(data,model=dict(id=value,display_name='private')),*args)
+                self.assertEqual(report.call_args.kwargs['model'],expected)
 
     def test_optional_detail_failures_keep_the_state_event(self):
         with patch.object(claude, '_file', side_effect=ImportError), \

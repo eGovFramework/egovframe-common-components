@@ -58,7 +58,11 @@ def _stream(pid):
         if len(line)>8192:
             continue
         try:
-            record(project,pid,json.loads(line),birth)
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        try:
+            record(project,pid,event,birth)
         except ERRORS:
             continue  # An observer cannot fail a tool call or echo its contents.
 
@@ -88,19 +92,56 @@ def _managed(runs):
                        **{k:a[k] for k in ('input','output','cost') if k in a})
 
 
-def _tree(rows):
-    writers = Counter(activity.file_key(r['file']) for r in rows if r.get('editing') and r['file'])
+def _link(run, members):
+    # Repair only the display graph. A surviving worker is never a launch receipt.
+    root = run if run in members and members[run]['role']=='lead' else ''
+    linked = set()
+    if root:
+        members[root]['parent'] = ''
+        linked.add(root)
+    for key in members:
+        if key in linked:
+            continue
+        path = set()
+        while key not in linked:
+            path.add(key)
+            row = members[key]
+            key = row['parent']
+            if not key or key not in members or key in path:
+                row['parent'] = root
+                break
+        linked.update(path)
+
+
+def _tree(rows, managed=()):
+    from workspace_map import digest
+    writers,ids = Counter(),Counter()
+    groups = defaultdict(dict)
+    for source,records in (('local',rows),('managed',managed)):
+        for row in records:
+            groups[source,row['run']][row['id']] = row
+            ids[row['id']] += 1
+            if row.get('editing') and row['file']:
+                writers[activity.file_key(row['file'])] += 1
     children = defaultdict(list)
-    for row in rows:
-        row['conflict'] = bool(row.pop('editing',False) and writers[activity.file_key(row['file'])]>1)
-        row.pop('pid',None)
-        children[row['parent']].append(row)
+    for (source,run),members in groups.items():
+        _link(run,members)
+        # Both clients and focus handles use bare IDs, even for reused worker IDs.
+        for key,row in members.items():
+            if not key or ids[key]>1:
+                row['id'] = digest('activity-row',source,run,key)
+        for row in members.values():
+            if row['parent']:
+                row['parent'] = members[row['parent']]['id']
+            row['conflict'] = bool(row.pop('editing',False) and writers[activity.file_key(row['file'])]>1)
+            row.pop('pid',None)
+            children[row['parent']].append(row)
     result = []
-    pending = sorted(children[''],key=lambda r:(r['active'],r['started']))
+    pending = sorted(children.pop('',()),key=lambda r:(r['active'],r['started']))
     while pending:
         row = pending.pop()
         result.append(row)
-        pending.extend(reversed(children.get(row['id'],())))
+        pending.extend(reversed(children.pop(row['id'],())))
     return result
 
 
@@ -127,12 +168,12 @@ def _collect(project):
     # Attach the independently verified focus ticket only to the live process, never by title.
     owners = Counter((p['pid'],p['kind']) for p in panes if p['pid'])
     by_owner = {(p['pid'],p['kind']):p for p in panes if owners[p['pid'],p['kind']]==1}
-    targets = {}
     covered = set()
-    attached = {r['run']:by_owner[r['pid'],r['kind']] for r in rows
-                if not r['parent'] and r['active'] and (r['pid'],r['kind']) in by_owner}
+    attached = {(r['run'],r['pid'],r['kind']):by_owner[r['pid'],r['kind']] for r in rows
+                if r['id']==r['run'] and r['role']=='lead' and not r['parent'] and r['active']
+                and (r['pid'],r['kind']) in by_owner}
     for r in rows:
-        pane = attached.get(r['run'])
+        pane = attached.get((r['run'],r['pid'],r['kind']))
         if not pane:
             continue
         covered.add(pane['id'])
@@ -141,19 +182,22 @@ def _collect(project):
             for key in ('id','run','parent'):
                 if r[key]:
                     r[key] = digest('activity',pane['id'],r[key])
-            targets[r['id']] = ('pane',pane['id'])
+            r['_target'] = ('pane',pane['id'])
             r.update(focusable=True,terminal=pane['terminal'])
-        if not r['parent'] and pane['state']=='blocked':
+        if r['id']==r['run'] and pane['state']=='blocked':
             r.update(state='blocked',stage='확인 요청')
-    rows.extend(p for p in panes if p['id'] not in covered)
     for p in panes:
-        if p['focusable'] and p['id'] not in covered:
-            targets[p['id']] = ('pane',p['id'])
-    for r in _managed(runs):
+        if p['id'] not in covered:
+            if p['focusable']:
+                p['_target'] = ('pane',p['id'])
+            rows.append(p)
+    managed = list(_managed(runs))
+    for r in managed:
         if r['focusable']:
-            targets[r['id']] = ('run',r['run'])
-        rows.append(r)
-    return dict(rows=_tree(rows),issues=issues,runs=runs),targets
+            r['_target'] = ('run',r['run'])
+    rows = _tree(rows,managed)
+    targets = {r['id']:r.pop('_target') for r in rows if '_target' in r}
+    return dict(rows=rows,issues=issues,runs=runs),targets
 
 
 def snapshot(project):

@@ -32,6 +32,13 @@ class Documents(unittest.TestCase):
                 self.call('search')
         self.assertIn('README.md:2',self.call('search',question='로그인')['text'])
 
+    def test_keys_must_be_a_nonempty_list_of_distinct_catalog_names(self):
+        for action in ('preview','export'):
+            for keys in ({'readme':False},'readme',None,[],[['readme']],['readme','readme'],['unknown']):
+                with self.subTest(action=action,keys=keys), self.assertRaisesRegex(ValueError,'산출물'):
+                    self.call(action,keys=keys)
+        self.assertFalse((self.project/'.maru').exists())
+
     def test_groups_and_optional_initialization(self):
         for group,required in [('personal',2),('si',14),('public',15)]:
             project = self.root/group/'app'
@@ -89,6 +96,61 @@ class Documents(unittest.TestCase):
                     version=self.call('list')['version'],state='작성 중')
         args['approval'] = self.call('diff',**args)['approval']
         return args
+
+    def test_comparison_binds_external_evidence_without_overwriting_manual_edits(self):
+        source = self.project/'docs/spec.markdown'
+        source.parent.mkdir()
+        source.write_text('REQ-451 기존 조건\n')
+
+        def compare():
+            drafts = self.call('preview',keys=['requirements','trace'])['docs']
+            # The editor sends only these three fields, including user changes.
+            docs = [{k:doc[k] for k in ('path','body','version')} for doc in drafts]
+            docs[0]['body'] += '\n담당자 확인\n'
+            request = dict(docs=docs,version='missing',state='작성 중')
+            request['approval'] = self.call('diff',**request)['approval']
+            return request
+
+        args = compare()
+        self.assertIn('REQ-451',args['docs'][0]['body'])
+        source.write_text('REQ-452 변경 조건\n')
+        with self.assertRaisesRegex(ValueError,'근거'):
+            self.call('save',**args)
+        self.assertFalse((self.project/d.CONFIG).exists())
+        for doc in args['docs']:
+            self.assertFalse((self.project/doc['path']).exists())
+        fresh = compare()
+        (self.project/'schema.sql').write_text('CREATE TABLE example (id int);')
+        self.call('save',**fresh)
+        saved = (self.project/fresh['docs'][0]['path']).read_text()
+        self.assertIn('담당자 확인',saved)
+        self.assertIn('REQ-452',saved)
+        self.assertNotIn('REQ-451',saved)
+
+    def test_saved_trace_does_not_turn_test_only_ids_into_definitions(self):
+        (self.project/'test_demo.py').write_text('# REQ-917\n')
+        args = self.approved('requirements','trace')
+        self.assertIn('REQ-917 · 정의 근거 미확인',args['docs'][1]['body'])
+        self.call('save',**args)
+        self.assertEqual(self.call('search',question='REQ')['text'],'README.md:2 · REQ-12 로그인')
+        self.assertEqual(d.knowledge.evidence(self.project)['01 요구사항 정의서'],['REQ-12 · README.md:2'])
+        self.assertNotIn('REQ-917',self.call('preview',keys=['requirements'])['docs'][0]['body'])
+
+    def test_only_real_readme_markers_are_replaced_and_review_is_not_requoted(self):
+        example = ('# 소개\r\n\r\n```markdown\r\n<!-- maru:readme -->\r\n예시 본문\r\n'
+                   '<!-- /maru:readme -->\r\n```\r\n\r\nREQ-12 로그인\r\n')
+        self.readme.write_bytes(example.encode())
+        args = self.approved('readme')
+        first = args['docs'][0]['body']
+        self.assertTrue(first.startswith(example))
+        self.assertIn('소개 · README.md:1',first)
+        self.call('save',**args)
+        refreshed = self.call('preview',keys=['readme'])['docs'][0]['body']
+        self.assertEqual(refreshed,first)
+        self.assertEqual(self.call('search',question='수동 확인 항목')['text'],'검색 결과 없음')
+        self.readme.write_bytes((first+'<!-- maru:readme -->\n').encode())
+        with self.assertRaisesRegex(ValueError,'자동 작성 구간'):
+            self.call('preview',keys=['readme'])
 
     def test_settings_parent_file_does_not_consume_readme_approval(self):
         conflict = self.project/'.maru'
@@ -226,6 +288,21 @@ class Documents(unittest.TestCase):
         self.assertEqual(self.readme.read_text(),readme['body'])
         diff = self.call('diff',version='missing',docs=[dict(readme,body='수정한 본문')],state='작성 중')
         self.assertIn('+수정한 본문',diff['text'])
+
+    def test_lazy_quote_and_list_code_in_markdown_retain_real_citations(self):
+        path = self.project/'docs/spec.markdown'
+        path.parent.mkdir()
+        self.readme.write_text('# 소개')
+        for opening,continuation in [('> ','> '),('- ','  '),('> 1. ','>    ')]:
+            with self.subTest(container=opening):
+                path.write_text(opening+'설명 `예시\nREQ-801 <!-- 가짜\n'+continuation+'끝` REQ-301 본문\n\nREQ-302 본문')
+                previews = self.call('preview',keys=['requirements','trace'])['docs']
+                search = self.call('search',question='REQ')['text']
+                for text in (previews[0]['body'],previews[1]['body'],search):
+                    self.assertNotIn('REQ-801',text)
+                    for number,line in [(301,3),(302,5)]:
+                        self.assertIn(f'REQ-{number}',text)
+                        self.assertIn(f'docs/spec.markdown:{line}',text)
 
     def test_markdown_containers_and_comments_keep_real_line_numbers(self):
         for case, body, line in [

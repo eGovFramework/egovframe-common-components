@@ -109,6 +109,31 @@ class ProjectCheckTests(unittest.TestCase):
         (test.parent/'test_link.py').symlink_to(test)
         self.assertFalse(pc.inspect(self.project,{})['commands'])
 
+    def test_only_the_declared_test_module_owns_nested_tests(self):
+        self.write('pyproject.toml','[project]\nname="demo"')
+        self.write('tests/pyproject.toml','[project]\nname="checks"')
+        self.write('tests/integration/test_bad.py','raise AssertionError()')
+        command, = pc.inspect(self.project,{})['commands']
+        self.assertEqual(command['module'],'tests')
+
+    def test_pytest_comments_do_not_switch_runners(self):
+        self.write('test_demo.py','import unittest')
+        self.write('requirements.txt','# no pytest dependency needed\nrequests # not pytest')
+        project = self.write('pyproject.toml','[project]\nname="demo" # pytest')
+        report = pc.inspect(self.project,{})
+        command, = report['commands']
+        self.assertNotIn('pytest',command['argv'])
+        self.assertNotIn('pytest',[r['label'] for r in report['rows']])
+        project.write_text('[project]\ndependencies=["demo @ https://example.org/w#v", "pytest"]')
+        command, = pc.inspect(self.project,{})['commands']
+        self.assertEqual(command['argv'][-2:],('-m','pytest'))
+
+    def test_empty_requirements_cannot_hide_a_pipfile_test_dependency(self):
+        self.write('requirements.txt','')
+        self.write('Pipfile','[dev-packages]\npytest = "*"')
+        command, = pc.inspect(self.project,{})['commands']
+        self.assertEqual(command['argv'][-2:],('-m','pytest'))
+
     def test_multiple_manifests_links_and_ranges(self):
         self.write('pyproject.toml','[project]\nrequires-python = ">=3.10,<3.13"\ndependencies = ["pytest","ruff"]')
         self.write('mise.toml','[tools]\nnode = "20"\n[env]\njava = "PRIVATE"')

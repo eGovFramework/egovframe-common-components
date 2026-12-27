@@ -1,5 +1,8 @@
 import concurrent.futures
+from contextlib import closing
+import json
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -45,6 +48,79 @@ class TeamRun(unittest.TestCase):
         row = state['schedules']['queue']
         team.control(state, 'handover', dict(actor='user', kind='queue', id=row['id'], last=row['last'],
                                              revision=row['revision'], owner=owner, stopped=True))
+
+    def ledger(self, data=None):
+        with closing(sqlite3.connect(team.ROOT / 'team.sqlite')) as db:
+            if data is not None:
+                db.execute('UPDATE ledger SET data=? WHERE id=1', (json.dumps(data, indent=2),))
+                db.commit()
+            return db.execute('SELECT data FROM ledger WHERE id=1').fetchone()[0]
+
+    def test_bad_spent_preserves_other_contract_and_history_without_recovery_or_execution(self):
+        data = json.loads(self.ledger())
+        run = data['runs'][0]
+        run['day'] = '2000-01-01'
+        data['runs'].insert(0, dict(run, runID='broken', spent='1'))
+        data['briefing'] = [team.briefing(run)]
+        data['handoffs'] = {'private': {}}
+        original = self.ledger(data)
+        board = team.dispatch('status', {})
+        self.assertTrue(board['readOnly'])
+        self.assertIn('차단', board['notice'])
+        self.assertEqual([r['runID'] for r in board['runs']], [run['runID']])
+        self.assertEqual(board['events'], data['events'])
+        self.assertEqual(board['briefing'], data['briefing'])
+        self.assertNotIn('handoffs', board)
+        self.assertNotIn('identity', board['runs'][0])
+        self.assertEqual(board['currentBriefing'], [])
+        with patch.object(team, 'start') as start, patch.object(team, 'launch_agent') as launch, patch.object(team, 'hermes') as hermes:
+            for action, args in (('wake', dict(self.approval, revision=run['revision'])), ('resume', {}),
+                                 ('persist', {'enable': True}), ('hermes', {})):
+                with self.subTest(action=action), self.assertRaisesRegex(ValueError, '기록'):
+                    team.dispatch(action, dict(args, actor='user'))
+            start.assert_not_called()
+            launch.assert_not_called()
+            hermes.assert_not_called()
+        self.assertFalse(team.authorized(board, board['runs'][0]))
+        with patch.object(team, 'pending', return_value=False), self.assertRaisesRegex(ValueError, '기록'):
+            team.serve()
+        self.assertEqual(self.ledger(), original)
+
+    def test_bad_jobs_do_not_poison_siblings_or_incremental_events(self):
+        data = json.loads(self.ledger())
+        run = data['runs'][0]
+        job = run['tasks'][0]
+        run['tasks'].extend([dict(job, taskID='bad-cost', cost='oops'), dict(job, taskID='bad-state', status=False),
+                             dict(job, taskID='bad-type', cost=True), dict(job, taskID='overflow', generation=2**63)])
+        expected = data['events'][1:]
+        data['events'].insert(-1, dict(data['events'][0], seq='broken'))
+        original = self.ledger(data)
+        board = team.dispatch('status', {'since': data['events'][0]['seq']})
+        self.assertEqual(board['runs'][0]['tasks'], [job])
+        self.assertEqual(board['events'], expected)
+        self.assertTrue(board['readOnly'])
+        with self.assertRaisesRegex(ValueError, '기록'):
+            team.dispatch('pause', dict(self.approval, revision=run['revision']))
+        self.assertEqual(self.ledger(), original)
+
+    def test_inconsistent_cost_and_approval_are_not_execution_authority(self):
+        data = json.loads(self.ledger())
+        run = data['runs'][0]
+        for change in (dict(spent=1), dict(approved='false'), dict(rate=0), dict(dailySpent=-1)):
+            with self.subTest(change=change):
+                original = self.ledger(dict(data, runs=[dict(run, **change)]))
+                self.assertTrue(team.dispatch('status', {})['readOnly'])
+                with self.assertRaisesRegex(ValueError, '기록'):
+                    team.dispatch('resume', {'actor': 'user'})
+                self.assertEqual(self.ledger(), original)
+        self.ledger(data)
+        board = team.dispatch('status', {})
+        self.assertFalse(board.get('readOnly'))
+        self.assertEqual(board['currentBriefing'][0]['remaining'], run['budget'])
+        with team.transaction() as state:
+            claimed, job = team.claim(state, 4)
+        self.assertEqual(team.dispatch('status', {})['runs'][0]['spent'], claimed['spent'])
+        self.assertEqual(job['cost'], claimed['rate'])
 
     def test_return_fences_worker_and_requires_review_before_resuming(self):
         with team.transaction() as state:

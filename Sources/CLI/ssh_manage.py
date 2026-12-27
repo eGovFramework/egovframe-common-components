@@ -69,13 +69,17 @@ def local():
     return rows
 
 
-def identity(req):
-    require(isinstance(req.get("name"),str) and req["name"] and isinstance(req.get("fp"),str) and req["fp"],
+def selected_public(req):
+    require(all(isinstance(req.get(k),str) and req[k].strip() for k in ("name","fp")),
             "SSH 키 이름(name)과 지문(fp)을 확인하고 키를 다시 선택하세요.")
-    name=req["name"]
-    fp,key=public(name)
+    fp,key=public(req["name"])
     require(fp==req["fp"],"지문이 변경되었습니다. 새로고침하세요.")
-    path=filename(name)
+    return key
+
+
+def identity(req):
+    key=selected_public(req)
+    path=filename(req["name"])
     require(path.is_file() and not path.is_symlink() and not path.stat().st_mode & 0o077,
             "로컬 개인키 경로 또는 권한을 확인하세요.")
     return path,key
@@ -188,7 +192,7 @@ def load_key(name,fp):
 
 
 def git_inventory(host,secret=None):
-    require(host in git_accounts.hosts(),"프로젝트의 Git 계정에 등록된 호스트를 선택하세요.")
+    require(isinstance(host,str) and host in git_accounts.hosts(),"프로젝트의 Git 계정에 등록된 호스트(host)를 선택하세요.")
     if secret is None:
         secret=git_accounts.token(host)
     github=host=="github.com"
@@ -232,8 +236,10 @@ def git_test(path,host,account,fp):
 
 
 def git_op(action,req,apply):
-    host=req["host"]
-    require(host in git_accounts.hosts(),"등록한 Git 호스트를 선택하세요.")
+    host=req.get("host")
+    require(isinstance(host,str) and host in git_accounts.hosts(),"등록한 Git 호스트(host)를 선택하세요.")
+    require(all(isinstance(req.get(k),str) and req[k] for k in ("account","version")),
+            "Git 계정과 등록 키를 다시 조회하세요.")
     # Pin the same credential for every read and write, even if the active CLI login changes.
     secret=git_accounts.token(host)
     state=git_inventory(host,secret)
@@ -264,7 +270,7 @@ def git_op(action,req,apply):
             git_test(path,host,account,fp)
         message=git_binding(host,path,apply)
         return dict(git_inventory(host,secret),message=message,verified=True) if apply else message
-    target=req["target"]
+    target=req.get("target")
     matches=[k for k in state["entries"] if k["fp"]==target and k["auth"]]
     require(action=="git-revoke" and len(matches)==1 and target!=fp,"다른 인증 키를 선택하세요. 마지막 키는 회수할 수 없습니다.")
     require(state["bound"]==path.name,"먼저 대체 키를 기본 키로 지정하세요.")
@@ -776,8 +782,6 @@ def session():
 def main(args):
     if args==["session"]:
         return session()
-    if args==["open"]:
-        return launch_session(json.loads(sys.stdin.read(8192)))
     if args==["resume"]:
         import time
         for delay in (0,10,30):
@@ -802,22 +806,22 @@ def main(args):
         return discover()
     if args==["peers"]:
         return dict(peers=peers())
-    require(args in (["plan"],["apply"],["read"]),"maru ssh list | terminal | github | peers | discover | open | read | plan | apply")
+    require(args in (["plan"],["apply"],["read"],["open"]),"maru ssh list | terminal | github | peers | discover | open | read | plan | apply")
     try:
         req=json.loads(sys.stdin.read(8192))
     except (ValueError,RecursionError):
         raise ValueError("SSH 요청을 올바른 JSON 객체로 입력하세요.") from None
     require(isinstance(req,dict) and isinstance(req.get("action"),str) and req["action"].strip(),
             "SSH 요청을 작업 이름(action)이 포함된 JSON 객체로 입력하세요.")
+    if args==["open"]:
+        return launch_session(req)
     action=req["action"]
     if args==["read"]:
         require(action in ("server-list","git-list","git-test","copy"),"조회 작업만 지원합니다.")
         if action=="git-list":
-            return git_inventory(req["host"])
+            return git_inventory(req.get("host"))
         if action=="copy":
-            fp,key=public(req["name"])
-            require(fp==req["fp"],"지문 변경 · 다시 조회하세요.")
-            return dict(message=key)
+            return dict(message=selected_public(req))
         data=dispatch(action,req,False)
         return data if isinstance(data,dict) else dict(message=data)
     require(action not in ("server-list","git-test"),"read로 실행하세요.")

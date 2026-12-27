@@ -50,6 +50,7 @@ struct RestorePreview: Decodable {
     let changes: [String]
     let blocked: Bool?
     let previous: [String:String]?
+    let remove, keep: [String]?
 }
 
 @MainActor final class Operations: ObservableObject {
@@ -244,10 +245,18 @@ struct RestorePreview: Decodable {
                 }
                 if args.first == "preview" {
                     let preview = try JSONDecoder().decode(RestorePreview.self,from:output)
-                    if preview.changes.isEmpty { notice = "현재 설정과 같습니다." }
-                    else {
-                        let changes = preview.changes.map { "\($0) · \(preview.previous?[$0] ?? "현재 상태") → 백업 \(args[1])" }
-                        ask("터미널 설정 복원", changes.joined(separator:"\n") + "\n\n사용자 설정 폴더에 씁니다. 기존 설정은 먼저 백업합니다. 새로 만든 파일은 수동으로 제거해야 합니다. 앱·프로젝트는 변경하지 않습니다.",
+                    let kept = (preview.keep ?? []).map { "\($0) · 복원 후 수정되어 유지" }
+                    if preview.changes.isEmpty {
+                        notice = kept.isEmpty ? "현재 설정과 같습니다." : kept.joined(separator: "\n")
+                    } else {
+                        let remove = preview.remove ?? []
+                        let changes = preview.changes.map { name in
+                            remove.contains(name) ? "\(name) · 이전 복원에서 만든 파일 삭제" :
+                                "\(name) · \(preview.previous?[name] ?? "현재 상태") → 백업 \(args[1])"
+                        }
+                        let details = (changes + kept).joined(separator:"\n") +
+                            "\n\n변경 직전 상태를 자동 백업합니다. 이번에 만든 파일은 이후 수정되지 않은 경우에만 자동 백업에서 되돌릴 수 있습니다. 앱·프로젝트는 변경하지 않습니다."
+                        ask(remove.isEmpty ? "터미널 설정 복원" : "터미널 설정 복원 및 파일 삭제", details,
                             ["restore",args[1],preview.token])
                     }
                     return

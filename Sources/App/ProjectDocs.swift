@@ -365,7 +365,10 @@ private struct DocsWorkspace: View {
             Button("새 ADR 생성", systemImage:"plus") { update("adr",["title":title]) }
                 .disabled(title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
         }
-        let records = paths.filter { $0.lowercased().hasPrefix("docs/adr/") && !["index.md","readme.md"].contains(URL(fileURLWithPath:$0).lastPathComponent.lowercased()) }
+        let records = paths.filter {
+            $0.lowercased().hasPrefix("docs/adr/") &&
+            !["index","readme"].contains(URL(fileURLWithPath:$0).deletingPathExtension().lastPathComponent.lowercased())
+        }
         WBSectionTitle("기술 결정 기록 \(records.count)건 · docs/adr", symbol: "list.bullet.rectangle")
         ForEach(records.reversed(),id:\.self) { path in
             HStack {

@@ -83,8 +83,16 @@ def _closed(stage):
     return stage.startswith('closed_') or stage in ('reported','disconnected')
 
 
+def _lead(run):
+    # A surviving worker is still displayable, but cannot stand in for the launch receipt.
+    first = run['agents'][0]
+    return first if first['assignment'] == run['id'] and first['role'] == 'lead' else None
+
+
 def _live(run, project, agents):
     import ops
+    if not _lead(run):
+        return None
     folder = relay.ROOT/run['session']
     try:
         if folder.resolve() != folder or not active(folder):
@@ -120,10 +128,9 @@ def timeline(db, project):
         if (run['device'],run['inode']) != (info.st_dev,info.st_ino):
             continue
         agents = run['agents']
-        lead = agents[0]
-        closed = _closed(lead['stage'])
-        scope = None if closed else _live(run,project,agents)
-        pending = lead['stage'] == 'approved' and time.time() < lead['started'] + 90
+        lead = _lead(run)
+        scope = None if not lead or _closed(lead['stage']) else _live(run,project,agents)
+        pending = bool(lead and lead['stage'] == 'approved' and time.time() < lead['started'] + 90)
         for agent in agents:
             stage = agent['stage']
             if stage.startswith('closed_'):

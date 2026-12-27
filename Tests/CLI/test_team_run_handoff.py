@@ -218,18 +218,23 @@ class LocalHandoff(unittest.TestCase):
         (folder/'review').mkdir()
         for path in ('tree/file','report.txt','review/input','review/output','review/evidence'):
             (folder/path).write_text('private-result')
+        started = team.now()
         task = dict(taskID=self.key, owner='worker', generation=2, leaseUntil=0, status='review', check='검사',
-                    path='file', kind='diagnose', reviewer='하루', tree=str(folder/'tree'), attempt=1)
+                    path='file', kind='diagnose', reviewer='하루', tree=str(folder/'tree'), attempt=1,
+                    cost=1, inputDigest=team.digest((folder/'review/input').read_bytes()), last=started,
+                    reason='검토 대기', session='', eventSequence=0)
         task['artifactDigest'] = team.artifact(folder, task)
         run = dict(runID=self.body['runID'], project=str(self.project),identity=self.identity,mode='auto',baseSHA=self.base['head'],
-                   tasks=[task],start=team.now(),expires=team.now()+600,approved=True,day=team.time.strftime('%Y-%m-%d'),
-                   device=team.machine(),revision='v1',spent=1,budget=3,dailySpent=1,daily=2,reserve=1,alerts=False)
+                   tasks=[task],created=started,start=started,expires=started+600,approved=True,day=team.time.strftime('%Y-%m-%d'),
+                   device=team.machine(),revision='d'*32,spent=1,budget=3,dailySpent=1,daily=2,reserve=1,alerts=False,
+                   model='local',slots=4,concurrent=1,rate=1,retry=0,sprint='',conflicts=0,retryCost=0,cancelled=0)
+        queue = dict(id='queue',owner='team',revision='e'*32,last=0,legacyLast=0,active=False,conflict=False,listed=False)
         with team.transaction() as state:
-            state.update(runs=[run], schedules={'queue':dict(owner='team',revision='v1')})
+            state.update(runs=[run], schedules={'queue':queue})
         self.commit(self.plan())
         with team.transaction() as state:
             with self.assertRaises(ValueError):
-                team.control(state,'accept',dict(self.body,revision='v1',generation=2))
+                team.control(state,'accept',dict(self.body,revision=run['revision'],generation=2))
         approve = self.plan('verify')
         (folder/'report.txt').write_text('changed')
         self.assertEqual(self.commit(approve)['result'],handoff.CHANGED)

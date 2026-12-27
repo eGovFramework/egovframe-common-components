@@ -60,6 +60,20 @@ class Inventory(unittest.TestCase):
         self.assertFalse(studio.main(["root","reset"])["custom"])
         self.assertTrue(self.project.exists())
 
+    def test_broken_location_requires_explicit_recovery(self):
+        import studio
+        path = self.home/".config/maru/projects.json"
+        path.parent.mkdir(parents=True)
+        for raw in ('{"version":1,"root":', '[]', '{"version":true,"root":"/"}'):
+            with self.subTest(raw=raw):
+                path.write_text(raw)
+                with self.assertRaisesRegex(ValueError,"프로젝트 설정.*maru studio root reset"):
+                    studio.main(["root"])
+                self.assertEqual(path.read_text(),raw)
+                self.assertEqual(studio.main(["root","reset"]),dict(root=str(self.home/"Developer"),custom=False))
+                self.assertFalse(path.exists())
+                self.assertTrue(self.project.exists())
+
     def test_invalid_location(self):
         alias = self.home/"alias"
         alias.symlink_to(self.project)

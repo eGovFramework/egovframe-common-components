@@ -307,29 +307,47 @@ def _backup_plan(values):
     return dict(token=digest(values),changes=list(values))
 
 
+def _save_config(ident,files,checksum):
+    save(STATE/("config-"+ident+".json"),dict(files=files,checksum=checksum))
+
+
 def backup(token=None):
     values = snapshot()
     checksum = _backup_plan(values)["token"]
     require(token is None or checksum==token,"터미널 설정이 변경되었습니다. 다시 확인하세요.")
     ident = stamp()
-    save(STATE/("config-"+ident+".json"),dict(files=values,checksum=checksum))
+    _save_config(ident,values,checksum)
     return ident
 
 
-def restore_plan(ident):
-    require(re.fullmatch(r"\d{8}-\d{6}-\d{6}",ident),"백업 이름 확인 필요")
-    path = STATE/("config-"+ident+".json")
-    require(not path.is_symlink() and path.stat().st_size<10000000,"백업 확인 필요")
+def read_backup(path):
+    require(path.resolve()==path and path.is_file() and path.stat().st_size<10000000,"백업 확인 필요")
     try:
         data=json.loads(path.read_text())
     except (ValueError,RecursionError):
         raise ValueError("설정 백업을 읽을 수 없습니다. 다른 백업을 선택하세요.") from None
     files=data.get("files") if isinstance(data,dict) else None
-    require(isinstance(files,dict) and set(files).issubset(FILES) and all(isinstance(v,str) for v in files.values())
-            and data.get("checksum")==digest(files),"백업 무결성 확인 실패 · 다른 백업을 선택하세요.")
+    created=data.get("created",{}) if isinstance(data,dict) else None
+    require(isinstance(files,dict) and isinstance(created,dict) and (files or created)
+            and not files.keys() & created.keys() and files.keys() | created.keys() <= set(FILES)
+            and all(isinstance(v,str) and len(v.encode())<=1048576 for v in files.values())
+            and all(isinstance(v,str) and re.fullmatch("[0-9a-f]{64}",v) for v in created.values())
+            and data.get("checksum")==digest([files,created] if created else files),
+            "백업 무결성 확인 실패 · 다른 백업을 선택하세요.")
+    return files,created
+
+
+def restore_plan(ident):
+    require(re.fullmatch(r"\d{8}-\d{6}-\d{6}",ident),"백업 이름 확인 필요")
+    files,created=read_backup(STATE/("config-"+ident+".json"))
     before=snapshot()
     changes=[n for n in files if before.get(n)!=files[n]]
-    return dict(token=digest([ident,files,before]),changes=changes,
+    remove,keep=[],[]
+    for name,checksum in created.items():
+        if name in before:
+            (remove if digest(before[name])==checksum else keep).append(name)
+    changes.extend(remove)
+    return dict(token=digest([ident,files,created,before]),changes=changes,remove=remove,keep=keep,
                 previous={n:"기존 설정" if n in before else "파일 없음" for n in changes}),files,before
 
 
@@ -344,26 +362,38 @@ def replace_text(name,text):
 def restore(ident,token):
     preview,files,before=restore_plan(ident)
     require(preview["token"]==token and preview["changes"],"복원 계획을 다시 확인하세요.")
+    undo=stamp()
     if before:
-        backup(digest(before))
+        _save_config(undo,before,digest(before))
     done=[]
     try:
         for name in preview["changes"]:
             file = config_path(name)
             require((read_config(file) if file.exists() else None)==before.get(name),
                     "복원 중 설정이 변경되었습니다. 다시 확인하세요.")
-            replace_text(name,files[name])
+            if name in files:
+                replace_text(name,files[name])
+            else:
+                file.unlink()
             done.append(name)
+        # Failed restores must never authorize a future removal of an unrelated file.
+        created={n:digest(files[n]) for n in done if n not in before}
+        if created:
+            save(STATE/("config-"+undo+".json"),
+                 dict(files=before,created=created,checksum=digest([before,created])))
     except Exception:
         for name in reversed(done):
             file = config_path(name)
-            if file.is_file() and file.read_bytes()==files[name].encode():
+            if name not in files:
+                if not file.exists():
+                    replace_text(name,before[name])
+            elif file.is_file() and file.read_bytes()==files[name].encode():
                 if name in before:
                     replace_text(name,before[name])
                 else:
                     file.unlink()
         raise
-    return f"터미널 설정 {len(done)}개 복원 완료"
+    return f"터미널 설정 {len(done)}개 복원 완료 · 복원 전 백업 {undo}"
 
 
 def git(root,*args):

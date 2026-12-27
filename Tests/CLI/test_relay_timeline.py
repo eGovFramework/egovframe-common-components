@@ -124,6 +124,62 @@ class RelayTimeline(unittest.TestCase):
             self.assertEqual(db.execute('SELECT cost FROM assignment_metrics WHERE assignment=?',
                                         (fields['agent'],)).fetchone()[0],float('inf'))
 
+    def test_invalid_utf8_is_isolated_to_the_cost_step_or_incomplete_run(self):
+        import agent_board
+        previous = self.launch()
+        current = self.launch()
+        worker = self.worker()
+        self.emit('record',2,input=10,output=5,estimated=0.25,**worker)
+        broken = self.launch()
+        with self.db._db(True) as db:
+            db.execute("UPDATE assignment_metrics SET cost=CAST(x'ff' AS TEXT) WHERE assignment=?",(worker['agent'],))
+            db.execute("UPDATE stages SET stage=CAST(x'ff' AS TEXT) WHERE assignment=? AND sequence=1",(worker['agent'],))
+            db.execute("UPDATE assignments SET stage=CAST(x'ff' AS TEXT) WHERE assignment=?",(broken,))
+        runs = json.loads(json.dumps(self.runs(),allow_nan=False))
+        self.assertEqual([run['id'] for run in runs],[current,previous])
+        lead,child = runs[0]['agents']
+        self.assertEqual((lead['assignment'],child['assignment']),(current,worker['agent']))
+        self.assertEqual([step['sequence'] for step in child['steps']],[2])
+        self.assertNotIn('cost',child)
+        with patch('agent_panes.observe',return_value=([],[])), patch.object(agent_board.activity,'rows',return_value=[]):
+            result = agent_board.command(['list',self.project])
+        rows = {r['id']:r for r in result['rows']}
+        self.assertEqual(set(rows),{previous,current,worker['agent']})
+        row = rows[worker['agent']]
+        self.assertEqual((row['parent'],row['input'],row['output']),(current,10,5))
+        self.assertNotIn('cost',row)
+        with self.db._db() as db:
+            for table,column in [('assignment_metrics','cost'),('stages','stage'),('assignments','stage')]:
+                count = db.execute(f"SELECT count(*) FROM {table} WHERE typeof({column})='text' AND hex({column})='FF'")
+                self.assertEqual(count.fetchone()[0],1,table)
+
+    def test_missing_lead_keeps_worker_history_without_terminal_authority(self):
+        self.launch()
+        worker = self.worker()
+        self.emit('record',2,input=7,output=3,**worker)
+        folder = relay.ROOT/self.sid
+        path = folder/'scope.json'
+        relay.store(path,dict(relay.read(path),tty='/dev/ttys009',owner=2345))
+        with self.db._db(True) as db:
+            db.execute('DELETE FROM assignments WHERE assignment=?',(self.parent,))
+        with relay.lock(folder/'active'):
+            run, = self.runs()
+            child, = run['agents']
+            self.assertEqual((child['assignment'],child['role'],child['input']),(worker['agent'],'worker',7))
+            self.assertFalse(run['active'] or run['focusable'])
+            with patch.object(relay_timeline.subprocess,'run') as process, self.assertRaises(ValueError):
+                relay_timeline.focus(self.db,self.project,self.parent)
+            process.assert_not_called()
+            import agent_board
+            with patch('agent_panes.observe',return_value=([],[])):
+                result = agent_board.command(['list',self.project])
+                row, = result['rows']
+                self.assertEqual((row['id'],row['run'],row['parent'],row['role'],row['input']),
+                                 (worker['agent'],self.parent,'','worker',7))
+                self.assertFalse(row['active'] or row['focusable'])
+                with self.assertRaises(ValueError):
+                    agent_board.focus(self.project,row['id'])
+
     def test_invalid_assignment_never_turns_partial_run_into_success(self):
         previous = self.launch()
         self.launch()

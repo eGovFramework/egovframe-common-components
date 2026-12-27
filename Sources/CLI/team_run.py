@@ -6,6 +6,7 @@ import difflib
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -30,6 +31,7 @@ PENDING = ACTIVE + ('waiting', 'daily')
 TYPES = {'diagnose': '진단', 'docs': '문서 정정', 'test': '테스트 추가'}
 SCHEDULES = {'benchmark': '일일 벤치마크', 'briefing': '일일 브리핑', 'queue': 'OMP 대기열'}
 LEASE = 30
+LEDGER_ERROR = '팀 실행 기록에 잘못된 항목이 있습니다. 원본을 확인할 때까지 변경과 실행을 차단합니다.'
 
 
 def digest(data):
@@ -48,8 +50,126 @@ def initial():
     return dict(stopped=False, heartbeat=0, schedules={}, runs=[], events=[], eventSequence=0, notice='', conflicts=0)
 
 
+def count(value):
+    # JSON booleans are not counters. The board decodes these as Swift Int.
+    return type(value) is int and 0 <= value <= sys.maxsize
+
+
+def fields(row, strings=(), numbers=(), flags=()):
+    return (isinstance(row, dict) and all(isinstance(row.get(k), str) for k in strings)
+            and all(count(row.get(k)) for k in numbers) and all(type(row.get(k)) is bool for k in flags))
+
+
+def policy_ok(run):
+    return (fields(run, ('model', 'mode'), ('slots', 'concurrent', 'budget', 'reserve', 'rate', 'daily',
+                                            'start', 'expires', 'retry'), ('alerts',))
+            and run['mode'] in ('observe', 'propose', 'auto') and run['slots'] in (4, 6, 8)
+            and 1 <= run['concurrent'] <= 8 and 0 < run['rate'] <= run['budget'] <= 10**8
+            and run['rate'] <= run['daily'] <= 10**8 and run['reserve'] < run['budget']
+            and run['retry'] in (0, 1))
+
+
+def run_ok(run):
+    return (policy_ok(run) and fields(run, ('project', 'baseSHA', 'runID', 'revision', 'sprint', 'device'),
+                                      ('dailySpent', 'spent'), ('approved',))
+            and run['spent'] <= run['budget'] - run['reserve'] and run['dailySpent'] <= run['daily']
+            and isinstance(run.get('tasks'), list))
+
+
+def task_ok(task):
+    return (fields(task, ('taskID', 'path', 'kind', 'owner', 'reason', 'status', 'tree', 'check', 'session', 'artifactDigest'),
+                   ('last', 'attempt', 'generation', 'cost', 'leaseUntil'))
+            and task['kind'] in TYPES and task['status'] in PENDING + ('review', 'done', 'hold', 'limit', 'cancelled', 'failed'))
+
+
+def check_ledger(state, status):
+    """Only status may see a partial ledger. Never commit that projection or pass it to a worker."""
+    damaged = False
+
+    def invalid():
+        nonlocal damaged
+        require(status, LEDGER_ERROR)
+        damaged = True
+
+    def rows(parent, key, valid):
+        items = parent.get(key)
+        if not isinstance(items, list):
+            invalid()
+            parent[key] = []
+        elif not all(valid(item) for item in items):
+            invalid()
+            parent[key] = [item for item in items if valid(item)]
+
+    def entry(item):
+        return fields(item, ('title', 'taskID'), ('seq', 'at'))
+
+    def schedule(slot):
+        return (fields(slot, ('id', 'owner'), ('last',), ('active', 'conflict'))
+                and slot['owner'] in ('observe', 'legacy', 'team') and isinstance(slot.get('revision', ''), str)
+                and not (slot['owner'] == 'team' and (slot['active'] or slot['conflict'])))
+
+    def handback(item):
+        return (fields(item, ('id', 'revision'), ('last', 'until'), ('reviewed',)) and isinstance(item.get('pending'), list)
+                and all(fields(t, ('runID', 'taskID', 'status'), ('generation',)) for t in item['pending']))
+
+    def probe_result(item):
+        return (fields(item, numbers=('slots', 'survivors')) and
+                (count(item.get('seconds')) or (type(item.get('seconds')) is float and math.isfinite(item['seconds']))))
+
+    if 'readOnly' in state:
+        # This flag belongs to the response, never to a writable ledger.
+        invalid()
+    for key, default in (('stopped', True), ('heartbeat', 0), ('conflicts', 0), ('eventSequence', 0), ('notice', '')):
+        if type(state.get(key)) is not type(default) or (type(default) is int and not count(state[key])):
+            invalid()
+            state[key] = default
+    for key in ('checked', 'capacity', 'briefingAt', 'probing', 'cooldown', 'conflictUntil'):
+        if key in state and not count(state[key]):
+            invalid()
+            del state[key]
+    for key in ('hermesLive', 'unverified', 'probeCancelled'):
+        if key in state and type(state[key]) is not bool:
+            invalid()
+            del state[key]
+    for key, valid in (('schedules', schedule), ('returns', handback), ('probes', probe_result),
+                       ('comparison', lambda item: isinstance(item, str))):
+        if key != 'schedules' and key not in state:
+            continue
+        group = state.get(key)
+        if not isinstance(group, dict):
+            invalid()
+            state[key] = {}
+        elif not all(valid(item) for item in group.values()):
+            invalid()
+            state[key] = {k: v for k, v in group.items() if valid(v)}
+    rows(state, 'events', entry)
+    if 'alerts' in state:
+        rows(state, 'alerts', entry)
+    if 'briefing' in state:
+        rows(state, 'briefing', lambda item: fields(item, ('sprint', 'runID'), ('remaining', 'done', 'failed', 'decisions', 'next')))
+    rows(state, 'runs', run_ok)
+    for run in state['runs']:
+        rows(run, 'tasks', task_ok)
+        # A displayable contract is not necessarily safe to bill or resume.
+        tasks = run['tasks']
+        if not (fields(run, ('day',), ('retryCost', 'conflicts', 'cancelled')) and 1 <= len(tasks) <= 80
+                and ('began' not in run or count(run['began']))
+                and (re.fullmatch(r'\d{4}-\d{2}-\d{2}', run['day']) or (not run['day'] and not run['spent']))
+                and all(fields(t, ('inputDigest', 'reviewer')) and t['attempt'] <= run['retry'] + 1
+                        and t['cost'] == t['attempt'] * run['rate'] for t in tasks)
+                and sum(t['cost'] for t in tasks) == run['spent'] and run['dailySpent'] <= run['spent']
+                and sum(t['attempt'] > 1 for t in tasks) * run['rate'] == run['retryCost']):
+            invalid()
+    if damaged:
+        state['notice'] = LEDGER_ERROR + ' 정상 항목만 표시합니다.'
+        state['readOnly'] = True
+        # Old schedule entries only acquire a revision during normal recovery.
+        state['schedules'] = {k: v for k, v in state['schedules'].items() if 'revision' in v}
+    return not damaged
+
+
 @contextmanager
-def transaction():
+def transaction(*, status=False):
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     root = ROOT.lstat()
     require(stat.S_ISDIR(root.st_mode) and root.st_uid == os.getuid() and not root.st_mode & 0o022,
@@ -71,7 +191,14 @@ def transaction():
         db.execute('CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
         db.execute('BEGIN IMMEDIATE')
         row = db.execute('SELECT data FROM ledger WHERE id=1').fetchone()
-        state = json.loads(row[0]) if row else initial()
+        try:
+            state = json.loads(row[0]) if row else initial()
+        except (ValueError, TypeError, RecursionError):
+            raise ValueError(LEDGER_ERROR) from None
+        require(isinstance(state, dict), LEDGER_ERROR)
+        if row and not check_ledger(state, status):
+            yield state
+            return
         yield state
         text = json.dumps(state, ensure_ascii=False, separators=(',', ':'))
         if not row or row[0] != text:
@@ -148,11 +275,7 @@ def register(state, request):
     policy = {key: request[key] for key in ('model', 'slots', 'concurrent', 'budget', 'reserve', 'rate', 'start', 'expires', 'retry', 'mode', 'alerts')}
     policy['daily'] = request.get('daily', policy['budget'])
     require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,100}', policy['model']) and 'cloud' not in policy['model'].lower(), '로컬 모델 이름 확인 필요')
-    require(policy['mode'] in ('observe', 'propose', 'auto') and policy['slots'] in (4, 6, 8) and
-            all(type(policy[k]) is int for k in ('concurrent', 'budget', 'reserve', 'rate', 'start', 'expires', 'retry')) and
-            1 <= policy['concurrent'] <= 8 and 0 < policy['rate'] <= policy['budget'] <= 10**8 and
-            type(policy['daily']) is int and policy['rate'] <= policy['daily'] <= 10**8 and
-            0 <= policy['reserve'] < policy['budget'] and policy['retry'] in (0, 1) and
+    require(policy_ok(policy) and isinstance(request.get('sprint', ''), str) and
             max(now(), policy['start']) < policy['expires'] <= now() + 7 * 86400, '사용 한도·근무 시간·만료를 확인하세요.')
     run = dict(**policy, runID=uuid.uuid4().hex, project=str(project), baseSHA=head(project), device=machine(),
                tasks=[], approved=False, revision=uuid.uuid4().hex, created=now(), spent=0, sprint=request.get('sprint', '')[:80])
@@ -265,7 +388,7 @@ def revoke(state, run, reason):
 
 
 def authorized(state, run):
-    return (run['approved'] and run['mode'] == 'auto' and not state['stopped'] and run['device'] == machine()
+    return (not state.get('readOnly') and run['approved'] and run['mode'] == 'auto' and not state['stopped'] and run['device'] == machine()
             and now() < run['expires'] and state['schedules'].get('queue', {}).get('owner') == 'team')
 
 
@@ -662,8 +785,6 @@ def launch_agent(enable):
 
 def control(state, action, body, *, handoff=False):
     recover(state)
-    if action == 'status':
-        return
     require(action not in ('approve','retry') or state.get('probing', 0) <= now(), '무과금 시험 종료 후 승인하세요.')
     require(body.get('actor') == 'user', '봇은 승인·배정 정책을 변경할 수 없습니다.')
     if action == 'register':
@@ -777,7 +898,8 @@ def snapshot(state, since):
     result.pop('handoffs', None)
     result['runs'] = [{k:v for k,v in run.items() if k != 'identity'} for run in state['runs']]
     samples = []
-    for run in state['runs']:
+    complete = () if state.get('readOnly') else state['runs']
+    for run in complete:
         tasks = run['tasks']
         if 'began' not in run or len(tasks) < 8 or not all(t['status'] in ('failed', 'done', 'cancelled') for t in tasks):
             continue
@@ -789,7 +911,7 @@ def snapshot(state, since):
                             accepted=sum(t['status']=='done' for t in tasks), unauthorized=None, duplicates=None, merges=None,
                             conflicts=run['conflicts'], cancelled=run['cancelled']))
     result['samples'] = json.dumps(samples, ensure_ascii=False)
-    result.update(runnerActive=runner_active(), currentBriefing=[briefing(r) for r in state['runs']])
+    result.update(runnerActive=runner_active(), currentBriefing=[briefing(r) for r in complete])
     result.update(device=machine(), installed=bool(executable()), persistent=(Path.home()/'Library/LaunchAgents/local.maru.workbench.team.plist').is_file(),
                   events=state['events'][-100:] if not since else [e for e in state['events'] if e['seq'] > since][:100])
     return result
@@ -818,6 +940,11 @@ def dispatch(action, body):
                                 input=json.dumps(body).encode(), capture_output=True, timeout=55)
         require(result.returncode == 0, '지정한 실행기 연결 실패 · 다른 기기로 이전하지 않습니다.')
         return json.loads(result.stdout)
+    if action == 'status':
+        with transaction(status=True) as state:
+            if not state.get('readOnly'):
+                recover(state)
+            return snapshot(state, int(body.get('since', 0)))
     if action == 'hermes':
         require(body.get('actor') == 'user', '사용자 확인 필요')
         read_hermes(force=True)
@@ -837,8 +964,8 @@ def dispatch(action, body):
                 state['comparison'] = result
         else:
             require(type(body['enable']) is bool, '자동 복구 설정을 확인하세요.')
-            if not body['enable']:
-                with transaction() as state:
+            with transaction() as state:
+                if not body['enable']:
                     recover(state)
                     require(not pending(state) and state.get('probing', 0) <= now() and
                             not any(slot['owner']=='team' for key, slot in state['schedules'].items() if key != 'queue'),
@@ -852,8 +979,7 @@ def dispatch(action, body):
             control(state, action, body)
     if action in ('approve', 'retry', 'wake'):
         start()
-    if action != 'status':
-        notify()
+    notify()
     with transaction() as state:
         return snapshot(state, int(body.get('since', 0)))
 
@@ -861,10 +987,10 @@ def dispatch(action, body):
 def main():
     os.umask(0o077)
     action = sys.argv[1] if len(sys.argv) > 1 else 'status'
-    if action == 'serve':
-        serve()
-        return
     try:
+        if action == 'serve':
+            serve()
+            return
         body = json.loads(sys.stdin.buffer.read(2**20) or b'{}')
         print(json.dumps(dispatch(action, body), ensure_ascii=False))
     except ValueError as error:

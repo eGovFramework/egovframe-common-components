@@ -47,6 +47,19 @@ def python_test_file(name):
     return name.endswith('.py') and (name.startswith('test') or name.endswith('_test.py'))
 
 
+def python_test_tree(root, folder):
+    return root.name == 'tests' or folder.is_relative_to(root/'tests')
+
+
+def _python_test_hook(path):
+    # A package can provide its entire suite without any test*.py files.
+    try:
+        with path.open('rb') as stream:
+            return bool(re.search(rb'(?m)^def[ \t]+load_tests[ \t]*\(', stream.read(524288)))
+    except OSError:
+        return False
+
+
 def _source(path, ext):
     if ext and ext not in SOURCE:
         return ''
@@ -122,9 +135,11 @@ def discover(root, digest):
                 # ctime also changes on in-place edits that restore size and mtime.
                 info = path.lstat()
                 digest.update(os.fsencode(path)+f'\0{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}\0'.encode())
-            if (not owner.python_test and python_test_file(name) and not name.startswith('.')
-                    and (folder==owner.path or folder.is_relative_to(owner.path/'tests'))):
-                owner.python_test = str(path.relative_to(owner.path))
+                if (not owner.python_test and ext == '.py' and info.st_size and not name.startswith('.')
+                        and (folder == owner.path or python_test_tree(owner.path, folder))
+                        and (python_test_file(name) or
+                             (name == '__init__.py' and folder != root and _python_test_hook(path)))):
+                    owner.python_test = str(path.relative_to(owner.path))
             if ext=='.jar':
                 jar = re.fullmatch(r'(.+?)-([0-9]+(?:\.[0-9]+)+)(?:[.-][\w.]+)?\.jar',name)
                 if jar:

@@ -66,6 +66,23 @@ class Evidence(unittest.TestCase):
         self.assertEqual(result['requirements'], ['REQ-35 조회 · README.md:2', 'REQ-38 등록 · README.md:8'])
         self.assertEqual([row.split()[0] for row in result['trace']], ['REQ-35', 'REQ-38'])
 
+    def test_lazy_code_span_stops_at_paragraph_and_item_boundaries(self):
+        self.put('README.markdown', '# 안내\n> 시작 `REQ-31 본문\n\n끝` REQ-32 본문\n\n'
+                 '- 시작 `REQ-33 본문\n- 끝` REQ-34 본문\n')
+        self.put('AGENTS.MARKDOWN', '# 배포 절차')
+        result = docs.collect(self.folder)
+        self.assertEqual([row.split()[0] for row in result['requirements']],
+                         ['REQ-31', 'REQ-32', 'REQ-33', 'REQ-34'])
+        self.assertIn('안내 · README.markdown:1',result['readme'])
+        self.assertIn('배포 절차 · AGENTS.MARKDOWN:1',result['operations'])
+
+    def test_generated_template_does_not_hide_edited_review_answers(self):
+        self.put('README.md','# README\n\n<!-- maru:readme -->\nREQ-99 생성\n<!-- /maru:readme -->\n\n'
+                 '## 수동 확인 항목\n\n- REQ-42 검토 답변\n\n## 수동 확인 항목\n')
+        result = docs.collect(self.folder)
+        self.assertEqual(result['requirements'], ['REQ-42 검토 답변 · README.md:9'])
+        self.assertEqual(result['readme'], ['프로젝트 안내 · README.md','수동 확인 항목 · README.md:11'])
+
     def test_only_matching_code_and_comment_delimiters_hide_prose(self):
         self.put('README.md', 'REQ-10 앞 `` `REQ-11` <!-- `` REQ-12 뒤\n'
                  '미완성 ` REQ-13\n\n\\\\<!-- REQ-14\nREQ-15 --> REQ-16\n'

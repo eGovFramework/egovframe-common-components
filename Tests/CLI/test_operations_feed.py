@@ -133,6 +133,31 @@ class EvidenceTests(unittest.TestCase):
         op.dispatch(self.db,'record',dict(data,key='2'*64))
         self.assertEqual(['ntfy.'+'2'*64],[row['id'] for row in op.events(self.db,True)])
 
+    def test_record_rejects_non_boolean_urgency_without_reopening(self):
+        data=dict(source='test',key='one',title='일반 사건',urgent=False)
+        row=op.dispatch(self.db,'record',data)['rows'][0]
+        self.assertEqual('일반',row['status'])
+        op.dispatch(self.db,'ack',row)
+        for value in ('false',0,1,None,[]):
+            with self.subTest(value=value),self.assertRaisesRegex(ValueError,'긴급'):
+                op.dispatch(self.db,'record',dict(data,urgent=value))
+        saved,=op.events(self.db)
+        self.assertEqual(('확인함',1),(saved['status'],saved['count']))
+
+    def test_invalid_delivery_does_not_partially_accept_batch(self):
+        op.emit(self.db,'service','error','오류')
+        op.claim_deliveries(self.db,['local'])
+        receipt=dict(route='local',routes=['local'],counts={'service.error':1})
+        for invalid in (dict(counts=None),dict(counts=[]),dict(routes='local'),
+                        dict(counts={'service.error':True}),dict(counts={'service.error':'1'}),
+                        dict(counts={'service.error':1,'other.error':2**63}),
+                        dict(recoveryTickets={'service.error':None})):
+            with self.subTest(invalid=invalid),self.assertRaisesRegex(ValueError,'알림|영수증'):
+                op.dispatch(self.db,'delivered',dict(receipt,**invalid))
+            self.assertEqual(['service.error'],[row['id'] for row in op.events(self.db,True)])
+        op.dispatch(self.db,'delivered',receipt)
+        self.assertFalse(op.events(self.db,True))
+
     def test_event_ack_cannot_hide_newer_event(self):
         op.emit(self.db,'test','source','수집 실패')
         first=op.events(self.db)[0]
@@ -194,6 +219,20 @@ class EvidenceTests(unittest.TestCase):
         op.dispatch(self.db,'ack',newer)
         op.emit(self.db,'log','a','다시 중단',True)
         self.assertEqual(3,op.claim_deliveries(self.db,['local'])['local'][0]['count'])
+
+    def test_policy_rejects_invalid_fields_before_evaluation(self):
+        base=dict(address='8.8.8.8',deny='',permit='',countries='',blocked='')
+        for field in (*base,'country','defaultDeny','until'):
+            with self.subTest(field=field),self.assertRaisesRegex(ValueError,'주소'):
+                op.dispatch(self.db,'policy',dict(base,**{field:None}))
+
+    def test_multicast_is_not_a_public_policy_exception(self):
+        for ip in ('ff02::1','ff0e::1','224.0.0.1','239.255.255.255','::ffff:224.0.0.1'):
+            with self.subTest(ip=ip):
+                rule=dict(address=ip,deny='',permit='224.0.0.0/4,ff00::/8',until=2**40,
+                          countries='KR',country='KR',blocked='')
+                self.assertIn('별도 검토',op.dispatch(self.db,'policy',rule)['message'])
+                self.assertTrue(op.decide(dict(rule,deny=rule['permit'],permit='')).startswith('차단'))
 
     def test_country_rules(self):
         base=dict(address='::ffff:8.8.8.8',deny='8.8.8.0/24',permit='',countries='KR',blocked='')

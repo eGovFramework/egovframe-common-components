@@ -210,17 +210,21 @@ class InstallTargets(unittest.TestCase):
             self.assertNotIn("--download-db-only",args)
             args[args.index("--output")+1].write_text(json.dumps(
                 dict(SchemaVersion=2,Results=[dict(Vulnerabilities=[{"Title":"neverprint"}])])))
-            return subprocess.CompletedProcess(args,0,stderr=b"WARN failed to parse lockfile neverprint\nWARN [pom] neverprint")
+            return subprocess.CompletedProcess(args,0,stderr=(
+                b"WARN failed to parse lockfile neverprint\nWARN [pom] neverprint\n"
+                b"WARN [python] site-packages directory not found. Skipping license detection. path=neverprint"))
         with patch.object(subprocess,"run",side_effect=scan):
             result = s.main(["security","apply","scan-trivy",plan["token"],*target])
         entry = next(s.ax_security.ROOT.glob("*.summary")).read_text()
         self.assertNotIn("neverprint",entry+str(result))
-        self.assertEqual(json.loads(entry)["reasons"],["db_due","dependencies","java"])
+        self.assertEqual(json.loads(entry)["reasons"],["db_due","dependencies","java","python_license"])
         self.database()
         rows = s.main(["security","status"])["rows"]
         row = next(item for item in rows if item.get("kind")=="history")
         self.assertTrue(row["warning"] and row["findings"])
         self.assertIn("탐지 1건",row["detail"])
+        self.assertIn("Python 라이선스 검사 생략",row["detail"])
+        self.assertNotIn("원인 미확인",row["detail"])
         self.assertIn("조치 여부 미확인",row["detail"])
         self.assertFalse(self.trivy_row()["warning"])
 

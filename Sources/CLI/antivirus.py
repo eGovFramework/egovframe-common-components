@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
-from datetime import datetime
+from datetime import date, datetime
 import fcntl
 import heapq
 import json
@@ -156,16 +156,32 @@ def schedule(enable, settings=None):
         raise
 
 
-def restriction():
+def _update_log():
     log = ROOT / "update.log"
     if log.is_symlink() or not log.is_file():
-        return ""
+        return "", ""
     pattern = re.compile(r"cool-down until after: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")
-    with log.open() as stream:
-        match = next((m for line in stream if (m := pattern.search(line))), None)
-    if match and datetime.fromisoformat(match[1]) > datetime.now():
-        return "서명 서버 요청 제한 · " + match[1] + " 이후 갱신 가능"
-    return ""
+    warning = "서명 갱신 기록(update.log) 일부를 읽을 수 없습니다. 서명 갱신 결과를 확인하세요."
+    notice = ""
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            if "\ufffd" in line:
+                notice = warning
+            match = pattern.search(line)
+            if match:
+                try:
+                    until = datetime.fromisoformat(match[1])
+                except ValueError:
+                    notice = warning
+                    continue
+                if until > datetime.now():
+                    return "서명 서버 요청 제한 · " + match[1] + " 이후 갱신 가능", notice
+    return "", notice
+
+
+def restriction():
+    wait, _ = _update_log()
+    return wait
 
 
 def update():
@@ -404,13 +420,23 @@ def scan(weekly=False):
     return code if code else (2 if "실패" in refresh or "미완료" in title else 0)
 
 
+def report_date(name):
+    if not re.match(r"[0-9]{8}-", name):
+        return None
+    try:
+        return date(int(name[:4]), int(name[4:6]), int(name[6:8]))
+    except ValueError:
+        return None
+
+
 def _history():
     check_path(REPORTS)
     check_path(DB)
     headers = []
     try:
         with os.scandir(REPORTS) as entries:
-            names = heapq.nlargest(30, (item.name for item in entries if item.name.endswith(".txt")))
+            names = heapq.nlargest(30, (item.name for item in entries if item.name.endswith(".txt")
+                                       and report_date(item.name) is not None and item.is_file(follow_symlinks=False)))
     except FileNotFoundError:
         names = []
     for name in names:
@@ -483,7 +509,7 @@ def status():
     reports = [dict(path=str(path), title="\n".join(lines)) for path, _, *lines in headers]
     date = datetime.fromtimestamp(modified).strftime("%Y-%m-%d %H:%M") if modified is not None else "설치 필요"
     installed = all((BIN/tool).is_file() and os.access(BIN/tool,os.X_OK) for tool in ("clamscan","freshclam"))
-    notice = restriction()
+    notice = "\n".join(filter(None, _update_log()))
     saved, running = None, False
     try:
         _, saved = saved_schedule()

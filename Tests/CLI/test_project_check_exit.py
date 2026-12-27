@@ -118,6 +118,67 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         (folder/'test_ok.py').write_text('import unittest\nclass T(unittest.TestCase):\n def test_ok(self): pass\n')
         self.run_python(0)
 
+    def test_subtest_success_counts_even_when_other_subtests_skip(self):
+        test = self.python_project()/'test_cases.py'
+        for values, expected in [((0, 0), 5), ((0, 1), 0)]:
+            with self.subTest(values=values):
+                test.write_text(
+                    'import unittest\nclass T(unittest.TestCase):\n def test_values(self):\n'
+                    f'  for value in {values}:\n'
+                    '   with self.subTest(value=value):\n'
+                    '    if not value: self.skipTest("not available")\n'
+                    '    self.assertEqual(value, 1)\n')
+                self.run_python(expected)
+
+    def test_separate_flat_module_runs_nested_failures_despite_empty_inputs(self):
+        folder = self.python_project()
+        (folder/'test_control.py').write_text('import unittest\nclass T(unittest.TestCase):\n def test_ok(self): pass\n')
+        nested = folder/'tests/integration'
+        nested.mkdir(parents=True)
+        (folder/'tests/requirements.txt').touch()
+        (nested/'test_00.py').touch()
+        (nested/'test_bad.py').write_text('import unittest\nclass T(unittest.TestCase):\n def test_bad(self): self.fail()\n')
+        self.run_python(0, '.')
+        self.run_python(1, 'tests')
+
+    def test_package_hook_alone_provides_a_suite(self):
+        folder = self.python_project()
+        tests = folder/'tests'
+        tests.mkdir()
+        (folder/'pyproject.toml').write_text('[project]\nname="demo"')
+        (tests/'pyproject.toml').write_text('[project]\nname="checks"')
+        (tests/'__init__.py').write_text(
+            'import unittest\n'
+            'def load_tests(loader, tests, pattern):\n'
+            ' def check():\n'
+            '  with open("seen","w") as f: f.write("hook")\n'
+            '  raise AssertionError()\n'
+            ' tests.addTest(unittest.FunctionTestCase(check))\n'
+            ' return tests\n')
+        self.assertEqual(self.run_python(1)['module'], 'tests')
+        self.assertEqual((tests/'seen').read_text(), 'hook')
+
+    def test_package_patterns_filter_and_deduplicate_package_and_flat_tests(self):
+        tests = self.python_project()/'tests'
+        flat = tests/'integration'
+        flat.mkdir(parents=True)
+        (tests/'requirements.txt').write_text('# local tests\n')
+        (tests/'__init__.py').write_text(
+            'import os\n'
+            'def load_tests(loader, tests, pattern):\n'
+            ' for p in ("test_smoke*.py", "*_test.py"):\n'
+            '  tests.addTests(loader.discover(os.path.dirname(__file__), pattern=p))\n'
+            ' return tests\n')
+        for base in (tests, flat):
+            (base/'test_unselected.py').write_text('raise AssertionError("not selected")')
+        for base, name, marker in [(tests,'test_smoke_test.py','a'), (flat,'test_smoke_test.py','b'),
+                                   (tests,'결제_test.py','c'), (flat,'결제_test.py','d')]:
+            (base/name).write_text(
+                'import unittest\nclass T(unittest.TestCase):\n def test_selected(self):\n'
+                f'  with open("seen","a") as f: f.write("{marker}")\n')
+        self.run_python(0)
+        self.assertCountEqual((tests/'seen').read_text(), 'abcd')
+
     def test_declared_tests_package_owns_its_hook_and_not_the_parent_suite(self):
         folder = self.python_project()
         tests = folder/'tests'

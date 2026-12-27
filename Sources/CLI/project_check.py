@@ -146,7 +146,7 @@ def inspect(folder, active=None):
         rows.append(dict(label='워크트리 판본', source='.git', module='.', detail=blocked,
                          state='unknown', required=True, route=0, action='워크트리 연결을 복구하고 다시 진단하세요.',
                          evidence=[dict(file='.git', line=1)]))
-    elif commands and any(module.partial for module in inventory):
+    elif any(module.partial for module in inventory):
         blocked = '소스와 테스트를 모두 확인하지 못해 실행을 차단했습니다. 환경 점검에서 탐색 한도, 권한과 테스트 경로의 링크를 확인하세요.'
     if blocked:
         commands.clear()
@@ -515,7 +515,20 @@ def _inspect_module(module,relative,active,digest,developer_dir,selected_swift,i
 
     py_root = first('pyproject.toml','requirements.txt','setup.py','Pipfile','uv.lock','poetry.lock','pytest.ini','tox.ini','environment.yml','environment.yaml') or (nested('.py') if '/' not in nested('.py') else '')
     py = py_root or nested('.py')
-    python_text = '\n'.join(read(n) for n in ('pyproject.toml','requirements.txt','Pipfile'))
+    python_declarations = {}
+    for name in ('pyproject.toml','requirements.txt','Pipfile'):
+        text = read(name)
+        if not text:
+            continue
+        if '#' in text:
+            # Preserve fragments in requirement URLs and quoted TOML values.
+            if name == 'requirements.txt':
+                text = re.sub(r'(?<!\S)#[^\n]*','',text)
+            else:
+                text = re.sub(r'''"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*''',
+                              lambda m: '' if m[0].startswith('#') else m[0], text)
+        python_declarations[name] = text
+    python_text = '\n'.join(python_declarations.values())
     if py or 'python' in pins:
         stack.append('Python')
         version = match(r'''^\s*(?:requires-python|python)\s*=\s*["']([^"']+)''',read('pyproject.toml'))
@@ -545,21 +558,21 @@ def _inspect_module(module,relative,active,digest,developer_dir,selected_swift,i
         # -B prevents writes only. Redirect reads too: timestamp .pyc files can
         # still match a same-size edit even after a fresh approval.
         test_python = (python,'-B','-X','pycache_prefix='+os.devnull)
-        if first('pytest.ini') or 'pytest' in python_text:
-            command('테스트',first('pytest.ini') or py,*test_python,'-m','pytest')
-        elif (py_root and directory(folder,'tests')) or module.python_test:
+        pytest = first('pytest.ini') or next((n for n,text in python_declarations.items() if 'pytest' in text),'')
+        if pytest:
+            command('테스트',pytest,*test_python,'-m','pytest')
+        elif module.python_test:
             runner = str(Path(__file__).resolve().with_name('project_unittest.py'))
             source = py_root if py_root and read(py_root) else module.python_test
-            if source:
-                # Discover only this module, but import it as a package. Never
-                # search for package parents above the registered project.
-                top = folder
-                for _ in Path(relative).parts:
-                    if not regular(top,'__init__.py'):
-                        break
-                    top = top.parent
-                discovery = ('.',os.path.relpath(top,folder)) if top != folder else ()
-                command('테스트',source,*test_python,runner,*discovery)
+            # Discover only this module, but import it as a package. Never
+            # search for package parents above the registered project.
+            top = folder
+            for _ in Path(relative).parts:
+                if not regular(top,'__init__.py'):
+                    break
+                top = top.parent
+            discovery = ('.',os.path.relpath(top,folder)) if top != folder else ()
+            command('테스트',source,*test_python,runner,*discovery)
 
     swift_root = first('Package.swift','Package.resolved') or (nested('.swift') if '/' not in nested('.swift') else '')
     swift = swift_root or nested('.swift')

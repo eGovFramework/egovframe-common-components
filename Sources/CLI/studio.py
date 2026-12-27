@@ -569,17 +569,19 @@ def access(page):
     if opts["github"]:
         page.action("github","인증 확인","github.com으로 GitHub CLI 및 SSH 인증을 시도합니다. 사용자 SSH 설정이 사용됩니다.",
                     network.github,key)
-    history = json.loads(runtime.read(network.STATE/(key+".json")) or "[]")
+    history, notice = network.read_history(key, 5)
+    if notice:
+        page.row("진단 기록",notice)
     if history:
         latest = history[0]
         page.row("최근 네트워크 기록",latest["date"])
         for label in [*network.APPS,"DNS 유형"]:
             page.row(label,latest["values"].get(label,"확인 불가"))
-        for item in history[:5]:
+        for item in history:
             changes = [line for line in item["changes"] if line.split(" · ")[0] in (*network.APPS,"DNS 유형","IPv4","IPv6")]
             if changes:
                 page.row(item["date"],"\n".join(changes))
-    else:
+    elif not notice:
         page.row("진단 기록","네트워크에서 새로 점검하세요.")
 
 PAGES["access"] = access

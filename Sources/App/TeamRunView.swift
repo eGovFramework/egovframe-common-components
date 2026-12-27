@@ -33,7 +33,7 @@ private struct TeamRunSnapshot: Decodable {
         let tasks: [Job]
     }
     let stopped, installed, persistent, runnerActive: Bool
-    let hermesLive, unverified: Bool?
+    let hermesLive, unverified, readOnly: Bool?
     let briefingAt, checked: Int?
     let briefing: [Report]?
     let currentBriefing: [Report]
@@ -104,14 +104,20 @@ struct TeamRunView: View {
                 if loading { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("새로 고침") { send("status") }.disabled(loading)
-                if board?.stopped == true {
+                if board?.readOnly == true {
+                    Text("기록 읽기 전용").foregroundStyle(.orange)
+                } else if board?.stopped == true {
                     Button("정지 해제") { confirm("미완료 작업을 확인했습니까? 기존 승인은 복구되지 않습니다.") { send("resume") } }
                 } else {
                     Button("전체 긴급 정지", role: .destructive) { send("stop", emergency:true) }.disabled(board == nil)
                 }
             }
             if let board {
-                Text("\(board.device)  ·  OMP \(board.installed ? "설치됨" : "없음")  ·  \(board.stopped ? "전체 정지" : "마지막 실행기 신호 " + teamDate(board.heartbeat))  ·  자원 상한 \(board.capacity.map(String.init) ?? "측정 전")  ·  파일 충돌 \(board.conflicts)").font(.caption)
+                if board.readOnly == true {
+                    Text("\(board.device) · 저장된 내역입니다. 현재 실행 상태와 잔여 비용은 확인할 수 없습니다.").font(.caption)
+                } else {
+                    Text("\(board.device)  ·  OMP \(board.installed ? "설치됨" : "없음")  ·  \(board.stopped ? "전체 정지" : "마지막 실행기 신호 " + teamDate(board.heartbeat))  ·  자원 상한 \(board.capacity.map(String.init) ?? "측정 전")  ·  파일 충돌 \(board.conflicts)").font(.caption)
+                }
                 if board.unverified == true {
                     Text("Hermes 조회 실패 · 배정 중단. 봇 · 예약에서 다시 대조하세요.").foregroundStyle(.orange)
                 }
@@ -129,10 +135,10 @@ struct TeamRunView: View {
                 if let board {
                     VStack(alignment: .leading, spacing: 14) {
                         switch page {
-                        case 1: contract
-                        case 2: roles(board)
+                        case 1: contract.disabled(board.readOnly == true)
+                        case 2: roles(board).disabled(board.readOnly == true)
                         case 3: briefing(board)
-                        case 4: compatibility(board)
+                        case 4: compatibility(board).disabled(board.readOnly == true)
                         default: dashboard(board)
                         }
                     }.frame(maxWidth:.infinity, alignment:.leading).textSelection(.enabled).padding(4)
@@ -147,7 +153,7 @@ struct TeamRunView: View {
             send("status")
             while !Task.isCancelled {
                 do { try await Task.sleep(for:.seconds(4)) } catch { return }
-                if !loading && board?.runs.contains(where: { $0.approved && $0.tasks.contains { ["waiting","claimed","running","daily"].contains($0.status) } }) == true { send("status") }
+                if !loading && board?.readOnly != true && board?.runs.contains(where: { $0.approved && $0.tasks.contains { ["waiting","claimed","running","daily"].contains($0.status) } }) == true { send("status") }
             }
         }
     }
@@ -206,7 +212,7 @@ struct TeamRunView: View {
     }
 
     @ViewBuilder private func dashboard(_ data:TeamRunSnapshot) -> some View {
-        if data.runs.isEmpty {
+        if data.runs.isEmpty && data.readOnly != true {
             ContentUnavailableView("배정된 작업 없음", systemImage:"person.3", description:Text("봇 · 예약에서 기존 실행자를 대조한 뒤 작업 계약을 작성하세요."))
         }
         ForEach(data.runs, id:\.runID) { run in
@@ -215,7 +221,7 @@ struct TeamRunView: View {
                     Text("\(run.project)  ·  \(run.sprint)").font(.headline)
                     Text("\(run.baseSHA)\n\(run.device) · \(teamModes[run.mode] ?? run.mode) · \(run.model) · OMP \(run.slots)개 / 동시 \(run.concurrent)개 · 재시도 \(run.retry)회")
                     Text("\(teamDate(run.start)) ~ \(teamDate(run.expires)) · 호출당 \(run.rate)원 · \(run.spent)/\(run.budget)원 · 예비 \(run.reserve)원")
-                    Text("오늘 \(run.dailySpent)/\(run.daily)원 · \(run.alerts ? "운영 알림 켜짐" : "운영 알림 꺼짐")")
+                    Text("\(data.readOnly == true ? "기록된 일일 사용량" : "오늘") \(run.dailySpent)/\(run.daily)원 · \(run.alerts ? "운영 알림 켜짐" : "운영 알림 꺼짐")")
                     Button("조건 복사 · 새 계약") {
                         project = run.project; sprint = run.sprint; model = run.model
                         slots = run.slots; concurrent = run.concurrent; daily = run.daily
@@ -224,8 +230,8 @@ struct TeamRunView: View {
                         start = Date(); expires = start.addingTimeInterval(3600)
                         paths = run.tasks.filter { $0.status != "done" }.map { "\($0.kind):\($0.path)" }.joined(separator:"\n")
                         page = 1
-                    }
-                    if run.mode == "auto" {
+                    }.disabled(data.readOnly == true)
+                    if run.mode == "auto" && data.readOnly != true {
                         if run.approved {
                             HStack {
                                 Button("이번만 중지") { act("pause", run) }
@@ -246,7 +252,7 @@ struct TeamRunView: View {
                                 Button("봇 · 예약에서 대기열 인계") { page = 2 }
                             }
                         }
-                    } else if run.mode == "propose" {
+                    } else if run.mode == "propose" && data.readOnly != true {
                         Text("마루 제안 · 독립 작업 \(min(run.slots, run.concurrent, run.tasks.count, (run.budget-run.reserve)/run.rate))개부터 시작하고 하루 검토 뒤 직접 승인하세요.")
                     }
                     ForEach(run.tasks, id:\.taskID) { task in job(task, run) }
@@ -275,7 +281,7 @@ struct TeamRunView: View {
                 Button("수정 요청") { act("reject",run,task) }
                 Button("검토 완료") { confirm("보고서와 변경을 직접 확인했습니까? 원본 반영·게시·병합은 하지 않습니다.") { act("accept",run,task) } }
             }
-        }
+        }.disabled(board?.readOnly == true)
         Text("\(task.reason) · \(task.cost)원 · \(teamDate(task.last)) · 세대 \(task.generation) · 담당 \(task.owner.isEmpty ? "없음" : String(task.owner.prefix(8)))").font(.caption)
         if !task.tree.isEmpty {
             DisclosureGroup("작업 트리 · 검증 근거") {
@@ -283,7 +289,7 @@ struct TeamRunView: View {
                 if target.isEmpty { Button("격리 폴더 열기") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:task.tree)]) } }
             }
         }
-        if target.isEmpty {
+        if target.isEmpty && board?.readOnly != true {
             ExecutionHandoff(project: run.project, taskID: task.taskID, runID: run.runID) { send("status") }
                 .id(task.taskID)
         }
@@ -373,6 +379,14 @@ struct TeamRunView: View {
             Text("저장된 아침 보고가 없습니다. 봇 · 예약에서 브리핑 인계 후 실행기 시각 오전 7시부터 생성합니다.")
         }
         Divider()
+        if data.readOnly == true {
+            Text("일부 기록을 확인할 수 없어 현재 보고는 계산하지 않습니다.")
+        } else {
+            currentBriefing(data)
+        }
+    }
+
+    @ViewBuilder private func currentBriefing(_ data:TeamRunSnapshot) -> some View {
         Text("현재 상태").font(.headline)
         ForEach(data.runs, id:\.runID) { run in
             let done = run.tasks.filter { $0.status == "done" }.count
@@ -423,7 +437,7 @@ struct TeamRunView: View {
     }
 
     @MainActor private func send(_ action:String, _ body:[String:Any] = [:], emergency:Bool = false) {
-        guard !loading || emergency else { return }
+        guard !loading || emergency, action == "status" || board?.readOnly != true else { return }
         var request = body
         request["actor"] = "user"; request["remote"] = target
         guard let data = try? JSONSerialization.data(withJSONObject:request) else { error = "입력 형식 확인 필요"; return }

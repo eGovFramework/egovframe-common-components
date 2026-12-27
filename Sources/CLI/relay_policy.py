@@ -64,9 +64,9 @@ def validate(settings, *, for_display=False):
     elif any(p != 'auto' and p not in PROVIDERS for p in roles.values()):
         raise ValueError('역할별 우선 제공자를 확인하세요.')
     fees = settings['fees']
-    if (not isinstance(fees, dict) or any(p not in PROVIDERS or type(v) is not int or v < 0
+    if (not isinstance(fees, dict) or any(p not in PROVIDERS or type(v) is not int or not 0 <= v < 2**63
                                          for p, v in fees.items())):
-        raise ValueError('제공자별 월 구독료는 0원 이상의 정수로 입력하세요.')
+        raise ValueError('제공자별 월 구독료는 0~9,223,372,036,854,775,807원 사이의 정수로 입력하세요.')
     # Missing fees are zero in the UI. Keep saved keys intact: a checkpoint
     # binds its consent to the digest of these settings.
     return dict(settings, providers=providers.copy(), roles=roles.copy(), fees=fees.copy())

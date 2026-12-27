@@ -46,6 +46,44 @@ class Runtimes(unittest.TestCase):
         self.assertEqual(r.owned(self.root/".mise.local.toml"),{"node":"1.0"})
         self.assertFalse(r.GLOBAL.exists())
 
+    def test_restore_requires_saved_launchers_at_plan_and_apply(self):
+        self.tools["node@2"] = dict(name="node",id="node@2",version="2.0",default=False)
+        self.launcher(r.target(self.tools["node@2"])/"bin/node")
+        saved = r.target(self.tools["node@1"])/"bin/node"
+        for action,folder,config in (("project",self.root,self.root/".mise.local.toml"),("default",None,r.GLOBAL)):
+            with self.subTest(action=action),patch.object(r,"mise") as mise:
+                self.apply(action,"node@1",folder)
+                self.apply(action,"node@2",folder)
+                original = config.read_bytes()
+                token = r.change("restore","all",folder)["token"]
+                saved.unlink()
+                with self.assertRaisesRegex(ValueError,"실행 파일"):
+                    r.change("restore","all",folder,token)
+                with self.assertRaisesRegex(ValueError,"실행 파일"):
+                    r.change("restore","all",folder)
+                shutil.rmtree(r.target(self.tools["node@1"]))
+                with self.assertRaisesRegex(ValueError,"실행 파일"):
+                    r.change("restore","all",folder)
+                self.assertEqual(config.read_bytes(),original)
+                self.launcher(saved)
+                self.apply("restore","all",folder)
+                self.assertEqual(r.owned(config),{"node":"1.0"})
+                mise.assert_not_called()
+
+    def test_truncated_receipt_is_isolated_and_cannot_authorize_removal(self):
+        node,java = self.tools["node@1"],self.tools["java@1"]
+        r.write(r.receipt(node),"{")
+        r.write(r.receipt(java),json.dumps(r.w.fingerprint(r.target(java))))
+        status = self.status()
+        rows = {row["id"]:row for row in status["rows"]}
+        self.assertTrue(rows["node@1"]["installed"])
+        self.assertFalse(rows["node@1"]["managed"])
+        self.assertTrue(rows["java@1"]["managed"])
+        self.assertIn(r.receipt(node).name," ".join(status["warnings"]))
+        with self.assertRaisesRegex(ValueError,"외부 설치 보호"):
+            r.change("remove","node@1",None)
+        self.assertEqual(r.receipt(node).read_text(),"{")
+
     def test_project_approval_and_restore_belong_to_one_directory(self):
         project = self.root/"project"
         project.mkdir()

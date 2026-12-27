@@ -55,6 +55,34 @@ class ScannerTests(unittest.TestCase):
         self.assertIn("최근 4건 · 탐지 없음 2", text)
         self.assertIn("대상 없음 2 · 미완료 0 · 갱신 실패 0", text)
 
+    def test_recent_history_filters_dates_before_selecting_thirty(self):
+        av.REPORTS.mkdir()
+        for name in ("20240229-sample.txt","20240301-120000-000001.txt"):
+            (av.REPORTS/name).write_text("수동 검사\n1개 검사 · 탐지 없음\n갱신 완료\n")
+        for name in ["20250229-{}.txt".format(i) for i in range(32)] + ["20240302x.txt","invalid.txt"]:
+            (av.REPORTS/name).write_text("수동 검사\n탐지 또는 검사 한도 초과\n갱신 실패\n")
+        with patch.object(av,"active",return_value=False):
+            state = av.status()
+        self.assertEqual([Path(r["path"]).name for r in state["reports"]],
+                         ["20240301-120000-000001.txt","20240229-sample.txt"])
+        self.assertIn("최근 2건 · 탐지 없음 2 · 탐지 또는 한도 초과 0", state["health"])
+
+    def test_damaged_update_log_keeps_status_and_valid_cooldown(self):
+        av.REPORTS.mkdir()
+        (av.REPORTS/"20240229-sample.txt").write_text("수동 검사\n1개 검사 · 탐지 없음\n갱신 완료\n")
+        log = av.ROOT/"update.log"
+        log.write_bytes(b"\xff\ncool-down until after: 2099-02-30 10:00:00\n")
+        with patch.object(av,"active",return_value=False):
+            state = av.status()
+            self.assertIn("update.log", state["notice"])
+            self.assertIn("1개 검사", state["reports"][0]["title"])
+            self.assertNotIn("요청 제한", state["notice"])
+            log.write_bytes(log.read_bytes()+b"cool-down until after: 2099-12-21 22:15:03\n")
+            self.assertIn("2099-12-21 22:15:03", av.status()["notice"])
+            with patch.object(av,"call") as call, self.assertRaisesRegex(ValueError,"요청 제한"):
+                av.update()
+            call.assert_not_called()
+
     def test_summary(self):
         self.assertIn("없음", av.summary(0, "Scanned files: 0\nInfected files: 0"))
         self.assertIn("미완료", av.summary(2, ""))

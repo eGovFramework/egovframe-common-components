@@ -92,14 +92,14 @@ def file_key(path):
 def _overlap(db, project, run, agent, file, now):
     others = [r for r in db.execute("""SELECT rowid,pid,birth,file,steps FROM activity
         WHERE project=? AND (run<>? OR id<>?) AND stage IN ('edit','write') AND state='running'""",
-                                    (project,run,agent)) if file_key(r['file'])==file_key(file)]
+                                    (project,run,agent)) if isinstance(r['file'],str) and file_key(r['file'])==file_key(file)]
     live = births({r['pid'] for r in others})
     warning = dict(at=now,label='동시 편집 · '+file)
     conflict = False
     for other in others:
         if live.get(other['pid'])==other['birth']:
             conflict = True
-            steps = [warning,*json.loads(other['steps'])[:23]]
+            steps = [warning,*_steps(other['steps'],pending=True)[:23]]
             db.execute('UPDATE activity SET steps=? WHERE rowid=?',(json.dumps(steps,ensure_ascii=False),other['rowid']))
     return warning if conflict else None
 
@@ -141,18 +141,18 @@ def _child_title(db, project, run, role, old, file):
     return title
 
 
-def claude_usage(project, pid, run, agent, tokens_in, tokens_out, cost=None):
+def claude_usage(project, pid, run, agent, tokens_in, tokens_out, cost=None, *, model=''):
     """A live interactive status line can be the first observation of a session."""
     values = [_delta(value,key,None) for key,value in
               (('input',tokens_in),('output',tokens_out),('cost',cost))]
-    if all(value is None for value in values):
+    if not model and all(value is None for value in values):
         return
     birth = births([pid]).get(pid)
     if not birth:
         return
     child = agent!=run
     event = dict(kind='claude',run=run,id=agent,parent=run if child else '',role='worker' if child else 'lead',
-                 state='waiting',stage='start')
+                 state='waiting',stage='start',model=model)
     append(project,pid,birth,event,snapshot=values)
 
 
@@ -180,6 +180,7 @@ def published(project,run,sequence):
 
 
 def append(project, pid, birth, event, *, snapshot=None):
+    from relay_journal import _display_text
     run, agent = event['run'], event['id']
     parent, kind, role = event['parent'], event['kind'], event['role']
     stage, state = event['stage'], event['state']
@@ -191,6 +192,7 @@ def append(project, pid, birth, event, *, snapshot=None):
     project_id = key(project)
     args = project_id,run,agent
     with database(True) as db:
+        db.text_factory = _display_text
         db.execute('BEGIN IMMEDIATE')
         now = time.time()
         old = db.execute('SELECT * FROM activity WHERE project=? AND run=? AND id=?',args).fetchone()
@@ -201,9 +203,11 @@ def append(project, pid, birth, event, *, snapshot=None):
             # first opens the lead. Later snapshots never change its lifecycle.
             # A foreground child report normally arrives after SubagentStop.
             if old:
-                if any(v is not None and old[k]!=v for k,v in zip(('input','output','cost'),snapshot)):
-                    db.execute("""UPDATE activity SET input=coalesce(?,input),output=coalesce(?,output),cost=coalesce(?,cost)
-                                  WHERE project=? AND run=? AND id=?""",(*snapshot,*args))
+                model = event.get('model') or old['model']
+                if model!=old['model'] or any(v is not None and old[k]!=v for k,v in zip(('input','output','cost'),snapshot)):
+                    db.execute("""UPDATE activity SET input=coalesce(?,input),output=coalesce(?,output),
+                                  cost=coalesce(?,cost),model=? WHERE project=? AND run=? AND id=?""",
+                               (*snapshot,model,*args))
                 return
             if parent:
                 return  # Never recreate a cleared or unobserved child.
@@ -227,7 +231,7 @@ def append(project, pid, birth, event, *, snapshot=None):
         model = _label(event.get('model'),r'[\w.-]+(?:[/:][\w.+-]+){0,5}') or (old['model'] if old else '')
         title = _label(event.get('title'),r'[\w가-힣][\w가-힣 ·-]{0,47}') or (old['title'] if old else '')
         file = source_file(project,event.get('file')) if stage in ('edit','write','read') else ''
-        steps = json.loads(old['steps']) if old else []
+        steps = _steps(old['steps'],pending=True) if old else []
         if old:
             role = old['role']
         step = dict(at=now)
@@ -268,7 +272,7 @@ def append(project, pid, birth, event, *, snapshot=None):
                                   not old or state!=old['state'])
 
 
-def _display_steps(raw):
+def _steps(raw, *, pending=False):
     from relay_journal import _number
     if not isinstance(raw,str):
         return []
@@ -278,10 +282,19 @@ def _display_steps(raw):
         return []
     if not isinstance(steps,list):
         return []
-    # Only the public fields belong on the board, never Claude's pending failure.
-    return [dict(at=s['at'],label=s['label']) for s in steps
-            if isinstance(s,dict) and _number(s.get('at')) and isinstance(s.get('label'),str)
-            and not re.search(r'[\ud800-\udfff]',s['label'])]
+    result = []
+    for s in steps:
+        if (not isinstance(s,dict) or not _number(s.get('at')) or not isinstance(s.get('label'),str)
+                or re.search(r'[\ud800-\udfff]',s['label'])):
+            continue
+        step = dict(at=s['at'],label=s['label'])
+        # Only the writer carries Claude's pending failure to the next event.
+        if pending and s.get('failure') in FAILURES:
+            step['failure'] = s['failure']
+        result.append(step)
+        if len(result)==24:
+            break
+    return result
 
 
 def rows(project,clear=False):
@@ -292,19 +305,19 @@ def rows(project,clear=False):
             return []
         if clear:
             db.execute('BEGIN IMMEDIATE')
-        else:
-            db.text_factory = _display_text
+        db.text_factory = _display_text
         data = [r for r in db.execute('SELECT * FROM activity WHERE project=? ORDER BY started',(project_id,))
-                if clear or (r['stage'] in STAGES and r['state'] in ACTIVE+END and
+                if (r['stage'] in STAGES and r['state'] in ACTIVE+END and r['run'] and r['id'] and
                     _valid_row(r, ('run','id','parent','birth','kind','role','model','title','file'),
                                ('started','updated'), ('pid',)))]
         live = births({r['pid'] for r in data if r['state'] in ACTIVE})
         cutoff = time.time()-7*86400
         keep = set()
         for row in reversed(data):
-            if ((row['state'] in ACTIVE and live.get(row['pid'])==row['birth']) or row['id'] in keep
+            run = row['run']
+            if ((row['state'] in ACTIVE and live.get(row['pid'])==row['birth']) or (run,row['id']) in keep
                     or (not clear and row['updated']>=cutoff)):
-                keep.update((row['id'],row['parent']))
+                keep.update(((run,row['id']),(run,row['parent']),(run,run)))
         result = []
         remove = []
         for record in data:
@@ -313,14 +326,14 @@ def rows(project,clear=False):
             if active and live.get(row['pid'])!=row['birth']:
                 row.update(state='interrupted',stage='stop')
                 active = False
-            if row['id'] not in keep:
+            if (row['run'],row['id']) not in keep:
                 remove.append((project_id,row['run'],row['id']))
                 continue
             stage = row['stage']
             for field in ('birth','project','seq'):
                 del row[field]
             row.update(active=active,editing=active and stage in ('edit','write'),focusable=False,
-                       stage=STAGES[stage],steps=_display_steps(row['steps']))
+                       stage=STAGES[stage],steps=_steps(row['steps']))
             for field in ('input','output'):
                 if not _count(row[field]):
                     row[field] = None

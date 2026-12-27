@@ -231,6 +231,36 @@ class ManagedSession(unittest.TestCase):
             relay.main('dashboard',{})
             self.assertEqual(probe.call_count,5)
 
+    def test_save_rejects_fees_outside_the_app_integer_range_before_replacing_settings(self):
+        settings = dict(self.config,fees={'codex':2**63-1})
+        relay.main('save',settings)
+        for amount in (2**63,10**100):
+            with self.subTest(amount=amount), self.assertRaisesRegex(ValueError,'월 구독료'):
+                relay.main('save',dict(settings,fees={'codex':amount}))
+        self.assertEqual(relay.settings(),settings)
+
+    def test_invalid_utf8_in_usage_preserves_valid_metrics_and_sessions(self):
+        sid = self.db.new(self.project,'codex',ASTRA)['id']
+        for model in (ASTRA,'openai-codex/gpt-5-mini'):
+            self.db.record(sid,dict(event='record',model=model,input=4,estimated=0.25))
+        with self.db._db(True) as db:
+            db.execute("UPDATE totals SET estimated=CAST(x'ff' AS TEXT) WHERE id='codex'")
+            db.execute("UPDATE models SET model=CAST(x'ff' AS TEXT) WHERE model<>?",(ASTRA,))
+            db.execute("INSERT INTO history VALUES('codex',10,CAST(x'ff' AS TEXT))")
+            db.execute("INSERT INTO history VALUES('codex',20,0)")
+        for action in ('status','dashboard'):
+            result = json.loads(json.dumps(relay.main(action,{}),allow_nan=False))
+            self.assertEqual([s['id'] for s in result['sessions']],[sid])
+            usage = next(m for m in result['metrics'] if m['id']=='codex')
+            self.assertIsNone(usage['estimated'])
+            self.assertEqual((usage['runs'],usage['input']),(2,8))
+            self.assertEqual([(m['model'],m['input']) for m in usage['models']],[(ASTRA,4)])
+            self.assertEqual(usage['history'],[dict(at=20,remaining=0),dict(at=self.snapshot['at'],remaining=75)])
+        with self.db._db() as db:
+            for table,column in [('totals','estimated'),('models','model'),('history','remaining')]:
+                count = db.execute(f"SELECT count(*) FROM {table} WHERE typeof({column})='text' AND hex({column})='FF'")
+                self.assertEqual(count.fetchone()[0],1,table)
+
     def test_dashboard_isolates_malformed_checkpoints_without_rewriting_them(self):
         good, bad_time, bad_memo, bad_text = [self.db.new(self.project,'codex',ASTRA)['id'] for _ in range(4)]
         self.db.record(good,dict(event='memo',summary='검토할 변경 사항'))

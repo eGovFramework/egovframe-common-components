@@ -24,7 +24,8 @@ class CatalogTests(unittest.TestCase):
         self.save_profiles()
         standards = {key:dict(required=['gh']) for key in self.profiles}
         (root/'docs/maru-standards-v1.json').write_text(json.dumps(dict(version=1, profiles=standards)))
-        for ctx in [patch.multiple(w, HOME=root, STATE=root/'state', BREW=root/'bin/brew', CELLAR=root/'Cellar'),
+        for ctx in [patch.multiple(w, HOME=root, STATE=root/'state', BREW=root/'bin/brew', CELLAR=root/'Cellar',
+                                   LINK=root/'.local/bin/omp'),
                     patch.object(w, 'repo', return_value=root), patch.object(catalog, 'GCM_BIN', root/'bin'/catalog.GCM),
                     patch.dict(os.environ, PATH=str(root/'bin'))]:
             ctx.start()
@@ -35,6 +36,48 @@ class CatalogTests(unittest.TestCase):
 
     def rows(self, profile='personal', op='list'):
         return {r['id']:r for r in catalog.command([op, profile])['rows']}
+
+    def declare_mise_and_omp(self):
+        self.profiles['personal'] = self.profiles['personal'] + ['mise', 'omp']
+        self.save_profiles()
+        with (self.root/'Brewfile').open('a') as file:
+            file.write('brew "mise"\n')
+        config = self.root/'dot_config/mise/config.toml'
+        config.parent.mkdir(parents=True)
+        config.write_text(f'"{w.OMP}" = "latest"\n')
+
+    def review(self, *names):
+        return {row['id']:row for row in catalog.command(['review', 'personal', *names])['rows']}
+
+    def test_missing_homebrew_holds_mise_and_omp_in_either_order(self):
+        self.declare_mise_and_omp()
+        w.BREW.unlink()
+        with patch.object(w, 'run', side_effect=AssertionError('unexpected brew call')):
+            for names in (('mise', 'omp'), ('omp', 'mise')):
+                rows = self.review(*names)
+                self.assertEqual(rows['mise']['route'], 'hold')
+                self.assertEqual(rows['omp']['route'], 'hold')
+                self.assertIn('mise', rows['omp']['status'])
+
+    def test_unverified_dependency_holds_transitive_dependents_only(self):
+        self.declare_mise_and_omp()
+        info = dict(formulae=[dict(name='mise', tap='homebrew/core', versions=dict(stable='1'), dependencies=['gh']),
+                              dict(name='git-lfs', tap='homebrew/core', versions=dict(stable='2'))])
+        with patch.object(w, 'run', return_value=json.dumps(info)):
+            rows = self.review('omp', 'mise', 'gh', 'git-lfs')
+        self.assertEqual({key:row['route'] for key,row in rows.items()},
+                         {'omp':'hold', 'mise':'hold', 'gh':'hold', 'git-lfs':'install'})
+
+    def test_omp_approval_survives_planned_mise_install(self):
+        self.declare_mise_and_omp()
+        info = dict(formulae=[dict(name='mise', tap='homebrew/core', versions=dict(stable='1'), dependencies=['openssl@3'])])
+        with patch.object(w, 'run', return_value=json.dumps(info)):
+            plan = self.review('mise', 'omp')
+            self.assertEqual((plan['mise']['route'], plan['omp']['route']), ('install', 'install'))
+            (self.root/'bin/mise').touch(mode=0o755)
+            ready = self.review('omp', 'mise')
+            self.assertEqual((ready['mise']['route'], ready['omp']['route']), ('hold', 'install'))
+            self.assertEqual(plan['omp']['token'], self.review('omp')['omp']['token'])
 
     def delta(self):
         binary = w.CELLAR/'git-delta/1.0/bin/delta'

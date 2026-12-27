@@ -172,11 +172,24 @@ class Studio(unittest.TestCase):
             s.access(p)
         self.assertNotIn("github",p.actions)
 
+    def test_access_skips_damaged_network_records(self):
+        snapshot = dict(date="yesterday",path="/report.md",weekly=False,values={"Tailscale":"실행 중"},
+                        changes=["IPv4 · en1 → en0"],notes=[])
+        (self.root/"public.json").write_text(s.json.dumps([None,snapshot]))
+        with patch.object(s.network,"read_profile",return_value=("public",{"github":False})), \
+             patch.object(s.w,"HOME",self.root),patch.multiple(s.network,HOME=self.root,STATE=self.root):
+            page = s.Page("access")
+            s.access(page)
+        details = {row["title"]:row["detail"] for row in page.rows}
+        self.assertIn("다시 점검",details["진단 기록"])
+        self.assertEqual(details["Tailscale"],"실행 중")
+        self.assertEqual(details["yesterday"],"IPv4 · en1 → en0")
+
     def test_health(self):
         import antivirus as av
         with patch.object(av,"DB",self.root),patch.object(av,"REPORTS",self.root):
             for i,summary in enumerate(["검사한 파일 없음","2개 검사 · 탐지 없음","탐지 또는 검사 한도 초과","오류"]):
-                (self.root/f"{i}.txt").write_text("정기 검사\n"+summary+"\n갱신 실패\nsecret/path")
+                (self.root/f"20240229-{i}.txt").write_text("정기 검사\n"+summary+"\n갱신 실패\nsecret/path")
             text = " ".join(av.health())
             for value in ("대상 없음 1","탐지 없음 1","한도 초과 1","미완료 1","갱신 실패 4","파일 없음"):
                 self.assertIn(value,text)

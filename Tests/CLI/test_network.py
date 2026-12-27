@@ -35,9 +35,13 @@ class NetworkTests(unittest.TestCase):
                         net.main([action])
                 self.assertTrue(all(c.args[0] == net.BASE/"repositories" for c in run.call_args_list))
 
+    def record(self, date):
+        return dict(date=date, path=str(self.root/(date+".md")), weekly=False,
+                    values={"IPv4":"en1"}, changes=[], notes=[])
+
     def test_environment_selection_uses_existing_histories_and_limits(self):
         for name, key in (("development","personal"), ("execution","si"), ("operations","public")):
-            records = [{"date":key + str(i)} for i in range(3)]
+            records = [self.record(key + str(i)) for i in range(3)]
             (net.STATE/(key + ".json")).write_text(json.dumps(records))
             result = io.StringIO()
             with patch.object(net,"run",return_value=self.connected), contextlib.redirect_stdout(result):
@@ -48,6 +52,50 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(status["history"],records[:2])
             self.assertEqual(status["policy"]["github"],key == "personal")
             self.assertEqual(status["policy"]["processNames"],key == "personal")
+
+    def test_status_keeps_valid_snapshots_before_applying_retention(self):
+        first, second = self.record("first"), self.record("second")
+        mixed = [None, dict(first, values={"IPv4":None}), dict(first, changes=[None]),
+                 dict(first, weekly=1), dict(first, notes="bad"), first, {}, second, self.record("last")]
+        (net.STATE/"profile").write_text("public")
+        path = net.STATE/"public.json"
+        for raw, expected in (("[null]", []), ("[{", []), ("{}", []), (json.dumps(mixed), [first, second])):
+            result = io.StringIO()
+            with self.subTest(raw=raw), patch.object(net,"run",return_value=self.connected), contextlib.redirect_stdout(result):
+                path.write_text(raw)
+                net.main(["status"])
+                state = json.loads(result.getvalue())
+                self.assertEqual(state["profile"], "public")
+                self.assertFalse(state["policy"]["github"])
+                self.assertEqual(state["history"], expected)
+                self.assertIn("다시 점검", state["notice"])
+                self.assertEqual(path.read_text(), raw)
+
+    def test_collect_recovers_unreadable_history(self):
+        (net.STATE/"profile").write_text("public")
+        path = net.STATE/"public.json"
+        report = self.root/"report.md"
+        previous = self.record("previous")
+        def run(*args, **kwargs):
+            if args[0] == net.BASE/"repositories":
+                return self.connected
+            if args[0] == net.BASE/"security-report":
+                return 0,str(report),""
+            return -1,"",""
+        for raw in ("[null]", "[{", json.dumps([None,previous])):
+            with self.subTest(raw=raw), patch.object(net,"run",side_effect=run), \
+                    patch.object(net.shutil,"which",return_value=None), contextlib.redirect_stdout(self.output):
+                path.write_text(raw)
+                report.write_text("default.inet=en0\n")
+                net.main(["collect"])
+                history = json.loads(path.read_text())
+                self.assertEqual(history[0]["values"]["IPv4"], "en0")
+                self.assertIn("이전 네트워크 점검 기록", report.read_text())
+                if "previous" in raw:
+                    self.assertEqual(history[1:], [previous])
+                    self.assertIn("IPv4 · en1 → en0", history[0]["changes"])
+                else:
+                    self.assertEqual(history[1:], [])
 
     def test_invalid_policy_blocks_development_diagnostics(self):
         for version, names in ((2,True), (True,True), (1,1)):
@@ -128,8 +176,9 @@ class NetworkTests(unittest.TestCase):
         report.write_text("# Mac 보안 설정 점검\n\n" + time.strftime("%Y-%m-%d %H:%M:%S %Z") + "\ndefault.inet=en0\n")
         folder = net.ROOT/"antivirus/reports"
         folder.mkdir(parents=True)
-        (folder/"test.txt").write_text("today\nresult\n갱신 실패 · secret\nprivate path")
-        items = [{"values":{"TCP 소켓":"9","IPv4":"en1"}},{"values":{}}]
+        (folder/"20240229-test.txt").write_text("today\nresult\n갱신 실패 · secret\nprivate path")
+        items = [self.record("previous"), self.record("older")]
+        items[0]["values"]["TCP 소켓"] = "9"
         def run(*args, **kwargs):
             if args[0] == net.BASE/"security-report":
                 return 0,str(report),""

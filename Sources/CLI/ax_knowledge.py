@@ -8,7 +8,7 @@ import re
 import tempfile
 import xml.etree.ElementTree as ET
 import ax_fleet
-from doc_evidence import markdown_lines
+from doc_evidence import MARKDOWN, markdown_lines
 import network
 import ops
 import portfolio
@@ -36,10 +36,10 @@ def walk(folder,limit=2500):
 
 def markdown_files(folder):
     files = sorted(p for p in folder.iterdir() if not p.name.startswith(".") and
-                   p.suffix.lower() in (".md",".markdown") and p.is_file() and not p.is_symlink())
+                   p.suffix.lower() in MARKDOWN and p.is_file() and not p.is_symlink())
     docs = folder/"docs"
     if docs.is_dir() and not docs.is_symlink():
-        files.extend(p for p in walk(docs,300) if p.suffix.lower() in (".md",".markdown"))
+        files.extend(p for p in walk(docs,300) if p.suffix.lower() in MARKDOWN)
     for path in files:
         if path.stat().st_nlink==1 and not any(ord(c)<32 for c in str(path)):
             yield path

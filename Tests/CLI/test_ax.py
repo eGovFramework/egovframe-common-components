@@ -156,6 +156,14 @@ class Security(unittest.TestCase):
                 a.command(args)
             self.assertNotIn("out of range",str(raised.exception))
 
+    def test_invalid_report_filename_in_valid_interval(self):
+        import ax_security as a
+        with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)),patch.object(a.antivirus,"REPORTS",Path(tmp)),patch.object(a.antivirus,"health",return_value=[]):
+            for stamp in ("20240229","20240230","20240231"):
+                (a.ROOT/(stamp+"-scan.txt")).write_text("일시\n탐지 또는 검사 한도 초과\n갱신 실패")
+            scans=a.summary_between(a.date(2024,2,28),a.date(2024,3,1))["scans"]
+            self.assertEqual((scans["alert"],scans["updateFailed"]),(1,1))
+
     def test_date_ranges_and_warnings(self):
         import ax_security as a
         today=a.date.today()
@@ -195,6 +203,27 @@ class Security(unittest.TestCase):
 
 
 class Knowledge(unittest.TestCase):
+    def test_export_quotes_original_lines_not_generated_requirements_or_tests(self):
+        import ax_knowledge as a
+        with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)/"out"):
+            folder = Path(tmp).resolve()/"demo"
+            docs = folder/"docs"
+            docs.mkdir(parents=True)
+            (docs/"spec.markdown").write_text("> 설명 `예시\nREQ-801 <!-- 가짜\n> 끝` REQ-301 본문\n\nREQ-302 본문")
+            (docs/"requirements.md").write_text("<!-- maru:requirements -->\n- REQ-301 복제\n<!-- /maru:requirements -->\n")
+            (docs/"trace.md").write_text("<!-- maru:trace -->\n- REQ-917 시험 연결\n<!-- /maru:trace -->\nREQ-303 직접 작성\n")
+            output = Path(a.export(folder))
+            definitions = (output/"01 요구사항 정의서.md").read_text()
+            trace = (output/"02 요구사항 추적표.md").read_text()
+            search = a.retrieve(folder,"REQ")
+            for text in (definitions,trace,search):
+                for number,reference in [(301,"spec.markdown:3"),(302,"spec.markdown:5"),(303,"trace.md:4")]:
+                    self.assertEqual(text.count(f"REQ-{number}"),1)
+                    self.assertIn("docs/"+reference,text)
+                self.assertNotIn("REQ-801",text)
+                self.assertNotIn("REQ-917",text)
+            self.assertIn("요구사항 인용 3건",(output/"10 인수인계 및 완료 보고서.md").read_text())
+
     def test_evidence(self):
         import ax_knowledge as a
         with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)/"out"):
