@@ -132,8 +132,10 @@ import Testing
         let port = try #require(b.port)
         a.connect(host:"127.0.0.1",port:port)
         try await until(a,b) { a.pairing[y] != nil && b.pairing[x] != nil }
+        #expect(a.connectionCounts.total == 0)
         a.approve(y); b.approve(x)
         try await until(a,b) { a.connected.contains(y) && b.connected.contains(x) }
+        #expect(a.connectionCounts.total == 1 && b.connectionCounts.unclassified == 1)
         b.start(discover:false); b.start(discover:true); b.start(discover:false)
         #expect(b.port == port && b.connected.contains(x))
         let start = Date(timeIntervalSince1970: 1_800_000_000)
@@ -177,6 +179,7 @@ import Testing
         try await until(a,b) { right.data.tasks.first?.title == "되돌릴 수정" && a.pending[y] == 0 }
         b.restore(x)
         try await until(a,b) { a.connected.isEmpty && b.connected.isEmpty }
+        #expect(a.connectionCounts.total == 0 && b.connectionCounts.total == 0)
         #expect(right.data.tasks.first?.title == "복원 기준")
         #expect(b.pending[x] == 0)
         var resumed = try #require(b.peers.first)

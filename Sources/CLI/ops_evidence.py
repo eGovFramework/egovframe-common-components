@@ -7,10 +7,10 @@ import subprocess
 GROUPS = {
     'backup': ('restic', 'borg', 'time-machine'),
     'security': ('clamav', 'xprotect'),
-    'logs': ('loki', 'elastic', 'fluent-bit'),
+    'logs': ('loki', 'elastic', 'fluent-bit', 'alloy', 'vector'),
     'remote': ('ssh', 'tailscale', 'wireguard'),
     'deploy': ('github-actions', 'jenkins', 'argo'),
-    'cert': ('certbot', 'caddy', 'acme'),
+    'cert': ('certbot', 'caddy', 'acme', 'lego'),
 }
 
 # Purpose, executable names, exact short process names, limit of the evidence.
@@ -24,6 +24,8 @@ PRODUCTS = {
     'elastic': ('Elastic · 로그 색인·검색', ('elasticsearch', 'filebeat', 'elastic-agent'),
                 ('elasticsearch', 'filebeat', 'elastic-agent'), '로그 수집 미확인'),
     'fluent-bit': ('Fluent Bit · 로그 전달', ('fluent-bit',), ('fluent-bit',), '로그 전송 미확인'),
+    'alloy': ('Grafana Alloy · 로그 수집·전달', ('alloy',), ('alloy',), '로그 전송 미확인'),
+    'vector': ('Vector · 로그 가공·전달', ('vector',), ('vector',), '로그 전송 미확인'),
     'ssh': ('SSH · 원격 접속', ('ssh',), ('ssh',), '접속 성공 미확인'),
     'tailscale': ('Tailscale · 사설망 접속', ('tailscale', 'tailscaled'), ('tailscaled', 'Tailscale'), '연결 미확인'),
     'wireguard': ('WireGuard · VPN 터널', ('wg', 'wireguard-go'), ('wireguard-go', 'WireGuard'), '연결 미확인'),
@@ -33,6 +35,7 @@ PRODUCTS = {
     'certbot': ('Certbot · 인증서 발급·갱신', ('certbot',), ('certbot',), '갱신 결과 미확인'),
     'caddy': ('Caddy · HTTPS 자동 관리', ('caddy',), ('caddy',), '인증서 적용 미확인'),
     'acme': ('acme.sh · 인증서 발급·갱신', ('acme.sh',), ('acme.sh',), '갱신 결과 미확인'),
+    'lego': ('lego · ACME 인증서 발급·갱신', ('lego',), ('lego',), '갱신 결과 미확인'),
 }
 
 BIN = tuple(Path(prefix)/folder for prefix in ('/opt/homebrew', '/usr/local', '/usr') for folder in ('bin', 'sbin'))
@@ -54,6 +57,13 @@ def _installation(product):
             return 'Mac 앱 확인'
     if product == 'acme' and _executable(HOME/'.acme.sh/acme.sh'):
         return '실행 파일 확인'
+    if product == 'alloy':
+        # The unrelated Alloy Analyzer also provides a command named alloy.
+        for folder in BIN:
+            path = folder/'alloy'
+            if _executable(path) and 'grafana-alloy' in path.resolve().parts:
+                return '실행 파일 확인'
+        return None
     if any(_executable(folder/name) for name in PRODUCTS[product][1] for folder in BIN):
         return '실행 파일 확인'
     if product == 'github-actions' and any(_executable(folder/'gh') for folder in BIN):
@@ -116,7 +126,10 @@ def _registered(product):
 
 
 def _check(product, running):
-    if any(name in running for name in PRODUCTS[product][2]):
+    active = any(name in running for name in PRODUCTS[product][2])
+    if active:
+        if product == 'alloy' and not _installation(product):
+            return 'unknown', '같은 이름의 프로세스 · Grafana Alloy 여부 미확인'
         return 'ready', '제품 프로세스 실행 확인'
     installed = _installation(product)
     if not installed:

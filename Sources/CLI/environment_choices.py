@@ -13,6 +13,8 @@ PERIOD=30*86400
 CONDITIONS={'was':'웹 서비스 실행','database':'데이터베이스 사용'}
 MANUAL={'monitor':'모니터링 화면에서 대상의 최신 상태를 확인했습니다.',
         'notify':'시험 알림이 지정한 채널에 도착했습니다.',
+        'logs':'시험 로그가 수집되고 저장소에서 검색되는 것을 확인했습니다.',
+        'cert':'사용 중인 인증서의 적용과 갱신 절차를 확인했습니다.',
         'backup':'백업에서 파일을 복구해 확인했습니다.',
         'security':'보안 검사와 보호 설정을 확인했습니다.',
         'database':'외부 데이터베이스 연결을 확인했습니다.',
@@ -75,6 +77,8 @@ def settings(profile,labels,choices,dates):
     result=[]
     for key,products in groups(profile).items():
         auto='구성한 장비 점검' if key in ('monitor','notify') else '자동 감지'
+        if key in ('logs','cert'):
+            auto='구성한 장비 점검 · 미설정 시 로컬 자동 감지'
         options={'auto':auto,**{p:names[p] for p in products}}
         if key in MANUAL:
             options['external']='직접 확인 · 외부 포함'
@@ -95,20 +99,27 @@ def assess(profile,ids,labels,active):
     choices,dates=load(profile)
     products={k:v for k,v in choices.items() if v not in ('skip','external','auto')}
     local=[key for key in ids if choices.get(key) not in ('skip','external')]
-    checks=egov_checks.inspect([k for k in local if k not in ops_evidence.GROUPS and k not in ops_config.GROUPS],active,choices=products)
+    other=[k for k in local if k not in ops_evidence.GROUPS and k not in ops_config.GROUPS]
+    checks=egov_checks.inspect(other,active,choices=products) if other else {}
     revision=[choices,dates]
     if profile=='public':
-        checks.update(ops_evidence.inspect([k for k in local if k in ops_evidence.GROUPS],products))
         for key in ops_config.GROUPS:
-            if key not in local:
+            if key not in local or choices[key]!='auto':
                 continue
             state,detail,selected=ops_config.summary(key)
             revision.append(selected)
+            if state=='unconfigured' and key in ops_evidence.GROUPS:
+                continue
             if state=='ready':
                 state='unknown'
-                detail+='\n패키지 준비됨 · 실제 관제·수신은 별도 확인이 필요합니다.'
+                detail+='\n패키지 준비됨 · 별도 확인 필요: '+ops_config.VERIFY[key]
             checks[key]=state,detail
+        evidence=[key for key in local if key in ops_evidence.GROUPS and key not in checks]
+        if evidence:
+            checks.update(ops_evidence.inspect(evidence,products))
     for key,value in choices.items():
+        if key not in ids:
+            continue
         if value=='skip':
             checks[key]='unconfigured',CONDITIONS[key]+' 안 함 · 필수 집계 제외'
         elif value=='external':

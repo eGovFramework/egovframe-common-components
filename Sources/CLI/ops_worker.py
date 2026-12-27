@@ -21,6 +21,10 @@ PACKAGES = {
     'beszel': ('formula', 'beszel', 8090),
     'loki': ('formula', 'loki', 3100),
     'alloy': ('formula', 'grafana-alloy', 12345),
+    'vector': ('formula', 'vector', 0),
+    'caddy': ('formula', 'caddy', 443),
+    'certbot': ('formula', 'certbot', 0),
+    'lego': ('formula', 'lego', 0),
     'alertmanager': ('image', 'prom/alertmanager:latest', 9093),
     'zabbix': ('image', 'zabbix/zabbix-server-pgsql:alpine-7.0-latest', 10051),
     'node-exporter': ('formula', 'node_exporter', 9100),
@@ -45,6 +49,10 @@ _CONFIGS = {
     'grafana': ('grafana/grafana.ini', 'grafana/grafana.ini.example'),
     'prometheus': ('prometheus.args', 'prometheus.yml'),
     'loki': ('loki-local-config.yaml',), 'node-exporter': ('node_exporter.args',),
+    'alloy': ('config.alloy', 'alloy'),
+    'vector': ('vector', 'vector.yaml'),
+    'caddy': ('Caddyfile', 'caddy'),
+    'certbot': ('letsencrypt',),
 }
 _PREFIX = Path('/opt/homebrew')
 _LEGACY = Path('/usr/local')
@@ -61,6 +69,14 @@ _ENV = {
     'HOMEBREW_NO_AUTOREMOVE': '1', 'HOMEBREW_NO_ENV_HINTS': '1',
 }
 _INSTALL_TIMEOUT = 300
+
+
+def ports(key):
+    # Automatic HTTPS also redirects HTTP and uses a local admin endpoint.
+    if key == 'caddy':
+        return (80, 443, 2019)
+    port = PACKAGES[key][2]
+    return (port,) if port else ()
 
 
 def _query(*args):
@@ -267,7 +283,7 @@ def run(ids, install=False):
             raise ValueError('설치하려면 총 메모리가 4 GiB 이상이어야 합니다.')
         if result['free'] < 1024 * len(missing):
             raise ValueError('설치할 도구마다 여유 디스크 공간이 1 GiB 이상 필요합니다.')
-        if any(PACKAGES[key][2] in result['used'] for key in missing):
+        if any(port in result['used'] for key in missing for port in ports(key)):
             raise ValueError('설치할 도구의 기본 포트를 이미 사용 중입니다. 다시 점검하세요.')
         for key in missing:
             kind, package, _ = PACKAGES[key]

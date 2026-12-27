@@ -21,9 +21,9 @@ class Choices(unittest.TestCase):
         self.resources = dict(memory=8192,free=16384,used=[])
         self.installs = []
         self.body = dict(target='home',ids=['grafana','prometheus'])
-        self.hold(patch.object(cfg,'catalog',side_effect=lambda key:dict(title=key,target='home',presets=[],tools=[
-            dict(id=k,label=k,hint='안내',method=m,package=p,port=n)
-            for k,(m,p,n) in cfg.worker.PACKAGES.items() if k in cfg.GROUPS[key]])))
+        self.blocked = set()
+        self.hold(patch.object(cfg.w,'BASE',Path(__file__).resolve().parents[2]/'Resources/Policies'))
+        self.hold(patch.object(cfg.w,'repo',return_value=self.folder))
 
     def hold(self,p):
         self.addCleanup(p.stop)
@@ -33,7 +33,8 @@ class Choices(unittest.TestCase):
         if install:
             self.installs.append((args,ids))
             self.ready.update(ids)
-        return dict(self.resources,tools={k:dict(state='ready' if k in self.ready else 'missing',detail=k) for k in ids})
+        return dict(self.resources,tools={k:dict(state='blocked' if k in self.blocked else 'ready' if k in self.ready else 'missing',
+                                                detail=k) for k in ids})
 
     def request(self,verb,**kwargs):
         return cfg.execute(verb,'monitor',dict(self.body,**kwargs))
@@ -101,6 +102,109 @@ class Choices(unittest.TestCase):
                     self.request('apply',token=token)
         self.online.return_value = False
         self.assertNotIn('token',self.request('plan'))
+        self.assertFalse(self.installs)
+
+    def test_bundled_choices_cannot_be_injected_through_v1(self):
+        path = self.folder/'docs'/cfg.CATALOG
+        path.parent.mkdir()
+        policy = json.loads((cfg.w.BASE/cfg.CATALOG).read_text())
+        policy['cert'] = dict(tools=[dict(id='caddy',package='another-package')])
+        path.write_text(json.dumps(policy))
+        with self.assertRaises(ValueError):
+            self.request('status')
+        result = cfg.execute('plan','cert',dict(target='mac',ids=['caddy']))
+        self.assertIn('caddy',result['preview'])
+        self.assertNotIn('another-package',result['preview'])
+        with self.assertRaises(ValueError):
+            cfg.execute('plan','logs',dict(target='home',ids=['caddy']))
+        self.connection.assert_not_called()
+
+    def test_small_target_offers_feasible_choices_only_after_probe(self):
+        self.resources.update(memory=4096,free=1024)
+        for group in ('monitor','notify','logs','cert'):
+            with self.subTest(group=group):
+                result = cfg.execute('status',group,None)
+                for item in result['presets']:
+                    self.assertEqual(item['fit'],'unchecked')
+                    self.assertIn('GiB',item['requirements'])
+                    self.assertTrue(item['reason'])
+                data = cfg.execute('probe',group,dict(target='brain',ids=[]))
+                selected = [item for item in data['presets'] if item['fit']=='recommended']
+                self.assertTrue(selected)
+                self.assertTrue(any(item['fit']=='limited' for item in data['presets']))
+                for item in selected:
+                    self.assertFalse(cfg.execute('plan',group,dict(target='brain',ids=item['ids']))['blocked'])
+        self.assertFalse(self.installs)
+
+    def test_role_capacity_and_availability_change_recommendations(self):
+        self.ready.clear()
+        self.resources.update(memory=16384,free=32768)
+        def pick(group,target):
+            data = cfg.execute('probe',group,dict(target=target,ids=[]))
+            return [set(p['ids']) for p in data['presets'] if p['fit']=='recommended']
+        self.assertEqual(pick('logs','home'),[{'alloy','loki','grafana'}])
+        self.assertEqual(pick('logs','brain'),[{'alloy'}])
+        self.assertNotEqual(pick('monitor','home'),pick('monitor','brain'))
+        self.assertNotEqual(pick('notify','mac'),pick('notify','brain'))
+        self.resources['used'] = [3000]
+        self.assertEqual(pick('logs','home'),[{'alloy','loki'}])
+        self.resources['free'] = 8192
+        self.assertEqual(pick('logs','home'),[{'loki'}])
+        self.resources['memory'] = 4096
+        self.assertEqual(pick('logs','home'),[{'alloy'}])
+        self.blocked.add('alloy')
+        self.assertEqual(pick('logs','home'),[{'vector'}])
+        self.online.return_value = False
+        self.assertEqual(pick('logs','home'),[])
+        self.ready.add('vector')
+        self.assertEqual(pick('logs','home'),[{'vector'}])
+        self.assertFalse(self.installs)
+
+    def test_new_retention_space_warning_requires_an_updated_preview(self):
+        body = dict(target='home',ids=['loki','alloy'])
+        token = cfg.execute('plan','logs',body)['token']
+        self.resources['free'] = 4096
+        with self.assertRaises(ValueError):
+            cfg.execute('apply','logs',dict(body,token=token))
+        self.assertFalse(self.installs)
+        plan = cfg.execute('plan','logs',body)
+        self.assertFalse(plan['blocked'])
+        self.assertIn('권장 사양 미달',plan['preview'])
+
+    def test_monitoring_approval_cannot_install_shared_packages_for_logs(self):
+        token = self.request('plan',ids=['loki'])['token']
+        with self.assertRaises(ValueError):
+            cfg.execute('apply','logs',dict(target='home',ids=['loki'],token=token))
+        self.assertFalse(self.installs)
+        self.assertEqual(cfg.summary('logs')[0],'unconfigured')
+
+    def test_log_and_certificate_approvals_are_separate_and_apply_missing_only(self):
+        for group,ids,missing in (('logs',['grafana','alloy','loki'],['alloy','loki']),('cert',['certbot'],['certbot'])):
+            body = dict(target='home',ids=ids)
+            plan = cfg.execute('plan',group,body)
+            self.assertFalse(plan['saved'])
+            cfg.execute('apply',group,dict(body,token=plan['token']))
+            self.assertEqual(self.installs[-1],(['ssh','home'],missing))
+            self.assertEqual(set(cfg.execute('status',group,None)['ids']),set(ids))
+        cfg.execute('reset','logs',dict(target='home',ids=[]))
+        self.assertEqual(cfg.summary('logs')[0],'unconfigured')
+        self.assertEqual(cfg.summary('cert')[2],{'home':['certbot']})
+
+    def test_caddy_secondary_ports_are_filtered_and_rechecked_before_install(self):
+        body = dict(target='home',ids=['caddy'])
+        token = cfg.execute('plan','cert',body)['token']
+        for port in (80,443,2019):
+            self.resources['used'] = [port,9090]
+            report = tr.validate(self.inspect([],['caddy']),['caddy'])
+            self.assertEqual(report['used'],[port])
+            result = cfg.execute('probe','cert',body)
+            choice = next(p for p in result['presets'] if p['ids']==['caddy'])
+            self.assertEqual(choice['fit'],'limited')
+            self.assertIn(str(port),choice['reason'])
+            self.assertTrue(any(p['fit']=='recommended' and 'caddy' not in p['ids'] for p in result['presets']))
+            self.assertNotIn('token',cfg.execute('plan','cert',body))
+            with self.assertRaises(ValueError):
+                cfg.execute('apply','cert',dict(body,token=token))
         self.assertFalse(self.installs)
 
     def test_bad_ssh_payload_and_private_errors(self):

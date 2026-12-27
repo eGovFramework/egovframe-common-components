@@ -103,6 +103,11 @@ def scanner_ready(name):
                 and Path(folder) in binary.resolve().parents)
 
 
+def scanner_identity(name):
+    require(scanner_ready(name),"도구 실행 경로와 권한을 확인하세요.")
+    return ops.digest([identity(name),w.fingerprint(w.BREW.parent/name)])
+
+
 def package(name, remove=False):
     record = ROOT/(name+".json")
     if remove:

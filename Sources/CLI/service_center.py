@@ -12,7 +12,8 @@ import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import ops
-import ops_config
+import baseline
+import environment_choices
 import ops_evidence
 import runtime
 import studio
@@ -316,9 +317,14 @@ def backup(page):
     ram = f'{int(memory)/2**30:.1f} GiB' if memory and memory.isdigit() else '미확인'
     disk = shutil.disk_usage(w.HOME)
     page.row('자원',f'CPU {os.cpu_count()}개 · 1분 평균 부하 {os.getloadavg()[0]:.2f} · 메모리 {ram} · 디스크 여유 {disk.free/2**30:.1f} / {disk.total/2**30:.1f} GiB')
-    for key,title in [('monitor','모니터링'),('notify','알림 채널')]:
-        page.row(title,ops_config.summary(key)[1])
-    page.row('로그 수집',ops_evidence.inspect(['logs'])['logs'][1])
+    labels = baseline.ENVIRONMENTS['public']
+    groups = ['monitor','notify','logs','cert']
+    try:
+        checks = environment_choices.assess('public',groups,labels,None)[0]
+        for key in groups:
+            page.row(labels[key],checks[key][1])
+    except (OSError,ValueError,KeyError,TypeError):
+        page.row('운영 도구 조회 실패','운영환경에서 적용 범위와 저장한 장비 설정을 확인하세요.')
     try:
         page.rows.extend(probe(False))
     except (ValueError,OSError,subprocess.TimeoutExpired):

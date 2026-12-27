@@ -225,7 +225,7 @@ private struct CheckList: View {
         } else if row.category == "environment" {
             switch row.id {
             case "splash","qwen4": Button("구성…") { model.inference = row }
-            case "monitor","notify": Button("구성…") { model.configuring = row }
+            case "monitor","notify","logs","cert": Button("구성…") { model.configuring = row }
             case "muse","dots","duet","antigravity","copilot","nim": Button("연동") { navigate(7,row.id) }
             case "security": Button("보안 점검") { navigate(1,data.profile) }
             case "jdk17","jdk21","gradle": Button("런타임") { navigate(11,data.profile) }
@@ -257,7 +257,7 @@ private struct CheckList: View {
         }
         .disabled(model.busy)
         .sheet(item:$model.inference) { row in InferenceSheet(id:row.id,data:data) }
-        .sheet(item:$model.configuring) { row in OperationsSheet(category:row.id) { model.load() } }
+        .sheet(item:$model.configuring) { row in OperationsSheet(category:row.id) { model.load(force:true) } }
     }
 }
 
@@ -277,7 +277,7 @@ struct EnvironmentTab {
         .init("si",.jars,"eGovFrame JAR","doc.zipper","RTE Spring MyBatis JDBC JPA"),
         .init("si",.database,"데이터베이스","cylinder.split.1x2","DB SQL"),
         .init("si",.containers,"컨테이너","shippingbox.fill","Docker"),
-        .init("public",.services,"서비스","server.rack","백업 보안 모니터링 운영 소통 로그"),
+        .init("public",.services,"서비스","server.rack","백업 보안 모니터링 운영 소통 로그 통합 인증서 관리 Loki Alloy Caddy Certbot"),
         .init("public",.packages,"패키지","shippingbox"),
         .init("public",.runtime,"런타임","terminal","launchctl curl log"),
         .init("public",.database,"데이터베이스","cylinder.split.1x2","DB SQL"),
@@ -332,7 +332,7 @@ struct EnvironmentPanel: View {
     let navigate: (Int,String)->Void
     var body: some View {
         if tab.kind == .jars {
-            JarPanel(refresh:refresh)
+            JarPanel(refresh:refresh) { model.load("si",force:true) }
         } else {
             if tab.needsChecks {
                 Section {
@@ -403,7 +403,17 @@ struct JarPanel: View {
         }
     }
     let refresh:Int
+    let onInstalled: () -> Void
+    private struct Preparation: Decodable, Identifiable {
+        let message: String
+        let token: String?
+        var id: String { token ?? message }
+    }
     @MainActor private final class Inventory: ObservableObject {
+        @Published var plan: Preparation?
+        @Published var busy = false
+        @Published var notice = ""
+        @Published var failure = ""
         @Published var files:[Jar]?
         @Published var error=""
         @Published var search=""
@@ -411,6 +421,34 @@ struct JarPanel: View {
         @Published var retry = 0
     }
     @StateObject private var inventory=Inventory()
+
+    private func prepareMyBatis(token: String? = nil) {
+        guard !inventory.busy else { return }
+        inventory.busy = true
+        inventory.notice = ""
+        inventory.failure = ""
+        let args = ["si","mybatis"] + (token.map { ["apply",$0] } ?? ["preview"])
+        Task {
+            defer { inventory.busy = false }
+            do {
+                let result = try await Task.detached {
+                    try JSONDecoder().decode(Preparation.self, from:queryData("baseline",args))
+                }.value
+                if token != nil {
+                    inventory.notice = result.message
+                    inventory.retry += 1
+                    onInstalled()
+                } else if result.token?.isEmpty == false {
+                    inventory.plan = result
+                } else {
+                    inventory.failure = result.message
+                }
+            } catch {
+                inventory.failure = error.localizedDescription
+                if token != nil { inventory.retry += 1 }
+            }
+        }
+    }
     nonisolated private static func read() async throws -> [Jar] {
         try Task.checkCancellation()
         let data = try queryData("baseline",["si","jars"])
@@ -420,6 +458,9 @@ struct JarPanel: View {
     var body: some View {
         Section("이 Mac · Maven 로컬 저장소") {
             WBNotice("~/.m2/repository에서 JAR 파일과 클래스, 버전을 확인합니다. 미설치는 이 캐시 기준이며 프로젝트 적용·배포 여부는 별도입니다.", symbol: "internaldrive")
+            if inventory.busy { WBLoading("MyBatis 설치 상태 확인 중…") }
+            if !inventory.failure.isEmpty { SecurityWarning(inventory.failure) }
+            if !inventory.notice.isEmpty { WBNotice(inventory.notice) }
             HStack {
                 TextField("라이브러리 또는 파일명 검색",text:$inventory.search).textFieldStyle(.roundedBorder)
                 if let files = inventory.files {
@@ -427,6 +468,10 @@ struct JarPanel: View {
                         .toggleStyle(.checkbox).fixedSize()
                 }
             }
+        }.alert(item:$inventory.plan) { plan in
+            Alert(title:Text("MyBatis를 이 Mac에 준비할까요?"),message:Text(plan.message),
+                  primaryButton:.default(Text("승인하고 설치")) { if let token = plan.token { prepareMyBatis(token:token) } },
+                  secondaryButton:.cancel(Text("취소")))
         }.task(id: [refresh, inventory.retry]) {
             inventory.files=nil; inventory.error=""
             do {
@@ -454,10 +499,17 @@ struct JarPanel: View {
                         HStack {
                             Text(jar.label).bold()
                             Spacer()
+                            if jar.id == "mybatis" && jar.state == "missing" {
+                                Button("MyBatis 설치 미리보기…") { prepareMyBatis() }.disabled(inventory.busy)
+                            }
                             Text(jar.status).foregroundStyle(jar.state == "ready" ? Color.teal : Color.orange)
                         }
                         if !jar.filename.isEmpty { Text(jar.filename).font(.callout.monospaced()).textSelection(.enabled) }
                         Text(jar.detail).font(.caption).foregroundStyle(.secondary)
+                        if jar.id == "embedded" && jar.state == "missing" {
+                            Text("내장 WAS를 쓰는 프로젝트에서만 필요합니다. 별도 Tomcat·Jetty 설치 여부는 실행환경의 WAS 점검에서 확인하세요.")
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        }
                     }
                 }
             }

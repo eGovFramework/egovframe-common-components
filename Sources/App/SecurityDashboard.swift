@@ -316,6 +316,9 @@ struct SecurityReports:View {
                 SecurityWarning(history.error)
                 Button("요약 다시 확인", systemImage: "arrow.clockwise") { history.refresh() }
                     .disabled(history.busy || !history.valid)
+            } else if !history.showingMac && !history.summary.isEmpty {
+                Text("공급망 경고와 탐지는 검사 당시의 기록입니다. 현재 Trivy DB는 보안 → 공급망에서 확인하고, 조치 후 같은 폴더를 다시 검사하세요.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             if !history.showingMac, let saved = history.saved {
                 WBNotice("저장됨 · " + saved.lastPathComponent, symbol: "checkmark.circle", tint: .teal)

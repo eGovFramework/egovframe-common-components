@@ -24,7 +24,7 @@ private struct ServiceSection: View {
         let args: [String]
     }
     enum Settings: String, Identifiable {
-        case monitor, notify
+        case monitor, notify, logs, cert
         var id: String { rawValue }
     }
 
@@ -165,9 +165,11 @@ private struct ServiceSection: View {
                 if busy && checked != nil { ProgressView().controlSize(.small).accessibilityLabel("서비스 처리 중") }
                 if backup {
                     tools
-                    Menu("모니터링") {
+                    Menu("운영 도구") {
                         Button("모니터링 구성…") { settings = .monitor }
                         Button("알림 채널 구성…") { settings = .notify }
+                        Button("로그 통합 구성…") { settings = .logs }
+                        Button("인증서 관리 구성…") { settings = .cert }
                         Divider()
                         Button("활성 상태 보기") { openApp("Activity Monitor") }
                     }.fixedSize()

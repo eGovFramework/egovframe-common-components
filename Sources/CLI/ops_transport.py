@@ -34,7 +34,7 @@ def validate(result,ids):
         require(type(result[key]) is int and 0<=result[key]<2**53,message)
     ports = result['used']
     require(isinstance(ports,list) and all(type(port) is int and 0<port<=65535 for port in ports),message)
-    relevant = {ops_worker.PACKAGES[key][2] for key in ids}
+    relevant = {port for key in ids for port in ops_worker.ports(key)}
     result['used'] = sorted(relevant.intersection(ports))
     tools = result['tools']
     require(isinstance(tools,dict) and set(tools)==set(ids),message)

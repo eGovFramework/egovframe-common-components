@@ -141,6 +141,27 @@ class TargetWorker(unittest.TestCase):
             worker.run(['mattermost'], True)
         self.assertIn('homebrew/cask/mattermost', self.popen.call_args.args[0])
 
+    def test_https_redirect_and_admin_ports_block_install_but_not_existing_caddy(self):
+        resources = self.replace(worker, '_resources')
+        for port in (80, 443, 2019):
+            resources.return_value = dict(memory=8192, free=4096, used=[port])
+            with self.assertRaisesRegex(ValueError, '포트'):
+                worker.run(['caddy'], True)
+        self.make_executable(self.prefix / 'bin/caddy')
+        self.assertEqual(worker.run(['caddy'], True)['tools']['caddy']['state'], 'ready')
+        self.popen.assert_not_called()
+
+    def test_preserves_existing_log_and_certificate_configuration(self):
+        for key, name in (('vector', 'vector/vector.yaml'), ('alloy', 'config.alloy'),
+                          ('certbot', 'letsencrypt/cli.ini'), ('caddy', 'Caddyfile')):
+            path = self.prefix / 'etc' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('private')
+            self.assertEqual(worker.run([key])['tools'][key]['state'], 'blocked')
+            with self.assertRaises(ValueError):
+                worker.run([key], True)
+        self.popen.assert_not_called()
+
     def test_brew_env_override_prevents_automatic_installation(self):
         path = self.home / '.homebrew/brew.env'
         path.parent.mkdir()

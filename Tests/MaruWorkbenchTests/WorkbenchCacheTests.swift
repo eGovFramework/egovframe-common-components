@@ -187,6 +187,16 @@ struct WorkbenchCacheTests {
         #expect(cache.diagnostics.discarded == 1)
     }
 
+    @Test func jarPreparationRefreshesBothLibraryAndExecutionChecks() throws {
+        let cache = WorkbenchCache()
+        let missing = Data("missing".utf8), ready = Data("ready".utf8)
+        for args in [["si"],["si","jars"]] { _ = try cache.read("baseline", args) { missing } }
+        _ = try cache.read("baseline", ["si","mybatis","apply","approval"]) { ready }
+        for args in [["si"],["si","jars"]] {
+            #expect(try cache.read("baseline", args) { ready } == ready)
+        }
+    }
+
     @Test func stateChangingCommandClearsBeforeAndAfter() throws {
         let cache = WorkbenchCache()
         let old = Data("old".utf8), current = Data("current".utf8)

@@ -55,7 +55,8 @@ struct EnvironmentScope: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(profile == "si" ? "실행환경 · 적용 범위" : "운영환경 · 기능별 점검").font(.title2.bold())
-            Text(profile == "si" ? "웹 서비스와 DB는 사용할 때만 필수입니다. 사용하지 않으면 ‘해당 없음’을 고르세요." : "관제·소통 제품은 각 항목의 구성 창에서 관리합니다. 직접 확인은 30일간 유효합니다.")
+            Text(profile == "si" ? "웹 서비스와 DB는 사용할 때만 필수입니다. 사용하지 않으면 ‘해당 없음’을 고르세요." : "운영 도구는 각 항목의 구성 창에서 선택하세요. 로그와 인증서는 자동 감지 시 저장한 장비를 우선하고, 특정 제품을 지정하면 이 Mac만 점검합니다. 직접 확인은 30일간 유효합니다.")
+                .fixedSize(horizontal: false, vertical: true)
             Form {
                 Section {
                     ForEach(settings) { row in
@@ -87,7 +88,7 @@ struct EnvironmentScope: View {
                     }
                 }
             }.formStyle(.grouped).scrollContentBackground(.hidden)
-            Text("자동 감지는 이 Mac의 정보만 사용합니다. 저장해도 제품을 설치하거나 서버에 접속하지 않습니다.")
+            Text("저장하면 로컬 정보와 기존 점검 기록을 다시 읽습니다. 제품을 설치하거나 서버에 접속하지 않습니다.")
                 .font(.callout).foregroundStyle(.secondary)
             if !draft.error.isEmpty { Text(draft.error).foregroundStyle(.orange).textSelection(.enabled) }
             HStack {

@@ -68,9 +68,9 @@ maru project-check "$HOME/Developer/personal/<프로젝트>"
 [비공개 정식 릴리스](https://github.com/leejongyoung/maru-workbench/releases/latest)에서 Apple Silicon용 ZIP과 SHA-256 파일을 같은 폴더에 내려받으세요. 로컬 서명 빌드이며 Apple 공증은 받지 않았습니다. 파일명은 내려받은 버전에 맞추세요.
 
 ```bash
-shasum -a 256 -c MARU-WorkBench-11.19.2-arm64.zip.sha256
-ditto -x -k MARU-WorkBench-11.19.2-arm64.zip .
-cd MARU-WorkBench-11.19.2-arm64
+shasum -a 256 -c MARU-WorkBench-11.20.0-arm64.zip.sha256
+ditto -x -k MARU-WorkBench-11.20.0-arm64.zip .
+cd MARU-WorkBench-11.20.0-arm64
 # 처음 설치하는 경우
 ./install.command --offline
 # 기존 정식판이 있다면 앱을 종료하고 위 설치 명령 대신 아래 명령 사용
@@ -247,9 +247,9 @@ maru studio root
 | --- | --- |
 | 개요 | 마지막 점검 시각, 보호 설정 요약, 기본 인터페이스, 명령어 수 |
 | 환경 기준 점검 | 개발·실행·운영·원격 추론 서버의 필수·조건부 필수·선택, 기능별 제품 선택과 직접 확인, JSON 저장 및 직전 결과 비교 |
-| 실행환경 · 운영환경 | 서비스·패키지·런타임과 이 Mac의 데이터베이스·컨테이너 관리. 실행환경 → eGovFrame JAR에서 Maven 캐시의 파일명과 설치 상태 검색 |
+| 실행환경 · 운영환경 | 서비스·패키지·런타임과 이 Mac의 데이터베이스·컨테이너 관리. **실행환경 → eGovFrame JAR**에서 Maven 캐시를 확인하고 누락된 MyBatis를 미리 본 뒤 승인해 준비합니다. 프로젝트 의존성 선언은 바꾸지 않습니다. |
 | LLM 환경 → 원격 LLM → 원격 SSH 점검 | 추론 엔진 → Splash 구성에서 API 응답 확인. LLM 모델 → 구성에서 모델별 GGUF·이미지 입력·최적화 작업대와 LoRA 관리. MARU Trend는 선택 서비스 |
-| 운영환경 구성 | 모니터링·운영 소통 추천 조합과 장비별 선택, 자원·충돌 점검, 승인한 패키지 설치와 Docker 이미지 준비 |
+| 운영환경 구성 | **운영환경**에서 모니터링·운영 소통·로그 통합·인증서 관리의 **구성**을 엽니다. **대상 점검**으로 자원과 포트·설치 상태를 비교하고 권장 조합 또는 대안을 고릅니다. 선택 저장과 설치 승인은 별개이며 서비스 시작·로그 전송·인증서 발급은 하지 않습니다. |
 | 보안 설정 | 수신 방화벽, SIP, Gatekeeper, FileVault, XProtect 설치 기록 |
 | 백신 검사 | ClamAV 서명 갱신, 다운로드 폴더 수동·정기 검사, 최근 보고서 30건 |
 | 업무 계정 | macOS 인터넷 계정별 서비스 활성 상태와 로컬 건수, 시스템 설정 이동 |
@@ -416,6 +416,7 @@ maru ops backup
 - **관리 → 이 Mac 설정**: 현재값·변경 영향·복원 조건을 확인합니다. [설정과 예약](docs/mac-settings-sprint-plan.md)
 - **관리**: [환경 개요 사용법과 복원 범위](docs/install.md#환경-개요) · [메뉴 이전표와 인수 기준](docs/management-redesign-plan.md) · [검증 기록](specs/006-management/tasks.md)
 - **연결 → WorkBench 기기**: 두 Mac에서 기기 찾기를 열고 확인 번호를 대조한 뒤 양쪽에서 승인합니다. 공유할 스프린트·문서와 방향을 따로 선택하고 지금 동기화를 누르세요. [동기화와 충돌 처리](docs/workbench-sync-plan.md) · [유형과 역할 구분](docs/workbench-device-roles.md)
+- 사이드바 하단의 **연결 수**를 누르면 기기와 공유 설정이 열립니다. 현재 연결된 상대만 세며 일반·연산 서버는 서버로, 복합 기기와 유형을 공유하지 않은 기기는 각각 복합·미분류로 표시합니다. 등록만 한 기기와 SSH 접속 대상은 포함하지 않습니다.
 - **연결 → 외부 서비스**: [선택적 읽기, 캘린더 내보내기, 게시와 연결 해제](docs/sprint-connectors-guide.md)
 
 ## 빠른 시작

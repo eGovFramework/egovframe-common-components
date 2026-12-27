@@ -69,6 +69,31 @@ private struct WBKeyCap: View {
     }
 }
 
+private struct PeerConnectionButton: View {
+    @ObservedObject var sync: PeerSync
+    let open: () -> Void
+
+    var body: some View {
+        let counts = sync.connectionCounts
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: 2) {
+                ViewThatFits(in: .horizontal) {
+                    Text("WorkBench 연결 \(counts.total)대").fixedSize()
+                    Text("WorkBench \(counts.total)대").fixedSize()
+                    Text("연결 \(counts.total)대")
+                }.fontWeight(.semibold)
+                Text(counts.breakdown).font(.caption2).fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.caption).monospacedDigit().multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("WorkBench 기기와 공유 설정 열기 · 현재 연결 \(counts.total)대 · \(counts.breakdown)")
+        .accessibilityLabel("WorkBench 기기 연결 설정")
+        .accessibilityValue("연결 \(counts.total)대 · \(counts.breakdown)")
+    }
+}
+
 struct WorkbenchSidebar: View {
     @ObservedObject var model: Model
     @ObservedObject var portfolio: Portfolio
@@ -226,15 +251,11 @@ struct WorkbenchSidebar: View {
                 }
             }.listStyle(.inset).scrollContentBackground(.hidden)
             Divider()
-            HStack(spacing: 8) {
-                Button { model.navigate(1) } label: {
-                    HStack(spacing: 8) {
-                        if model.busy { ProgressView().controlSize(.small) }
-                        else { Image(systemName: "desktopcomputer").foregroundStyle(.secondary) }
-                        Text(model.summary).lineLimit(2).font(.caption).multilineTextAlignment(.leading)
-                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).help("시스템 보호 설정 · " + model.summary)
-                    .accessibilityLabel("시스템 보호 설정").accessibilityValue(model.summary)
+            HStack(spacing: 2) {
+                PeerConnectionButton(sync: .shared) {
+                    model.peerTab = 0
+                    model.navigate(WorkPage.peers.rawValue)
+                }
                 WBDensityMenu().foregroundStyle(secondaryInk)
                 Button { model.navigate(WorkPage.setup.rawValue) } label: {
                     Label("초기 설정 마법사", systemImage: "slider.horizontal.3")
@@ -244,7 +265,7 @@ struct WorkbenchSidebar: View {
                     Label("설정…",systemImage:"gearshape").labelStyle(.iconOnly)
                         .frame(width: 28, height: 28).contentShape(Rectangle())
                 }.buttonStyle(.plain).foregroundStyle(secondaryInk).help("설정 (⌘,)")
-            }.foregroundStyle(ink).padding(.horizontal, 14).padding(.vertical, density == .dense ? 6 : 10)
+            }.foregroundStyle(ink).padding(.leading, 12).padding(.trailing, 6).padding(.vertical, density == .dense ? 6 : 10)
         }.background(Color(nsColor: .windowBackgroundColor))
             .environment(\.wbDensity, density)
             .navigationSplitViewColumnWidth(min: 188, ideal: 218, max: 280)

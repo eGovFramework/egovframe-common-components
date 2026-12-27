@@ -18,7 +18,7 @@ struct StudioPage {
         StudioPage(key:"fleet",title:"모델 관리",icon:"desktopcomputer",hint:"연결 후 모델을 고르세요. 승인한 질문만 선택한 서버에 보냅니다.",folder:true,input:true,placeholder:"선택한 모델에 보낼 질문"),
         StudioPage(key:"agents",title:"워크트리",icon:"person.2",hint:"신뢰하는 Git 프로젝트에서 작업별 워크트리를 만들고 단계마다 결과와 변경 사항을 검토합니다.",folder:true,input:true,placeholder:"작업 목표 또는 지시 사항"),
         StudioPage(key:"delivery",title:"파일 무결성",icon:"building.columns",hint:"반입할 파일은 전용 폴더에서만 선택하세요.",folder:true,input:true,placeholder:"승인된 SHA-256"),
-        StudioPage(key:"security",title:"공급망",icon:"shield.checkered",hint:"홈이나 디스크 전체가 아닌 승인된 프로젝트 폴더를 선택하세요. 도구 설치와 검사는 각각 승인해야 합니다. 검사는 오프라인으로 실행됩니다.",folder:true),
+        StudioPage(key:"security",title:"공급망",icon:"shield.checkered",hint:"홈이나 디스크 전체가 아닌 승인된 프로젝트 폴더를 선택하세요. 검사 중에는 외부에 연결하지 않습니다. 도구 설치와 Trivy DB 다운로드는 검사와 별도로 승인합니다.",folder:true),
         StudioPage(key:"knowledge",title:"문서 및 산출물",icon:"books.vertical",hint:"README와 docs의 Markdown을 로컬에서 검색합니다. 산출물과 인수인계 자료는 별도 폴더에 저장합니다.",folder:true,input:true,placeholder:"검색어 또는 새 ADR 제목"),
         StudioPage(key:"control",title:"조직 정책 및 감사",icon:"person.badge.shield.checkmark",hint:"등록된 계정으로만 자체 호스팅 서버를 조회합니다. 정책은 다른 승인자가 검토한 뒤 배포합니다.",folder:false,input:true,placeholder:"정책 번호 또는 personal · si · public"),
         StudioPage(key:"tokens",title:"토큰 최적화",icon:"text.magnifyingglass",hint:"도구를 설치한 뒤 에이전트별로 연결하세요. 문서 검색은 프로젝트를 선택하고 인덱스를 만든 뒤 사용합니다.",folder:true,input:true,placeholder:"문서 검색어"),
@@ -38,7 +38,7 @@ private struct StudioResult: Decodable {
         let kind, role: String?
         let alias, status: String?
         let checked: Double?
-        let ready, warning: Bool?
+        let ready, warning, findings: Bool?
         var environment: String? = nil
     }
     struct Model: Decodable, Identifiable {
@@ -211,6 +211,7 @@ private struct RepairDraft {
     }
     private var draft = ""
     private var pending:[String] = []
+    var reviewingDatabase:Bool { page == "security" && pending.count > 2 && pending[2] == "update-trivy-db" }
     private var page = ""
     private var generation = 0
     private var statusTask:Task<Void,Never>?
@@ -432,6 +433,13 @@ private struct RepairDraft {
                             loadFailed = true
                             ManagementRemoteStatus.shared.display([])
                         }
+                    } else if page == "security", args[1] == "apply" {
+                        if let latest = try? await fetch([page,"status"]+options(status:true)) {
+                            guard generation == ticket else { return }
+                            display(latest)
+                        } else {
+                            rows = []; loadFailed = true
+                        }
                     } else if status {
                         rows = []; matrix = []; loadFailed = true
                     }
@@ -608,11 +616,11 @@ private struct StudioContent: View {
             model.cancelStatus()
         }
         .onChange(of:refresh) { _,_ in model.refresh() }
-        .confirmationDialog(mode == "servers" ? "원격 대상 및 영향 확인" : "작업 확인",isPresented:$model.confirming,titleVisibility:.visible) {
+        .confirmationDialog(model.reviewingDatabase ? "Trivy DB 외부 다운로드 확인" : mode == "servers" ? "원격 대상 및 영향 확인" : "작업 확인",isPresented:$model.confirming,titleVisibility:.visible) {
             if let title = model.removalTitle {
                 Button(title,role:.destructive) { model.apply() }
             } else {
-                Button(mode == "servers" ? "승인 및 실행" : "계속") { model.apply() }
+                Button(model.reviewingDatabase ? "DB 다운로드 및 교체 승인" : mode == "servers" ? "승인 및 실행" : "계속") { model.apply() }
                     .disabled(!model.canApply)
             }
             Button("취소",role:.cancel) { model.clearApproval() }
@@ -777,9 +785,12 @@ private struct SupplyRows: View {
                 }
                 rows("tool")
             }.disabled(model.busy)
-            Section("최근 검사 · 모든 프로젝트") {
+            Section("최근 검사 5회 · 모든 프로젝트") {
                 if !model.rows.contains(where: { $0.kind == "history" }) {
                     Text("아직 검사 기록이 없습니다.").foregroundStyle(.secondary)
+                } else {
+                    Text("경고는 검사 당시의 제한, 탐지는 검토할 항목입니다. DB 갱신만으로 해결되지 않습니다. 이전 기록은 기간별 보고서에서 확인하세요.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
                 rows("history")
             }
@@ -805,15 +816,24 @@ private struct SupplyRows: View {
                         Text(row.title).font(.headline)
                         Spacer()
                         if let ready = row.ready {
-                            Label(ready ? "준비됨" : "준비 필요",
+                            Label(ready ? "실행 파일 확인" : "준비 필요",
                                   systemImage:ready ? "checkmark.circle.fill" : "circle.dashed")
                                 .foregroundStyle(ready ? Color.green : Color.secondary).font(.caption)
+                        }
+                    }
+                    HStack {
+                        if let status = row.status {
+                            Label(status,systemImage:row.warning == true ? "exclamationmark.triangle.fill" : "checkmark.circle")
+                                .foregroundStyle(row.warning == true ? Color.orange : Color.teal)
                         } else if row.warning == true {
                             Label("검사 경고",systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange)
                         }
+                        if row.findings == true {
+                            Label("탐지 · 검토 필요",systemImage:"exclamationmark.shield").foregroundStyle(.red)
+                        }
                     }
                     if let role = row.role {
-                        Text(role).foregroundStyle(row.warning == true ? Color.orange : Color.primary)
+                        Text(role).foregroundStyle(.primary)
                             .fixedSize(horizontal:false,vertical:true)
                     }
                     Text(verbatim:row.detail).foregroundStyle(.secondary).textSelection(.enabled)

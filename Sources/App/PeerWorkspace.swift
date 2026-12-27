@@ -69,7 +69,7 @@ struct PeerScrollView<Content: View>: View {
     let projects: [Inventory.Project]
     @ObservedObject var ops: Operations
     let navigate: (Int) -> Void
-    @ViewState private var tab = 0
+    @Binding var tab: Int
 
     var body: some View {
         let count = store.data.peer?.links.values.reduce(0) { $0 + $1.mirrors.count } ?? 0
@@ -115,7 +115,7 @@ struct PeerScrollView<Content: View>: View {
     var body: some View {
         Section("WorkBench 기기") {
             HStack {
-                Label("등록 \(sync.peers.count)대 · 연결 \(sync.connected.count)대 · 충돌 \(sync.conflicts.count)건",systemImage:"desktopcomputer")
+                Label("등록 \(sync.peers.count)대 · 연결 \(sync.connectionCounts.total)대 · 충돌 \(sync.conflicts.count)건",systemImage:"desktopcomputer")
                 Spacer(); Button("기기와 공유 관리") { navigate(WorkPage.peers.rawValue) }
             }
         }

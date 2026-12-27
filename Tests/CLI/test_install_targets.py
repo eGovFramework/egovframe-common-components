@@ -1,6 +1,8 @@
 """Exercise the same status/plan/apply actions as Swift with an isolated brew prefix."""
+from datetime import datetime,timedelta,timezone
 import json
 import os
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -55,6 +57,20 @@ class InstallTargets(unittest.TestCase):
             exe.touch(mode=0o755)
             (self.bin/tool).symlink_to(exe)
 
+    def database(self,cache=None,stale=False):
+        folder = (cache or s.ax_security.cache_dir())/"db"
+        folder.mkdir(parents=True,exist_ok=True)
+        now = datetime.now(timezone.utc)
+        (folder/"trivy.db").write_bytes(b"previous" if stale else b"downloaded")
+        (folder/"metadata.json").write_text(json.dumps(dict(
+            Version=2,UpdatedAt=(now-timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S.123456789Z"),
+            NextUpdate=(now+timedelta(days=-1 if stale else 1)).isoformat())))
+        return folder
+
+    def trivy_row(self,*args):
+        return next(row for row in s.main(["security","status",*args])["rows"]
+                    if row.get("kind")=="tool" and row["title"]==s.ax_security.TOOLS["trivy"])
+
     def test_visible_install_actions(self):
         for page in ("security","java","database","containers"):
             for name in s.PACKAGES[page]:
@@ -76,6 +92,8 @@ class InstallTargets(unittest.TestCase):
                         self.assertTrue(s.owns(name))
                         if page == "security":
                             self.assertTrue(s.scanner_ready(name))
+                            if name=="trivy":
+                                self.database()
                             panel = s.Page(page,self.root)
                             s.ax_security.panel(panel)
                             self.assertIn("scan-"+name,panel.actions)
@@ -90,12 +108,151 @@ class InstallTargets(unittest.TestCase):
         target = ["--folder",str(project)]
         with self.assertRaises(ValueError):
             actions("--folder",str(self.root))
+        self.assertNotIn("scan-trivy",actions(*target))
+        self.assertIn("DB 없음",self.trivy_row()["status"])
+        self.database()
         self.assertNotIn("scan-trivy",actions())
         self.assertIn("scan-trivy",actions(*target))
         plan = s.main(["security","plan","scan-trivy",*target])
         self.assertIn("로컬 DB",plan["message"])
         (self.bin/"trivy").unlink()
         self.assertNotIn("scan-trivy",actions(*target))
+
+    def test_db_status_and_approval_are_local_and_bound_to_policy_and_files(self):
+        self.brew("install","--formula","trivy")
+        db = self.database(stale=True)
+        action = "update-trivy-db"
+        def actions():
+            return {button["id"] for button in self.trivy_row()["buttons"]}
+        with patch.object(subprocess,"run") as run:
+            self.assertNotIn(action,actions())
+            self.assertTrue(self.trivy_row()["warning"])
+            self.assertIn("갱신 필요",self.trivy_row()["status"])
+            for profile,valid,github in (("si",True,True),("personal",False,True),("personal",True,False)):
+                s.network.read_profile.return_value = profile,dict(valid=valid,github=github)
+                with self.assertRaises(ValueError):
+                    s.main(["security","plan",action])
+            s.network.read_profile.return_value = "personal",dict(valid=True,github=True)
+            plan = s.main(["security","plan",action])
+            self.assertIn("ghcr.io",plan["message"])
+            self.assertIn("프로젝트를 검사하거나 전송하지 않습니다",plan["message"])
+            with self.assertRaises(ValueError):
+                s.main(["security","apply",action,"invalid"])
+            fleet = self.root/".config/maru/fleet.json"
+            fleet.parent.mkdir(parents=True)
+            fleet.write_text(json.dumps(dict(offline=True,devices=[dict(id="local",role="home")])))
+            with self.assertRaises(ValueError):
+                s.main(["security","apply",action,plan["token"]])
+            fleet.unlink()
+            (db/"trivy.db").write_bytes(b"other")
+            with self.assertRaises(ValueError):
+                s.main(["security","apply",action,plan["token"]])
+            (db/"metadata.json").write_text('{"private":"neverprint"}')
+            row = self.trivy_row()
+            self.assertIn("미확인",row["status"])
+            self.assertNotIn("neverprint",str(row))
+            self.assertIn(action,actions())
+            (db/"trivy.db").unlink()
+            (db/"trivy.db").symlink_to(db/"metadata.json")
+            self.assertNotIn(action,actions())
+            run.assert_not_called()
+
+    def test_db_only_exchange_and_rollback(self):
+        self.brew("install","--formula","trivy")
+        s.network.read_profile.return_value = "personal",dict(valid=True,github=True)
+        db = self.database(stale=True)
+        old = (db/"metadata.json").read_bytes()
+        action = "update-trivy-db"
+        plan = s.main(["security","plan",action])
+        apply = ["security","apply",action,plan["token"]]
+        def download(args,**kwargs):
+            self.assertIn("--download-db-only",args)
+            self.assertNotIn("--offline-scan",args)
+            self.assertNotIn("--skip-db-update",args)
+            temp = args[args.index("--cache-dir")+1]
+            self.assertNotEqual(temp,db.parent)
+            self.assertEqual(kwargs["env"]["HOME"],str(temp))
+            self.assertEqual(kwargs["cwd"],temp)
+            self.database(temp)
+            return subprocess.CompletedProcess(args,0)
+        def corrupt(source,target,replace):
+            original(source,target,replace)
+            if target==db:
+                (db/"metadata.json").write_text("{}")
+        original = s.ax_security.exchange
+        for failure in (subprocess.TimeoutExpired("neverprint",360),subprocess.CompletedProcess([],1,stderr=b"neverprint")):
+            with patch.object(subprocess,"run",side_effect=[failure]),self.assertRaises(ValueError) as error:
+                s.main(apply)
+            self.assertNotIn("neverprint",str(error.exception))
+            self.assertEqual((db/"metadata.json").read_bytes(),old)
+        with patch.object(subprocess,"run",side_effect=download):
+            with patch.object(s.ax_security,"exchange",side_effect=corrupt),self.assertRaisesRegex(ValueError,"복구했습니다"):
+                s.main(apply)
+            self.assertEqual((db/"metadata.json").read_bytes(),old)
+            result = s.main(apply)
+        self.assertIn("재확인 완료",result["message"])
+        self.assertEqual((db/"trivy.db").read_bytes(),b"downloaded")
+        self.assertFalse(self.trivy_row()["warning"])
+        self.assertNotIn(action,str(self.trivy_row()))
+        self.assertEqual(list(db.parent.iterdir()),[db])
+
+    def test_stale_scan_is_offline_and_summarizes_warnings_without_raw_text(self):
+        self.brew("install","--formula","trivy")
+        self.database(stale=True)
+        project = self.root/"project"
+        project.mkdir()
+        target = ["--folder",str(project)]
+        plan = s.main(["security","plan","scan-trivy",*target])
+        self.assertIn("기한이 지난",plan["message"])
+        def scan(args,**kwargs):
+            for flag in ("--offline-scan","--skip-db-update","--skip-java-db-update","--disable-telemetry"):
+                self.assertIn(flag,args)
+            self.assertNotIn("--download-db-only",args)
+            args[args.index("--output")+1].write_text(json.dumps(
+                dict(SchemaVersion=2,Results=[dict(Vulnerabilities=[{"Title":"neverprint"}])])))
+            return subprocess.CompletedProcess(args,0,stderr=b"WARN failed to parse lockfile neverprint\nWARN [pom] neverprint")
+        with patch.object(subprocess,"run",side_effect=scan):
+            result = s.main(["security","apply","scan-trivy",plan["token"],*target])
+        entry = next(s.ax_security.ROOT.glob("*.summary")).read_text()
+        self.assertNotIn("neverprint",entry+str(result))
+        self.assertEqual(json.loads(entry)["reasons"],["db_due","dependencies","java"])
+        self.database()
+        rows = s.main(["security","status"])["rows"]
+        row = next(item for item in rows if item.get("kind")=="history")
+        self.assertTrue(row["warning"] and row["findings"])
+        self.assertIn("탐지 1건",row["detail"])
+        self.assertIn("조치 여부 미확인",row["detail"])
+        self.assertFalse(self.trivy_row()["warning"])
+
+    def test_gitleaks_follow_up_is_not_a_retroactive_resolution(self):
+        self.brew("install","--formula","gitleaks")
+        project = self.root/"project"
+        project.mkdir()
+        target = ["--folder",str(project)]
+        def scan(args,**kwargs):
+            args[args.index("--report-path")+1].write_text(json.dumps([{"Secret":"neverprint"}]*24))
+            return subprocess.CompletedProcess(args,1,stderr=b"1:30PM WRN leaks found: 24")
+        with patch.object(subprocess,"run",side_effect=scan):
+            plan = s.main(["security","plan","scan-gitleaks",*target])
+            result = s.main(["security","apply","scan-gitleaks",plan["token"],*target])
+        self.assertIn("폐기",result["message"])
+        self.assertNotIn("neverprint",str(result))
+        root = s.ax_security.ROOT
+        first = json.loads(next(root.glob("*.summary")).read_text())
+        self.assertNotIn("neverprint",str(first))
+        latest = dict(first,count=0)
+        (root/"z.summary").write_text(json.dumps(dict(latest,project="000000000000")))
+        def history():
+            rows = s.main(["security","status"])["rows"]
+            return next(row for row in rows if row.get("findings"))
+        self.assertNotIn("이후 같은 경로",history()["detail"])
+        (root/"z.summary").write_text(json.dumps(latest))
+        prior = history()
+        self.assertFalse(prior["warning"])
+        self.assertIn("탐지 24건",prior["detail"])
+        self.assertIn("이후 같은 경로",prior["detail"])
+        self.assertIn("탐지 0건",prior["detail"])
+        self.assertIn("해결 여부는 별도 확인",prior["detail"])
 
     def test_supply_history_distinguishes_inventory_and_partial_scan(self):
         root = s.ax_security.ROOT

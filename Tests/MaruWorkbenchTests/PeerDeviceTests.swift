@@ -3,6 +3,21 @@ import Testing
 @testable import MaruWorkbench
 
 struct PeerDeviceTests {
+    @Test func countsOnlyLiveTrustedDevicesOnceRegardlessOfRolesOrMissingProfiles() {
+        let devices = [
+            PeerDevice(id:"client",profile:PeerProfile(category:.client,roles:[.service])),
+            PeerDevice(id:"server",profile:PeerProfile(category:.server)),
+            PeerDevice(id:"compute",profile:PeerProfile(category:.compute,roles:[.inference,.build])),
+            PeerDevice(id:"mixed",profile:PeerProfile(category:.hybrid)),
+            PeerDevice(id:"private"), PeerDevice(id:"offline"), PeerDevice(id:"paused",paused:true)
+        ]
+        let links = Dictionary(uniqueKeysWithValues:devices.map { ($0.id,PeerLink(device:$0)) })
+        let counts = PeerConnectionCounts(links:links,connected:["client","server","compute","mixed","private","paused","revoked"])
+        #expect(counts.total == 5)
+        #expect(counts.clients == 1 && counts.servers == 2)
+        #expect(counts.hybrid == 1 && counts.unclassified == 1)
+    }
+
     @Test func searchesAcrossLocalAliasRemoteNameRolesAndMemoWithoutConflatingMatchingDevices() {
         let profile = PeerProfile(name: "Studio", category: .compute, roles: [.inference, .build], tags: ["팀 A", "야간"], memo: "연구실")
         let first = PeerDevice(id: "first", nickname: "주 서버", profile: profile)

@@ -155,6 +155,8 @@ class Security(unittest.TestCase):
             custom=a.summary_between(old,old)
             self.assertEqual(custom["warnings"],1)
             self.assertIn("경고 포함 검사 1회",a.markdown(custom))
+            self.assertIn("원인 미기록",a.markdown(custom))
+            self.assertIn("조치 여부 미확인",a.markdown(custom))
             for start,end in [(today,old),(today,today+a.timedelta(days=1))]:
                 with self.assertRaises(ValueError):
                     a.summary_between(start,end)

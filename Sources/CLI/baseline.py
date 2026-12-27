@@ -342,6 +342,13 @@ def main(args):
     if args == ["si","jars"]:
         import egov_checks
         return egov_checks.jar_inventory()
+    if args[:2] == ["si","mybatis"]:
+        import egov_checks
+        if args[2:] == ["preview"]:
+            return egov_checks.prepare_mybatis()
+        require(len(args)==4 and args[2]=="apply" and args[3],"MyBatis 설치 계획을 먼저 확인하세요.")
+        with w.package_change():
+            return egov_checks.prepare_mybatis(args[3])
     if len(args)==2 and args[1]=="scope":
         import environment_choices
         require(args[0] in ("si","public"),"제품 설정 대상이 아닙니다.")
@@ -357,7 +364,7 @@ def main(args):
     probe = args[:2]==["llm","probe"]
     if probe:
         args = args[:1]+args[2:]
-    require(len(args)==1 or (len(args)==3 and args[1]=="export"),"maru baseline personal|si|public|llm history | [probe] [export TOKEN]")
+    require(len(args)==1 or (len(args)==3 and args[1]=="export"),"maru baseline personal|si|public|llm history | [probe] [export TOKEN] · si jars | si mybatis preview | si mybatis apply TOKEN")
     data = environment(args[0],probe)
     if len(args)==3 and args[0]=="llm":
         require(data["probed"],data.get("notice","원격 추론 서버 연결을 확인하세요."))

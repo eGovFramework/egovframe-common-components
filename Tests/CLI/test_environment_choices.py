@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import baseline
 import environment_choices as scope
+import ops_config as cfg
 
 
 class EnvironmentScope(unittest.TestCase):
@@ -14,6 +15,12 @@ class EnvironmentScope(unittest.TestCase):
         patcher=patch.object(scope,'ROOT',Path(tmp.name).resolve()/'environment')
         patcher.start()
         self.addCleanup(patcher.stop)
+        choices=patch.object(cfg,'ROOT',scope.ROOT.parent/'choices')
+        choices.start()
+        self.addCleanup(choices.stop)
+        paths=patch.object(scope.ops_evidence,'BIN',(scope.ROOT.parent/'bin',))
+        paths.start()
+        self.addCleanup(paths.stop)
 
     def test_cached_scope_cannot_overwrite_newer_confirmation(self):
         import io
@@ -55,6 +62,44 @@ class EnvironmentScope(unittest.TestCase):
         with patch('ops_config.summary',return_value=('ready','패키지 있음',{'home':['grafana']})):
             checks,*_=scope.assess('public',['monitor'],baseline.ENVIRONMENTS['public'],None)
             self.assertEqual(checks['monitor'][0],'unknown')
+
+    def test_operations_subset_uses_only_local_evidence_without_configuration(self):
+        choices=dict(scope.defaults('public'),backup='external')
+        scope.save('public',dict(choices=choices,confirm=['backup']))
+        ids=['monitor','notify','logs','cert']
+        with patch.object(cfg.transport,'command') as remote,patch.object(scope.ops_evidence,'_local',return_value=b'loki\ncaddy\n'):
+            checks,*_=scope.assess('public',ids,baseline.ENVIRONMENTS['public'],None)
+        remote.assert_not_called()
+        self.assertEqual(set(checks),set(ids))
+        self.assertEqual(checks['monitor'][0],'unconfigured')
+        self.assertIn('Loki',checks['logs'][1])
+        self.assertIn('Caddy',checks['cert'][1])
+
+    def test_saved_remote_choices_take_precedence_only_in_auto_mode(self):
+        with patch.object(cfg.transport,'network_allowed',return_value=False):
+            for key,tool in (('logs','alloy'),('cert','certbot')):
+                cfg.execute('save',key,dict(target='brain',ids=[tool]))
+        labels=baseline.ENVIRONMENTS['public']
+        with patch.object(cfg.transport,'command') as remote,patch.object(scope.ops_evidence,'_local',return_value=b'loki\ncaddy\n') as local:
+            checks,_,revision,_=scope.assess('public',['logs','cert'],labels,None)
+            self.assertEqual(checks['logs'][0],'unknown')
+            self.assertIn('alloy',checks['logs'][1])
+            self.assertIn('certbot',checks['cert'][1])
+            self.assertIn({'brain':['alloy']},revision)
+            local.assert_not_called()
+            choices=dict(scope.defaults('public'),logs='loki',cert='caddy')
+            scope.save('public',dict(choices=choices,confirm=[]))
+            checks,*_=scope.assess('public',['logs','cert'],labels,None)
+            self.assertIn('Loki',checks['logs'][1])
+            self.assertIn('Caddy',checks['cert'][1])
+            remote.assert_not_called()
+
+    def test_log_and_certificate_packages_do_not_prove_operation(self):
+        with patch.object(cfg,'summary',return_value=('ready','설치됨',{'home':['tool']})):
+            checks,*_=scope.assess('public',['logs','cert'],baseline.ENVIRONMENTS['public'],None)
+        for key in checks:
+            self.assertEqual(checks[key][0],'unknown')
+            self.assertIn('별도 확인',checks[key][1])
 
     def test_conditional_product_and_cross_group_rejection(self):
         choices=dict(scope.defaults('si'),database='external',was='skip')

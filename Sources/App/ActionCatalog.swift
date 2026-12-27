@@ -300,8 +300,8 @@ enum ActionCatalog {
         add(WorkPage.accessPolicy.rawValue, "접근 정책(IP·국가 차단)", .change, "IP·CIDR·국가 허용·차단 규칙",
             "규칙을 바꾸면 해당 환경의 접속 허용·차단에 영향을 줍니다. ‘격리 접근 정책 · 단일 시험 환경’ 구역이 있어 적용 대상이 시험 환경으로 한정될 수 있습니다. " + unknownDiff,
             "접근정책 cidr 국가차단 ip차단 차단+국가 차단+ip 아이피")
-        add(23, "공급망 점검", .read, "SBOM·시크릿·취약점 검사 결과",
-            "프로젝트 의존성과 비밀키 노출 검사 결과를 읽습니다.", "공급망 sbom syft gitleaks trivy 시크릿")
+        add(23, "공급망 점검", .mixed, "SBOM·시크릿·취약점 검사 결과",
+            "오프라인 검사와 취약점 DB 다운로드는 별도로 승인합니다.", "공급망 sbom syft gitleaks trivy 시크릿 취약점DB 갱신")
         add(25, "조직 정책·감사", .read, "조직 정책 서버 조회(관리자 토큰 필요)",
             "‘정책 서버 조회’ 항목이 있습니다. 조직에 등록한 Mac에서만 쓰며, 관리자에게 받은 토큰 파일이 있어야 조회할 수 있습니다.",
             "조직정책 정책서버 조직+감사")
@@ -422,8 +422,12 @@ enum ActionCatalog {
             "백업 목록은 읽고, 복구는 서비스를 바꿉니다. " + unknownDiff, "백업 복구 롤백 backup restore")
         add(WorkPage.services.rawValue, "서비스 시작·중지", .change, "개발환경 서비스",
             "서비스 제어는 화면에서 확인한 뒤 실행합니다.", "서비스+시작 서비스+중지")
-        add(WorkPage.jars.rawValue, "eGovFrame JAR", .read, "JAR 목록",
-            "목록을 읽습니다.", "jar egovframe")
+        add(WorkPage.jars.rawValue, "eGovFrame JAR", .mixed, "Maven 캐시와 MyBatis 설치",
+            "캐시를 확인하고 별도 승인 후 누락된 MyBatis를 추가합니다.", "jar egovframe mybatis 마이바티스")
+        add(35, "로그 통합 구성", .change, "로그 저장·수집 도구",
+            "대상 사양과 수집 범위를 검토합니다. 설치에는 별도 승인이 필요합니다.", "로그통합 loki alloy 수집기")
+        add(35, "인증서 관리 구성", .change, "HTTPS 인증서 관리 도구",
+            "설치할 도구만 검토합니다. 인증서를 발급하거나 갱신하지 않습니다.", "인증서관리 caddy certbot https")
         add(WorkPage.macPreferences.rawValue, "이 Mac 설정", .change, "Finder·Dock·스크린샷 등 시스템 설정",
             "설정 변경 전 값을 화면에서 확인합니다.", "finder 확장자 숨김파일 dock 스크린샷 잠자기 전체디스크 손쉬운사용 프리셋")
         add(WorkPage.management.rawValue, "환경 개요", .read, "최근 변경과 복구 기록",

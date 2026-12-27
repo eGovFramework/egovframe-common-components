@@ -1,3 +1,5 @@
+import hashlib
+from io import BytesIO
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -5,6 +7,90 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import egov_checks as egov
+
+
+class MyBatisPreparation(unittest.TestCase):
+    def setUp(self):
+        sandbox = TemporaryDirectory()
+        self.addCleanup(sandbox.cleanup)
+        self.home = Path(sandbox.name)
+        self.target = self.home/'.m2/repository/org/mybatis/mybatis/3.5.19/mybatis-3.5.19.jar'
+        jar = BytesIO()
+        with ZipFile(jar, 'w') as archive:
+            archive.writestr('org/apache/ibatis/session/SqlSession.class', b'fixture')
+        self.data = jar.getvalue()
+        env = patch.multiple(egov, HOME=self.home, _MYBATIS_BYTES=len(self.data),
+                             _MYBATIS_SHA256=hashlib.sha256(self.data).hexdigest())
+        online = patch.object(egov.local_ai, 'require_online')
+        https = patch.object(egov, 'HTTPSConnection')
+        env.start()
+        self.online = online.start()
+        self.https = https.start()
+        for ctx in (env, online, https):
+            self.addCleanup(ctx.stop)
+        self.response = self.https.return_value.getresponse.return_value.__enter__.return_value
+        self.response.status = 200
+        self.response.read.return_value = self.data
+
+    def test_preview_is_local_and_only_an_approved_binary_becomes_ready(self):
+        plan = egov.prepare_mybatis()
+        self.assertIn('https://repo.maven.apache.org/maven2/org/mybatis/mybatis/3.5.19/mybatis-3.5.19.jar',
+                      plan['message'])
+        with self.assertRaises(ValueError):
+            egov.prepare_mybatis('wrong')
+        self.https.assert_not_called()
+        self.assertFalse((self.home/'.m2').exists())
+        egov.prepare_mybatis(plan['token'])
+        self.assertEqual(self.target.read_bytes(), self.data)
+        self.assertEqual(egov.inspect(['mybatis'], None)['mybatis'][0], 'ready')
+        row = next(row for row in egov.jar_inventory() if row['label'] == 'MyBatis')
+        self.assertEqual((row['filename'], row['version'], row['state']), (self.target.name, '3.5.19', 'ready'))
+        with self.assertRaises(ValueError):
+            egov.prepare_mybatis(plan['token'])
+        self.assertEqual(list(self.target.parent.iterdir()), [self.target])
+
+    def test_offline_profile_and_redirect_or_corruption_do_not_publish(self):
+        token = egov.prepare_mybatis()['token']
+        self.online.side_effect = ValueError('오프라인')
+        with self.assertRaisesRegex(ValueError, '오프라인'):
+            egov.prepare_mybatis(token)
+        self.https.assert_not_called()
+        self.online.side_effect = None
+        for status, body in [(302, self.data), (200, self.data[:-1]), (200, b'X'+self.data[1:])]:
+            self.response.status = status
+            self.response.read.return_value = body
+            with self.assertRaises(ValueError):
+                egov.prepare_mybatis(token)
+            self.assertFalse(self.target.exists())
+
+    def test_redirected_or_changed_cache_invalidates_confirmation(self):
+        token = egov.prepare_mybatis()['token']
+        cache = self.home/'.m2'
+        cache.mkdir()
+        with self.assertRaises(ValueError):
+            egov.prepare_mybatis(token)
+        (cache/'repository').symlink_to(self.home)
+        with self.assertRaises(ValueError):
+            egov.prepare_mybatis()
+        self.https.assert_not_called()
+
+    def test_existing_versions_and_concurrent_download_are_not_replaced(self):
+        self.target.parent.mkdir(parents=True)
+        previous = self.target.parent.parent/'3.5.18/mybatis-3.5.18.jar'
+        previous.parent.mkdir()
+        previous.write_bytes(self.data)
+        token = egov.prepare_mybatis()['token']
+
+        def concurrent_download(limit):
+            self.target.write_bytes(b'other writer')
+            return self.data
+
+        self.response.read.side_effect = concurrent_download
+        with self.assertRaises(ValueError):
+            egov.prepare_mybatis(token)
+        self.assertEqual(self.target.read_bytes(), b'other writer')
+        self.assertEqual(previous.read_bytes(), self.data)
+        self.assertEqual(list(self.target.parent.iterdir()), [self.target])
 
 
 class EgovChecks(unittest.TestCase):

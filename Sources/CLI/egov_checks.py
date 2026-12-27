@@ -1,9 +1,18 @@
-"""Read-only eGovFrame 5.0 inventory; never start a tool or probe a service."""
+"""Read-only eGovFrame inventory and explicitly approved Maven cache preparation."""
+from contextlib import closing
+import hashlib
+from http.client import HTTPException, HTTPSConnection
+import os
 from pathlib import Path
 import re
+import stat
+import uuid
 from zipfile import BadZipFile, ZipFile
 
+import local_ai
+import ops
 import runtime_checks as runtime
+from workbench import require
 
 HOME = Path.home()
 BREW = Path('/opt/homebrew')
@@ -93,6 +102,109 @@ def _has_class(jar, name):
             return CLASSES[name]+'.class' in archive.NameToInfo
     except (BadZipFile, UnicodeError, OSError):
         return False
+
+
+_MYBATIS_VERSION = '3.5.19'
+_MYBATIS_JAR = Path('org/mybatis/mybatis')/_MYBATIS_VERSION/f'mybatis-{_MYBATIS_VERSION}.jar'
+_CENTRAL = 'repo.maven.apache.org'
+# Maven Central mybatis-3.5.19.jar.sha256, verified against the release binary.
+_MYBATIS_SHA256 = '93eea616ae355751bd5fbabb57f0732713fbe79f3196f33c51a0aeeb4255862a'
+_MYBATIS_BYTES = 1819063
+
+
+def _mybatis_download():
+    try:
+        # No redirects, Maven plugins, shell commands or user-supplied repositories.
+        with closing(HTTPSConnection(_CENTRAL, timeout=20)) as client:
+            client.request('GET', '/maven2/'+str(_MYBATIS_JAR))
+            with client.getresponse() as response:
+                require(response.status == 200, 'Maven Central에서 MyBatis JAR을 받지 못했습니다.')
+                data = response.read(_MYBATIS_BYTES+1)
+    except (OSError, HTTPException):
+        raise ValueError('Maven Central 연결 실패 · 네트워크와 인증서를 확인하세요.') from None
+    require(len(data) == _MYBATIS_BYTES and hashlib.sha256(data).hexdigest() == _MYBATIS_SHA256,
+            'MyBatis JAR 크기 또는 SHA-256 불일치 · 저장하지 않았습니다.')
+    return data
+
+
+def _cache_identity(info):
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022,
+            'Maven 캐시 폴더의 소유자·쓰기 권한·심볼릭 링크를 확인하세요.')
+    return info.st_dev, info.st_ino
+
+
+def _publish_mybatis(target, parents, data):
+    # Anchor each operation to an open directory. A new path component since
+    # confirmation, even a dangling symlink, must never redirect the write.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(HOME, flags)
+    try:
+        require(_cache_identity(os.fstat(directory)) == parents[0], '홈 폴더가 변경되었습니다.')
+        for index, part in enumerate(target.parent.parts, 1):
+            if index >= len(parents):
+                os.mkdir(part, 0o700, dir_fd=directory)
+            child = os.open(part, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+            identity = _cache_identity(os.fstat(directory))
+            require(identity[0] == parents[0][0] and (index >= len(parents) or parents[index] == identity),
+                    'Maven 캐시가 변경되었습니다. 다시 확인하세요.')
+        temp = '.maru-'+uuid.uuid4().hex
+        fd = os.open(temp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, 'w+b') as stream:
+                stream.write(data)
+                stream.flush()
+                require(_has_class(stream, 'mybatis'), 'MyBatis JAR 필수 클래스 확인 실패')
+                require(os.path.samestat(os.fstat(directory), (HOME/target.parent).lstat()) and
+                        os.path.samestat(os.fstat(fd), os.stat(temp, dir_fd=directory, follow_symlinks=False)),
+                        'Maven 캐시 경로가 변경되었습니다.')
+                # Publish the complete binary atomically, never replace an existing JAR.
+                os.link(temp, target.name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        finally:
+            os.unlink(temp, dir_fd=directory)
+    finally:
+        os.close(directory)
+
+
+def _cache_parents(target):
+    directory = HOME
+    parents = [_cache_identity(HOME.lstat())]
+    for part in target.parent.parts:
+        try:
+            identity = _cache_identity((directory/part).lstat())
+        except FileNotFoundError:
+            break
+        require(identity[0] == parents[0][0], '홈 폴더와 같은 볼륨의 Maven 캐시만 지원합니다.')
+        parents.append(identity)
+        directory /= part
+    require(os.access(directory, os.W_OK | os.X_OK), 'Maven 캐시 폴더의 쓰기 권한을 확인하세요.')
+    require(not os.path.lexists(HOME/target), '같은 버전의 파일이 이미 있습니다. 기존 파일을 유지합니다.')
+    return parents
+
+
+def prepare_mybatis(token=None):
+    target = Path('.m2/repository')/_MYBATIS_JAR
+    local_ai.require_online()
+    try:
+        parents = _cache_parents(target)
+    except OSError:
+        raise ValueError('Maven 캐시 경로·접근 권한을 확인하세요.') from None
+    url = f'https://{_CENTRAL}/maven2/{_MYBATIS_JAR}'
+    proof = ops.digest([url, _MYBATIS_SHA256, str(HOME/target), parents])
+    if token is None:
+        return dict(token=proof, message='\n'.join((
+            f'MyBatis {_MYBATIS_VERSION} · Maven Central에서 JAR 한 개 다운로드',
+            url, f'SHA-256: {_MYBATIS_SHA256}', f'저장: ~/{target}',
+            '기존 버전은 유지합니다. 프로젝트 의존성·설정은 변경하지 않으며 실행하거나 배포하지 않습니다.')))
+    require(token == proof, 'Maven 캐시가 변경되었습니다. 다시 확인하세요.')
+    data = _mybatis_download()
+    try:
+        _publish_mybatis(target, parents, data)
+    except OSError:
+        raise ValueError('MyBatis 저장 실패 · Maven 캐시 경로·권한과 기존 파일을 확인하세요.') from None
+    require(_has_class(HOME/target, 'mybatis'), '저장한 MyBatis JAR을 다시 확인하세요.')
+    return dict(message=f'MyBatis {_MYBATIS_VERSION} · Maven 캐시 준비 완료 · 구동 미확인')
 
 
 def _versions(key):

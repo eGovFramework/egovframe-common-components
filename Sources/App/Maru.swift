@@ -92,6 +92,7 @@ func runCommand(_ p:Process,_ command:String,_ extra:[String],input:String?,prog
     private(set) var repository:String?
     @Published var remoteHost = "github.com"
     @Published var studioRefresh = 0
+    @Published var peerTab = 0
     @Published var diagnostics: NetworkState?
     @Published var palette = false
     @Published var cursor = 0
@@ -714,7 +715,7 @@ struct Board:View {
             RenewalWorkspace(page:page, sprint:sprint, project:m.projectPath)
                 .id(page).environment(\.workbenchRefresh,m.studioRefresh)
         } else if selected == WorkPage.peers.rawValue {
-            PeerWorkspace(sync:PeerSync.shared,store:sprint,projects:portfolio.snapshot?.projects ?? [],ops:ops,navigate:jump)
+            PeerWorkspace(sync:PeerSync.shared,store:sprint,projects:portfolio.snapshot?.projects ?? [],ops:ops,navigate:jump,tab:$m.peerTab)
         } else if selected == 18 || ProjectSection.contains(selected) {
             projectContent
         } else {

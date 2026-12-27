@@ -15,6 +15,11 @@ import SwiftUI
                 HStack { status.fixedSize(); Spacer(); buttons }
                 VStack(alignment: .leading, spacing: 10) { status; buttons }
             }
+            let counts = sync.connectionCounts
+            Text("현재 연결 \(counts.total)대 · \(counts.breakdown)").monospacedDigit()
+            if counts.unclassified > 0 {
+                Text("기기 유형을 공유하지 않은 연결은 미분류로 표시합니다.").font(.caption).foregroundStyle(.secondary)
+            }
             Toggle("앱 시작 시 등록 기기 자동 연결", isOn: Binding(get: { sync.reconnect }, set: { sync.setReconnect($0) }))
             Text("양쪽에서 켜면 같은 네트워크에서 일시 정지하지 않은 기기와 다시 연결합니다. 새 기기는 직접 승인해야 합니다.")
                 .font(.caption).foregroundStyle(.secondary)

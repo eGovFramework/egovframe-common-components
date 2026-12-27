@@ -60,10 +60,10 @@ class OperationsEvidence(unittest.TestCase):
         for key, binaries in {
             'backup': {'restic': 'restic', 'borg': 'borg'},
             'security': {'clamav': 'clamscan'},
-            'logs': {'loki': 'loki', 'elastic': 'filebeat', 'fluent-bit': 'fluent-bit'},
+            'logs': {'loki': 'loki', 'elastic': 'filebeat', 'fluent-bit': 'fluent-bit', 'vector': 'vector'},
             'remote': {'ssh': 'ssh', 'tailscale': 'tailscale', 'wireguard': 'wg'},
             'deploy': {'github-actions': 'gh', 'jenkins': 'jenkins-lts', 'argo': 'argocd'},
-            'cert': {'certbot': 'certbot', 'caddy': 'caddy', 'acme': 'acme.sh'},
+            'cert': {'certbot': 'certbot', 'caddy': 'caddy', 'acme': 'acme.sh', 'lego': 'lego'},
         }.items():
             for product, name in binaries.items():
                 with self.subTest(product=product):
@@ -94,6 +94,17 @@ class OperationsEvidence(unittest.TestCase):
         self.assertNotIn('example.invalid', str(rows))
         self.assertEqual(self.check('backup', 'restic')[0], 'unknown')
         self.assertEqual(self.check('logs', 'loki')[0], 'missing')
+
+    def test_alloy_analyzer_does_not_count_as_a_log_collector(self):
+        self.names = b'alloy\n'
+        self.executable('alloy')
+        self.assertEqual(self.check('logs', 'alloy')[0], 'unknown')
+        (self.bin/'alloy').unlink()
+        self.executable('grafana-alloy/bin/alloy')
+        (self.bin/'alloy').symlink_to('grafana-alloy/bin/alloy')
+        state,detail = self.check('logs', 'alloy')
+        self.assertEqual(state, 'ready')
+        self.assertIn('전송 미확인', detail)
 
     def test_time_machine_needs_enabled_setting_and_registered_target(self):
         self.executable('tmutil')

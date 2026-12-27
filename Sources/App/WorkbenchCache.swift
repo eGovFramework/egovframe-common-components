@@ -102,7 +102,7 @@ final class WorkbenchCache: @unchecked Sendable {
         switch cmd {
         case "studio": return args.dropFirst().first == "apply" || (args.first == "root" && args.count > 1)
         case "deliverables": return ["init","save","adr","level","write"].contains(args.dropFirst().first ?? "")
-        case "baseline": return args.contains("scope") || args.contains("export")
+        case "baseline": return args.contains("scope") || args.contains("export") || args.contains("apply")
         case "ops": return !["busy","versions","preview","rollback-plan","deploy-plan","backup-plan","plan"].contains(args.first ?? "")
         case "runtime","package-catalog","service-center","ssh","project-trees":
             return args.contains("apply") || ["open","check","terminal"].contains(args.first ?? "")

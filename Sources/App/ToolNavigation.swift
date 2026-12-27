@@ -318,7 +318,7 @@ extension Board {
         } else {
             switch WorkPage(rawValue:selected) {
             case .services: ServiceCenter(profile:profile,category:"services")
-            case .jars: JarPanel(refresh:m.studioRefresh)
+            case .jars: JarPanel(refresh:m.studioRefresh) { execution.load("si",force:true) }
             case .monitor: OperationsCategory(model:model,id:"monitor",navigate:manage)
             case .notify: OperationsCategory(model:model,id:"notify",navigate:manage)
             case .backup:

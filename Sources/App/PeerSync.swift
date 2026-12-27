@@ -2,6 +2,34 @@ import AppKit
 import Combine
 import Foundation
 
+struct PeerConnectionCounts {
+    private(set) var clients = 0
+    private(set) var servers = 0
+    private(set) var hybrid = 0
+    private(set) var unclassified = 0
+    var total: Int { clients + servers + hybrid + unclassified }
+
+    init(links: [String:PeerLink], connected: Set<String>) {
+        // A pause or revocation can reach the ledger before the wire closes.
+        for id in connected {
+            guard let device = links[id]?.device, !device.paused else { continue }
+            switch device.profile?.category {
+            case .client: clients += 1
+            case .server, .compute: servers += 1
+            case .hybrid: hybrid += 1
+            case nil: unclassified += 1
+            }
+        }
+    }
+
+    var breakdown: String {
+        var text = "단말 \(clients) · 서버 \(servers)"
+        if hybrid > 0 { text += " · 복합 \(hybrid)" }
+        if unclassified > 0 { text += " · 미분류 \(unclassified)" }
+        return text
+    }
+}
+
 @MainActor final class PeerSync: ObservableObject {
     static let shared = PeerSync()
     private let wire: PeerTransport
@@ -45,6 +73,7 @@ import Foundation
     @Published private(set) var discovering = false
     @Published var error = ""
     var local: PeerProfile { ledger.local }
+    var connectionCounts: PeerConnectionCounts { PeerConnectionCounts(links: ledger.links, connected: connected) }
     var peers: [PeerDevice] { ledger.links.values.map(\.device).sorted { $0.id < $1.id } }
     var conflicts: [PeerConflict] { ledger.conflicts }
     var offers: [PeerOffer] { ledger.offers }
