@@ -22,8 +22,10 @@ class AgencyTests(unittest.TestCase):
         return stream.getvalue()
 
     def run_form(self, data, ext, **fields):
+        return self.run_request(dict(data=b64encode(data).decode(), ext=ext, **fields))
+
+    def run_request(self, request):
         script = Path(__file__).resolve().parents[2] / 'Sources/CLI/AgencyDocuments.py'
-        request = dict(data=b64encode(data).decode(), ext=ext, **fields)
         with tempfile.TemporaryDirectory() as home:
             result = subprocess.run(['/usr/bin/python3', '-I', '-B', script], cwd=home,
                                     env={'HOME': home, 'TMPDIR': home, 'PATH': '/usr/bin:/bin'},
@@ -58,6 +60,15 @@ class AgencyTests(unittest.TestCase):
             body = ET.fromstring(output.read('Contents/section0.xml'))
             self.assertIn('수신: ' + value, ''.join(body.itertext()))
             self.assertEqual(output.read('Preview/PrvText.txt').decode(), '수신: ' + value)
+
+    def test_cli_rejects_malformed_requests_without_traceback(self):
+        for request in ({}, None, {'ext': 'hwpx', 'data': None}, {'ext': 'txt', 'data': '비공개'},
+                        {'ext': 'txt', 'data': 'not-base64'}, {'project': 'private', 'base': None}):
+            with self.subTest(request=request):
+                result = self.run_request(request)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(result.stderr.strip(), '문서 요청 형식을 확인하고 다시 시도하세요.')
 
     def test_cli_rejects_invalid_fill_inputs_without_disclosing_details(self):
         hwpx = self.hwpx_form()

@@ -162,6 +162,14 @@ def _count(value):
     return type(value) is int and 0 <= value < 2**53
 
 
+def _display_text(raw):
+    # Let the row's type checks reject malformed TEXT just like a BLOB.
+    try:
+        return raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return raw
+
+
 def _valid_row(row, text, numbers=(), counts=()):
     return (all(isinstance(row[key], str) for key in text) and
             all(_number(row[key]) for key in numbers) and
@@ -255,6 +263,7 @@ class Journal:
 
     def sessions(self):
         with self._db() as db:
+            db.text_factory = _display_text
             return [dict(row) for row in db.execute('''SELECT id,project,updated,
                 coalesce(nullif(memoSummary,''),nullif(memoGoal,''),nullif(summary,''),goal)
                 AS summary,state,provider FROM sessions

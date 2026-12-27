@@ -65,6 +65,30 @@ class AgentBoard(unittest.TestCase):
         board.command(['clear',self.project])
         self.assertEqual(self.rows(),[])
 
+    def test_bad_local_usage_and_steps_leave_the_tree_and_other_fields_intact(self):
+        self.emit(input=0,cost=0.25)
+        self.emit('b','a','read',input=8,output=5,cost=0.5)
+        self.emit('c','b','work',output=0,cost=0)
+        lead,child,worker = self.rows()
+        with store.database(True) as db:
+            db.execute("UPDATE activity SET steps='{' WHERE id=?",(lead['id'],))
+            db.execute('UPDATE activity SET cost=1e999 WHERE id=?',(child['id'],))
+        result = json.loads(json.dumps(board.command(['list',self.project]),allow_nan=False))
+        self.assertEqual(result['rows'],[dict(lead,steps=[]),dict(child,cost=None),worker])
+        with store.database() as db:
+            self.assertEqual(db.execute('SELECT steps FROM activity WHERE id=?',(lead['id'],)).fetchone()[0],'{')
+            self.assertEqual(db.execute('SELECT cost FROM activity WHERE id=?',(child['id'],)).fetchone()[0],float('inf'))
+
+    def test_bad_step_does_not_erase_valid_steps_or_publish_internal_state(self):
+        self.emit()
+        valid = dict(at=20,label='확인 요청')
+        steps = [None,dict(at=float('inf'),label='작업 중'),dict(at=10,label=42),
+                 dict(valid,failure='denied'),dict(at=1,label='\ud800')]
+        with store.database(True) as db:
+            db.execute('UPDATE activity SET steps=?,input=1e999,output=-1',(json.dumps(steps),))
+        row, = self.rows()
+        self.assertEqual((row['steps'],row['input'],row['output']),([valid],None,None))
+
     def test_process_reuse_and_project_replacement_do_not_inherit_activity(self):
         board.record(self.project,self.pid,self.event(),'other process')
         self.assertEqual(self.rows()[0]['state'],'interrupted')

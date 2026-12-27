@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import unittest
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
@@ -14,11 +15,25 @@ class Runtimes(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.tools = {n+"@1":dict(name=n,id=n+"@1",version="1.0",default=True) for n in ("node","java")}
         patches = patch.multiple(r,ROOT=self.root/"state",GLOBAL=self.root/"global",INSTALLS=self.root/"installs",
-                                 current=lambda:{},catalog=lambda:self.tools.copy())
+                                 catalog=lambda:self.tools.copy())
         patches.start()
         self.addCleanup(patches.stop)
+        (self.root/"mise").touch()
+        commands = patch.multiple(r.w,BREW=self.root/"brew",run=lambda *args,**kwargs:"{}")
+        commands.start()
+        self.addCleanup(commands.stop)
         for tool in self.tools.values():
-            r.target(tool).mkdir(parents=True)
+            self.launcher(r.target(tool)/"bin"/tool["name"])
+
+    def launcher(self,path):
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text("#!/bin/sh\nexit 1\n")
+        path.chmod(0o755)
+
+    def status(self):
+        with patch.object(r,"project_usage",return_value=([],[],[])),patch.object(r,"diagnostics",return_value={}), \
+             patch.object(r,"external_installs",return_value=[]):
+            return r.status(None)
 
     def apply(self,action,ident,folder=None):
         token = r.change(action,ident,folder)["token"]
@@ -30,6 +45,36 @@ class Runtimes(unittest.TestCase):
         self.apply("restore","all",self.root)
         self.assertEqual(r.owned(self.root/".mise.local.toml"),{"node":"1.0"})
         self.assertFalse(r.GLOBAL.exists())
+
+    def test_project_approval_and_restore_belong_to_one_directory(self):
+        project = self.root/"project"
+        project.mkdir()
+        config = project/".mise.local.toml"
+        plan = r.change("project","java@1",project)
+        project.rename(self.root/"first")
+        project.mkdir()
+        with self.assertRaises(ValueError):
+            r.change("project","java@1",project,plan["token"])
+        self.assertFalse(config.exists())
+        self.apply("project","java@1",project)
+        restore = r.change("restore","all",project)
+        original = config.read_text()
+        project.rename(self.root/"second")
+        project.mkdir()
+        config.write_text(original)
+        with self.assertRaises(ValueError):
+            r.change("restore","all",project,restore["token"])
+        with self.assertRaises(ValueError):
+            r.change("restore","all",project)
+        self.assertEqual(config.read_text(),original)
+
+    def test_project_approval_protects_new_user_settings(self):
+        plan = r.change("project","java@1",self.root)
+        config = self.root/".mise.local.toml"
+        config.write_text('[tools]\nnode = "22"\n')
+        with self.assertRaises(ValueError):
+            r.change("project","java@1",self.root,plan["token"])
+        self.assertEqual(config.read_text(),'[tools]\nnode = "22"\n')
 
     def test_existing(self):
         r.GLOBAL.write_text("[tools]\n")
@@ -50,22 +95,68 @@ class Runtimes(unittest.TestCase):
 
     def test_failure(self):
         for t in self.tools.values():
-            r.target(t).rmdir()
+            shutil.rmtree(r.target(t))
         with patch.object(r,"install",side_effect=[None,ValueError()]),patch.object(r,"uninstall") as undo:
             with self.assertRaises(ValueError):
                 self.apply("defaults","all")
             undo.assert_called_once_with(self.tools["node@1"])
         self.assertFalse(r.GLOBAL.exists())
 
+    def test_damaged_install_is_not_active_pinned_reinstalled_or_removed(self):
+        tool = self.tools["java@1"]
+        path = r.target(tool)
+        binary = path/"bin/java"
+        token = r.change("project","java@1",self.root)["token"]
+        shutil.rmtree(path/"bin")
+        r.write(r.receipt(tool),json.dumps(r.w.fingerprint(path)))
+        active = {"java":[dict(installed=True,active=True,version="1.0",install_path=str(path))]}
+        with patch.object(r.w,"run",return_value=json.dumps(active)),patch.object(r,"mise") as mise:
+            status = self.status()
+            row = next(row for row in status["rows"] if row["id"]=="java@1")
+            self.assertFalse(row["installed"] or row["managed"] or row["active"])
+            self.assertNotIn("java",status["home"])
+            with self.assertRaisesRegex(ValueError,"실행 파일"):
+                r.change("project","java@1",self.root,token)
+            for action,ident,folder in (("install","java@1",None),("project","java@1",self.root),
+                                        ("default","java@1",None),("defaults","all",None),("remove","java@1",None)):
+                with self.assertRaisesRegex(ValueError,"실행 파일"):
+                    r.change(action,ident,folder)
+            binary.parent.mkdir()
+            binary.write_text("incomplete")
+            with self.assertRaisesRegex(ValueError,"실행 파일"):
+                r.change("project","java@1",self.root)
+            self.assertEqual(binary.read_text(),"incomplete")
+            self.assertFalse((self.root/".mise.local.toml").exists())
+            mise.assert_not_called()
+            self.launcher(binary)
+            self.assertEqual(r.current(),{"java":"1.0"})
+
+    def test_incomplete_mise_install_preserved_without_receipt_or_pin(self):
+        tool = self.tools["java@1"]
+        path = r.target(tool)
+        shutil.rmtree(path)
+        with patch.object(r,"mise",side_effect=lambda *args:path.mkdir()):
+            with self.assertRaisesRegex(ValueError,"실행 파일"):
+                self.apply("project","java@1",self.root)
+        self.assertTrue(path.is_dir())
+        self.assertFalse(r.receipt(tool).exists())
+        self.assertFalse((self.root/".mise.local.toml").exists())
+
+    def test_mise_launcher_layouts(self):
+        self.launcher(r.INSTALLS/"maven/3.9.16/apache-maven-3.9.16/bin/mvn")
+        self.launcher(r.INSTALLS/"pnpm/10.34.10/pnpm")
+        self.launcher(r.INSTALLS/"python/3.14.11/bin/python3.14")
+        (r.INSTALLS/"python/3.14.11/bin/python3").symlink_to("python3.14")
+        rows = self.status()["rows"]
+        self.assertEqual({row["name"] for row in rows if row["installed"]},set(r.TOOLS))
+
     def test_mise_inventory_external_pin_alias_and_restore(self):
         version = "temurin-17.0.12+7"
         path = r.INSTALLS/"java"/version
-        path.mkdir()
+        self.launcher(path/"bin/java")
         (path.parent/"17").symlink_to(path)
         (path.parent/"latest").symlink_to(path)
-        with patch.object(r,"project_usage",return_value=([],[],[])),patch.object(r,"diagnostics",return_value={}), \
-             patch.object(r,"external_installs",return_value=[]):
-            rows = r.status(None)["rows"]
+        rows = self.status()["rows"]
         extras = [row for row in rows if row["id"] not in self.tools]
         self.assertEqual([row["version"] for row in extras],[version])
         row = extras[0]
@@ -77,17 +168,18 @@ class Runtimes(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.apply("remove",row["id"])
         token = r.change("project",row["id"],self.root)["token"]
-        path.rmdir()
+        shutil.rmtree(path)
         with self.assertRaises(ValueError):
             r.change("project",row["id"],self.root,token)
         self.assertFalse((self.root/".mise.local.toml").exists())
 
     def test_external_versions_read_only(self):
         cellar = self.root/"Cellar"
-        (cellar/"openjdk@17/17.0.8_1").mkdir(parents=True)
-        (cellar/"python@3.11/3.11.5").mkdir(parents=True)
+        self.launcher(cellar/"openjdk@17/17.0.8_1/bin/java")
+        self.launcher(cellar/"python@3.11/3.11.5/libexec/bin/python3")
+        (cellar/"node/24.0.0").mkdir(parents=True)
         jdk = self.root/"Library/Java/JavaVirtualMachines/local.jdk/Contents/Home"
-        jdk.mkdir(parents=True)
+        self.launcher(jdk/"bin/java")
         (jdk/"release").write_text('JAVA_VERSION="21.0.1"\nPRIVATE="hidden"\n')
         with patch.multiple(r.w,HOME=self.root,CELLAR=cellar), \
              patch.object(r,"project_usage",return_value=([],[],[])),patch.object(r,"diagnostics",return_value={}), \
@@ -101,8 +193,8 @@ class Runtimes(unittest.TestCase):
 
     def test_project_install_is_confirmed_and_shared(self):
         path = r.target(self.tools["java@1"])
-        path.rmdir()
-        with patch.object(r,"mise",side_effect=lambda *args:path.mkdir()) as mise:
+        shutil.rmtree(path)
+        with patch.object(r,"mise",side_effect=lambda *args:self.launcher(path/"bin/java")) as mise:
             plan = r.change("project","java@1",self.root)
             mise.assert_not_called()
             self.assertIn(str(path),plan["message"])

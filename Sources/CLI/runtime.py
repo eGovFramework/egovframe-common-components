@@ -12,13 +12,21 @@ import tempfile
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workbench as w
+from runtime_checks import executable
 from workbench import require
 
 ROOT = w.STATE.parent / "runtimes"
 GLOBAL = w.HOME / ".config/mise/conf.d/90-maru.toml"
 INSTALLS = w.HOME / ".local/share/mise/installs"
 SYSTEM_JDK = Path("/Library/Java/JavaVirtualMachines")
-TOOLS = ("java","node","python","maven","pnpm")
+LAUNCHERS = {
+    "java": ("bin/java","Contents/Home/bin/java"),
+    "node": ("bin/node",),
+    "python": ("bin/python3","bin/python","libexec/bin/python3"),
+    "maven": ("bin/mvn",),
+    "pnpm": ("pnpm","bin/pnpm"),
+}
+TOOLS = tuple(LAUNCHERS)
 HEADER = "# Managed by MARU WorkBench"
 # No paths, backend selectors or ranges may be written to a mise config.
 PIN = r"[a-zA-Z0-9][a-zA-Z0-9._+-]{0,95}"
@@ -68,6 +76,12 @@ def target(tool):
     return INSTALLS/tool["name"]/tool["version"]
 
 
+def has_runtime(name,folder):
+    # mise keeps Maven's versioned archive directory, but puts pnpm at the root.
+    return (any(executable(folder/path) for path in LAUNCHERS[name]) or
+            name=="maven" and executable(folder/("apache-maven-"+folder.name)/"bin/mvn"))
+
+
 def receipt(tool):
     return ROOT/(tool["name"]+"@"+tool["version"]+".json")
 
@@ -90,12 +104,13 @@ def install(tool):
     folder = target(tool)
     require(not folder.exists() and not folder.is_symlink(),"기존 설치 경로 보호")
     mise("install",tool["name"]+"@"+tool["version"])
-    require(folder.is_dir() and not folder.is_symlink(),"설치 위치 확인 필요 · "+str(folder))
+    require(not folder.is_symlink() and has_runtime(tool["name"],folder),
+            "설치된 실행 파일을 확인할 수 없습니다 · "+str(folder))
     write(receipt(tool),json.dumps(w.fingerprint(folder)))
 
 
 def uninstall(tool):
-    require(managed(tool),"MARU 설치 기록과 일치하지 않습니다.")
+    require(managed(tool) and has_runtime(tool["name"],target(tool)),"MARU 설치 기록과 일치하지 않습니다.")
     mise("uninstall",tool["name"]+"@"+tool["version"])
     require(not target(tool).exists(),"제거 후 경로 확인 필요")
     receipt(tool).unlink()
@@ -297,7 +312,8 @@ def current():
         raise ValueError("mise 홈 버전을 읽을 수 없습니다. 전역 설정을 확인하세요.") from None
     return {name:row["version"] for name,rows in data.items() if name in TOOLS
             for row in reversed(rows) if row.get("installed") and row.get("active")
-            and re.fullmatch(PIN,row["version"])}
+            and re.fullmatch(PIN,row["version"])
+            and has_runtime(name,Path(row.get("install_path") or INSTALLS/name/row["version"]))}
 
 
 def inventory():
@@ -372,11 +388,18 @@ def status(folder):
     rows = []
     for t in choices.values():
         path = target(t)
-        rows.append(dict(t,installed=path.is_dir(),managed=managed(t),
-                         active=active.get(t["name"])==t["version"],path=str(path),
+        installed = has_runtime(t["name"],path)
+        if not installed and (path.exists() or path.is_symlink()):
+            warnings.append("기존 설치 경로에서 실행 파일을 확인할 수 없습니다 · "+str(path))
+            if "@installed:" in t["id"]:
+                continue
+        rows.append(dict(t,installed=installed,managed=installed and managed(t),
+                         active=installed and active.get(t["name"])==t["version"],path=str(path),
                          source="mise",usage=consumers(t,projects)))
     try:
         for name,version,path,source in external_installs():
+            if not has_runtime(name,path):
+                continue
             t = dict(id=str(path),name=name,version=version,default=False)
             rows.append(dict(t,installed=True,managed=False,active=False,path=str(path),
                              source=source,usage=consumers(t,projects)))
@@ -391,11 +414,17 @@ def digest(obj):
     return hashlib.sha256(json.dumps(obj,sort_keys=True).encode()).hexdigest()
 
 
+def project_identity(folder):
+    info = folder.lstat()
+    return [info.st_dev,info.st_ino,getattr(info,"st_birthtime",None)]
+
+
 def change(action,ident,folder,token=None):
     choices,warning = inventory()
     require(action!="defaults" or not warning,warning)
     require(action in ("install","remove","default","project","restore","defaults"),"작업 확인 필요")
     require(action=="restore" or bool(folder)==(action=="project"),"프로젝트 경로 확인 필요")
+    project = project_identity(folder) if folder else None
     dest = folder/".mise.local.toml" if folder else GLOBAL
     key = digest(str(dest))
     history = ROOT/(key+".backup")
@@ -413,16 +442,17 @@ def change(action,ident,folder,token=None):
         if action=="restore":
             require(history.is_file(),"복원할 기록이 없습니다.")
             record = json.loads(history.read_text())
-            require(before==record["after"] and record["dest"]==str(dest),"변경된 설정 보호")
+            require(record.get("project")==project and before==record["after"] and record["dest"]==str(dest),
+                    "변경된 프로젝트 또는 설정 보호")
             after = record["before"]
             require(set(after)<=set(TOOLS) and all(re.fullmatch(PIN,v) for v in after.values()),"백업 오류")
         else:
             if folder:
                 require(not (folder/"mise.local.toml").exists(),"기존 mise.local.toml 보호")
             after.update({t["name"]:t["version"] for t in batch})
-    missing = [t for t in batch if not target(t).is_dir()]
+    missing = [t for t in batch if not has_runtime(t["name"],target(t))]
     require(not any("@installed:" in t["id"] or target(t).is_symlink() or target(t).exists() for t in missing),
-            "기존 설치 경로를 확인하세요.")
+            "기존 설치 경로에서 실행 파일을 확인할 수 없습니다. 설치 상태를 확인하세요.")
     if before==after and after is not None:
         require(missing,"이미 같은 설정입니다.")
         after = None
@@ -453,7 +483,7 @@ def change(action,ident,folder,token=None):
     if folder and after:
         preview.append("팀 저장소에 커밋하지 말고 신뢰할 수 있는 설정만 승인하세요.")
     installed = [w.fingerprint(target(t)) for t in batch if t not in missing]
-    state = digest([preview,batch,before,after,active,str(dest),installed])
+    state = digest([preview,batch,before,after,active,str(dest),project,installed])
     if token is None:
         return dict(token=state,message="\n".join(preview))
     require(token==state,"상태가 변경되었습니다. 다시 확인하세요.")
@@ -465,9 +495,11 @@ def change(action,ident,folder,token=None):
         if action=="remove":
             uninstall(batch[0])
         if after is not None:
+            if folder:
+                require(project_identity(folder)==project,"프로젝트 폴더 변경 감지")
             require(owned(dest)==before,"설정 변경 감지")
             if action!="restore":
-                write(history,json.dumps(dict(dest=str(dest),before=before,after=after)))
+                write(history,json.dumps(dict(dest=str(dest),project=project,before=before,after=after)))
             if after:
                 write(dest,render(after))
             else:

@@ -110,13 +110,17 @@ private struct TreeManager: View {
                 }
             }
             Section {
-                DisclosureGroup("새 브랜치와 워크트리 만들기") {
-                    WBNotice("기본 워크트리의 HEAD에서 시작합니다. 승인하면 프로젝트 옆에 새 폴더를 만듭니다.")
-                    HStack {
-                        TextField("새 브랜치 이름",text:$branch).textFieldStyle(.roundedBorder)
-                        Button("생성 검토…") { plan("create",branch) }
-                            .disabled(branch.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                if snapshot.trees.contains(where: { $0.primary && !$0.commit.isEmpty }) {
+                    DisclosureGroup("새 브랜치와 워크트리 만들기") {
+                        WBNotice("기본 워크트리의 HEAD에서 시작합니다. 승인하면 프로젝트 옆에 새 폴더를 만듭니다.")
+                        HStack {
+                            TextField("새 브랜치 이름",text:$branch).textFieldStyle(.roundedBorder)
+                            Button("생성 검토…") { plan("create",branch) }
+                                .disabled(branch.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                        }
                     }
+                } else {
+                    WBNotice("기본 워크트리에서 첫 커밋을 만든 뒤 새로고침하세요.",symbol:"arrow.triangle.branch")
                 }
                 if let tree = snapshot.current, let detail = snapshot.detail {
                     if !detail.protected.isEmpty {

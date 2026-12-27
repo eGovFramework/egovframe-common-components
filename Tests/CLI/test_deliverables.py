@@ -237,13 +237,21 @@ class Documents(unittest.TestCase):
             ('false close', '```\n    ```\nREQ-21 예시\n```\nREQ-22 실제', 5),
             ('indent', '    REQ-21 예시\n\tREQ-23 예시\nREQ-22 실제', 3),
             ('comment', '<!--\nREQ-21 예시\n--> REQ-22 실제 <!-- REQ-23 예시 -->', 3),
+            ('list paragraph', '- 하나의 문단임\n      REQ-22 실제\n\n      REQ-21 예시', 2),
+            ('inline HTML', 'a <code>REQ-21 예시</code>\n    REQ-22 실제\n\n    REQ-23 예시', 2),
+            ('pre', '<PRE class="sample">\n```\nREQ-21 예시 <!--\n</PRE> REQ-22 실제', 4),
+            ('code', '앞 <code>\nREQ-21 예시\n</code> REQ-22 실제 `REQ-23 예시`', 3),
+            ('inline comment marker', '`<!--` 표기\n다음 문단\nREQ-22 실제', 3),
+            ('escaped comment marker', '\\<!-- 표기\n다음 문단\nREQ-22 실제', 3),
+            ('multiline span', 'x `REQ-21 예시\n<!-- REQ-23 예시 -->` REQ-22 실제', 2),
         ]:
             with self.subTest(case=case):
                 self.readme.write_text(body+'\n')
-                preview = self.call('preview',keys=['requirements'])['docs'][0]['body']
+                previews = self.call('preview',keys=['requirements','trace'])['docs']
                 search = self.call('search',question='REQ')['text']
                 evidence = d.knowledge.evidence(self.project)
-                for text in (preview, search, *evidence['01 요구사항 정의서'], *evidence['02 요구사항 추적표']):
+                for text in (previews[0]['body'], previews[1]['body'], search,
+                             *evidence['01 요구사항 정의서'], *evidence['02 요구사항 추적표']):
                     self.assertIn('REQ-22',text)
                     self.assertIn(f'README.md:{line}',text)
                     self.assertNotIn('REQ-21',text)

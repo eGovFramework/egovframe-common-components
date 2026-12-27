@@ -58,6 +58,23 @@ class Evidence(unittest.TestCase):
         for value in ['topSecret','dev@example.com','Issue #13','서비스 environment']:
             self.assertNotIn(value,str(result))
 
+    def test_indented_paragraph_continuations_are_not_examples(self):
+        self.put('README.md', '실제 문단\n    REQ-35 조회\n\n    REQ-36 예시\n'
+                 '# 제목\n    REQ-37 예시\n> 실제 문단\n>     REQ-38 등록\n'
+                 '- 첫 항목\n-     REQ-39 예시')
+        result = docs.collect(self.folder)
+        self.assertEqual(result['requirements'], ['REQ-35 조회 · README.md:2', 'REQ-38 등록 · README.md:8'])
+        self.assertEqual([row.split()[0] for row in result['trace']], ['REQ-35', 'REQ-38'])
+
+    def test_only_matching_code_and_comment_delimiters_hide_prose(self):
+        self.put('README.md', 'REQ-10 앞 `` `REQ-11` <!-- `` REQ-12 뒤\n'
+                 '미완성 ` REQ-13\n\n\\\\<!-- REQ-14\nREQ-15 --> REQ-16\n'
+                 '<pre>\n```\n</pre> REQ-17\nREQ-18')
+        rows = docs.collect(self.folder)['requirements']
+        self.assertEqual([(row.split()[0], row.split(':')[-1]) for row in rows],
+                         [('REQ-10','1'), ('REQ-12','1'), ('REQ-13','2'),
+                          ('REQ-16','5'), ('REQ-17','8'), ('REQ-18','9')])
+
     def test_generated_sections_do_not_feed_the_next_draft(self):
         self.put('README.md','# 원본 안내\n<!-- maru:readme -->\n# 생성 제목\nREQ-88 생성 내용\n<!-- /maru:readme -->\nREQ-15 원본 요구사항')
         self.put('docs/adr/index.md','# 결정 목록\nREQ-89 생성 내용')

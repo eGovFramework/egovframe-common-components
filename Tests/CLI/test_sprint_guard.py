@@ -88,6 +88,17 @@ class SprintApproval(unittest.TestCase):
                 conn.execute('UPDATE sessions SET repo=? WHERE id=?', (saved, sid))
             self.assertEqual(self.checkpoints(), original)
 
+    def test_invalid_utf8_in_a_newer_memo_does_not_hide_a_valid_checkpoint(self):
+        self.finish('completed')
+        valid = self.checkpoints()
+        sid = self.finish('interrupted')
+        with self.db._db(True) as conn:
+            conn.execute("UPDATE sessions SET memoSummary=CAST(x'ff' AS TEXT) WHERE id=?", (sid,))
+        self.assertEqual(self.checkpoints(), valid)
+        with self.db._db() as conn:
+            raw = conn.execute('SELECT typeof(memoSummary),hex(memoSummary) FROM sessions WHERE id=?', (sid,))
+            self.assertEqual(tuple(raw.fetchone()), ('text','FF'))
+
     def test_missing_git_snapshot_is_readable_but_redirected_receipts_are_not(self):
         sid = self.finish('completed')
         with self.db._db(True) as conn:

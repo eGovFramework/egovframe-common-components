@@ -551,7 +551,15 @@ def _inspect_module(module,relative,active,digest,developer_dir,selected_swift,i
             runner = str(Path(__file__).resolve().with_name('project_unittest.py'))
             source = py_root if py_root and read(py_root) else module.python_test
             if source:
-                command('테스트',source,*test_python,runner)
+                # Discover only this module, but import it as a package. Never
+                # search for package parents above the registered project.
+                top = folder
+                for _ in Path(relative).parts:
+                    if not regular(top,'__init__.py'):
+                        break
+                    top = top.parent
+                discovery = ('.',os.path.relpath(top,folder)) if top != folder else ()
+                command('테스트',source,*test_python,runner,*discovery)
 
     swift_root = first('Package.swift','Package.resolved') or (nested('.swift') if '/' not in nested('.swift') else '')
     swift = swift_root or nested('.swift')

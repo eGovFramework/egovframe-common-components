@@ -268,14 +268,36 @@ def append(project, pid, birth, event, *, snapshot=None):
                                   not old or state!=old['state'])
 
 
+def _display_steps(raw):
+    from relay_journal import _number
+    if not isinstance(raw,str):
+        return []
+    try:
+        steps = json.loads(raw)
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(steps,list):
+        return []
+    # Only the public fields belong on the board, never Claude's pending failure.
+    return [dict(at=s['at'],label=s['label']) for s in steps
+            if isinstance(s,dict) and _number(s.get('at')) and isinstance(s.get('label'),str)
+            and not re.search(r'[\ud800-\udfff]',s['label'])]
+
+
 def rows(project,clear=False):
+    from relay_journal import _count, _display_text, _number, _valid_row
     project_id = key(project)
     with database(clear) as db:
         if db is None:
             return []
         if clear:
             db.execute('BEGIN IMMEDIATE')
-        data = db.execute('SELECT * FROM activity WHERE project=? ORDER BY started',(project_id,)).fetchall()
+        else:
+            db.text_factory = _display_text
+        data = [r for r in db.execute('SELECT * FROM activity WHERE project=? ORDER BY started',(project_id,))
+                if clear or (r['stage'] in STAGES and r['state'] in ACTIVE+END and
+                    _valid_row(r, ('run','id','parent','birth','kind','role','model','title','file'),
+                               ('started','updated'), ('pid',)))]
         live = births({r['pid'] for r in data if r['state'] in ACTIVE})
         cutoff = time.time()-7*86400
         keep = set()
@@ -298,12 +320,14 @@ def rows(project,clear=False):
             for field in ('birth','project','seq'):
                 del row[field]
             row.update(active=active,editing=active and stage in ('edit','write'),focusable=False,
-                       stage=STAGES[stage],steps=json.loads(row['steps']))
-            if row['kind']=='claude':
-                for step in row['steps']:
-                    step.pop('failure',None)
-                if any(row[k] is not None for k in ('input','output','cost')):
-                    row['usageScope'] = 'request' if row['parent'] else 'context'
+                       stage=STAGES[stage],steps=_display_steps(row['steps']))
+            for field in ('input','output'):
+                if not _count(row[field]):
+                    row[field] = None
+            if not _number(row['cost']):
+                row['cost'] = None
+            if row['kind']=='claude' and any(row[k] is not None for k in ('input','output','cost')):
+                row['usageScope'] = 'request' if row['parent'] else 'context'
             result.append(row)
         if clear:
             db.executemany('DELETE FROM activity WHERE project=? AND run=? AND id=?',remove)

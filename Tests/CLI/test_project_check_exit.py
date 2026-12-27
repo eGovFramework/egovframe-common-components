@@ -60,10 +60,11 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.project.mkdir()
         return self.project
 
-    def run_python(self, expected):
+    def run_python(self, expected, module=None):
         inspection = self.invoke(self.project)
         self.assertEqual(inspection.returncode, 0, inspection.stderr)
-        item, = json.loads(inspection.stdout)['commands']
+        items = json.loads(inspection.stdout)['commands']
+        item, = (c for c in items if module is None or c['module']==module)
         result = self.invoke('run', self.project, item['id'], '--approve', item['token'])
         self.assertEqual(result.returncode, 0 if expected==0 else 2, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout)['code'], expected)
@@ -96,6 +97,66 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.run_python(1)
         test.write_text('import unittest\n')
         self.run_python(5)
+
+    def test_skips_alone_are_empty_but_do_not_cancel_a_pass(self):
+        folder = self.python_project()
+        (folder/'test_skip.py').write_text(
+            'import unittest\nclass Case(unittest.TestCase):\n'
+            ' @unittest.skip("not available")\n def test_skip(self): pass\n'
+            'class Other(unittest.TestCase):\n'
+            ' @classmethod\n def setUpClass(cls): raise unittest.SkipTest("no fixture")\n'
+            ' def test_other(self): pass\n')
+        self.run_python(5)
+        tests = folder/'tests'
+        tests.mkdir()
+        child = tests/'test_child.py'
+        child.write_text('import unittest\nraise unittest.SkipTest("not supported")\n')
+        self.run_python(5)
+        child.write_text('import unittest\nclass T(unittest.TestCase):\n def test_ok(self): pass\n')
+        self.run_python(0)
+        child.unlink()
+        (folder/'test_ok.py').write_text('import unittest\nclass T(unittest.TestCase):\n def test_ok(self): pass\n')
+        self.run_python(0)
+
+    def test_declared_tests_package_owns_its_hook_and_not_the_parent_suite(self):
+        folder = self.python_project()
+        tests = folder/'tests'
+        tests.mkdir()
+        passing = 'import unittest\nclass T(unittest.TestCase):\n def test_ok(self): pass\n'
+        (folder/'test_ok.py').write_text(passing)
+        (tests/'test_rel.py').write_text(passing)
+        (tests/'requirements.txt').write_text('# local tests\n')
+        (tests/'__init__.py').write_text(
+            'import unittest\nclass HookCase(unittest.TestCase):\n'
+            ' def test_hook(self):\n'
+            '  with open("seen","a") as f: f.write("hook")\n'
+            '  self.fail("failed in package")\n'
+            'def load_tests(loader, tests, pattern): return tests\n')
+        self.run_python(0, '.')
+        self.assertFalse((tests/'seen').exists())
+        self.run_python(1, 'tests')
+        self.assertEqual((tests/'seen').read_text(), 'hook')
+
+    def test_declared_package_preserves_relative_imports_and_recursive_discovery(self):
+        folder = self.python_project()
+        tests = folder/'tests'
+        tests.mkdir()
+        (folder/'test_other.py').write_text('raise AssertionError("outside module")\n')
+        (tests/'requirements.txt').write_text('# local tests\n')
+        (tests/'helper.py').write_text('VALUE = 42\n')
+        (tests/'test_rel.py').write_text(
+            'from .helper import VALUE\nimport unittest\nclass T(unittest.TestCase):\n'
+            ' def test_value(self):\n'
+            '  with open("seen","a") as f: f.write(str(VALUE))\n'
+            '  self.assertEqual(VALUE, 42)\n')
+        init = tests/'__init__.py'
+        for hook in ['', 'import os\ndef load_tests(loader, tests, pattern):\n'
+                         ' return loader.discover(os.path.dirname(__file__), pattern=pattern)\n']:
+            with self.subTest(hook=bool(hook)):
+                init.write_text(hook)
+                self.run_python(0, 'tests')
+                self.assertEqual((tests/'seen').read_text(), '42')
+                (tests/'seen').unlink()
 
     def test_root_and_tests_run_once_even_with_the_same_module_name(self):
         folder = self.python_project()
@@ -152,10 +213,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             (base/'__init__.py').touch()
             (base/'test_other.py').write_text('raise AssertionError("unrelated")\n')
         (folder/'app/pyproject.toml').write_text('[project]\nname="app"\n')
-        item = next(c for c in json.loads(self.invoke(folder).stdout)['commands'] if c['module']=='.')
-        result = self.invoke('run',folder,item['id'],'--approve',item['token'])
-        self.assertEqual(result.returncode,0,result.stdout + result.stderr)
-        self.assertEqual(json.loads(result.stdout)['code'],0)
+        self.run_python(0, '.')
 
     def test_shell_status_is_separate_from_child_code(self):
         commands = self.commands()

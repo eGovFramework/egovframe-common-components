@@ -8,6 +8,7 @@ import subprocess
 import time
 import network
 import ops
+import portfolio
 import runtime
 import workbench as w
 from workbench import require
@@ -36,15 +37,12 @@ def persist(base,record):
     runtime.write(base/"PROGRESS.md","\n".join(lines)+"\n")
 
 
-def start(folder,goal):
+def start(folder,goal,origin,head):
     require(goal and len(goal)<=500,"500자 이내의 작업 목표를 입력하세요.")
     require(Path(git(folder,"rev-parse","--show-toplevel")).resolve()==folder,"저장소 루트를 선택하세요.")
     base = ROOT/ops.digest(str(folder))
     require(not (base/"task.json").exists(),"진행 중인 작업이 있습니다.")
     branch = "maru/"+ops.stamp()
-    origin = git(folder,"branch","--show-current")
-    require(origin,"기준 브랜치를 먼저 선택하세요.")
-    head = git(folder,"rev-parse","HEAD")
     base.mkdir(parents=True,exist_ok=True)
     git(folder,"worktree","add","-b",branch,str(base/"work"),head)
     persist(base,dict(goal=goal,step=0,status="진행",failures=0,branch=branch,origin=origin,head=head,log=[],tested=""))
@@ -124,12 +122,19 @@ def panel(page):
     if not (base/"task.json").exists():
         page.row("신규 작업",str(folder))
         page.row("8단계 승인 순서"," → ".join(STAGES))
-        message = "작업 목표를 입력하세요."
-        if getattr(page,"request","")=="start":
-            head = git(folder,"rev-parse","--verify","HEAD")
-            origin = git(folder,"branch","--show-current")
-            message = f"{folder}\n{origin} · {head}\n{page.name}\n커밋한 내용만 분리합니다."
-        page.action("start","워크트리 생성",message,lambda:start(folder,page.name),folder.stat().st_ino)
+        requested = getattr(page,"request","")=="start"
+        base_commit = portfolio.local_git(folder,"rev-parse","--verify","--quiet","HEAD^{commit}")
+        origin = git(folder,"branch","--show-current") if not base_commit.returncode else ""
+        if not origin:
+            reason = ("기준 커밋을 확인할 수 없습니다. 첫 커밋을 만든 뒤 새로고침하세요."
+                      if base_commit.returncode else "기준 브랜치를 먼저 선택하세요.")
+            require(not requested,reason)
+            page.row("워크트리 준비",reason)
+            return
+        head = base_commit.stdout.strip()
+        message = (f"{folder}\n{origin} · {head}\n{page.name}\n커밋한 내용만 분리합니다."
+                   if requested else "작업 목표를 입력하세요.")
+        page.action("start","워크트리 생성",message,lambda:start(folder,page.name,origin,head),folder.stat().st_ino)
         return
     r = json.loads(runtime.read(base/"task.json"))
     step = r["step"]

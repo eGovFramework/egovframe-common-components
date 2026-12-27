@@ -232,16 +232,20 @@ class ManagedSession(unittest.TestCase):
             self.assertEqual(probe.call_count,5)
 
     def test_dashboard_isolates_malformed_checkpoints_without_rewriting_them(self):
-        good, bad_time, bad_memo = [self.db.new(self.project,'codex',ASTRA)['id'] for _ in range(3)]
+        good, bad_time, bad_memo, bad_text = [self.db.new(self.project,'codex',ASTRA)['id'] for _ in range(4)]
         self.db.record(good,dict(event='memo',summary='검토할 변경 사항'))
         with self.db._db(True) as db:
             db.execute('UPDATE sessions SET updated=1e999 WHERE id=?',(bad_time,))
             db.execute("UPDATE sessions SET memoSummary=x'ff' WHERE id=?",(bad_memo,))
+            db.execute("UPDATE sessions SET memoSummary=CAST(x'ff' AS TEXT) WHERE id=?",(bad_text,))
         for action in ('status','dashboard'):
             result = json.loads(json.dumps(relay.main(action,{}),allow_nan=False))
             self.assertEqual([(s['id'],s['summary']) for s in result['sessions']],[(good,'검토할 변경 사항')])
         self.assertEqual(self.db.get(bad_time)['updated'],float('inf'))
         self.assertEqual(self.db.get(bad_memo)['memoSummary'],b'\xff')
+        with self.db._db() as db:
+            raw = db.execute('SELECT typeof(memoSummary),hex(memoSummary) FROM sessions WHERE id=?',(bad_text,))
+            self.assertEqual(tuple(raw.fetchone()),('text','FF'))
 
     def test_cached_models_do_not_override_live_access_or_stale_launch_approval(self):
         relay.main('save',dict(self.config,providers=['codex']))

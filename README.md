@@ -6,7 +6,7 @@
 
 **개발 환경과 에이전트를 관리하고, 문서에서 찾은 근거를 스프린트 작업으로 연결합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `11.20.3`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `11.20.4`　 `Private`
 
 [설치와 업데이트](#설치와-업데이트) · [패키지 관리](#패키지-관리) · [프로젝트 진단](#프로젝트-진단) · [기기 연결](#작업-계획과-재개) · [CLI](#cli) · [소스에서 빌드](#빠른-시작) · [변경 기록](CHANGELOG.md)
 
@@ -65,16 +65,16 @@ maru project-check "$HOME/Developer/personal/<프로젝트>"
 
 `project-check run`의 종료 상태는 성공 `0`, 승인 거절 등 실행 전 오류 `1`, 실행 실패·시간 초과 `2`입니다. 실행된 명령 자체의 종료 코드는 JSON의 `code`에서 확인합니다.
 
-Python 프로젝트에서 pytest를 선언하지 않았다면 모듈 루트와 `tests/` 하위에서 `test*.py`와 `*_test.py`를 함께 검사합니다. `결제_test.py`처럼 한글로 시작하는 파일과 `__init__.py`가 없는 하위 폴더도 포함합니다. 두 형식에 모두 맞는 파일은 한 번만 실행합니다. 별도 모듈은 해당 모듈의 명령으로 검사합니다. unittest가 실행한 테스트가 없으면 성공으로 처리하지 않습니다.
+Python 프로젝트에서 pytest를 선언하지 않았다면 모듈 루트와 `tests/` 하위에서 `test*.py`와 `*_test.py`를 함께 검사합니다. `결제_test.py`처럼 한글로 시작하는 파일과 `__init__.py`가 없는 하위 폴더도 포함합니다. 두 형식에 모두 맞는 파일은 한 번만 실행합니다. `tests/requirements.txt` 등으로 분리된 모듈은 해당 모듈의 명령으로 검사합니다. 테스트가 없거나 전부 건너뛴 경우에는 성공으로 처리하지 않습니다.
 
 ## 설치와 업데이트
 
 [비공개 정식 릴리스](https://github.com/leejongyoung/maru-workbench/releases/latest)에서 Apple Silicon용 ZIP과 SHA-256 파일을 같은 폴더에 내려받으세요. 로컬 서명 빌드이며 Apple 공증은 받지 않았습니다. 파일명은 내려받은 버전에 맞추세요.
 
 ```bash
-shasum -a 256 -c MARU-WorkBench-11.20.3-arm64.zip.sha256
-ditto -x -k MARU-WorkBench-11.20.3-arm64.zip .
-cd MARU-WorkBench-11.20.3-arm64
+shasum -a 256 -c MARU-WorkBench-11.20.4-arm64.zip.sha256
+ditto -x -k MARU-WorkBench-11.20.4-arm64.zip .
+cd MARU-WorkBench-11.20.4-arm64
 # 처음 설치하는 경우
 ./install.command --offline
 # 기존 정식판이 있다면 앱을 종료하고 위 설치 명령 대신 아래 명령 사용
@@ -419,7 +419,7 @@ maru studio containers status --section kube --namespace default
 - 개발환경, 실행환경, 운영환경 중 하나를 고르고 설치할 항목을 선택합니다. gh, chezmoi, git은 Homebrew 설치와 개별 업데이트를 지원하며 제거와 일괄 복구 대상에서 제외합니다.
 - 실패 시 같은 작업에서 설치를 완료한 선택 도구만 역순으로 제거합니다. 실패한 항목의 일부 파일이나 공유 의존성은 남을 수 있습니다. 사용자가 직접 제거한 패키지는 자동 재설치하지 않습니다.
 - GitHub 원격 확인은 세 저장소에서 main을 가져옵니다. 선택한 저장소만 fast-forward 하며 강제 갱신, 자동 push, 전체 chezmoi apply는 하지 않습니다.
-- Ghostty 설정과 Maru 테마, Starship과 Herdr의 설정 파일만 로컬 백업합니다. 복원 직전 현재 상태도 백업합니다. SSH 키와 Git 자격 증명, 작업 데이터, 전체 홈 디렉터리는 대상에 포함하지 않습니다.
+- Ghostty 설정과 Maru 테마, Starship과 Herdr의 UTF-8 설정 파일만 로컬 백업합니다. 원래 줄바꿈을 유지하며 줄바꿈만 바뀌어도 다시 승인해야 합니다. 복원 직전 현재 상태도 백업합니다. SSH 키와 Git 자격 증명, 작업 데이터, 전체 홈 디렉터리는 대상에 포함하지 않습니다.
 
 ```sh
 maru ops plan personal
@@ -676,4 +676,4 @@ Java 21, Node.js 26(npm 포함), Python 3.14, Maven 3.9, pnpm 10의 패치 버�
 
 프로젝트 검사는 선택한 폴더의 파일만 읽습니다. Maven·Gradle Wrapper를 실행하지 않으며
 동적 표현식, 범위, 별칭은 실제 프로젝트 환경을 보장하지 않습니다.
-프로젝트 설정은 .mise.local.toml에 기록합니다. 팀 저장소에 커밋되지 않도록 제외 여부를 확인하고 신뢰할 수 있는 설정만 승인하세요.
+프로젝트 설정은 `.mise.local.toml`에 기록합니다. 같은 경로에 다른 프로젝트를 만들면 다시 승인해야 합니다. 팀 저장소에 커밋되지 않도록 제외 여부를 확인하고 신뢰할 수 있는 설정만 승인하세요.

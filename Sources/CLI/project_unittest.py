@@ -17,13 +17,17 @@ class ProjectLoader(unittest.TestLoader):
 
     def _find_test_path(self, full_path, pattern, *args, **kwargs):
         path = Path(full_path)
-        if path.name.startswith('.') or path.is_symlink():
+        if path == self.root:
+            # This package's manifest approved it as the start directory.
+            # unittest owns load_tests, including any recursive discover call.
+            return super()._find_test_path(full_path, pattern, *args, **kwargs)
+        if path.name.startswith('.') or path.is_symlink() or self.root not in path.parents:
             return None, False
         if path.is_dir():
             if path.name in SKIP or path.name.lower() in EXAMPLES or os.path.lexists(path/'.git'):
                 return None, False
             package = (path/'__init__.py').is_file()
-            in_tests = path.relative_to(self.root).parts[0] == 'tests'
+            in_tests = self.root.name == 'tests' or path.relative_to(self.root).parts[0] == 'tests'
             if not package and not in_tests:
                 return None, False
             candidate = False
@@ -55,19 +59,28 @@ class ProjectLoader(unittest.TestLoader):
         return self.loadTestsFromModule(module, pattern=pattern), False
 
 
-def run(start):
+class ProjectResult(unittest.TextTestResult):
+    # Skips can refer to fixtures or subtests, not just individual test cases.
+    passed = False
+
+    def addSuccess(self, test):
+        self.passed = True
+        super().addSuccess(test)
+
+
+def run(start='.', top_level_dir=None):
     sys.path[0] = os.getcwd()
     loader = ProjectLoader()
-    suite = loader.discover(start)
+    suite = loader.discover(start, top_level_dir=top_level_dir)
     # Each flat directory is a new import root. Keep sibling tests and their
     # helpers isolated, but in the same cwd and approved timeout group.
     codes = {subprocess.run([sys.executable, '-B', '-X', 'pycache_prefix='+os.devnull,
                              __file__, folder]).returncode for folder in loader.flat}
-    result = unittest.TextTestRunner().run(suite)
+    result = unittest.TextTestRunner(resultclass=ProjectResult).run(suite)
     if not result.wasSuccessful() or codes - {0, 5}:
         return 1
-    return 0 if result.testsRun or 0 in codes else 5
+    return 0 if result.passed or result.expectedFailures or 0 in codes else 5
 
 
 if __name__ == '__main__':
-    sys.exit(run(sys.argv[1] if len(sys.argv) > 1 else '.'))
+    sys.exit(run(*sys.argv[1:]))

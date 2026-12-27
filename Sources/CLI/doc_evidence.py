@@ -32,62 +32,113 @@ DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _QUOTE = re.compile(r' {0,3}> ?')
 _ITEM = re.compile(r' {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?: {1,4}(?=\S)| )')
 _FENCE = re.compile(r' {0,3}(`{3,}|~{3,})')
+_BLOCK = re.compile(r' {0,3}(?:#{1,6}(?: |$)|(?:=+|-+) *$|(?:- *){3,}$|(?:\* *){3,}$|(?:_ *){3,}$)')
+_HTML_BLOCK = re.compile(r' {0,3}(?:<!--|<pre[ >])', re.I)
+_INLINE = re.compile(r'\\[\\`<]|`+|<!--|<(pre|code)(?:\s[^<>]*)?>', re.I)
+_CLOSE = {'<!--': re.compile('-->'), 'pre': re.compile(r'</pre\s*>', re.I),
+          'code': re.compile(r'</code\s*>', re.I)}
+_TICKS = re.compile(r'`+')
 
 
-def _without_comments(line, hidden):
-    if not hidden and '<!--' not in line:
-        return line, False
+def _prefix(text, containers):
+    pos = 0
+    for depth, width in enumerate(containers):
+        if width:
+            if text.startswith(' ' * width, pos):
+                pos += width
+                continue
+            if not text[pos:].strip():
+                return len(text), len(containers)
+        elif quote := _QUOTE.match(text, pos):
+            pos = quote.end()
+            continue
+        return pos, depth
+    return pos, len(containers)
+
+
+def _span_end(lines, i, opening, containers, block):
+    # Only paired, equal-length runs form code. Never consume the next block.
+    pos = opening.end()
+    width = pos - opening.start()
+    for n in range(i, (i if block else len(lines)) + 1):
+        line = lines[n-1]
+        if n != i:
+            text = line.expandtabs(4)
+            start, depth = _prefix(text, containers)
+            if (depth < len(containers) or not text[start:].strip() or _BLOCK.match(text, start)
+                    or _QUOTE.match(text, start) or _ITEM.match(text, start) or _FENCE.match(text, start)):
+                break
+            pos = 0
+        for ticks in _TICKS.finditer(line, pos):
+            if ticks.end() - ticks.start() == width:
+                return n, ticks.end()
+    return None
+
+
+def _prose(lines, i, containers, block, hidden, span):
+    line = lines[i-1]
+    if not hidden and not span and '`' not in line and '<' not in line:
+        return line, None, None
+    if span and i < span[0]:
+        return '', None, span
+    start = span[1] if span else 0
+    if hidden:
+        closing = hidden.search(line)
+        if not closing:
+            return '', hidden, None
+        start = closing.end()
     visible = []
-    start = 0
-    while True:
-        if not hidden:
-            opening = line.find('<!--', start)
-            if opening < 0:
-                visible.append(line[start:])
-                return ' '.join(visible), False
-            visible.append(line[start:opening])
-            start = opening + 4
-        closing = line.find('-->', start)
-        if closing < 0:
-            return ' '.join(visible), True
-        start = closing + 3
-        hidden = False
+    pos = start
+    while token := _INLINE.search(line, pos):
+        pos = token.end()
+        marker = line[token.start()]
+        if marker == '\\':
+            continue
+        if marker == '`':
+            span = _span_end(lines, i, token, containers, block)
+            if not span:
+                continue
+            visible.append(line[start:token.start()])
+            if span[0] != i:
+                return ' '.join(visible), None, span
+            pos = span[1]
+        else:
+            visible.append(line[start:token.start()])
+            hidden = _CLOSE[(token[1] or token[0]).lower()]
+            closing = hidden.search(line, pos)
+            if not closing:
+                return ' '.join(visible), hidden, None
+            pos = closing.end()
+        start = pos
+    visible.append(line[start:])
+    return ' '.join(visible), None, None
 
 
 def markdown_lines(lines, *, exclude_generated=False):
     """Yield visible prose with original line numbers, excluding code and comments."""
     containers = []  # 0: explicit quote prefix; positive: list item's content indent.
     fence = generated_end = ''
-    comment = False
+    hidden = span = None
+    paragraph = False
     for i, line in enumerate(lines, 1):
         if generated_end:
             if line.strip() == generated_end:
                 generated_end = ''
             continue
         text = line.expandtabs(4)
-        pos = 0
-        for depth, width in enumerate(containers):
-            if width:
-                if text.startswith(' ' * width, pos):
-                    pos += width
-                    continue
-                if not text[pos:].strip():
-                    pos = len(text)
-                    break
-            elif quote := _QUOTE.match(text, pos):
-                pos = quote.end()
-                continue
-            # A fence or comment cannot extend past its enclosing quote/list.
+        pos, depth = _prefix(text, containers)
+        if depth < len(containers):
             del containers[depth:]
-            fence, comment = '', False
-            break
+            fence = ''
+            hidden = span = None
+            paragraph = False
 
         if fence:
             match = _FENCE.match(text, pos)
             if match and match[1].startswith(fence) and not text[match.end():].strip():
                 fence = ''
             continue
-        if not comment:
+        if not hidden and not span:
             while True:
                 if quote := _QUOTE.match(text, pos):
                     containers.append(0)
@@ -97,18 +148,27 @@ def markdown_lines(lines, *, exclude_generated=False):
                     pos = item.end()
                 else:
                     break
-            if text.startswith('    ', pos):
+            if len(containers) != depth:
+                paragraph = False
+            if not paragraph and text.startswith('    ', pos):
                 continue
             match = _FENCE.match(text, pos)
             if match and (match[1][0] == '~' or '`' not in text[match.end():]):
                 fence = match[1]
+                paragraph = False
                 continue
             if exclude_generated and '<!-- maru:' in line:
                 marker = re.fullmatch(r'<!-- maru:([\w-]+) -->', line.strip())
                 if marker:
                     generated_end = f'<!-- /maru:{marker[1]} -->'
+                    paragraph = False
                     continue
-        visible, comment = _without_comments(line, comment)
+        block = _BLOCK.match(text, pos)
+        html_block = hidden or _HTML_BLOCK.match(text, pos)
+        visible, hidden, span = _prose(lines, i, containers, block, hidden, span)
+        # Indented code cannot interrupt a paragraph in the same container.
+        paragraph = not hidden and not block and bool(
+            visible.strip() if html_block else text[pos:].strip())
         if visible.strip():
             yield i, visible
 

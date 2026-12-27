@@ -369,6 +369,34 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(o.snapshot()["starship.toml"],"before")
         self.assertEqual(len(list(o.STATE.glob("config-*.json"))),2)
 
+    def test_backup_and_restore_preserve_line_endings_and_require_reapproval(self):
+        name="starship.toml"
+        original="# 테스트\r\n# 설정\r\n"
+        lf=original.replace("\r\n","\n")
+        o.replace_text(name,original)
+        plan=o.dispatch(["backup-plan"])
+        ident=o.backup(plan["token"])
+        o.replace_text(name,lf)
+        with self.assertRaisesRegex(ValueError,"변경"):
+            o.backup(plan["token"])
+        preview=o.restore_plan(ident)[0]
+        self.assertEqual(preview["changes"],[name])
+        o.replace_text(name,lf.replace("\n","\r"))
+        with self.assertRaisesRegex(ValueError,"다시 확인"):
+            o.restore(ident,preview["token"])
+        o.restore(ident,o.restore_plan(ident)[0]["token"])
+        self.assertEqual((o.CONFIG/name).read_bytes(),original.encode())
+
+    def test_invalid_utf8_stops_backup_without_exposing_content(self):
+        o.CONFIG.mkdir()
+        (o.CONFIG/"starship.toml").write_bytes(b"private\xff")
+        for args in (["backup-plan"],["backup"]):
+            with self.assertRaisesRegex(ValueError,"설정.*UTF-8") as failure:
+                o.dispatch(args)
+            self.assertNotIn("private",str(failure.exception))
+            self.assertNotIn("codec",str(failure.exception))
+        self.assertFalse(list(o.STATE.glob("config-*.json")))
+
     def test_untouched_links(self):
         o.CONFIG.mkdir()
         (o.CONFIG/"starship.toml").symlink_to(self.spec)

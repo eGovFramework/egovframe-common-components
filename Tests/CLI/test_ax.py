@@ -66,12 +66,24 @@ class Fleet(unittest.TestCase):
 class Agents(unittest.TestCase):
     def test_flow(self):
         import ax_agents as a
+        import studio
         with tempfile.TemporaryDirectory() as tmp,patch.object(a,"ROOT",Path(tmp)/"tasks"):
             root = Path(tmp).resolve()/"repo"
             root.mkdir()
             a.git(root,"init","-b","main")
+            page = studio.Page("agents",root)
+            a.panel(page)
+            self.assertNotIn("start",page.actions)
+            self.assertIn("첫 커밋",page.rows[-1]["detail"])
+            page = studio.Page("agents",root,"demo")
+            page.request = "start"
+            with self.assertRaisesRegex(ValueError,"첫 커밋"):
+                a.panel(page)
+            self.assertFalse(a.ROOT.exists())
             a.git(root,"-c","user.name=Test","-c","user.email=test@example.org","commit","--allow-empty","-m","init")
-            work = Path(a.start(root,"demo"))
+            a.panel(page)
+            plan = page.execute("start")
+            work = Path(page.execute("start",plan["token"])["message"])
             base = work.parent
             record = json.loads((base/"task.json").read_text())
             for i in range(3):

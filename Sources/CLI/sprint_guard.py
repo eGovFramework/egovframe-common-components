@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ops
 import portfolio
-from relay_journal import _number, _ref
+from relay_journal import _display_text, _number, _ref
 from workbench import require
 
 
@@ -97,6 +97,7 @@ def checkpoints(project):
     identity = [info.st_dev, info.st_ino]
     db = relay.Journal(relay.ROOT/'sessions.sqlite3')
     with db._db() as conn:
+        conn.text_factory = _display_text
         rows = conn.execute('''SELECT id, model, updated, coalesce(nullif(memoGoal,''),goal) AS goal,
             coalesce(nullif(memoSummary,''),summary) AS summary, repo FROM sessions
             WHERE checkpoint=1 AND project=? AND state IN ('completed','interrupted')

@@ -283,13 +283,22 @@ def config_path(name):
     return path
 
 
+def read_config(path):
+    require(path.is_file() and path.stat().st_size<=1048576,"설정 파일 형식 확인 필요")
+    try:
+        # Line endings are part of both the approved content and the backup.
+        with path.open(encoding="utf-8", newline="") as source:
+            return source.read()
+    except UnicodeDecodeError:
+        raise ValueError("터미널 설정을 읽을 수 없습니다. 파일을 UTF-8로 저장한 뒤 다시 확인하세요.") from None
+
+
 def snapshot():
     values = {}
     for name in FILES:
         path = config_path(name)
         if path.exists():
-            require(path.is_file() and path.stat().st_size<=1048576,"설정 파일 형식 확인 필요")
-            values[name]=path.read_text()
+            values[name]=read_config(path)
     return values
 
 
@@ -341,14 +350,14 @@ def restore(ident,token):
     try:
         for name in preview["changes"]:
             file = config_path(name)
-            require((file.read_text() if file.exists() else None)==before.get(name),
+            require((read_config(file) if file.exists() else None)==before.get(name),
                     "복원 중 설정이 변경되었습니다. 다시 확인하세요.")
             replace_text(name,files[name])
             done.append(name)
     except Exception:
         for name in reversed(done):
             file = config_path(name)
-            if file.is_file() and file.read_text()==files[name]:
+            if file.is_file() and file.read_bytes()==files[name].encode():
                 if name in before:
                     replace_text(name,before[name])
                 else:

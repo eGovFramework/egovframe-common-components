@@ -418,15 +418,28 @@ def office(data, ext, fill, values):
     return destination.getvalue(), len(expected)
 
 
+def process(request):
+    invalid = '문서 요청 형식을 확인하고 다시 시도하세요.'
+    if not isinstance(request, dict):
+        raise ValueError(invalid)
+    if 'project' in request:
+        scope = request.get('scope', '')
+        if not isinstance(scope, str) or not all(isinstance(request.get(key), str) for key in ('project', 'base', 'target')):
+            raise ValueError(invalid)
+        return changes(request['project'], request['base'], request['target'], scope)
+    if not isinstance(request.get('data'), str) or not isinstance(request.get('ext'), str):
+        raise ValueError(invalid)
+    try:
+        data = base64.b64decode(request['data'], validate=True)
+    except ValueError:
+        raise ValueError(invalid) from None
+    return render(data, request['ext'], request.get('values', _ANALYZE))
+
+
 if __name__ == '__main__':
     try:
-        request = json.load(sys.stdin)
-        if 'project' in request:
-            reply = changes(**request)
-        else:
-            reply = render(base64.b64decode(request['data'], validate=True), request['ext'], request.get('values', _ANALYZE))
-        print(json.dumps(reply, ensure_ascii=False))
-    except (UnicodeError, ET.ParseError, zipfile.BadZipFile, RuntimeError, OSError):
+        print(json.dumps(process(json.load(sys.stdin)), ensure_ascii=False))
+    except (UnicodeError, json.JSONDecodeError, ET.ParseError, zipfile.BadZipFile, RuntimeError, OSError):
         sys.exit(UNSUPPORTED)
     except ValueError as error:
         sys.exit(str(error))
