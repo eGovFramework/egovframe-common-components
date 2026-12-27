@@ -6,7 +6,7 @@
 
 **개발 환경과 에이전트를 관리하고, 문서에서 찾은 근거를 스프린트 작업으로 연결합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `11.20.2`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `11.20.3`　 `Private`
 
 [설치와 업데이트](#설치와-업데이트) · [패키지 관리](#패키지-관리) · [프로젝트 진단](#프로젝트-진단) · [기기 연결](#작업-계획과-재개) · [CLI](#cli) · [소스에서 빌드](#빠른-시작) · [변경 기록](CHANGELOG.md)
 
@@ -65,16 +65,16 @@ maru project-check "$HOME/Developer/personal/<프로젝트>"
 
 `project-check run`의 종료 상태는 성공 `0`, 승인 거절 등 실행 전 오류 `1`, 실행 실패·시간 초과 `2`입니다. 실행된 명령 자체의 종료 코드는 JSON의 `code`에서 확인합니다.
 
-Python 프로젝트에서 pytest를 선언하지 않았다면 모듈 루트와 `tests/`에서 `test*.py`와 `*_test.py`를 함께 검사합니다. 두 형식에 모두 맞는 파일은 한 번만 실행합니다. unittest가 실행한 테스트가 없으면 성공으로 처리하지 않습니다.
+Python 프로젝트에서 pytest를 선언하지 않았다면 모듈 루트와 `tests/` 하위에서 `test*.py`와 `*_test.py`를 함께 검사합니다. `결제_test.py`처럼 한글로 시작하는 파일과 `__init__.py`가 없는 하위 폴더도 포함합니다. 두 형식에 모두 맞는 파일은 한 번만 실행합니다. 별도 모듈은 해당 모듈의 명령으로 검사합니다. unittest가 실행한 테스트가 없으면 성공으로 처리하지 않습니다.
 
 ## 설치와 업데이트
 
 [비공개 정식 릴리스](https://github.com/leejongyoung/maru-workbench/releases/latest)에서 Apple Silicon용 ZIP과 SHA-256 파일을 같은 폴더에 내려받으세요. 로컬 서명 빌드이며 Apple 공증은 받지 않았습니다. 파일명은 내려받은 버전에 맞추세요.
 
 ```bash
-shasum -a 256 -c MARU-WorkBench-11.20.2-arm64.zip.sha256
-ditto -x -k MARU-WorkBench-11.20.2-arm64.zip .
-cd MARU-WorkBench-11.20.2-arm64
+shasum -a 256 -c MARU-WorkBench-11.20.3-arm64.zip.sha256
+ditto -x -k MARU-WorkBench-11.20.3-arm64.zip .
+cd MARU-WorkBench-11.20.3-arm64
 # 처음 설치하는 경우
 ./install.command --offline
 # 기존 정식판이 있다면 앱을 종료하고 위 설치 명령 대신 아래 명령 사용
@@ -380,6 +380,7 @@ maru studio containers status --section kube --namespace default
 - 프로젝트 루트에서 `maru agents`로 현황을 봅니다. Herdr 셸에서는 `maru agents split`으로 같은 탭 오른쪽에, `maru agents split down`으로 아래에 엽니다. `↑`/`↓` 선택, `Enter` 기존 창 이동, `h` 이력, `q` 종료입니다. 분할 명령으로 연 현황판은 `q`로 그 칸만 닫습니다.
 - 일반 셸 분할은 `Ctrl+B`를 놓고 `V`(오른쪽) 또는 `-`(아래)입니다. `Ctrl+B` 다음 `H/J/K/L`로 왼쪽·아래·위·오른쪽 칸으로 이동합니다. WorkBench에서 새로 연 Ghostty의 Herdr 창에서는 한글 입력 중에도 영문 자판 위치를 사용합니다. 선택한 칸만 닫으려면 `Ctrl+B` 다음 `X`를 누릅니다. 실행 중인 프로그램도 종료될 수 있습니다. `Shift+X`는 탭 전체를 닫습니다.
 - Herdr 기본 Agents는 실제 터미널 기준입니다. 새 WorkBench OMP·Claude 실행은 하위 작업 수와 작업 중·확인 필요 상태를 부모에 표시합니다. 기존 상태 연동이 있으면 해당 연동을 우선합니다. 활동판에서 Claude 하위 작업은 번호와 처음 확인한 소스 폴더나 파일명으로 구분합니다. **종료**는 실행이 끝났다는 뜻이며 작업 성공이나 승인과 다릅니다.
+- Herdr가 상태를 보내지 않아도 해당 에이전트가 터미널 전경에서 실행 중임을 확인하면 활동판의 활성 목록에 표시합니다. 상태 미확인은 작업 중이나 완료로 판정하지 않습니다.
 - Claude 대화형 상태줄이 비어 있으면 최근 컨텍스트 토큰과 하위 작업을 포함한 세션 추정 비용을 표시합니다. 기존 상태줄을 쓰거나 비대화형으로 실행하면 이 수치가 없을 수 있습니다. 전경 하위 작업의 토큰은 마지막 모델 요청 기준입니다. 보고되지 않은 값은 0으로 계산하지 않습니다.
 - `maru agents list`는 JSON 조회, `maru agents clear`는 현재 프로젝트의 종료된 활동 이력만 삭제하며 관리형 실행 영수증은 유지합니다.
 

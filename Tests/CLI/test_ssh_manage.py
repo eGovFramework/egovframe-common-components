@@ -21,6 +21,13 @@ class Keys(unittest.TestCase):
         for name in ('existing','new'):
             subprocess.run(['/usr/bin/ssh-keygen','-q','-t','ed25519','-N','','-f',s.SSH/name],check=True)
 
+    def test_invalid_plan_requests(self):
+        for body,hint in [('{}','action'),('[]','JSON 객체'),('{"action":','JSON 객체'),
+                          ('{"action":"bind"}','키 이름'),('{"action":"bind","name":"existing"}','지문')]:
+            with self.subTest(body=body),patch.object(s.sys,'stdin',io.StringIO(body)):
+                with self.assertRaisesRegex(ValueError,hint):
+                    s.main(['plan'])
+
     def test_local(self):
         (s.SSH/'link.pub').symlink_to(s.SSH/'existing.pub')
         with patch.object(s,'agent',return_value=set()):

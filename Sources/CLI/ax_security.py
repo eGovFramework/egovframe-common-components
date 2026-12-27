@@ -347,7 +347,11 @@ def command(args):
     try:
         require(len(args)==3 and args[0] in ("preview","export"),
                 "maru security preview|export YYYY-MM-DD YYYY-MM-DD")
-        result=summary_between(date.fromisoformat(args[1]),date.fromisoformat(args[2]))
+        try:
+            start,end=date.fromisoformat(args[1]),date.fromisoformat(args[2])
+        except ValueError:
+            raise ValueError("시작일과 종료일에 실제 달력 날짜를 YYYY-MM-DD 형식으로 입력하세요.") from None
+        result=summary_between(start,end)
         saved=save_report(result) if args[0]=="export" else None
         print(json.dumps(dict(markdown=markdown(result),saved=saved),ensure_ascii=False))
     except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired) as error:

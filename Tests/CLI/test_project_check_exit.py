@@ -115,6 +115,48 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 self.assertCountEqual((folder/'seen').read_text().splitlines(),['root','nested'])
                 (folder/'seen').unlink()
 
+    def test_korean_and_nested_tests_are_not_masked_by_passing_siblings(self):
+        folder = self.python_project()
+        (folder/'test_ok.py').write_text('import unittest\nclass T(unittest.TestCase):\n def test_ok(self): pass\n')
+        tests = folder/'tests'
+        for name, value in [('unit', 1), ('integration', 2)]:
+            base = tests/name
+            base.mkdir(parents=True)
+            (base/'helper.py').write_text(f'VALUE = {value}\n')
+            (base/'test_check.py').write_text(
+                'import unittest, helper\nclass T(unittest.TestCase):\n'
+                ' def test_value(self):\n'
+                '  with open("seen","a") as f: f.write(str(helper.VALUE))\n'
+                f'  self.assertEqual(helper.VALUE, {value})\n')
+        self.run_python(0)
+        self.assertCountEqual((folder/'seen').read_text(), '12')
+        for file in [tests/'결제_test.py', tests/'unit/test_error.py', folder/'결제_test.py']:
+            with self.subTest(file=file):
+                file.write_text('import unittest\nclass T(unittest.TestCase):\n'
+                                ' def test_fail(self): self.fail("bad")\n')
+                self.run_python(1)
+                file.unlink()
+
+    def test_nested_package_keeps_relative_imports_and_module_boundaries(self):
+        folder = self.python_project()
+        package = folder/'tests/unit/checkout'
+        package.mkdir(parents=True)
+        (package/'__init__.py').touch()
+        (package/'helper.py').write_text('VALUE = 42\n')
+        (package/'결제_test.py').write_text(
+            'from .helper import VALUE\nimport unittest\nclass T(unittest.TestCase):\n'
+            ' def test_value(self): self.assertEqual(VALUE, 42)\n')
+        for other in ['app','tests/vendor']:
+            base = folder/other
+            base.mkdir()
+            (base/'__init__.py').touch()
+            (base/'test_other.py').write_text('raise AssertionError("unrelated")\n')
+        (folder/'app/pyproject.toml').write_text('[project]\nname="app"\n')
+        item = next(c for c in json.loads(self.invoke(folder).stdout)['commands'] if c['module']=='.')
+        result = self.invoke('run',folder,item['id'],'--approve',item['token'])
+        self.assertEqual(result.returncode,0,result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)['code'],0)
+
     def test_shell_status_is_separate_from_child_code(self):
         commands = self.commands()
         for action, expected, status, code in [('package', 0, '성공', 0), ('test', 2, '실패', 7)]:

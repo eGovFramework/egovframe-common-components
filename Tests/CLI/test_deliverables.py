@@ -227,6 +227,30 @@ class Documents(unittest.TestCase):
         diff = self.call('diff',version='missing',docs=[dict(readme,body='수정한 본문')],state='작성 중')
         self.assertIn('+수정한 본문',diff['text'])
 
+    def test_markdown_containers_and_comments_keep_real_line_numbers(self):
+        for case, body, line in [
+            ('quote', '> ```\n> REQ-21 예시\n> ```\nREQ-22 실제', 4),
+            ('quote ends', '> ~~~\n> REQ-21 예시\nREQ-22 실제', 3),
+            ('list', '- ```text\n  REQ-21 예시\n  ```\n\nREQ-22 실제', 5),
+            ('list ends', '- 범위\n\n  ~~~\n  REQ-21 예시\nREQ-22 실제', 5),
+            ('nested', '> 1. ```\n>    REQ-21 예시\n>    ```\n>    REQ-22 실제', 4),
+            ('false close', '```\n    ```\nREQ-21 예시\n```\nREQ-22 실제', 5),
+            ('indent', '    REQ-21 예시\n\tREQ-23 예시\nREQ-22 실제', 3),
+            ('comment', '<!--\nREQ-21 예시\n--> REQ-22 실제 <!-- REQ-23 예시 -->', 3),
+        ]:
+            with self.subTest(case=case):
+                self.readme.write_text(body+'\n')
+                preview = self.call('preview',keys=['requirements'])['docs'][0]['body']
+                search = self.call('search',question='REQ')['text']
+                evidence = d.knowledge.evidence(self.project)
+                for text in (preview, search, *evidence['01 요구사항 정의서'], *evidence['02 요구사항 추적표']):
+                    self.assertIn('REQ-22',text)
+                    self.assertIn(f'README.md:{line}',text)
+                    self.assertNotIn('REQ-21',text)
+                    self.assertNotIn('REQ-23',text)
+                self.assertEqual(evidence['01 요구사항 정의서'], [f'REQ-22 · README.md:{line}'])
+                self.assertEqual(self.call('search',question='예시')['text'], '검색 결과 없음')
+
     def test_fenced_examples_are_not_evidence_or_search_results(self):
         self.readme.write_text('REQ-12 시작\n````md\n```\nREQ-99 예제\n~~~\n````\n'
                                'SFR-22 실제\n~~~text\nNFR-23 예제\n~~~~\nFUN-24 실제\n')

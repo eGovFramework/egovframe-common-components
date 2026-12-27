@@ -15,18 +15,30 @@ import environment_choices
 SQL_SESSION = 'org/apache/ibatis/session/SqlSession'
 
 
-def class_file(name, source=b'Sample.java'):
-    """Java 8 interface with one abstract method and a SourceFile attribute."""
+def class_file(name, source=b'Sample.java', *, field=b'I', method=b'(Ljava/lang/String;I)Ljava/util/List;'):
+    """Java 8 interface extending Closeable, with two fields and three methods."""
     def utf8(value):
         return pack('>BH', 1, len(value)) + value
 
     return b''.join((
-        pack('>IHHH', 0xcafebabe, 0, 52, 9),
+        pack('>IHHH', 0xcafebabe, 0, 52, 25),
         pack('>BH', 7, 2), utf8(name.encode()),
         pack('>BH', 7, 4), utf8(b'java/lang/Object'),
         utf8(b'close'), utf8(b'()V'), utf8(b'SourceFile'), utf8(source),
-        pack('>6H', 0x0601, 1, 3, 0, 0, 1),  # this, super, no interfaces/fields, one method
+        utf8(b'DEFAULT'), utf8(field), utf8(b'select'), utf8(method),
+        pack('>BH', 7, 14), utf8(b'java/io/Closeable'),
+        pack('>BHH', 12, 5, 6), pack('>BHH', 11, 13, 15),  # Closeable.close:()V
+        utf8(b'release'), utf8(b'(Ljava/io/Closeable;)V'), utf8(b'Code'),
+        utf8(b'MODE'), utf8(b'Ljava/lang/String;'), utf8(b'ConstantValue'),
+        pack('>BH', 8, 24), utf8(b'SIMPLE'),
+        pack('>6H', 0x0601, 1, 3, 1, 13, 2),  # this, super, one interface, two fields
+        pack('>4H', 0x0019, 9, 10, 0),
+        pack('>5HIH', 0x0019, 20, 21, 1, 22, 2, 23),  # String MODE = "SIMPLE"
+        pack('>H', 3),
         pack('>4H', 0x0401, 5, 6, 0),
+        pack('>4H', 0x0401, 11, 12, 0),
+        pack('>5HIHHI', 0x0009, 17, 18, 1, 19, 19, 1, 1, 7),  # static release(Closeable)
+        b'\x2a\xb9\x00\x10\x01\x00\xb1', pack('>HH', 0, 0),  # arg.close(); return
         pack('>HHIH', 1, 7, 2, 8),
     ))
 
@@ -151,8 +163,18 @@ class EgovChecks(unittest.TestCase):
             jar.writestr(entry+'.class', class_file(entry) if data is None else data)
         return path
 
-    def test_empty_sql_session_is_unconfirmed_in_both_baseline_views(self):
-        self.jar('org/mybatis/mybatis', '3.5.18', entry=SQL_SESSION, data=b'')
+    def test_invalid_sql_session_is_unconfirmed_in_both_baseline_views(self):
+        valid = class_file(SQL_SESSION)
+        for case, data in [
+            ('empty', b''),
+            ('invalid return type', valid.replace(b'()V', b'()X')),
+            ('zero method name', valid.replace(pack('>4H', 0x0401, 5, 6, 0), pack('>4H', 0x0401, 0, 6, 0))),
+        ]:
+            with self.subTest(case=case):
+                self.jar('org/mybatis/mybatis', '3.5.18', entry=SQL_SESSION, data=data, compression=ZIP_DEFLATED)
+                self.assert_unconfirmed_in_both_views()
+
+    def assert_unconfirmed_in_both_views(self):
         jars = baseline.main(['si', 'jars'])
         row = next(row for row in jars if row['label'] == 'MyBatis')
         self.assertEqual((row['filename'], row['state']), ('mybatis-3.5.18.jar', 'unknown'))
@@ -169,6 +191,44 @@ class EgovChecks(unittest.TestCase):
         summary = next(row for row in report['rows'] if row['id'] == 'mybatis')
         self.assertEqual(summary['state'], 'unknown')
         self.assertIn('바이너리 확인 불가', summary['detail'])
+
+    def test_member_indices_must_reference_the_right_constant_pool_types(self):
+        valid = class_file(SQL_SESSION)
+        for case, fmt, original, corrupt in [
+            ('field name', '>4H', (0x0019, 9, 10, 0), (0x0019, 3, 10, 0)),
+            ('field descriptor', '>4H', (0x0019, 9, 10, 0), (0x0019, 9, 0, 0)),
+            ('string constant', '>BH', (8, 24), (8, 13)),
+            ('method name', '>4H', (0x0401, 11, 12, 0), (0x0401, 25, 12, 0)),
+            ('method descriptor', '>4H', (0x0401, 11, 12, 0), (0x0401, 11, 13, 0)),
+            ('attribute name', '>HHI', (1, 19, 19), (1, 16, 19)),
+            ('interface owner', '>BHH', (11, 13, 15), (11, 14, 15)),
+            ('name and type', '>BHH', (11, 13, 15), (11, 13, 6)),
+            ('reference descriptor', '>BHH', (12, 5, 6), (12, 5, 10)),
+        ]:
+            with self.subTest(case=case):
+                data = valid.replace(pack(fmt, *original), pack(fmt, *corrupt))
+                self.jar('org/mybatis/mybatis', '3.5.18', entry=SQL_SESSION, data=data)
+                self.assertEqual(egov.inspect(['mybatis'], {})['mybatis'][0], 'unknown')
+
+    def test_descriptors_must_consume_exactly_one_complete_signature(self):
+        for field in (b'', b'V', b'II', b'()I', b'[V', b'Ljava.lang.String;', b'L/foo;', b'['*256+b'I'):
+            with self.subTest(field=field):
+                self.jar('org/mybatis/mybatis', '3.5.18', entry=SQL_SESSION, data=class_file(SQL_SESSION, field=field))
+                self.assertEqual(egov.inspect(['mybatis'], {})['mybatis'][0], 'unknown')
+        for method in (b'I', b'(I', b'()', b'(V)I', b'([)I', b'()VV', b'(I)[V', b'()Ljava/lang/String',
+                       b'(Lfoo//Bar;)I', b'(L;)V', b'()[I;', b'('+b'D'*127+b'I)V'):
+            with self.subTest(method=method):
+                self.jar('org/mybatis/mybatis', '3.5.18', entry=SQL_SESSION, data=class_file(SQL_SESSION, method=method))
+                self.assertEqual(egov.inspect(['mybatis'], {})['mybatis'][0], 'unknown')
+
+    def test_primitive_object_and_array_descriptors_are_accepted(self):
+        for field, method in [(b'J', b'(BCDFIJSZ)V'), (b'Ljava/lang/String;', b'([J[[D)[I'),
+                              (b'[[I', b'(Ljava/lang/Object;[[Ljava/lang/String;)[Lorg/example/Row$Item;'),
+                              (b'['*255+b'I', b'('+b'D'*126+b'[J[D)V')]:
+            with self.subTest(field=field, method=method):
+                data = class_file(SQL_SESSION, field=field, method=method)
+                self.jar('org/mybatis/mybatis', '3.5.18', entry=SQL_SESSION, data=data)
+                self.assertEqual(egov.inspect(['mybatis'], {})['mybatis'][0], 'ready')
 
     def test_invalid_or_truncated_class_never_certifies_a_release(self):
         valid = class_file(SQL_SESSION)

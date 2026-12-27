@@ -137,6 +137,13 @@ class Delivery(unittest.TestCase):
 
 
 class Security(unittest.TestCase):
+    def test_impossible_report_dates(self):
+        import ax_security as a
+        for args in (["preview","2024-02-30","2024-03-01"],["export","2024-02-29","2024-02-30"]):
+            with self.subTest(args=args),self.assertRaisesRegex(SystemExit,"YYYY-MM-DD") as raised:
+                a.command(args)
+            self.assertNotIn("out of range",str(raised.exception))
+
     def test_date_ranges_and_warnings(self):
         import ax_security as a
         today=a.date.today()

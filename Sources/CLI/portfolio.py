@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unicodedata
 import container_tools as ct
+from project_modules import python_test_file
 import runtime
 import workbench as w
 
@@ -100,8 +101,7 @@ def _markers(folder):
             # Match the root Make and unittest inputs used by project_check, not arbitrary scripts.
             if name in MAKEFILES:
                 label = "Make"
-            elif (name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
-                  and not name.startswith(".") and name.isprintable()):
+            elif python_test_file(name) and not name.startswith(".") and name.isprintable():
                 label = "Python"
             else:
                 label = SOURCE_TYPES.get(os.path.splitext(name)[1])

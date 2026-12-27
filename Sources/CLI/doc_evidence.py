@@ -29,18 +29,88 @@ MAX_ROWS = 160
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
-def markdown_lines(lines):
-    """Keep original line numbers; only a matching, long enough fence closes a block."""
-    fence = ''
+_QUOTE = re.compile(r' {0,3}> ?')
+_ITEM = re.compile(r' {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?: {1,4}(?=\S)| )')
+_FENCE = re.compile(r' {0,3}(`{3,}|~{3,})')
+
+
+def _without_comments(line, hidden):
+    if not hidden and '<!--' not in line:
+        return line, False
+    visible = []
+    start = 0
+    while True:
+        if not hidden:
+            opening = line.find('<!--', start)
+            if opening < 0:
+                visible.append(line[start:])
+                return ' '.join(visible), False
+            visible.append(line[start:opening])
+            start = opening + 4
+        closing = line.find('-->', start)
+        if closing < 0:
+            return ' '.join(visible), True
+        start = closing + 3
+        hidden = False
+
+
+def markdown_lines(lines, *, exclude_generated=False):
+    """Yield visible prose with original line numbers, excluding code and comments."""
+    containers = []  # 0: explicit quote prefix; positive: list item's content indent.
+    fence = generated_end = ''
+    comment = False
     for i, line in enumerate(lines, 1):
-        marker = re.match(r'^\s*(`{3,}|~{3,})', line)
-        if marker:
-            if not fence:
-                fence = marker[1]
-            elif marker[1].startswith(fence) and not line[marker.end():].strip():
+        if generated_end:
+            if line.strip() == generated_end:
+                generated_end = ''
+            continue
+        text = line.expandtabs(4)
+        pos = 0
+        for depth, width in enumerate(containers):
+            if width:
+                if text.startswith(' ' * width, pos):
+                    pos += width
+                    continue
+                if not text[pos:].strip():
+                    pos = len(text)
+                    break
+            elif quote := _QUOTE.match(text, pos):
+                pos = quote.end()
+                continue
+            # A fence or comment cannot extend past its enclosing quote/list.
+            del containers[depth:]
+            fence, comment = '', False
+            break
+
+        if fence:
+            match = _FENCE.match(text, pos)
+            if match and match[1].startswith(fence) and not text[match.end():].strip():
                 fence = ''
-        elif not fence:
-            yield i, line
+            continue
+        if not comment:
+            while True:
+                if quote := _QUOTE.match(text, pos):
+                    containers.append(0)
+                    pos = quote.end()
+                elif item := _ITEM.match(text, pos):
+                    containers.append(item.end() - pos)
+                    pos = item.end()
+                else:
+                    break
+            if text.startswith('    ', pos):
+                continue
+            match = _FENCE.match(text, pos)
+            if match and (match[1][0] == '~' or '`' not in text[match.end():]):
+                fence = match[1]
+                continue
+            if exclude_generated and '<!-- maru:' in line:
+                marker = re.fullmatch(r'<!-- maru:([\w-]+) -->', line.strip())
+                if marker:
+                    generated_end = f'<!-- /maru:{marker[1]} -->'
+                    continue
+        visible, comment = _without_comments(line, comment)
+        if visible.strip():
+            yield i, visible
 
 
 def label(value):
@@ -338,17 +408,7 @@ def collect(folder: Path) -> dict[str,list[str]]:
         in_class = False
         table = ''
         pending = ''
-        generated_end = ''
-        for i,line in (markdown_lines(lines) if doc else enumerate(lines,1)):
-            if doc:
-                if generated_end:
-                    if line.strip()==generated_end:
-                        generated_end = ''
-                    continue
-                marker = re.fullmatch(r'<!-- maru:([\w-]+) -->',line.strip())
-                if marker:
-                    generated_end = f'<!-- /maru:{marker[1]} -->'
-                    continue
+        for i,line in (markdown_lines(lines, exclude_generated=True) if doc else enumerate(lines,1)):
             if len(line)>1024 or not line.strip():
                 continue
             ref = f'{rel}:{i}'

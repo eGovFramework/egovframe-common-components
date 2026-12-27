@@ -9,6 +9,7 @@ from unittest.mock import patch
 import agent_activity as store
 import agent_board as board
 import agent_panes
+import agent_watch as watch
 import relay
 import workspace_map
 
@@ -25,7 +26,7 @@ class AgentBoard(unittest.TestCase):
         self.birth = store.births([self.pid])[self.pid]
         for p in (patch.multiple(board.w, HOME=self.home, STATE=self.home/'state/packages'),
                   patch.object(relay,'ROOT',self.home/'relay'),
-                  patch.object(agent_panes,'observe',return_value=([],[])),
+                  patch.object(agent_panes.hs,'_sessions',return_value={}),
                   patch.dict(os.environ,HERDR_ENV='0')):
             p.start()
             self.addCleanup(p.stop)
@@ -71,11 +72,55 @@ class AgentBoard(unittest.TestCase):
         Path(self.project).mkdir()
         self.assertEqual(self.rows(),[])
 
-    def test_focus_is_bound_to_the_real_parent_and_server_generation(self):
+    def test_parallel_unknown_foreground_panes_leave_default_watch_when_they_exit(self):
+        agents = [dict(agent='claude',agent_status='unknown',cwd=self.project,
+                       pane_id=f'p{i}',terminal_id=f't{i}') for i in (1,2)]
+        processes = {a['pane_id']:dict(shell_pid=10,foreground_process_group_id=pid,
+                     foreground_processes=[dict(name='claude',pid=pid)]) for a,pid in zip(agents,(21,22))}
+        starts = {pid:'Thu Jan  1 01:00:00 2026' for pid in (21,22)}
+        agent_panes.hs._sessions.return_value = {'external':'socket'}
+
+        def rpc(path,stamp,method,params):
+            self.assertEqual(method,'pane.process_info')
+            return dict(process_info=processes[params['pane_id']])
+
+        def refresh():
+            data = board.command(['list',self.project])
+            self.assertEqual(data['issues'],[])
+            panel.rows,_ = watch.normalize(data)
+            return panel.visible()
+
+        with patch.object(workspace_map,'inspect_session',return_value=('stamp',dict(agents=agents))), \
+                patch.object(workspace_map,'rpc',side_effect=rpc), \
+                patch.object(agent_panes.hs,'_birth',side_effect=lambda pid: starts.get(pid,'')), \
+                patch.object(watch.curses,'curs_set',side_effect=watch.curses.error):
+            panel = watch.Board(None,self.project,None,None)
+            live = refresh()
+            self.assertEqual(len({r['id'] for r in live}),2)
+            self.assertEqual([(r['state'],r['active'],r['focusable']) for r in live],
+                             [('unknown',True,False),('unknown',True,False)])
+            agents[0]['agent_status'] = 'idle'
+            processes['p1']['foreground_processes'][0]['name'] = 'sleep'
+            remaining, = refresh()
+            self.assertIn(remaining['id'],{r['id'] for r in live})
+            self.assertEqual(remaining['state'],'unknown')
+            processes['p1']['foreground_process_group_id'] = 10
+            self.assertEqual(refresh(),[remaining])
+            agents[1]['agent_status'] = 'done'
+            self.assertEqual(refresh(),[])
+            agents[1]['agent_status'] = 'unknown'
+            starts.clear()
+            self.assertEqual(refresh(),[])
+            processes['p2']['foreground_process_group_id'] = 10
+            self.assertEqual(refresh(),[])
+            self.assertEqual(panel.rows,[])
+
+    @patch.object(agent_panes,'observe')
+    def test_focus_is_bound_to_the_real_parent_and_server_generation(self,observe):
         self.emit()
         self.emit('b','a','ask','blocked')
         pane = dict(id='c'*64,pid=self.pid,kind='omp',terminal='one',focusable=True,state='running')
-        agent_panes.observe.return_value = ([pane],[])
+        observe.return_value = ([pane],[])
         lead,child = self.rows()
         self.assertEqual((lead['terminal'],child['parent'],child['run']),('one',lead['id'],lead['id']))
         self.assertNotIn('pid',lead)

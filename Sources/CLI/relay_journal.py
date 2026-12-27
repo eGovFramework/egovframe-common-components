@@ -158,6 +158,16 @@ def _number(value):
     return type(value) in (int, float) and 0 <= value < 2**53 and math.isfinite(value)
 
 
+def _count(value):
+    return type(value) is int and 0 <= value < 2**53
+
+
+def _valid_row(row, text, numbers=(), counts=()):
+    return (all(isinstance(row[key], str) for key in text) and
+            all(_number(row[key]) for key in numbers) and
+            all(_count(row[key]) for key in counts))
+
+
 OUTCOMES = {'success':'성공 보고', 'failed':'작업 실패', 'refused':'요청 거절', 'unverified':'결과 미확인'}
 
 
@@ -248,7 +258,8 @@ class Journal:
             return [dict(row) for row in db.execute('''SELECT id,project,updated,
                 coalesce(nullif(memoSummary,''),nullif(memoGoal,''),nullif(summary,''),goal)
                 AS summary,state,provider FROM sessions
-                WHERE checkpoint=1 ORDER BY updated DESC''')]
+                WHERE checkpoint=1 ORDER BY updated DESC''')
+                if _valid_row(row, ('id','project','summary','state','provider'), ('updated',))]
 
     def check_result(self, event):
         """A final stop cannot upgrade a refusal, missing child or lost receipt."""
@@ -450,23 +461,38 @@ class Journal:
                     a.updated, a.sequence FROM executions e JOIN sessions s ON s.id=e.session
                     JOIN assignments a ON e.id=a.parent WHERE s.project=?
                     ORDER BY e.rowid DESC, a.rowid''', (project,)):
+                # Never promote a child to lead or claim success with a missing assignment.
+                if not _valid_row(row, ('id','session','terminal','assignment','role','model','stage'),
+                                  ('started','updated'), ('sequence',)):
+                    runs[row['id']] = None
+                    continue
                 item = dict(row)
                 agent = {k:item.pop(k) for k in ('assignment','role','model','stage','started','updated','sequence')}
                 run = runs.setdefault(item['id'], dict(item, agents=[]))
+                if run is None:
+                    continue
                 agent['steps'] = [dict(step) for step in db.execute('''SELECT sequence,stage,at
                     FROM stages WHERE parent=? AND assignment=? ORDER BY sequence DESC''',
-                    (item['id'],agent['assignment']))]
+                    (item['id'],agent['assignment'])) if _valid_row(step, ('stage',), ('at',), ('sequence',))]
                 agent['switches'] = [dict(change) for change in db.execute('''SELECT sequence,previous,current,reason,at
                     FROM model_switches WHERE parent=? AND assignment=? ORDER BY sequence DESC LIMIT 24''',
-                    (item['id'],agent['assignment']))]
+                    (item['id'],agent['assignment']))
+                    if _valid_row(change, ('previous','current','reason'), ('at',), ('sequence',))]
                 used = db.execute('''SELECT input,output,cost,title,tool,file,editing FROM assignment_metrics
                     WHERE parent=? AND assignment=?''', (item['id'],agent['assignment'])).fetchone()
                 if used:
-                    agent.update({k:used[k] for k in ('input','output','cost','title','tool','file') if used[k] not in (None,'')})
-                    if used['editing'] is not None:
+                    for key in ('input','output'):
+                        if _count(used[key]):
+                            agent[key] = used[key]
+                    if _number(used['cost']):
+                        agent['cost'] = used['cost']
+                    for key in ('title','tool','file'):
+                        if isinstance(used[key], str) and used[key]:
+                            agent[key] = used[key]
+                    if used['editing'] in (0,1):
                         agent['editing'] = bool(used['editing'])
                 run['agents'].append(agent)
-            return list(runs.values())
+            return [run for run in runs.values() if run is not None]
 
     def handoff(self, execution):
         """One execution, not the latest turn of a possibly resumed checkpoint."""
@@ -524,11 +550,18 @@ class Journal:
                     db.execute('''DELETE FROM history WHERE id=? AND at <
                         (SELECT at FROM history WHERE id=? ORDER BY at DESC LIMIT 1 OFFSET 99)''',
                                (provider, provider))
-            totals = [dict(row) for row in db.execute('SELECT * FROM totals')]
+            usage = ('input','output','cacheRead','seconds')
+            counts = ('runs','completed','transfers','retries','interruptions','recovered','reviewed')
+            totals = [dict(row) for row in db.execute('SELECT * FROM totals')
+                      if _valid_row(row, ('id',), usage + ('downtime',), counts)]
             for item in totals:
+                if not _number(item['estimated']):
+                    item['estimated'] = None
                 item['models'] = [dict(row) for row in db.execute('''SELECT model,runs,completed,
                     input,output,cacheRead,seconds FROM models WHERE id=? ORDER BY runs DESC,model''',
-                    (item['id'],))]
+                    (item['id'],)) if _valid_row(row, ('model',), usage, ('runs','completed'))]
                 item['history'] = [dict(row) for row in db.execute(
-                    'SELECT at,remaining FROM history WHERE id=? ORDER BY at', (item['id'],))]
+                    'SELECT at,remaining FROM history WHERE id=? ORDER BY at', (item['id'],))
+                    if _number(row['at']) and (row['remaining'] is None or
+                       (_number(row['remaining']) and row['remaining'] <= 100))]
             return totals

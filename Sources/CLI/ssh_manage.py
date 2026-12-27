@@ -70,6 +70,8 @@ def local():
 
 
 def identity(req):
+    require(isinstance(req.get("name"),str) and req["name"] and isinstance(req.get("fp"),str) and req["fp"],
+            "SSH 키 이름(name)과 지문(fp)을 확인하고 키를 다시 선택하세요.")
     name=req["name"]
     fp,key=public(name)
     require(fp==req["fp"],"지문이 변경되었습니다. 새로고침하세요.")
@@ -376,6 +378,8 @@ def discover():
 
 
 def destination(req):
+    require(all(isinstance(req.get(k),str) and req[k] for k in ("node","ip","user")) and
+            re.fullmatch(r"[0-9]{1,5}",str(req.get("port"))),"기기를 다시 선택하고 원격 사용자 이름과 SSH 포트를 확인하세요.")
     wireless=req["node"].startswith("wifi:")
     row=next((p for p in (wifi() if wireless else peers()) if p["node"]==req["node"] and p["ip"]==req["ip"] and p["online"]),None)
     require(row,"기기 주소 또는 온라인 상태 변경 · 다시 선택하세요.")
@@ -799,7 +803,12 @@ def main(args):
     if args==["peers"]:
         return dict(peers=peers())
     require(args in (["plan"],["apply"],["read"]),"maru ssh list | terminal | github | peers | discover | open | read | plan | apply")
-    req=json.loads(sys.stdin.read(8192))
+    try:
+        req=json.loads(sys.stdin.read(8192))
+    except (ValueError,RecursionError):
+        raise ValueError("SSH 요청을 올바른 JSON 객체로 입력하세요.") from None
+    require(isinstance(req,dict) and isinstance(req.get("action"),str) and req["action"].strip(),
+            "SSH 요청을 작업 이름(action)이 포함된 JSON 객체로 입력하세요.")
     action=req["action"]
     if args==["read"]:
         require(action in ("server-list","git-list","git-test","copy"),"조회 작업만 지원합니다.")

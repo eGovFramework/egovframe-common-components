@@ -259,8 +259,8 @@ struct AgentActivityOutline {
         var completedLeaves = 0
     }
     var live = [Group](), history = [Group]()
-    var running = 0, waiting = 0, blocked = 0, failed = 0, interrupted = 0, conflicts = 0
-    var active: Int { running + waiting + blocked }
+    var running = 0, waiting = 0, blocked = 0, unknown = 0, failed = 0, interrupted = 0, conflicts = 0
+    var active: Int { running + waiting + blocked + unknown }
 
     init(_ rows: [AgentActivity.Row]) {
         let children = Dictionary(grouping: rows, by: \.parent)
@@ -270,7 +270,7 @@ struct AgentActivityOutline {
                 case "running": running += 1
                 case "waiting": waiting += 1
                 case "blocked": blocked += 1
-                default: break
+                default: unknown += 1
                 }
                 if row.conflict { conflicts += 1 }
             } else if row.state == "failed" { failed += 1 }
@@ -313,7 +313,7 @@ struct AgentActivityBoard: View {
             } else {
                 HStack(spacing: 10) {
                     WBBadge("활성 \(outline.active)명", symbol: "person.2.fill", tint: .teal).fixedSize()
-                    Text("작업 중 \(outline.running) · 대기 \(outline.waiting) · 확인 필요 \(outline.blocked)")
+                    Text("작업 중 \(outline.running) · 대기 \(outline.waiting) · 확인 필요 \(outline.blocked) · 미확인 \(outline.unknown)")
                         .font(.callout.weight(.medium)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
                 }
                 if outline.conflicts > 0 {

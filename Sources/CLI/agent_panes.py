@@ -15,7 +15,6 @@ TOOLS = ('omp', 'claude', 'codex', 'agy', 'copilot', 'gemini', 'opencode', 'amp'
 STATES = dict(working=('running', '작업 중'), idle=('waiting', '입력 대기'),
               blocked=('blocked', '확인 필요'), done=('done', '종료'))
 UNKNOWN = ('unknown', '확인 불가')
-LIVE = ('running', 'waiting', 'blocked')
 ERRORS = (OSError, KeyError, TypeError, ValueError)
 
 
@@ -69,13 +68,18 @@ class _Scan:
         except ERRORS:
             pid = 0
         birth = record['birth'] if record else hs._birth(pid) if pid else ''
-        state, stage = STATES.get(agent.get('agent_status'), UNKNOWN)
+        status = agent.get('agent_status')
+        state, stage = STATES.get(status, UNKNOWN)
+        # 전경 프로세스가 살아 있어도 작업 중인지 입력 대기인지는 추정하지 않는다.
+        active = status in ('working', 'blocked') or (status in ('idle', 'unknown') and bool(pid and birth))
+        if status == 'unknown' and active:
+            stage = '전경 프로세스 확인'
         # 서버 세대, 창, 실행 pid/생성시간 중 하나라도 바뀌면 id도 바뀐다.
         uid = mapping.digest('agent-pane', self.stamp, agent.get('workspace_id'), agent.get('pane_id'),
                              agent['terminal_id'], kind, pid, birth)
         return dict(id=uid, parent='', run=uid, role='lead', kind=kind, model=(record or {}).get('model') or '',
                     state=state, stage=stage, title='', file='', started=_epoch(birth), updated=0.0,
-                    active=state in LIVE, steps=[], focusable=bool(record), pid=pid,
+                    active=active, steps=[], focusable=bool(record), pid=pid,
                     terminal=str(agent['terminal_id']) if record else None)
 
     def rows(self):

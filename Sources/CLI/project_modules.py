@@ -43,6 +43,10 @@ class Module:
     dependencies: set = field(default_factory=set)
 
 
+def python_test_file(name):
+    return name.endswith('.py') and (name.startswith('test') or name.endswith('_test.py'))
+
+
 def _source(path, ext):
     if ext and ext not in SOURCE:
         return ''
@@ -87,7 +91,7 @@ def discover(root, digest):
                     budget -= 1
                     name = entry.name
                     if not name.isprintable() or entry.is_symlink():
-                        if in_tests or name.lower() in TEST_DIRS or name.startswith('test_') or name.endswith('_test.py'):
+                        if in_tests or name.lower() in TEST_DIRS or python_test_file(name):
                             owner.partial.add(str(folder.relative_to(owner.path)))
                         continue
                     if entry.is_file(follow_symlinks=False):
@@ -118,8 +122,7 @@ def discover(root, digest):
                 # ctime also changes on in-place edits that restore size and mtime.
                 info = path.lstat()
                 digest.update(os.fsencode(path)+f'\0{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}\0'.encode())
-            if (ext=='.py' and not owner.python_test and not name.startswith('.')
-                    and (name.startswith('test_') or name.endswith('_test.py'))
+            if (not owner.python_test and python_test_file(name) and not name.startswith('.')
                     and (folder==owner.path or folder.is_relative_to(owner.path/'tests'))):
                 owner.python_test = str(path.relative_to(owner.path))
             if ext=='.jar':

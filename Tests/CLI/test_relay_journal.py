@@ -178,6 +178,21 @@ class JournalTests(unittest.TestCase):
                          completed=2, input=8, cacheRead=4, output=6, seconds=1))
         self.assertEqual(usage['models'][1]['model'], 'openai-codex/gpt-5-mini')
 
+    def test_bad_usage_does_not_replace_unknown_cost_with_zero_or_hide_other_models(self):
+        for model in ('gpt-5', 'gpt-5-mini'):
+            self.db.record(self.sid, dict(event='record', provider='openai-codex', model=model,
+                                          input=4, estimated=0.5))
+        with self.db._db(True) as db:
+            db.execute("UPDATE totals SET estimated=1e999 WHERE id='codex'")
+            db.execute("UPDATE models SET seconds=1e999 WHERE model='openai-codex/gpt-5'")
+            db.execute("INSERT INTO history VALUES('codex',1e999,50)")
+            db.execute("INSERT INTO history VALUES('codex',20,0)")
+        usage = self.totals()['codex']
+        self.assertIsNone(usage['estimated'])
+        self.assertEqual(usage['input'],8)
+        self.assertEqual([m['model'] for m in usage['models']],['openai-codex/gpt-5-mini'])
+        self.assertEqual(usage['history'],[dict(at=20,remaining=0)])
+
     def test_snapshot_deduplication_and_unknown_remaining(self):
         for at, remaining in [(20, 10), (10, 40), (20, 0), (30, None)]:
             self.db.metrics(dict(at=at, accounts=[dict(id='codex', remaining=remaining)]))

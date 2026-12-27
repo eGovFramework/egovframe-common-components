@@ -311,10 +311,13 @@ def restore_plan(ident):
     require(re.fullmatch(r"\d{8}-\d{6}-\d{6}",ident),"백업 이름 확인 필요")
     path = STATE/("config-"+ident+".json")
     require(not path.is_symlink() and path.stat().st_size<10000000,"백업 확인 필요")
-    data=json.loads(path.read_text())
-    files=data["files"]
+    try:
+        data=json.loads(path.read_text())
+    except (ValueError,RecursionError):
+        raise ValueError("설정 백업을 읽을 수 없습니다. 다른 백업을 선택하세요.") from None
+    files=data.get("files") if isinstance(data,dict) else None
     require(isinstance(files,dict) and set(files).issubset(FILES) and all(isinstance(v,str) for v in files.values())
-            and data["checksum"]==digest(files),"백업 무결성 확인 실패")
+            and data.get("checksum")==digest(files),"백업 무결성 확인 실패 · 다른 백업을 선택하세요.")
     before=snapshot()
     changes=[n for n in files if before.get(n)!=files[n]]
     return dict(token=digest([ident,files,before]),changes=changes,

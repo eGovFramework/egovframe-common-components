@@ -375,6 +375,20 @@ class OperationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             o.backup()
 
+    def test_damaged_backup_blocks_preview_and_restore(self):
+        o.replace_text("starship.toml","before")
+        ident=o.backup()
+        o.replace_text("starship.toml","after")
+        token=o.dispatch(["preview",ident])["token"]
+        file=o.STATE/("config-"+ident+".json")
+        for text in ('{"files":{"starship.toml":"private-value', '[]', '{}', '{"files":{}}'):
+            file.write_text(text)
+            for args in (["preview",ident],["restore",ident,token]):
+                with self.subTest(text=text,args=args),self.assertRaisesRegex(ValueError,"다른 백업") as raised:
+                    o.dispatch(args)
+                self.assertNotIn("private-value",str(raised.exception))
+                self.assertEqual(o.snapshot()["starship.toml"],"after")
+
     def test_fake_backup(self):
         o.replace_text("starship.toml","data")
         ident=o.backup()

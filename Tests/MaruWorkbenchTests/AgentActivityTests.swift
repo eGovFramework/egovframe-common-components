@@ -66,6 +66,18 @@ struct AgentActivityTests {
         #expect(board.history.map(\.id) == ["old"])
     }
 
+    @Test func liveUnknownPanesCountSeparatelyFromWorkAndHistory() {
+        let board = AgentActivityOutline([
+            row("one", run: "one", state: "unknown", active: true),
+            row("two", run: "two", state: "unknown", active: true),
+            row("old", run: "old", state: "unknown")
+        ])
+        #expect(board.live.map(\.id) == ["one", "two"])
+        #expect(board.history.map(\.id) == ["old"])
+        #expect(board.active == 2 && board.unknown == 2)
+        #expect(board.running == 0 && board.waiting == 0 && board.blocked == 0)
+    }
+
     @Test func finishingRemovesActiveCountAndFreezesElapsedTime() {
         let lead = row("root", state: "waiting", active: true)
         let running = row("edit", parent: "root", state: "running", active: true, conflict: true)

@@ -99,6 +99,40 @@ class RelayTimeline(unittest.TestCase):
         for private in (self.sid,self.project,'private-path'):
             self.assertNotIn(private,json.dumps(rows,ensure_ascii=False))
 
+    def test_corrupt_cost_is_unknown_without_losing_activity_or_changing_totals(self):
+        import agent_board
+        self.launch()
+        fields = self.worker()
+        self.emit('record',2,input=10,output=5,estimated=0.25,**fields)
+        provider,model = self.db.get(self.sid)['model'].split('/',1)
+        self.emit('record',3,input=8,estimated=0.5,provider=provider,model=model)
+        totals = self.db.metrics()
+        with self.db._db(True) as db:
+            db.execute('UPDATE assignment_metrics SET cost=1e999 WHERE assignment=?',(fields['agent'],))
+        lead,child = json.loads(json.dumps(self.runs(),allow_nan=False))[0]['agents']
+        self.assertEqual(lead['cost'],0.5)
+        self.assertNotIn('cost',child)
+        with patch('agent_panes.observe',return_value=([],[])), patch.object(agent_board.activity,'rows',return_value=[]):
+            result = agent_board.command(['list',self.project])
+        rows = {r['id']:r for r in json.loads(json.dumps(result,allow_nan=False))['rows']}
+        child = rows[fields['agent']]
+        self.assertEqual((child['parent'],child['input'],child['output']),(self.parent,10,5))
+        self.assertNotIn('cost',child)
+        self.assertEqual(rows[self.parent]['cost'],0.5)
+        self.assertEqual(self.db.metrics(),totals)
+        with self.db._db() as db:
+            self.assertEqual(db.execute('SELECT cost FROM assignment_metrics WHERE assignment=?',
+                                        (fields['agent'],)).fetchone()[0],float('inf'))
+
+    def test_invalid_assignment_never_turns_partial_run_into_success(self):
+        previous = self.launch()
+        self.launch()
+        fields = self.worker()
+        with self.db._db(True) as db:
+            db.execute("UPDATE assignments SET stage='closed_success' WHERE assignment=?",(self.parent,))
+            db.execute('UPDATE assignments SET updated=1e999 WHERE assignment=?',(fields['agent'],))
+        self.assertEqual([run['id'] for run in self.runs()],[previous])
+
     def test_agent_board_marks_lost_connection_interrupted_and_inactive(self):
         self.launch()
         fields = self.worker()

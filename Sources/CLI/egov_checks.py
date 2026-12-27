@@ -95,13 +95,35 @@ def _java(key, active):
 
 
 _CLASS_LIMIT = 1024 * 1024
-# JVMS §4.4: fixed payload sizes, excluding Utf8 and Class handled below.
-_CONSTANT_SIZE = {3: 4, 4: 4, 5: 8, 6: 8, 9: 4, 10: 4, 11: 4, 12: 4,
-                  15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
+# JVMS §§4.2–4.4. Slashes separate nonempty components of an internal name.
+_CONSTANT_SIZE = {3: 4, 4: 4, 5: 8, 6: 8, 15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
+_INTERNAL_NAME = re.compile(rb'[^.;[/]+(?:/[^.;[/]+)*')
+_FIELD_TYPE = re.compile(rb'\[{0,255}(?:[BCDFIJSZ]|L' + _INTERNAL_NAME.pattern + rb';)')
+_FIELD_NAME = re.compile(rb'[^.;[/]+')
+_METHOD_NAME = re.compile(rb'[^.;[/<>]+|<init>|<clinit>')
+
+
+def _method_slots(descriptor):
+    """Return argument slots excluding the receiver, or None for invalid syntax."""
+    if not descriptor.startswith(b'('):
+        return None
+    pos, slots = 1, 0
+    while not descriptor.startswith(b')', pos):
+        argument = _FIELD_TYPE.match(descriptor, pos)
+        if not argument:
+            return None
+        slots += 2 if descriptor[pos] in b'JD' else 1
+        if slots > 255:
+            return None
+        pos = argument.end()
+    pos += 1
+    if _FIELD_TYPE.fullmatch(descriptor, pos) or (pos + 1 == len(descriptor) and descriptor.endswith(b'V')):
+        return slots
+    return None
 
 
 def _class_structure(data, expected):
-    """Check the declared class and table boundaries, not bytecode or linkage."""
+    """Check class and member references and table boundaries, not bytecode or linkage."""
     if not data.startswith(b'\xca\xfe\xba\xbe'):
         return False
     minor, major, count = struct.unpack_from('>HHH', data, 4)
@@ -115,19 +137,33 @@ def _class_structure(data, expected):
         pos += 2
         return value
 
+    utf8 = {}
     classes = {}
-    matching = set()
+    strings = []
+    name_types = {}
+    references = []
     index = 1
     while index < count:
         tag = data[pos]
         pos += 1
         if tag == 1:
             size = u2()
-            if size == len(expected) and data.startswith(expected, pos):
-                matching.add(index)
+            value = data[pos:pos+size]
+            # Modified UTF-8 encodes NUL in two bytes and supplementary characters as surrogates.
+            if b'\0' in value or re.search(rb'[\xf0-\xff]', value):
+                return False
+            if not value.isascii():
+                value.replace(b'\xc0\x80', b'\0').decode('utf-8', 'surrogatepass')
+            utf8[index] = value
             pos += size
         elif tag == 7:
             classes[index] = u2()
+        elif tag == 8:
+            strings.append(u2())
+        elif tag in (9, 10, 11):  # Fieldref, Methodref, InterfaceMethodref
+            references.append((tag, u2(), u2()))
+        elif tag == 12:
+            name_types[index] = (u2(), u2())
         elif tag in _CONSTANT_SIZE:
             pos += _CONSTANT_SIZE[tag]
             if tag in (5, 6):  # Long and Double occupy two pool slots.
@@ -136,23 +172,76 @@ def _class_structure(data, expected):
             return False
         index += 1
 
-    _, this, parent, interfaces = struct.unpack_from('>4H', data, pos)
-    if index != count or classes.get(this) not in matching or parent not in classes or this == parent:
+    if index != count or any(ref not in utf8 for ref in strings):
         return False
-    pos += 8 + 2 * interfaces
+
+    # A large pool string may be referenced many times. Parse it once per role.
+    checked_classes = set()
+    for name in classes.values():
+        if name not in checked_classes:
+            value = utf8.get(name, b'')
+            if not (_FIELD_TYPE if value.startswith(b'[') else _INTERNAL_NAME).fullmatch(value):
+                return False
+            checked_classes.add(name)
+
+    def declared(index):
+        return index in classes and not utf8[classes[index]].startswith(b'[')
+
+    _, this, parent, interfaces = struct.unpack_from('>4H', data, pos)
+    pos += 8
+    if not declared(this) or utf8[classes[this]] != expected or not declared(parent) or this == parent:
+        return False
+    if not all(declared(u2()) for _ in range(interfaces)):
+        return False
+
+    names = set()
+    descriptors = {}
+
+    def member(method, name_index, descriptor_index, flags=None):
+        name = utf8.get(name_index, b'')
+        if (method, name_index) not in names:
+            if not (_METHOD_NAME if method else _FIELD_NAME).fullmatch(name):
+                return False
+            names.add((method, name_index))
+        value = utf8.get(descriptor_index, b'')
+        key = method, descriptor_index
+        if key not in descriptors:
+            slots = _method_slots(value) if method else (0 if _FIELD_TYPE.fullmatch(value) else None)
+            if slots is None:
+                return False
+            descriptors[key] = slots
+        if not method:
+            return True
+        if flags is not None and not flags & 0x0008 and descriptors[key] == 255:  # implicit this
+            return False
+        if name == b'<init>':
+            return value.endswith(b'V') and (flags is None or not flags & 0x0008)
+        if name == b'<clinit>':
+            return flags is not None and value.endswith(b'V') and (major < 51 or (flags & 0x0008 and value == b'()V'))
+        return True
+
+    for tag, owner, pair in references:
+        if owner not in classes or pair not in name_types or not member(tag != 9, *name_types[pair]):
+            return False
+        if tag == 11 and utf8[name_types[pair][0]] == b'<init>':
+            return False
 
     def attributes():
         nonlocal pos
         for _ in range(u2()):
-            _, size = struct.unpack_from('>HI', data, pos)
+            name, size = struct.unpack_from('>HI', data, pos)
+            if not utf8.get(name):
+                return False
             pos += 6 + size
+        return True
 
-    for _ in range(2):  # fields, then methods
+    for method in (False, True):  # fields, then methods
         for _ in range(u2()):
-            pos += 6  # access flags, name and descriptor
-            attributes()
-    attributes()
-    return pos == len(data)
+            flags, name, descriptor = struct.unpack_from('>3H', data, pos)
+            pos += 6
+            if not member(method, name, descriptor, flags) or not attributes():
+                return False
+    return attributes() and pos == len(data)
 
 
 def _has_class(jar, name):
