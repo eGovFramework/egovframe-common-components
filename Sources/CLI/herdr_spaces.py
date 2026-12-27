@@ -174,12 +174,31 @@ class _Observation:
         self.path,self.stamp = path,stamp
         self.pids = {}
 
-    def foreground(self,agent,kind):
+    def _probe(self,agent,kind):
         key = agent['pane_id'],kind
         if key not in self.pids:
             info = mapping.rpc(self.path,self.stamp,'pane.process_info',dict(pane_id=key[0]))['process_info']
-            self.pids[key] = _foreground_pid(info,kind)
+            if info.get('shell_pid') and info['shell_pid']==info.get('foreground_process_group_id'):
+                self.pids[key] = 0
+            else:
+                self.pids[key] = _foreground_pid(info,kind)
         return self.pids[key]
+
+    def foreground(self,agent,kind):
+        pid = self._probe(agent,kind)
+        require(pid,NOT_READY)
+        return pid
+
+    def returned_to_shell(self,agent):
+        # A released agent label can outlive the process. Only suppress a
+        # confirmed shell, never a pending launch or an unknown foreground.
+        kind = _kind(agent)
+        if kind not in ('omp','claude') or not agent.get('pane_id') or agent.get('launch_pending'):
+            return False
+        try:
+            return self._probe(agent,kind)==0
+        except (OSError,ValueError,KeyError,TypeError):
+            return False
 
     def receipt(self,agent,row):
         try:
@@ -233,8 +252,10 @@ def _count(agents, roots, dedicated, observation):
         row = roots.get(str(path))
         if not row:
             continue
-        row['running'] += 1
         state = agent['agent_status']
+        if state not in ('working','blocked') and observation.returned_to_shell(agent):
+            continue
+        row['running'] += 1
         row['working'] += int(state=='working')
         if dedicated and row['space']==agent['workspace_id']:
             record = _receipt(agent,row)

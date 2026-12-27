@@ -68,9 +68,9 @@ maru project-check "$HOME/Developer/personal/<프로젝트>"
 [비공개 정식 릴리스](https://github.com/leejongyoung/maru-workbench/releases/latest)에서 Apple Silicon용 ZIP과 SHA-256 파일을 같은 폴더에 내려받으세요. 로컬 서명 빌드이며 Apple 공증은 받지 않았습니다. 파일명은 내려받은 버전에 맞추세요.
 
 ```bash
-shasum -a 256 -c MARU-WorkBench-11.19.0-arm64.zip.sha256
-ditto -x -k MARU-WorkBench-11.19.0-arm64.zip .
-cd MARU-WorkBench-11.19.0-arm64
+shasum -a 256 -c MARU-WorkBench-11.19.1-arm64.zip.sha256
+ditto -x -k MARU-WorkBench-11.19.1-arm64.zip .
+cd MARU-WorkBench-11.19.1-arm64
 # 처음 설치하는 경우
 ./install.command --offline
 # 기존 정식판이 있다면 앱을 종료하고 위 설치 명령 대신 아래 명령 사용
@@ -346,7 +346,9 @@ maru studio containers status --section kube --namespace default
 
 - 프로젝트 루트에서 `maru agents`로 현황을 봅니다. Herdr 셸에서는 `maru agents split`으로 같은 탭 오른쪽에, `maru agents split down`으로 아래에 엽니다. `↑`/`↓` 선택, `Enter` 기존 창 이동, `h` 이력, `q` 종료입니다. 분할 명령으로 연 현황판은 `q`로 그 칸만 닫습니다.
 - 일반 셸 분할은 `Ctrl+B`를 놓고 `V`(오른쪽) 또는 `-`(아래)입니다. 선택한 칸만 닫으려면 `Ctrl+B` 다음 `X`를 누릅니다. 실행 중인 프로그램도 종료될 수 있습니다. `Shift+X`는 탭 전체를 닫습니다.
-- Herdr 기본 Agents는 실제 터미널 기준입니다. 새 WorkBench 실행에서 OMP·Claude가 보고한 하위 작업 수를 부모에 표시합니다. 이전 실행이나 직접 연 터미널은 감지된 상태만 표시될 수 있습니다. 모델·토큰·추정 비용은 제공된 값만 표시합니다. `maru agents list`는 JSON 조회, `maru agents clear`는 현재 프로젝트의 종료된 활동 이력만 삭제하며 관리형 실행 영수증은 유지합니다.
+- Herdr 기본 Agents는 실제 터미널 기준입니다. 새 WorkBench OMP·Claude 실행은 하위 작업 수와 작업 중·확인 필요 상태를 부모에 표시합니다. 기존 상태 연동이 있으면 해당 연동을 우선합니다. 활동판에서 Claude 하위 작업은 번호와 처음 확인한 소스 폴더나 파일명으로 구분합니다. **종료**는 실행이 끝났다는 뜻이며 작업 성공이나 승인과 다릅니다.
+- Claude 대화형 상태줄이 비어 있으면 최근 컨텍스트 토큰과 하위 작업을 포함한 세션 추정 비용을 표시합니다. 기존 상태줄을 쓰거나 비대화형으로 실행하면 이 수치가 없을 수 있습니다. 전경 하위 작업의 토큰은 마지막 모델 요청 기준입니다. 보고되지 않은 값은 0으로 계산하지 않습니다.
+- `maru agents list`는 JSON 조회, `maru agents clear`는 현재 프로젝트의 종료된 활동 이력만 삭제하며 관리형 실행 영수증은 유지합니다.
 
 **LLM 환경 → 로컬 LLM 또는 원격 LLM → 에이전트 → 실행**에서 프로젝트와 기본 터미널을 고르고 **관리형 Herdr 실행**을 누릅니다. `maru-spaces` 세션에서 해당 공간을 선택하고 없을 때만 만듭니다. 에이전트는 자동으로 시작하지 않습니다. **Spaces · Agents**는 같은 프로젝트의 Herdr 공간으로 이동합니다. Agents 목록에는 이 공간에서 감지한 상태가 표시되며, 다른 세션은 프로젝트 전체 집계에만 포함합니다. 직접 실행한 에이전트에는 채팅 권한이 생기지 않습니다.
 

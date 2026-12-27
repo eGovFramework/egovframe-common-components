@@ -18,7 +18,8 @@ class ClaudeHooks(unittest.TestCase):
         self.home = Path(tmp.name).resolve()
         self.project = self.home / '작업 $(touch injected)'
         self.project.mkdir()
-        self.env = {'HOME': str(self.home), 'CLAUDE_PROJECT_DIR': str(self.project)}
+        self.env = {'HOME': str(self.home), 'CLAUDE_CONFIG_DIR':str(self.home/'.claude'),
+                    'CLAUDE_PROJECT_DIR': str(self.project)}
         env = patch.dict(os.environ, self.env)
         env.start()
         self.addCleanup(env.stop)
@@ -58,7 +59,6 @@ class ClaudeHooks(unittest.TestCase):
         self.assertEqual((missing.returncode, missing.stdout, missing.stderr), (0, b'', b''))
 
     def test_observer_never_returns_a_permission_decision_on_bad_input(self):
-        self.assertEqual(set(self.settings), {'hooks'})
         result = subprocess.run(['/bin/sh', '-c', self.command('PermissionRequest')], cwd=self.project,
                                 env=self.env, input=b'{"private":', capture_output=True, timeout=3)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'', b''))
@@ -133,6 +133,10 @@ class ClaudeHooks(unittest.TestCase):
                 ('로그인 기능을 구현해줘', '기능 구현'), ('저장 오류 고쳐줘', '오류 수정'),
                 ('Please run the tests', '동작 검증'), ('변경 사항을 리뷰해줘', '변경 사항 검토'),
                 ('관련 자료를 조사해줘', '자료 조사'), ('Please address this', '프로젝트 작업'),
+                ('수정하지 말고 개수와 합계를 조사해줘','데이터 집계'),
+                ('수정 없이 관련 자료를 조사해줘','자료 조사'),
+                ('Use WarehouseAudit to compute net values, check totals. Never edit.', '데이터 집계'),
+                ('Please address WarehouseAudit and StockCount in Prefix test.py','프로젝트 작업'),
                 ('비밀 token abc /tmp/example/x', '프로젝트 작업'), ('', '프로젝트 작업'), (None, '프로젝트 작업'),
                 (['구현'], '프로젝트 작업'), ('x' * 5000 + '구현', '프로젝트 작업')):
             event = self.send('UserPromptSubmit', prompt=prompt)
@@ -141,12 +145,54 @@ class ClaudeHooks(unittest.TestCase):
             self.assertNotIn('token', json.dumps(event))
         self.assertNotIn('title', self.send('PreToolUse', tool_name='Bash'))
 
-    def test_subagent_title_is_fixed_by_known_role(self):
-        for kind, title in (('Explore', '자료 조사'), ('plugin:code-reviewer', '변경 사항 검토'),
-                            ('private-custom', '프로젝트 작업'), (None, '프로젝트 작업')):
-            event = self.send('SubagentStart', agent_id='child', agent_type=kind, description='private')
-            self.assertEqual(event['title'], title)
-            self.assertNotIn('private', json.dumps(event))
+    def test_status_command_does_not_replace_custom_or_unreadable_settings(self):
+        self.assertIn('statusLine',self.settings)
+        for directory in (self.home,self.project):
+            settings = directory/'.claude/settings.json'
+            settings.parent.mkdir()
+            for raw in ('{"statusLine":{"command":"user-command"}}','{incomplete'):
+                settings.write_text(raw)
+                self.assertNotIn('statusLine',json.loads(claude.settings(self.project)))
+                self.assertEqual(settings.read_text(),raw)
+            settings.unlink()
+            settings.symlink_to(self.home/'data')
+            self.assertNotIn('statusLine',json.loads(claude.settings(self.project)))
+            settings.unlink()
+
+    def test_stop_rejects_only_explicit_refusal_and_never_exports_it(self):
+        for text in ('상위 지침상 요청하신 방식으로는 위임할 수 없습니다.', 'I cannot delegate this task.'):
+            event = self.send('Stop',last_assistant_message=text)
+            self.assertEqual((event['state'],event['stage']),('waiting','refused'))
+            self.assertNotIn(text,str(event))
+        self.assertEqual(self.send('Stop',last_assistant_message='Example: I cannot delegate')['stage'],'finish')
+        self.assertEqual(self.send('SubagentStop',agent_id='child',
+                                   last_assistant_message='위임할 수 없습니다.')['state'],'failed')
+        self.assertNotIn('title',self.send('UserPromptSubmit',prompt='<task-notification>private</task-notification>'))
+
+    def test_completed_foreground_request_has_cache_inclusive_usage_and_no_result_text(self):
+        child = self.send('SubagentStart',agent_id='child',agent_type='Explore',description='private')
+        self.assertNotIn('private',str(child))
+        response = dict(status='completed',agentId='child',content='private',
+                        usage=dict(input_tokens=7,cache_read_input_tokens=11,cache_creation_input_tokens=2,output_tokens=3))
+        with patch('agent_activity.claude_usage') as report:
+            self.send('PostToolUse',tool_name='Agent',tool_response=response)
+            report.assert_called_once_with(self.project,os.getppid(),child['run'],child['id'],20,3)
+            report.reset_mock()
+            self.send('PostToolUse',tool_name='Agent',tool_response=dict(response,status='async_launched'))
+            report.assert_not_called()
+
+    def test_status_never_uses_cwd_or_a_replaced_checkout(self):
+        args = shlex.split(self.settings['statusLine']['command'])[-3:-1]
+        lead = self.send('SessionStart')
+        data = dict(session_id='private-session',workspace=dict(project_dir=str(self.project)),cwd='/tmp/private',
+                    cost=dict(total_cost_usd=0.002),context_window=dict(total_input_tokens=80,total_output_tokens=9))
+        with patch('agent_activity.claude_usage') as report:
+            claude.status(data,*args)
+            report.assert_called_once_with(self.project,os.getppid(),lead['run'],lead['run'],80,9,0.002)
+            self.project.rename(self.home/'before')
+            self.project.mkdir()
+            claude.status(data,*args)
+            self.assertEqual(report.call_count,1)
 
     def test_optional_detail_failures_keep_the_state_event(self):
         with patch.object(claude, '_file', side_effect=ImportError), \

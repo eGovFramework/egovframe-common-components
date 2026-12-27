@@ -130,6 +130,149 @@ test('approvals take priority over concurrent tools; rejection and tool errors a
     assert.doesNotMatch(JSON.stringify(events), /PRIVATE/);
 });
 
+test('a constraint or a worker name is not the requested action', t => {
+    const { main, last } = board(t);
+    for (const [request, expected] of [
+        ['두 조사를 위임해. 수량을 계산해. 파일을 수정하지 말고 명령 금지.', '데이터 집계'],
+        ['WarehouseAudit and GeometryAudit: compute net values and cross-check the totals. Never edit.', '데이터 집계'],
+        ['Please address WarehouseAudit and StockCount in Prefix test.py', '프로젝트 작업'],
+        ['수정 없이 구조를 조사해', '자료 조사'],
+        ['Fix the login crash', '오류 수정'],
+        ['변경 사항 검토해줘', '변경 사항 검토'],
+    ]) {
+        start(main, request);
+        assert.equal(last().title, expected);
+        end(main);
+    }
+});
+
+const refusal = '상위 지침상 직접 파일을 먼저 확인하지 않고 scout 에이전트에 위임할 수 없어, 요청하신 방식으로는 조사를 진행할 수 없습니다.';
+const noApproval = 'Both workers failed to start because the task tool requires approval and no interactive approval UI is available.';
+const answer = (stopReason, text) => ({ role: 'assistant', stopReason, content: [{ type: 'text', text }] });
+const finish = (actor, text, stopReason = 'stop') => {
+    actor.emit('message_end', { message: answer(stopReason, text) });
+    return actor.emit('agent_end', { messages: [answer(stopReason, text)] });
+};
+const leak = /위임|approval|PRIVATE|boom/;
+
+test('a lead that stops on a refusal or blocked delegation waits with that outcome and fails on shutdown', t => {
+    for (const [text, stage] of [[refusal, 'refused'], [noApproval, 'denied']]) {
+        const { main, last, events } = board(t);
+        start(main);
+        finish(main, `${text} PRIVATE`);
+        assert.deepEqual([last().state, last().stage], ['waiting', stage]);
+        main.emit('session_shutdown');
+        assert.deepEqual([last().role, last().state, last().stage], ['lead', 'failed', stage]);
+        assert.doesNotMatch(JSON.stringify(events), leak);
+    }
+});
+
+test('only a new prompt or a successful delegation clears a failure, not generic work', t => {
+    const { main, last, events } = board(t);
+    start(main);
+    finish(main, noApproval);
+    main.emit('message_end', { message: answer('stop', 'PRIVATE') });
+    main.emit('agent_end', { willContinue: true });
+    main.emit('turn_start');
+    assert.deepEqual([last().state, last().stage], ['running', 'work']);
+    finish(main, 'PRIVATE');
+    assert.deepEqual([last().state, last().stage], ['waiting', 'denied']);
+    start(main);
+    finish(main, 'PRIVATE');
+    assert.deepEqual([last().state, last().stage], ['waiting', 'wait']);
+    start(main);
+    finish(main, refusal);
+    call(main, 'retry', 'task', { prompt: 'PRIVATE' });
+    main.emit('tool_result', { toolCallId: 'retry', isError: false, content: [{ type: 'text', text: 'PRIVATE' }] });
+    finish(main, 'PRIVATE');
+    assert.deepEqual([last().state, last().stage], ['waiting', 'wait']);
+    start(main);
+    finish(main, refusal);
+    main.emit('session_shutdown');
+    assert.deepEqual([last().state, last().stage], ['failed', 'refused']);
+    assert.doesNotMatch(JSON.stringify(events), leak);
+});
+
+test('a delegation counts only when it started, whichever event reports the block', t => {
+    const { main, last, events } = board(t);
+    start(main);
+    call(main, 'd1', 'task', { prompt: 'PRIVATE' });
+    main.emit('tool_approval_requested', { approvalId: 'p1', toolCallId: 'd1' });
+    assert.deepEqual([last().state, last().stage], ['blocked', 'ask']);
+    main.emit('tool_approval_resolved', { approvalId: 'p1', toolCallId: 'd1', approved: false });
+    assert.deepEqual([last().state, last().stage], ['running', 'denied']);
+    const count = events.length;
+    main.emit('tool_result', { toolCallId: 'd1', isError: true, content: 'PRIVATE' });
+    main.emit('tool_execution_end', { toolCallId: 'd1', isError: true, result: 'PRIVATE' });
+    assert.equal(events.length, count);
+    finish(main, 'PRIVATE');
+    assert.deepEqual([last().state, last().stage], ['waiting', 'denied']);
+
+    start(main); // a non-error result while approval was never granted is still a block
+    call(main, 'd2', 'task', {});
+    main.emit('tool_approval_requested', { approvalId: 'p2', toolCallId: 'd2' });
+    main.emit('tool_execution_end', { toolCallId: 'd2', isError: false, result: 'PRIVATE' });
+    main.emit('tool_approval_resolved', { approvalId: 'p2', toolCallId: 'd2', approved: false });
+    finish(main, 'PRIVATE');
+    assert.deepEqual([last().state, last().stage], ['waiting', 'denied']);
+
+    start(main);
+    call(main, 'd3', 'task', {});
+    main.emit('tool_result', { toolCallId: 'd3', isError: true, content: 'boom PRIVATE' });
+    assert.equal(last().stage, 'delegation_error');
+    finish(main, 'PRIVATE');
+    assert.deepEqual([last().state, last().stage], ['waiting', 'delegation_error']);
+
+    start(main);
+    call(main, 'd4', 'task', {});
+    main.emit('tool_execution_end', { toolCallId: 'd4', isError: true, result: 'The task tool requires approval and no interactive approval UI is available.' });
+    assert.equal(last().stage, 'denied');
+    call(main, 'd5', 'task', {}); // approved retry
+    main.emit('tool_approval_requested', { approvalId: 'p5', toolCallId: 'd5' });
+    main.emit('tool_approval_resolved', { approvalId: 'p5', toolCallId: 'd5', approved: true });
+    main.emit('tool_result', { toolCallId: 'd5', isError: false, content: 'PRIVATE' });
+    finish(main, 'PRIVATE');
+    assert.deepEqual([last().state, last().stage], ['waiting', 'wait']);
+
+    start(main);
+    call(main, 'd6', 'task', {});
+    main.emit('tool_result', { toolCallId: 'd6', isError: false, content: [{ type: 'text', text: noApproval }] });
+    assert.equal(last().stage, 'denied');
+    assert.equal(events.filter(e => e.stage === 'error').length, 0);
+    assert.doesNotMatch(JSON.stringify(events), leak);
+});
+
+test('a child that refuses or cannot delegate fails directly with the specific outcome', t => {
+    const { events, last } = board(t);
+    for (const [name, text, stage] of [['MobileAudit', refusal, 'refused'], ['ReceiptAudit', noApproval, 'denied']]) {
+        const worker = child(name, 'worker');
+        start(worker);
+        finish(worker, `${text} PRIVATE`);
+        assert.deepEqual([last().role, last().state, last().stage], ['worker', 'failed', stage]);
+    }
+    assert.doesNotMatch(JSON.stringify(events), leak);
+});
+
+test('quoted, negated, third-party and recovered failure text stays a normal finish', t => {
+    const { main, last, events } = board(t);
+    for (const text of [
+        'npm install failed to start because the registry requires approval.',
+        'The task tool did not require approval and no workers failed to start.',
+        'The log says "workers failed to start because the task tool requires approval".',
+        'The workers failed to start because the task tool requires approval, but the retry succeeded and both workers completed.',
+        '```\nworkers failed to start because the task tool requires approval\n```\n확인을 마쳤습니다.',
+        '워커는 모두 정상적으로 시작되었고 승인이 필요하지 않았습니다.',
+        '> 상위 지침상 위임할 수 없습니다\n인용문을 확인했습니다.',
+    ]) {
+        start(main);
+        finish(main, text);
+        assert.deepEqual([last().state, last().stage], ['waiting', 'wait'], text);
+    }
+    main.emit('session_shutdown');
+    assert.equal(last().state, 'done');
+    assert.doesNotMatch(JSON.stringify(events), /위임|approval|PRIVATE/);
+});
+
 test('a parked child can return without mutating a retired row or an unrelated run', t => {
     const { main, last } = board(t);
     const actor = child('worker');

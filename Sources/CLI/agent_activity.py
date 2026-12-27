@@ -17,7 +17,10 @@ ACTIVE = ('running', 'waiting', 'blocked')
 END = ('done', 'failed', 'interrupted')
 STAGES = {'start':'시작', 'work':'작업 중', 'read':'파일 읽기', 'search':'검색', 'edit':'수정',
           'write':'작성', 'command':'명령 실행', 'ask':'확인 요청', 'delegate':'작업 위임',
-          'review':'검토', 'test':'검증', 'wait':'입력 대기', 'finish':'응답 종료', 'error':'오류', 'stop':'종료'}
+          'review':'검토', 'test':'검증', 'wait':'입력 대기', 'finish':'응답 종료', 'error':'오류', 'stop':'종료',
+          'refused':'위임 거절', 'denied':'승인 거부', 'delegation_error':'위임 실패'}
+FAILURES = ('refused','denied','delegation_error')
+ROLES = {'worker':'작업', 'scout':'조사', 'review':'검토'}
 REDACT = re.compile(r'(?i)secret|token|credential|passwd|password|private|api.?key|bearer|gh[pousr]_|sk-|[a-z0-9_]{28,}')
 SCHEMA = '''CREATE TABLE IF NOT EXISTS activity(
  project TEXT, run TEXT, id TEXT, parent TEXT, pid INTEGER, birth TEXT, kind TEXT, role TEXT,
@@ -109,14 +112,52 @@ def _label(value, pattern):
     return value if isinstance(value,str) and re.fullmatch(pattern,value) and not REDACT.search(value) else ''
 
 
-def _delta(event, name, previous):
-    amount = event.get(name)
+def _delta(amount, name, previous):
     if (type(amount) is int or name=='cost' and type(amount) is float) and 0 <= amount < 10**12 and math.isfinite(amount):
         return (previous or 0) + amount
     return previous
 
 
-def append(project, pid, birth, event):
+def _child_title(db, project, run, role, old, file):
+    # Allocate once under the write lock. Clearing a finished sibling must not
+    # rename a running worker or give its number to a concurrent sibling.
+    if old:
+        title = old['title']
+    else:
+        last = db.execute("""SELECT title FROM activity WHERE project=? AND run=? AND parent<>''
+                             ORDER BY started DESC, rowid DESC LIMIT 1""",(project,run)).fetchone()
+        match = last and re.match(r'^\S+ (\d+)\b',last[0])
+        title = f'{ROLES[role]} {int(match[1])+1 if match else 1}'
+    if file and ' · ' not in title:
+        path = Path(file)
+        title += ' · ' + (path.parent.name or path.stem)[:24]
+    return title
+
+
+def claude_usage(project, pid, run, agent, tokens_in, tokens_out, cost=None):
+    """A live interactive status line can be the first observation of a session."""
+    values = [_delta(value,key,None) for key,value in
+              (('input',tokens_in),('output',tokens_out),('cost',cost))]
+    if all(value is None for value in values):
+        return
+    birth = births([pid]).get(pid)
+    if not birth:
+        return
+    child = agent!=run
+    event = dict(kind='claude',run=run,id=agent,parent=run if child else '',role='worker' if child else 'lead',
+                 state='waiting',stage='start')
+    append(project,pid,birth,event,snapshot=values)
+
+
+def _sidebar_state(db, project, run, kind, now, ended):
+    count,blocked,busy,asking = db.execute("""SELECT coalesce(sum(parent<>''),0),
+        coalesce(sum(parent<>'' AND state='blocked'),0),max(state='running'),max(state='blocked')
+        FROM activity WHERE project=? AND run=? AND state IN (?,?,?)""",(project,run,*ACTIVE)).fetchone()
+    status = 'blocked' if asking else 'working' if busy or count else 'idle'
+    return kind,count,blocked,int(now*1_000_000),ended,status
+
+
+def append(project, pid, birth, event, *, snapshot=None):
     run, agent = event['run'], event['id']
     parent, kind, role = event['parent'], event['kind'], event['role']
     stage, state = event['stage'], event['state']
@@ -125,20 +166,32 @@ def append(project, pid, birth, event):
                  (agent!=run and parent!=agent and re.fullmatch('[0-9a-f]{32,64}',parent) and role in ('worker','scout','review')))
             and kind in ('omp','claude') and stage in STAGES and state in ACTIVE+END):
         return
-    now = time.time()
     project_id = key(project)
     args = project_id,run,agent
     with database(True) as db:
         db.execute('BEGIN IMMEDIATE')
+        now = time.time()
         old = db.execute('SELECT * FROM activity WHERE project=? AND run=? AND id=?',args).fetchone()
+        if old and (old['pid']!=pid or old['birth']!=birth or old['kind']!=kind or old['parent']!=parent):
+            return
+        if snapshot is not None:
+            # StatusLine and SessionStart race on startup. Whichever arrives
+            # first opens the lead. Later snapshots never change its lifecycle.
+            # A foreground child report normally arrives after SubagentStop.
+            if old:
+                if any(v is not None and old[k]!=v for k,v in zip(('input','output','cost'),snapshot)):
+                    db.execute("""UPDATE activity SET input=coalesce(?,input),output=coalesce(?,output),cost=coalesce(?,cost)
+                                  WHERE project=? AND run=? AND id=?""",(*snapshot,*args))
+                return
+            if parent:
+                return  # Never recreate a cleared or unobserved child.
         seq = event.get('seq',old['seq']+1 if old else 1)
         if type(seq) is not int or not 0 < seq < 2**53:
             return
         # A failed/interrupted Claude turn may be followed by a fresh prompt in the same session.
         restarting = (kind=='claude' and not parent and state=='running' and old
                       and old['state'] in ('failed','interrupted'))
-        if old and (old['seq']>=seq or (old['state'] in END and not restarting)
-                    or old['pid']!=pid or old['birth']!=birth or old['kind']!=kind or old['parent']!=parent):
+        if old and (old['seq']>=seq or (old['state'] in END and not restarting)):
             return
         if not old and parent:
             owner = db.execute('SELECT pid,birth,state FROM activity WHERE project=? AND run=? AND id=?',
@@ -151,15 +204,33 @@ def append(project, pid, birth, event):
         title = _label(event.get('title'),r'[\w가-힣][\w가-힣 ·-]{0,47}') or (old['title'] if old else '')
         file = source_file(project,event.get('file')) if stage in ('edit','write','read') else ''
         steps = json.loads(old['steps']) if old else []
-        label = STAGES[stage] + (' · '+file if file else '')
-        steps.insert(0,dict(at=now,label=label))
+        if old:
+            role = old['role']
+        step = dict(at=now)
+        if kind=='claude':
+            if parent:
+                title = _child_title(db,project_id,run,role,old,file)
+            # Each hook runs in a separate process. Carry only an unresolved
+            # delegation outcome on the latest step until a retry or new turn.
+            failure = next((s.pop('failure') for s in steps if 'failure' in s),None)
+            if event.get('newTurn') or event.get('delegated'):
+                failure = None
+            if stage in FAILURES:
+                failure = stage
+            if failure and state in ('waiting','done') and stage in ('finish','stop'):
+                stage = failure
+                if state=='done':
+                    state = 'failed'
+            if failure and state in ACTIVE:
+                step['failure'] = failure
+        step['label'] = STAGES[stage] + (' · '+file if file else '')
+        if not (old and kind=='claude' and stage==old['stage']=='start' and state==old['state']):
+            steps.insert(0,step)
         if stage in ('edit','write') and file and (not old or old['file']!=file or old['stage']!=stage):
             warning = _overlap(db,*args,file,now)
             if warning:
                 steps.insert(0,warning)
-        totals = [_delta(event,k,old[k] if old else None) for k in ('input','output','cost')]
-        if old:
-            role = old['role']
+        totals = snapshot or [_delta(event.get(k),k,old[k] if old else None) for k in ('input','output','cost')]
         db.execute('INSERT OR REPLACE INTO activity VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                    (*args,parent,pid,birth,kind,role,model,title,state,stage,file,old['started'] if old else now,
                     now,seq,*totals,json.dumps(steps[:24],ensure_ascii=False)))
@@ -167,10 +238,7 @@ def append(project, pid, birth, event):
             db.execute("""UPDATE activity SET state='interrupted',stage='stop',updated=?
                           WHERE project=? AND run=? AND state IN (?,?,?)""", (now,project_id,run,*ACTIVE))
         if os.environ.get('HERDR_ENV')=='1' and (not old or state!=old['state'] or int(now/120)!=int(old['updated']/120)):
-            counts = db.execute('''SELECT count(*),sum(state='blocked') FROM activity
-                                  WHERE project=? AND run=? AND parent<>'' AND state IN (?,?,?)''',
-                                (project_id,run,*ACTIVE)).fetchone()
-            return kind,counts[0],counts[1] or 0,int(now*1_000_000),not parent and state in END
+            return _sidebar_state(db,project_id,run,kind,now,not parent and state in END)
 
 
 def rows(project,clear=False):
@@ -204,6 +272,11 @@ def rows(project,clear=False):
                 del row[field]
             row.update(active=active,editing=active and stage in ('edit','write'),focusable=False,
                        stage=STAGES[stage],steps=json.loads(row['steps']))
+            if row['kind']=='claude':
+                for step in row['steps']:
+                    step.pop('failure',None)
+                if any(row[k] is not None for k in ('input','output','cost')):
+                    row['usageScope'] = 'request' if row['parent'] else 'context'
             result.append(row)
         if clear:
             db.executemany('DELETE FROM activity WHERE project=? AND run=? AND id=?',remove)

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+import stat
 import sqlite3
 import subprocess
 import sys
@@ -34,17 +35,8 @@ TOOLS = {
     'Agent': 'delegate', 'Task': 'delegate', 'AskUserQuestion': 'ask', 'ExitPlanMode': 'ask',
 }
 MAX_INPUT = 4 * 1024 * 1024
-# The prompt only selects one of these fixed labels. It is never stored or forwarded.
-# First match wins, so the order is the priority.
-CATEGORIES = tuple((title, re.compile(pattern, re.I)) for title, pattern in (
-    ('오류 수정', r'오류|에러|버그|고쳐|고치|수정|\b(?:fix|bug|error|crash|regression)'),
-    ('변경 사항 검토', r'리뷰|검토|변경\s*사항|\b(?:review|diff)'),
-    ('동작 검증', r'테스트|검증|확인|\b(?:test|verify|check)'),
-    ('자료 조사', r'조사|검색|찾아|알아봐|\b(?:research|search|investigate|find)'),
-    ('기능 구현', r'구현|추가|만들|개발|\b(?:implement|add|adds|added|adding|create|build|feature)\b'),
-))
+DELEGATES = ('Agent','Task')
 DEFAULT_TITLE = '프로젝트 작업'
-ROLE_TITLES = {'scout': '자료 조사', 'review': '변경 사항 검토', 'worker': DEFAULT_TITLE}
 
 
 def _identity(project):
@@ -52,8 +44,35 @@ def _identity(project):
     return f'{info.st_dev}:{info.st_ino}'
 
 
+def _status_available(project):
+    """Never replace an existing status line or evaluate commands from settings."""
+    config = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')
+    files = [config/'settings.json',config/'settings.local.json']
+    for folder in (project,*project.parents):
+        files.extend((folder/'.claude/settings.json',folder/'.claude/settings.local.json'))
+        if (folder/'.git').exists():
+            break
+    for path in files:
+        try:
+            if not path.is_absolute() or path.resolve()!=path:
+                return False
+            fd = os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,'rb') as stream:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size>262144:
+                    return False
+                data = json.loads(stream.read(262145))
+                if not isinstance(data,dict) or 'statusLine' in data:
+                    return False
+        except FileNotFoundError:
+            continue
+        except (OSError,ValueError,RecursionError,RuntimeError):
+            return False
+    return True
+
+
 def settings(project):
-    """One inline --settings argument. Do not read or rewrite any Claude settings file."""
+    """Launch-only hooks and, where unused, the interactive usage callback."""
     # Claude runs shell-form hooks via sh -c. Replace that shell so getppid() is
     # Claude, not a short-lived helper. No hook input is interpolated into argv.
     # A missing script during an app update would make Python exit 2, which
@@ -65,7 +84,10 @@ def settings(project):
     # Synchronous hooks preserve pre/post and turn boundaries, including SessionEnd.
     hooks = {name: [dict(hooks=[handler])] for name in EVENTS}
     hooks['Notification'][0]['matcher'] = 'permission_prompt'  # Includes sandbox network prompts.
-    return json.dumps(dict(hooks=hooks), separators=(',', ':'))
+    result = dict(hooks=hooks)
+    if _status_available(Path(project)):
+        result['statusLine'] = dict(type='command',command=command+' status')
+    return json.dumps(result, separators=(',', ':'))
 
 
 def _file(project, data, tool):
@@ -116,7 +138,51 @@ def _is_claude(model):
 
 def _category(prompt):
     text = prompt[:4000] if isinstance(prompt, str) else ''
-    return next((title for title, pattern in CATEGORIES if pattern.search(text)), DEFAULT_TITLE)
+    for label,pattern in json.loads(Path(__file__).with_name('agent_titles.json').read_text()):
+        if not label:
+            text = re.sub(pattern,' ',text,flags=re.I)
+        elif re.search(pattern,text,re.I):
+            return label
+    return DEFAULT_TITLE
+
+
+def _refused(text):
+    if not isinstance(text,str):
+        return False
+    return bool(re.search(
+        r"^(?:(?:sorry[, ]+)?i (?:can't|cannot|won't|am unable to) (?:delegate|spawn (?:a |the )?(?:sub)?agents?)\b"
+        r"|(?:상위 지침|지침상|정책상|요청하신 방식으로는|(?:하위 )?에이전트).{0,100}(?:위임|진행|실행|생성)할 수 없|위임할 수 없)",
+        text[:256].strip(),re.I))
+
+
+def _child_usage(project,pid,run,response):
+    # PostToolUse(Agent) follows SubagentStop. Only the final API request
+    # is reported, and an asynchronous launch has no usage at all.
+    child = response.get('agentId')
+    usage = response.get('usage')
+    if not (isinstance(child,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}',child) and isinstance(usage,dict)):
+        return
+    counts = [usage.get('input_tokens'),usage.get('cache_creation_input_tokens',0),usage.get('cache_read_input_tokens',0)]
+    total = sum(counts) if all(type(n) is int and 0<=n<10**12 for n in counts) else None
+    import agent_activity
+    agent_activity.claude_usage(project,pid,run,_id(run,child),total,usage.get('output_tokens'))
+
+
+def status(data,identity,launch):
+    if not isinstance(data,dict):
+        return
+    workspace,context,cost = (data.get(k,{}) for k in ('workspace','context_window','cost'))
+    if not all(isinstance(v,dict) for v in (workspace,context,cost)):
+        return
+    root = workspace.get('project_dir')
+    session = data.get('session_id')
+    if not (isinstance(root,str) and os.path.isabs(root) and _identity(Path(root))==identity
+            and isinstance(session,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}',session)):
+        return
+    run = _id(launch,session)
+    import agent_activity
+    agent_activity.claude_usage(Path(root),os.getppid(),run,run,context.get('total_input_tokens'),
+                                context.get('total_output_tokens'),cost.get('total_cost_usd'))
 
 
 def _id(scope, value):
@@ -163,12 +229,23 @@ def hook(data, identity, launch):
             event['file'] = _optional(_file, project, data, tool)
     elif name == 'PostToolUseFailure' and data.get('is_interrupt') is True:
         state, stage = 'interrupted', 'stop'
+    elif name in ('PostToolUseFailure','PermissionDenied') and data.get('tool_name') in DELEGATES:
+        stage = 'denied' if name=='PermissionDenied' else 'delegation_error'
+    elif name=='PostToolUse' and data.get('tool_name') in DELEGATES:
+        response = data.get('tool_response')
+        if isinstance(response,dict) and response.get('status') in ('completed','async_launched'):
+            event['delegated'] = True
+            if response['status']=='completed':
+                _child_usage(project,pid,run,response)
+    elif name in ('Stop','SubagentStop') and _refused(data.get('last_assistant_message')):
+        state,stage = ('failed' if child else 'waiting'),'refused'
     elif name == 'SessionStart' and data.get('source') == 'compact':
         state = 'running'
     elif name == 'UserPromptSubmit' and not child:
-        event['title'] = _category(data.get('prompt'))
-    elif name == 'SubagentStart':
-        event['title'] = ROLE_TITLES[role]
+        prompt = data.get('prompt')
+        if not (isinstance(prompt,str) and prompt.lstrip().startswith('<task-notification>')):
+            event['title'] = _optional(_category,prompt) or DEFAULT_TITLE
+            event['newTurn'] = True
     model = data.get('model')
     if isinstance(model, str) and len(model) <= 64:
         model = model.removesuffix('[1m]')
@@ -183,8 +260,11 @@ if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         payload = sys.stdin.buffer.read(MAX_INPUT + 1)
-        if len(sys.argv) == 3 and len(payload) <= MAX_INPUT:
-            hook(json.loads(payload), sys.argv[1], sys.argv[2])
+        if len(payload)<=MAX_INPUT:
+            if len(sys.argv)==3:
+                hook(json.loads(payload),sys.argv[1],sys.argv[2])
+            elif sys.argv[3:]==['status']:
+                status(json.loads(payload),sys.argv[1],sys.argv[2])
     except (OSError, ImportError, ValueError, RecursionError, sqlite3.Error, subprocess.SubprocessError):
         # Bad input or an unavailable board must not affect permissions or the turn.
         # Stay silent: a traceback could echo paths or hook input into Claude's UI.

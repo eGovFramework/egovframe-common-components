@@ -13,7 +13,7 @@ from workbench import require
 
 TOOLS = ('omp', 'claude', 'codex', 'agy', 'copilot', 'gemini', 'opencode', 'amp', 'droid', 'pi')
 STATES = dict(working=('running', '작업 중'), idle=('waiting', '입력 대기'),
-              blocked=('blocked', '확인 필요'), done=('done', '완료'))
+              blocked=('blocked', '확인 필요'), done=('done', '종료'))
 UNKNOWN = ('unknown', '확인 불가')
 LIVE = ('running', 'waiting', 'blocked')
 ERRORS = (OSError, KeyError, TypeError, ValueError)
@@ -86,7 +86,8 @@ class _Scan:
             if not agent.get('agent') or terminal in seen:
                 continue
             seen.add(terminal)
-            if kind in TOOLS and mapping.canonical(agent.get('foreground_cwd') or agent.get('cwd')) == self.key:
+            if (kind in TOOLS and mapping.canonical(agent.get('foreground_cwd') or agent.get('cwd')) == self.key
+                    and not self.obs.returned_to_shell(agent)):
                 found.append((self.row(agent, kind), agent))
         return found
 

@@ -22,26 +22,14 @@ RELAY = {'approved':'실행 승인', 'ready':'입력 대기', 'working':'응답 
 
 
 def _sidebar(pid, update):
-    """Only annotate the owning foreground pane; never replace lifecycle state."""
+    """Reflect the whole run on its foreground pane, not just the last worker."""
     import workspace_map as mapping
-    kind,count,blocked,sequence,ended = update
-    socket = os.environ.get('HERDR_SOCKET_PATH','')
-    pane = os.environ.get('HERDR_PANE_ID','')
-    if not pane or not os.path.isabs(socket):
-        return
-    stamp = mapping.incarnation(socket)
-    info = mapping.rpc(socket,stamp,'pane.process_info',dict(pane_id=pane),timeout=0.2)['process_info']
-    if info.get('foreground_process_group_id')!=pid or info.get('shell_pid')==pid:
-        return
-    name = 'OMP' if kind=='omp' else 'Claude'
-    suffix = f' · 하위 {count}' + (f' · 확인 {blocked}' if blocked else '')
-    # An empty display_agent patch leaves the old name in Herdr 0.9.5.
-    # Replace it with the base name briefly, then let native presentation resume.
-    live = count and not ended
-    mapping.rpc(socket,stamp,'pane.report_metadata',dict(
-        pane_id=pane,source='maru:activity',agent=kind,seq=sequence,ttl_ms=300000 if live else 100,
-        display_agent=name+suffix if live else name,
-        tokens={'maru_children':str(count) if live else None}),timeout=0.2)
+    kind,count,blocked,sequence,ended,state = update
+    display = None
+    if count and not ended:
+        name = 'OMP' if kind=='omp' else 'Claude'
+        display = f'{name} · 하위 {count}' + (f' · 확인 {blocked}' if blocked else '')
+    mapping.report_activity(pid,kind,sequence,'idle' if ended else state,display,0 if ended else count)
 
 
 def record(project, pid, event, birth=None):
@@ -55,7 +43,7 @@ def record(project, pid, event, birth=None):
         try:
             _sidebar(pid,update)
         except ERRORS:
-            pass  # Display metadata is optional and must never block the agent.
+            pass  # A failed sidebar update must never block the agent.
 
 
 def _stream(pid):

@@ -12,22 +12,30 @@ struct AgentActivity: Decodable, Equatable, Sendable {
         let active, conflict, focusable: Bool
         let input, output: Int?
         let cost: Double?
+        let usageScope: String?
         let terminal: String?
         let steps: [Step]
 
         func name(number: Int) -> String {
             let tool = ["omp":"OMP", "claude":"Claude", "codex":"Codex", "copilot":"Copilot", "agy":"Antigravity"][kind] ?? kind
             let roleName = ["lead":"총괄", "worker":"작업", "scout":"조사", "review":"검토"][role] ?? "위임"
+            // Claude assigns the ordinal when a child starts, not in display order.
+            if kind == "claude", !parent.isEmpty, title.hasPrefix(roleName + " ") { return title }
             let heading = parent.isEmpty ? "\(tool) · \(roleName)" : "\(roleName) \(number)"
             return title.isEmpty || title == roleName ? heading : "\(heading) · \(title)"
+        }
+
+        var failedTurn: Bool {
+            state == "waiting" && ["위임 거절", "승인 거부", "위임 실패", "작업 실패", "오류"].contains(stage)
         }
 
         var status: (String, String, Color) {
             switch state {
             case "running": ("작업 중", "play.fill", .teal)
+            case "waiting" where failedTurn: ("실패 후 입력 대기", "exclamationmark.triangle.fill", .red)
             case "waiting": ("대기", "clock", .indigo)
             case "blocked": ("확인 필요", "exclamationmark.circle.fill", .orange)
-            case "done": ("완료 보고", "checkmark.circle", .secondary)
+            case "done": ("종료", "stop.circle", .secondary)
             case "failed": ("실패", "xmark.circle.fill", .red)
             case "interrupted": ("중단", "stop.circle", .orange)
             default: ("미확인", "questionmark.circle", .secondary)
@@ -42,15 +50,20 @@ struct AgentActivity: Decodable, Equatable, Sendable {
         }
 
         var usage: String {
-            var parts = [String]()
-            if let input { parts.append("입력 \(input.formatted()) 토큰") }
-            if let output { parts.append("출력 \(output.formatted()) 토큰") }
-            if let cost {
-                let amount = cost > 0 && cost < 0.000001 ? "US$0.000001 미만"
-                    : cost.formatted(.currency(code: "USD").precision(.fractionLength(2...6)))
-                parts.append("추정 \(amount)")
+            guard input != nil || output != nil || cost != nil else { return "사용량 미상" }
+            let scope = switch usageScope {
+            case "session": "세션 합계(하위 포함)"
+            case "request": "최근 모델 요청"
+            case "context": "최근 컨텍스트"
+            default: "에이전트 합계"
             }
-            return parts.joined(separator: " · ")
+            func tokens(_ count: Int?) -> String { count.map { "\($0.formatted()) 토큰" } ?? "미상" }
+            let costLabel = usageScope == "context" ? "세션 추정 비용(하위 포함)" : "추정 비용"
+            let amount = cost.map {
+                $0 > 0 && $0 < 0.000001 ? "US$0.000001 미만"
+                    : $0.formatted(.currency(code: "USD").precision(.fractionLength(2...6)))
+            } ?? "미상"
+            return "\(scope) · 입력 \(tokens(input)) · 출력 \(tokens(output)) · \(costLabel) \(amount)"
         }
     }
     let rows: [Row]
@@ -180,7 +193,7 @@ struct AgentActivityMonitor: View {
                         canFocus: phase == .active && feed.issue.isEmpty && !moving,
                         allowHerdr: spaces && !herdr.readError, focus: focus)
                 }
-                Text("활동 보고는 스프린트 완료와 다릅니다. Herdr 셸에서 `maru agents split`으로 옆에 열고 `q`로 닫습니다.")
+                Text("‘종료’는 세션이 끝났다는 뜻이며 성공 여부나 스프린트 상태와는 별개입니다. Herdr 셸에서 `maru agents split`으로 옆에 열고 `q`로 닫습니다.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         } label: {
@@ -348,7 +361,7 @@ private struct ActivityGroup: View {
                     Text("하위 활동 \(group.liveChildren)명 / 전체 \(group.members.count)명").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     if !history && group.completedLeaves > 0 {
-                        Button(showCompleted ? "완료 접기" : "완료 \(group.completedLeaves)건 보기") { showCompleted.toggle() }
+                        Button(showCompleted ? "종료 접기" : "종료 \(group.completedLeaves)건 보기") { showCompleted.toggle() }
                             .controlSize(.small)
                     }
                 }.padding(.leading, 22)
@@ -364,7 +377,10 @@ private struct ActivityGroup: View {
     private func member(_ row: AgentActivity.Row, depth: Int, number: Int) -> some View {
         let name = row.name(number: number)
         let status = row.status
-        let usage = row.usage
+        let heading = Text(verbatim: name).font(.headline).lineLimit(2).help(name)
+        let badge = WBBadge(status.0, symbol: status.1, tint: status.2).fixedSize()
+        let elapsed = Text(verbatim: row.elapsed(at: asOf)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            .help("경과 시간").fixedSize()
         return HStack(alignment: .top, spacing: 6) {
             if depth > 0 {
                 Image(systemName: "arrow.turn.down.right").foregroundStyle(.secondary).padding(.top, 6)
@@ -382,12 +398,12 @@ private struct ActivityGroup: View {
                 }.font(.caption).monospacedDigit().frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 22)
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(verbatim: name).font(.headline).lineLimit(2).help(name)
-                        WBBadge(status.0, symbol: status.1, tint: status.2).fixedSize()
-                        Spacer(minLength: 0)
-                        Text(verbatim: row.elapsed(at: asOf)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            .help("경과 시간").fixedSize()
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { heading.fixedSize(); badge; Spacer(minLength: 0); elapsed }
+                        VStack(alignment: .leading, spacing: 3) {
+                            heading
+                            HStack(spacing: 6) { badge; Spacer(minLength: 0); elapsed }
+                        }
                     }
                     Text(verbatim: row.model.isEmpty ? row.stage : "\(row.stage) · \(row.model)")
                         .font(.callout).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
@@ -397,7 +413,8 @@ private struct ActivityGroup: View {
                             .font(.caption.monospaced()).foregroundStyle(row.conflict ? Color.orange : Color.secondary)
                             .lineLimit(1).truncationMode(.middle).help(row.file)
                     }
-                    if !usage.isEmpty { Text(verbatim: usage).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+                    Text(verbatim: row.usage).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
                 }.padding(.vertical, 3)
             }.disclosureGroupStyle(WBDisclosureStyle())
             if row.focusable {

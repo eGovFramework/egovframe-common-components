@@ -1,0 +1,9 @@
+[
+  ["", "(?:수정|편집|변경|삭제|쓰기|작성|구현|추가|명령|실행|고치|고쳐)(?:은|는|을|를)?\\s*(?:하?지\\s*(?:말|마)|금지|없이|불가|하면\\s*안)|(?<![A-Za-z0-9_./])(?:do\\s+not|don['’]t|must\\s+not|can['’]t|cannot|never|no|without|avoid)\\s{1,3}(?:(?:ever|any|also|to|read|or|and|write|run)\\s{1,3}){0,3}(?:edit|modif|chang|writ|delet|fix|execut|command|run|implement)[a-z]{0,4}(?![A-Za-z0-9_])"],
+  ["오류 수정", "수정(?!\\s?사항|된|본)|고쳐|고치|디버[그깅]|(?:버그|오류|에러|장애)\\S{0,4}\\s{0,2}(?:해결|잡)|(?<![A-Za-z0-9_./])(?:fix(?:es|ed|ing)?|bugfix|hotfix|debug(?:ging)?)(?![A-Za-z0-9_]|\\.[A-Za-z0-9])"],
+  ["데이터 집계", "집계|계산|합계|합산|총합|총계|평균|통계|수량|개수|카운트|(?<![A-Za-z0-9_./])(?:aggregat(?:e|es|ed|ing|ion)|comput(?:e|es|ed|ing)|calculat(?:e|es|ed|ing|ion)|tally|sums?|totals?|net|averages?|count(?:s|ing)?|statistics)(?![A-Za-z0-9_]|\\.[A-Za-z0-9])"],
+  ["변경 사항 검토", "검토|리뷰|변경\\s?사항|수정\\s?사항|(?<![A-Za-z0-9_./])(?:review(?:s|ed|ing)?|audit(?:s|ed|ing)?|diffs?|inspect(?:s|ed|ing|ion)?)(?![A-Za-z0-9_]|\\.[A-Za-z0-9])"],
+  ["동작 검증", "검증|테스트|확인|스모크|재현|(?<![A-Za-z0-9_./])(?:verif(?:y|ies|ied|ying|ication)|validat(?:e|es|ed|ing|ion)|test(?:s|ed|ing)?|check|smoke)(?![A-Za-z0-9_]|\\.[A-Za-z0-9])"],
+  ["자료 조사", "조사|리서치|탐색|분석|찾아|알아봐|알아보|살펴|(?<![A-Za-z0-9_./])(?:research(?:es|ed|ing)?|investigat(?:e|es|ed|ing|ion)|explor(?:e|es|ed|ing|ation)|analy[sz](?:e|es|ed|ing|is)|survey|look\\s+(?:up|into)|find\\s+out|search(?:es|ed|ing)?)(?![A-Za-z0-9_]|\\.[A-Za-z0-9])"],
+  ["기능 구현", "구현|개발|추가|만들|제작|리팩터|리팩토링|(?<![A-Za-z0-9_./])(?:implement(?:s|ed|ing|ation)?|develop(?:s|ed|ing)?|build(?:s|ing)?|creat(?:e|es|ed|ing)|add(?:s|ed|ing)?|feature|refactor(?:s|ed|ing)?)(?![A-Za-z0-9_]|\\.[A-Za-z0-9])"]
+]

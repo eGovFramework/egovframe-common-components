@@ -654,6 +654,21 @@ class HerdrSpaces(unittest.TestCase):
         self.assertEqual((len(self.snapshot['workspaces']),len(self.run_cli.call_args_list)),(workspaces,commands))
         self.assertEqual(self.messages,[])
 
+    def test_old_agent_label_on_foreground_shell_is_not_a_new_waiting_worker(self):
+        import agent_panes
+        self.launch()
+        project = str(self.folder)
+        agent = self.snapshot['agents'][0]
+        agent.update(agent='claude',name='external')
+        self.foreground = 12  # shell_pid, even though Herdr still reports idle
+        self.assertEqual(agent_panes.observe(project),([],[]))
+        row = h.inventory()['projects'][0]
+        self.assertEqual((row['running'],row['spaceAgents']),(0,[]))
+        agent['launch_pending'] = True
+        pending, = agent_panes.observe(project)[0]
+        self.assertFalse(pending['focusable'])
+        self.assertEqual(pending['kind'],'claude')
+
     def test_agent_board_id_from_another_generation_never_focuses(self):
         import agent_panes
         self.launch()

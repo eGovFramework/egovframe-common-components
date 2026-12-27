@@ -28,7 +28,7 @@ def incarnation(path):
 
 
 def rpc(path,stamp,method,params,*,timeout=3):
-    require(method in ('session.snapshot','pane.process_info','pane.report_metadata','workspace.focus','agent.focus'),CHANGED)
+    require(method in ('session.snapshot','pane.process_info','workspace.focus','agent.focus'),CHANGED)
     return _request(path,stamp,method,params,timeout)
 
 
@@ -45,6 +45,46 @@ def _request(path,stamp,method,params,timeout=3):
             response = json.loads(stream.readline(16*1024*1024))
         require(isinstance(response,dict) and response.get('id')=='maru' and 'result' in response,CHANGED)
         return response['result']
+
+
+def report_activity(pid,kind,sequence,state,display,children):
+    """Only the agent's own observer may report busy. Herdr decides when input is safe."""
+    path = os.environ.get('HERDR_SOCKET_PATH','')
+    pane = os.environ.get('HERDR_PANE_ID','')
+    if (os.environ.get('HERDR_ENV')!='1' or not pane or not os.path.isabs(path)
+            or pid<=1 or pid!=os.getppid() or kind not in ('omp','claude')
+            or state not in ('working','blocked','idle')):
+        return
+    stamp = incarnation(path)
+
+    def call(method,params):
+        return _request(path,stamp,method,params,timeout=0.2)
+
+    # A native integration may own lifecycle state or just a restore session.
+    # Neither belongs to this observer. Keep counters separate from lifecycle.
+    foreign = False
+    if state!='idle':
+        agent = call('agent.get',dict(target=pane))['agent']
+        if agent.get('pane_id')!=pane or agent.get('agent')!=kind:
+            return
+        foreign = agent.get('screen_detection_skipped') or agent.get('agent_session') is not None
+    info = call('pane.process_info',dict(pane_id=pane))['process_info']
+    if (info.get('pane_id')!=pane or info.get('foreground_process_group_id')!=pid
+            or info.get('shell_pid')==pid or os.getppid()!=pid):
+        return
+    params = dict(pane_id=pane,source='maru:activity',agent=kind,seq=sequence)
+    if state=='idle':
+        # Release is source- and sequence-checked by Herdr. Never report idle,
+        # clear another hook's authority, or assert readiness for a mobile prompt.
+        call('pane.release_agent',params)
+    elif not foreign:
+        call('pane.report_agent',dict(params,state=state))
+    metadata = dict(params,tokens={'maru_children':str(children) if children else None})
+    if display:
+        metadata.update(display_agent=display,ttl_ms=300000)
+    else:
+        metadata.update(clear_display_agent=True)
+    call('pane.report_metadata',metadata)
 
 
 def split_board(direction):

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, relative, resolve } from 'node:path';
 import type { Writable } from 'node:stream';
@@ -8,8 +9,11 @@ import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent';
 
 type State = 'running' | 'waiting' | 'blocked' | 'done' | 'failed' | 'interrupted';
 type Stage = 'start' | 'work' | 'read' | 'search' | 'edit' | 'write' | 'command' | 'ask' | 'delegate' |
-    'review' | 'test' | 'wait' | 'finish' | 'error' | 'stop';
-type Tool = { stage: Stage; file?: string };
+    'review' | 'test' | 'wait' | 'finish' | 'error' | 'stop' | 'denied' | 'refused' | 'delegation_error';
+// Specific outcomes that stay on a row until a new prompt or a successful delegation clears them.
+type Failure = 'denied' | 'refused' | 'delegation_error';
+// gated: a delegation that asked for approval and was not approved, so nothing actually started.
+type Tool = { stage: Stage; file?: string; gated?: boolean };
 type Usage = { input?: number; output?: number; cost?: number };
 type Run = { id: string; project: string; stream: Writable; agents: Map<string, Activity> };
 
@@ -47,13 +51,48 @@ function workerName(id: string) {
     return id.length <= 32 && !sensitive.test(id) && /^(?:[A-Z][a-z]+(?:[A-Z][a-z]+|\d{1,3})+|\d{1,3}-[A-Za-z]{2,20})$/.test(id) ? id : '';
 }
 
+// Same ordered rules as Claude. Empty labels strip negative instructions first.
+const titles: [string, RegExp][] = JSON.parse(readFileSync(new URL('./agent_titles.json', import.meta.url), 'utf8'))
+    .map(([label, pattern]: [string, string]) => [label, new RegExp(pattern, label ? 'i' : 'gi')]);
+
 function category(prompt: string) {
-    if (/검토|리뷰|review|audit/i.test(prompt)) return '변경 사항 검토';
-    if (/검증|테스트|test/i.test(prompt)) return '동작 검증';
-    if (/오류|수정|fix|bug/i.test(prompt)) return '오류 수정';
-    if (/검색|조사|분석|search|explore|research/i.test(prompt)) return '자료 조사';
-    if (/구현|추가|implement/i.test(prompt)) return '기능 구현';
+    let text = prompt.slice(0, 4000);
+    for (const [label, rule] of titles) {
+        if (!label) text = text.replace(rule, ' ');
+        else if (rule.test(text)) return label;
+    }
     return '프로젝트 작업';
+}
+
+// Only fixed labels leave this function; the text itself is never stored or sent.
+const subject = /\b(?:workers?|agents?|subagents?|tasks?|delegat\w*)\b|워커|에이전트|위임|작업 도구/i;
+const trouble = /\b(?:fail\w*|cannot|can't|could not|couldn't|unable|denied|rejected|declined|blocked)\b|실패|수 없|못|거부|거절|차단/i;
+const refusal = /(?:상위 지침|지침상|정책상|규칙상).{0,120}(?:수 없|불가|거절)|(?:요청하신|요청한) 방식으로는.{0,40}(?:수 없|불가)|\b(?:can't|cannot|unable to|won't|must decline) (?:comply|proceed|delegate|continue)\b.{0,80}\b(?:instructions?|polic\w+|guidelines?)\b/i;
+const approval = /\bapprovals?\b.{0,40}\b(?:denied|rejected|declined|unavailable|required)\b|\b(?:requires?|needs?|no|without)\s+(?:interactive\s+)?approval\b|승인.{0,15}(?:거부|거절|필요|불가)/i;
+const launch = /\b(?:fail\w* to|could not|couldn't|cannot|can't|unable to) (?:start|spawn|launch|delegate)\b|(?:시작|실행|생성|위임)(?:하지 못|에 실패|할 수 없)/i;
+const negated = /\b(?:do|does|did|was|were|is|are|has|have)(?:n't| not)\b|\bno (?:\w+ ){0,2}(?:error|fail\w*|denial|refus\w*)|\b(?:never|none)\b|(?:실패|거부|거절|차단|오류)(?:하지|되지|가 없|는 없)|필요(?:하지|없)/i;
+const recovered = /\b(?:succeeded|recovered|resolved|retry worked)\b|재시도.{0,20}(?:성공|완료)|(?:해결|복구)(?:됐|되었|했)|성공적으로/i;
+
+function textOf(value: unknown, depth = 0): string {
+    if (typeof value === 'string') return value;
+    if (depth > 2 || !value || typeof value !== 'object') return '';
+    if (Array.isArray(value)) return value.map(item => textOf(item, depth + 1)).join('\n');
+    const { text, content, result } = value as Record<string, unknown>;
+    return textOf(text ?? content ?? result, depth + 1);
+}
+
+// `tool` means the text is the error of a delegation call, so the subject is already known.
+function classify(text: string, tool = false): Failure | undefined {
+    // Quoted and code text describes something else; third-party or recovered failures are not this agent's outcome.
+    const plain = text.slice(-4000).replace(/```[\s\S]*?(?:```|(?![\s\S]))|`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|^\s*>.*$/gm, ' ');
+    if (recovered.test(plain)) return;
+    for (const part of plain.split(/[.!?。\n]+/)) {
+        if (negated.test(part)) continue;
+        if (refusal.test(part)) return 'refused';
+        if (!tool && !(subject.test(part) && trouble.test(part))) continue;
+        if (approval.test(part)) return 'denied';
+        if (launch.test(part)) return 'delegation_error';
+    }
 }
 
 function model(provider?: string, id?: string) {
@@ -105,6 +144,7 @@ class Activity {
     stage?: Stage;
     closed = false;
     reason?: string;
+    failure?: Failure;
     tools = new Map<string, Tool>();
     approvals = new Set<string>();
 
@@ -148,19 +188,38 @@ class Activity {
         this.send(stage === 'wait' ? 'waiting' : 'running', stage, next?.file, usage);
     }
 
-    finishTool(id: string, failed: boolean) {
-        if (!this.tools.delete(id)) return; // tool_result and tool_execution_end can describe the same call.
-        if (failed) this.send('running', 'error');
-        if (!failed || this.tools.size || this.approvals.size) this.show();
+    fail(failure: Failure) {
+        this.failure = failure;
+        this.send('running', failure);
+    }
+
+    // A final answer that reports a refusal or blocked delegation is not a success.
+    judge(message: { stopReason?: string; content?: unknown }) {
+        if (message.stopReason === 'stop') this.failure = classify(textOf(message.content)) ?? this.failure;
+    }
+
+    finishTool(id: string, failed: boolean, result?: unknown) {
+        const item = this.tools.get(id);
+        if (!item) return; // tool_result and tool_execution_end can describe the same call.
+        this.tools.delete(id);
+        let outcome: Failure | undefined;
+        if (item.stage === 'delegate') {
+            // Delegation succeeded only if approval was not withheld and the result does not report a block.
+            outcome = item.gated ? 'denied' : classify(textOf(result), failed) ?? (failed ? 'delegation_error' : undefined);
+            if (outcome) this.fail(outcome);
+            else this.failure = undefined;
+        } else if (failed) this.send('running', 'error');
+        if (!(failed || outcome) || this.tools.size || this.approvals.size) this.show();
     }
 
     settle(shutdown: boolean) {
         this.tools.clear();
         this.approvals.clear();
-        const failed = this.reason === 'error' || (this.stage === 'error' && (!this.reason || this.reason === 'toolUse'));
+        const error = this.reason === 'error' || (this.stage === 'error' && (!this.reason || this.reason === 'toolUse'));
+        const failed: Stage | undefined = this.failure ?? (error ? 'error' : undefined);
         const stopped = this.reason === 'aborted' || this.reason === 'length' || (shutdown && this.active);
-        if (!shutdown && this.role === 'lead') this.send('waiting', failed ? 'error' : stopped ? 'stop' : 'wait');
-        else if (failed) this.send('failed', 'error');
+        if (!shutdown && this.role === 'lead') this.send('waiting', failed ?? (stopped ? 'stop' : 'wait'));
+        else if (failed) this.send('failed', failed);
         else if (stopped) this.send('interrupted', 'stop');
         else this.send('done', 'finish');
         this.active = false;
@@ -217,6 +276,7 @@ export function observe(pi: ExtensionAPI, open: (project: string) => Writable) {
         if (!current.reason && !prompt && (current.stage === 'work' || current.stage === 'review') && selected === current.model) return;
         current.active = true;
         current.reason = undefined;
+        if (prompt) current.failure = undefined; // A new user prompt starts over.
         current.model = selected;
         if (!current.name && prompt) current.title = category(prompt);
         current.show();
@@ -234,18 +294,26 @@ export function observe(pi: ExtensionAPI, open: (project: string) => Writable) {
         current.tools.set(event.toolCallId, tool(current.run.project, ctx.cwd, event.toolName, event.args));
         current.show();
     });
-    pi.on('tool_result', event => current?.finishTool(event.toolCallId, event.isError));
-    pi.on('tool_execution_end', event => current?.finishTool(event.toolCallId, event.isError));
+    pi.on('tool_result', event => current?.finishTool(event.toolCallId, event.isError, event.content));
+    pi.on('tool_execution_end', event => current?.finishTool(event.toolCallId, event.isError, event.result));
     pi.on('tool_approval_requested', event => {
-        current?.approvals.add(event.approvalId);
-        current?.show();
+        if (!current) return;
+        current.approvals.add(event.approvalId);
+        const item = current.tools.get(event.toolCallId);
+        if (item?.stage === 'delegate') item.gated = true;
+        current.show();
     });
     pi.on('tool_approval_resolved', event => {
         if (!current?.approvals.delete(event.approvalId)) return;
-        if (event.approved) current.show();
-        else if (current.tools.has(event.toolCallId)) current.finishTool(event.toolCallId, true);
-        else if (current.approvals.size) current.show();
-        else current.send('running', 'error');
+        const item = current.tools.get(event.toolCallId);
+        if (event.approved) {
+            if (item) item.gated = false;
+            current.show();
+        } else if (item) {
+            if (item.stage === 'delegate') item.gated = true;
+            current.finishTool(event.toolCallId, true);
+        } else if (current.approvals.size) current.show();
+        else if (current.failure !== 'denied') current.send('running', 'error'); // Already reported with the tool result.
     });
     pi.on('plan_review_requested', event => {
         current?.approvals.add(event.reviewId);
@@ -257,6 +325,7 @@ export function observe(pi: ExtensionAPI, open: (project: string) => Writable) {
     pi.on('message_end', ({ message }) => {
         if (!current || message.role !== 'assistant') return;
         current.reason = message.stopReason;
+        current.judge(message);
         current.model = model(message.provider, message.model) || current.model;
         const usage = message.usage;
         const count = (n?: number) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
@@ -274,7 +343,10 @@ export function observe(pi: ExtensionAPI, open: (project: string) => Writable) {
             return;
         }
         const last = event.messages?.findLast(m => m.role === 'assistant');
-        if (last?.role === 'assistant') current.reason = last.stopReason;
+        if (last?.role === 'assistant') {
+            current.reason = last.stopReason;
+            current.judge(last);
+        }
         current.settle(false);
         if (current.role !== 'lead') current.close();
     });

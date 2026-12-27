@@ -9,12 +9,14 @@ import threading
 import time
 import unicodedata
 
-ROLE = {"lead": "리드", "worker": "작업", "scout": "탐색", "review": "검토"}
-STATE = {"running": "실행", "waiting": "대기", "blocked": "막힘", "done": "완료",
+ROLE = {"lead": "리드", "worker": "작업", "scout": "조사", "review": "검토"}
+STATE = {"running": "실행", "waiting": "대기", "blocked": "막힘", "done": "종료",
          "failed": "실패", "interrupted": "중단", "unknown": "미상"}
+FAILED_TURNS = {"위임 거절", "승인 거부", "위임 실패", "작업 실패", "오류"}
+SCOPE = {"session": "세션 합계(하위 포함)", "request": "최근 모델 요청", "context": "최근 컨텍스트"}
 # 넓은 화면(폭 63칸 이상) 표 구성. 첫 번째로 "작업" 열이 10칸 이상 남는 구성을 쓴다. 폭 0은 남는 공간.
 TIERS = [
-    [("역할", 14), ("상태", 6), ("단계", 10), ("모델", 16), ("작업", 0), ("경과", 6), ("최근", 6), ("토큰", 7), ("비용", 7)],
+    [("역할", 14), ("상태", 6), ("단계", 10), ("모델", 16), ("작업", 0), ("경과", 6), ("최근", 6), ("범위", 9), ("토큰", 7), ("비용", 7)],
     [("역할", 14), ("상태", 6), ("단계", 10), ("작업", 0), ("최근", 6)],
 ]
 NARROW = 62  # 이 폭(표시 가능 칸) 이하이면 좁은 패널용 요약 줄을 쓴다
@@ -90,6 +92,47 @@ def tok(n):
     return "%.1fM" % (n / 1e6) if n >= 1e6 else "%dk" % (n // 1000) if n >= 1000 else str(n)
 
 
+def failed_turn(r):
+    return r.get("state") == "waiting" and r.get("stage") in FAILED_TURNS
+
+
+def state_label(r):
+    return "대기!" if failed_turn(r) else STATE.get(r.get("state"), "미상")
+
+
+def stage_label(r):
+    return "작업 실패" if failed_turn(r) and r.get("stage") == "오류" else text(r, "stage")
+
+
+def price(cost, compact=False):
+    if cost is None:
+        return "-"
+    if compact:
+        return "<$0.01" if 0 < cost < 0.01 else "$%.2f" % cost
+    return "<$0.000001" if 0 < cost < 0.000001 else "$%.6f" % cost
+
+
+def usage_lines(r, w):
+    """좁은 칸에서도 토큰 범위와 비용 범위를 혼동하지 않도록 단위별로 줄을 나눈다."""
+    if all(r.get(key) is None for key in ("input", "output", "cost")):
+        return []
+    scope = r.get("usageScope")
+    i, o = (tok(r[k]) if r.get(k) is not None else "-" for k in ("input", "output"))
+    tokens = pick(w, "토큰 입력 %s 출력 %s" % (i, o), "토큰 ↑%s ↓%s" % (i, o))
+    cost = price(r.get("cost"))
+    if scope == "context":
+        charge = pick(w, "세션 추정 비용(하위 포함) " + cost, "세션 추정 비용 " + cost, "세션 추정 " + cost)
+    else:
+        charge = "추정 비용 " + cost
+    lines = [SCOPE.get(scope, "에이전트 합계")]
+    for item in (tokens, charge):
+        if width(lines[-1]) + 3 + width(item) <= w:
+            lines[-1] += " · " + item
+        else:
+            lines.append(item)
+    return lines
+
+
 def text(r, key):
     return clean(r.get(key) or "")
 
@@ -120,13 +163,13 @@ def depths(rows):
 
 
 def rolecell(r, d, narrow):
-    """깊이 d의 트리 표시 + 역할. 루트는 넓은 화면에서 종류(kind), 좁은 화면에서 역할."""
-    if not d:
-        return text(r, "kind") or "리드"
-    label = ROLE.get(r.get("role"), "위임")
+    """좁은 화면에서는 역할과 작업명을 붙여 Claude의 조사 번호를 한 번만 표시한다."""
+    label = ROLE.get(r.get("role"), "위임") if d else text(r, "kind") or "리드"
     if narrow:
-        return " " * min(d - 1, 3) + "└" + label
-    return "  " * min(d - 1, 2) + "└ " + label
+        title = text(r, "title")
+        name = title if title.startswith(label + " ") else (label + " " + title).rstrip()
+        return (" " * min(d - 1, 3) + "└" if d else "") + name
+    return ("  " * min(d - 1, 2) + "└ " if d else "") + label
 
 
 def spawn(fn, *args):
@@ -247,26 +290,37 @@ class Board:
         """넓은 화면의 표 한 줄."""
         cell = {
             "역할": rolecell(r, self.level(r), False),
-            "상태": STATE.get(r.get("state"), "미상"),
-            "단계": text(r, "stage"),
+            "상태": state_label(r),
+            "단계": stage_label(r),
             "모델": model(r),
             "작업": ("[충돌] " if r.get("conflict") else "") + (" · ".join(x for x in (text(r, "title"), text(r, "file")) if x) or "-"),
-            "경과": elapsed(r, now),
             "최근": ago(r, now),
-            "토큰": tok(num(r, "input") + num(r, "output")) if r.get("input") is not None or r.get("output") is not None else "-",
-            "비용": "$%.2f" % r["cost"] if r.get("cost") is not None else "-",
         }
+        if cols == TIERS[0]:
+            cell["경과"] = elapsed(r, now)
+            i, o = r.get("input"), r.get("output")
+            cell["범위"] = {"session": "세션", "request": "최근 요청", "context": "문맥/세션"}.get(r.get("usageScope"), "개별")
+            cell["토큰"] = (tok(i + o) if i is not None and o is not None else
+                          "입" + tok(i) if i is not None else "출" + tok(o) if o is not None else "-")
+            cell["비용"] = price(r.get("cost"), compact=True)
         return ("!" if r.get("conflict") else " ") + " " + " ".join(fit(cell[n], c or flex) for n, c in cols)
 
     def compact(self, r, W):
-        """좁은 패널의 한 줄: 트리·역할 / 상태 / 단계·작업·파일."""
-        work = " · ".join(x for x in (text(r, "stage"), text(r, "title"), text(r, "file")) if x) or "-"
-        return ("!" if r.get("conflict") else " ") + fit(rolecell(r, self.level(r), True), 8) + " " + \
-            fit(STATE.get(r.get("state"), "미상"), 4) + " " + fit(work, W - 15)
+        """같은 단계의 작업은 이름으로, 실패 후 대기는 사유로 구분한다."""
+        name, stage = rolecell(r, self.level(r), True), stage_label(r)
+        file = text(r, "file")
+        if failed_turn(r):
+            parts = stage, name, file
+        elif r.get("title"):
+            parts = name, stage, file
+        else:
+            parts = name, file, stage
+        work = " · ".join(x for x in parts if x)
+        return ("!" if r.get("conflict") else " ") + fit(state_label(r), 5) + " " + fit(work, W - 7)
 
     def attr(self, r):
         c, state = self.colors.get, r.get("state")
-        if r.get("conflict") or state in ("failed", "blocked"):
+        if r.get("conflict") or state in ("failed", "blocked") or failed_turn(r):
             return c(3, 0) | curses.A_BOLD
         return {"running": c(1, 0), "waiting": c(2, 0)}.get(state, curses.A_DIM)
 
@@ -280,10 +334,12 @@ class Board:
         narrow = W <= NARROW
         head = 0 if narrow else 1  # 표 머리글은 넓은 화면에만
         body = h - 3 - head  # 제목·상태·도움말 줄 제외
-        # 상세: 큰 화면은 구분선+4줄, 작은 화면은 남는 공간의 1/3(최대 4줄)
-        k, sep = (4, 1) if not narrow and h >= 18 else (min(4, body // 3), 0)
-        self.area = max(1, body - k - sep)
         self.idx = max(0, min(self.idx, len(v) - 1))
+        sep = int(not narrow and h >= 18)
+        detail = self.detail(v[self.idx], W if sep else W - 2, now, narrow) if v else []
+        # 기본 상세 4줄 앞의 사용량은 우선 표시하고 목록 한 줄은 항상 남긴다.
+        k = min(len(detail), body - sep - 1, max(body // 3, len(detail) - 4))
+        self.area = body - k - sep
         self.top = min(max(self.top, self.idx - self.area + 1), self.idx) if v else 0
         active = sum(1 for r in self.rows if r.get("active"))
         pos = "%d/%d" % (self.idx + 1, len(v)) if v else "0/0"
@@ -303,40 +359,41 @@ class Board:
         for y, r in enumerate(v[self.top:self.top + self.area], 1 + head):
             a = self.attr(r) | (curses.A_REVERSE if r["id"] == self.sel else 0)
             self.put(y, fit(self.compact(r, W) if narrow else self.line(r, cols, flex, now), W), a)
-        if k and v:
-            self.draw_detail(v[self.idx], h - 2 - k - sep, W, now, k, sep, narrow)
+        if k:
+            self.draw_detail(detail[:k], h - 2 - k - sep, W, sep)
         self.put(h - 2, *self.status(now, mono, W))
         self.put(h - 1, fit(pick(W, *HELPS), W), curses.A_DIM)
         self.scr.noutrefresh()
 
     def detail(self, r, W, now, narrow):
         """선택 행의 상세 줄(중요한 것부터). 공간이 모자라면 앞쪽만 쓴다."""
-        i, o = (tok(r[k]) if r.get(k) is not None else "-" for k in ("input", "output"))
+        usage = usage_lines(r, W)
         steps = [s for s in r.get("steps") or [] if isinstance(s, dict)][:3]
         recent = " · ".join("%s(%s 전)" % (text(s, "label"), dur(now - num(s, "at"))) for s in steps) or "-"
         conflict = r.get("conflict")
+        state = "실패 후 입력 대기" if failed_turn(r) else state_label(r)
+        task = text(r, "title") or "-"
+        stage = stage_label(r) or "-"
+        times = "경과 %s · 최근 %s" % (elapsed(r, now), ago(r, now))
         if narrow:
-            return [
-                "작업 %s · %s" % (text(r, "title") or "-", text(r, "stage") or "-"),
+            return usage + [
+                "%s · %s · %s" % (state, stage, task),
                 "파일 %s%s" % (text(r, "file") or "-", " [충돌]" if conflict else ""),
-                "경과 %s · 최근 %s" % (elapsed(r, now), ago(r, now)),
+                times,
                 "활동 " + recent,
             ]
-        return [
-            "%s · %s · %s · %s" % (text(r, "title") or "-", ROLE.get(r.get("role"), text(r, "role")),
-                                  model(r) or "모델 미상", STATE.get(r.get("state"), "미상")),
-            "단계 %s · 파일 %s%s" % (text(r, "stage") or "-", text(r, "file") or "-", " · 충돌: 같은 파일을 동시에 수정 중" if conflict else ""),
-            "토큰 입력 %s 출력 %s · 비용(추정) %s · 경과 %s · 최근 %s" % (
-                i, o, "$%.4f" % r["cost"] if r.get("cost") is not None else "-",
-                elapsed(r, now), ago(r, now) + " 전" if num(r, "updated") else "-"),
+        return usage + [
+            "%s · %s · %s · %s" % (state, task, ROLE.get(r.get("role"), text(r, "role")), model(r) or "모델 미상"),
+            "단계 %s · 파일 %s%s" % (stage, text(r, "file") or "-", " · 충돌: 같은 파일을 동시에 수정 중" if conflict else ""),
+            times,
             "최근 활동: " + recent,
         ]
 
-    def draw_detail(self, r, y, W, now, k, sep, narrow):
+    def draw_detail(self, detail, y, W, sep):
         if sep:
             self.put(y, "─" * W, curses.A_DIM)
             y += 1
-        for n, s in enumerate(self.detail(r, W, now, narrow)[:k]):
+        for n, s in enumerate(detail):
             self.put(y + n, fit(s if sep else ("▸ " if n == 0 else "  ") + s, W))
 
     def status(self, now, mono, W):

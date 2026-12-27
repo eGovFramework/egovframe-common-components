@@ -97,6 +97,67 @@ class AgentBoard(unittest.TestCase):
         self.assertNotIn('PRIVATE',json.dumps(row))
         self.assertTrue(all(step['label'] in ('시작','파일 읽기') for step in row['steps']))
 
+    def test_status_line_can_arrive_before_session_start_without_resetting_a_busy_lead(self):
+        store.claude_usage(self.project,self.pid,self.lead,self.lead,0,0,0)
+        event = self.event(state='waiting',model='claude-sonnet-4')
+        event['kind'] = 'claude'
+        board.record(self.project,self.pid,event,self.birth)
+        row, = self.rows()
+        self.assertEqual((row['input'],row['cost'],row['model']),(0,0,'claude-sonnet-4'))
+        self.assertEqual([step['label'] for step in row['steps']],['시작'])
+        board.record(self.project,self.pid,dict(event,state='blocked',stage='ask'),self.birth)
+        store.claude_usage(self.project,self.pid,self.lead,self.lead,120,7,0.02)
+        row, = self.rows()
+        self.assertEqual((row['state'],row['stage'],row['input'],row['cost']),('blocked','확인 요청',120,0.02))
+
+    def test_claude_child_names_and_late_usage_stay_with_the_right_worker(self):
+        def emit(name,parent='',stage='start',state='running',**kwargs):
+            event = self.event(name,parent,stage,state,**kwargs)
+            event.update(kind='claude',role='scout' if parent else 'lead')
+            board.record(self.project,self.pid,event,self.birth)
+        emit('a')
+        emit('b','a')
+        emit('c','a')
+        emit('c','a','read',file='Delivery/Batch.py')
+        emit('b','a','read',file='Price/Batch.py')
+        emit('b','a','read',file='Other/File.py')
+        emit('b','a','finish','done')
+        lead,first,second = self.rows()
+        self.assertEqual((first['title'],second['title']),('조사 1 · Price','조사 2 · Delivery'))
+        for _ in range(2):
+            store.claude_usage(self.project,self.pid,self.lead,first['id'],10,2)
+            store.claude_usage(self.project,self.pid,self.lead,self.lead,16,3,0.03)
+        store.claude_usage(self.project,self.pid,self.lead,self.lead,5,0,0.04)
+        store.claude_usage(self.project,self.pid,self.lead,self.lead,True,-1,float('nan'))
+        store.claude_usage(self.project,os.getppid(),self.lead,self.lead,99,99,42)
+        root,finished,other = self.rows()
+        self.assertEqual([root[k] for k in ('input','output','cost','usageScope')],[5,0,0.04,'context'])
+        self.assertEqual([finished[k] for k in ('input','output','cost','usageScope')],[10,2,None,'request'])
+        self.assertEqual((finished['state'],finished['steps']),('done',first['steps']))
+        self.assertEqual(other,second)
+        board.command(['clear',self.project])
+        store.claude_usage(self.project,self.pid,self.lead,first['id'],10,2)
+        emit('d','a','read',file='private_key.py')
+        self.assertEqual([r['title'] for r in self.rows()[1:]],['조사 2 · Delivery','조사 3'])
+
+    def test_claude_delegation_failure_survives_other_work_and_exit_but_can_recover(self):
+        def emit(state,stage,**kwargs):
+            event = self.event(state=state,stage=stage,**kwargs)
+            event['kind'] = 'claude'
+            board.record(self.project,self.pid,event,self.birth)
+        for reset in (dict(delegated=True),dict(newTurn=True),None):
+            emit('running','denied')
+            emit('running','read',file='file.py')
+            emit('waiting','finish')
+            self.assertEqual(self.rows()[0]['stage'],'승인 거부')
+            if reset:
+                emit('running','work',**reset)
+                emit('waiting','finish')
+                self.assertEqual(self.rows()[0]['stage'],'응답 종료')
+        emit('done','stop')
+        row, = self.rows()
+        self.assertEqual((row['state'],row['stage']),('failed','승인 거부'))
+
     def test_real_isolated_omp_stream_and_malformed_input(self):
         env = dict(HOME=str(self.home),CFFIXED_USER_HOME=str(self.home))
         events = [self.event(),self.event('b','a','read',file='src/App.swift'),self.event('b','a','finish','done')]

@@ -8,7 +8,46 @@ struct AgentActivityTests {
         .init(id: id, parent: parent, run: run, role: parent.isEmpty ? "lead" : "worker", kind: "omp",
               model: "", state: state, stage: "", title: "", file: "", started: 10, updated: 70,
               active: active, conflict: conflict, focusable: false, input: nil, output: nil, cost: nil,
-              terminal: nil, steps: [])
+              usageScope: nil, terminal: nil, steps: [])
+    }
+
+    private func claudeRow(_ fields: String) throws -> AgentActivity.Row {
+        let json = """
+        {"id":"child","parent":"root","run":"root","role":"scout","kind":"claude","model":"",
+         "file":"","started":10,"updated":70,"conflict":false,"focusable":false,"steps":[],\(fields)}
+        """
+        return try JSONDecoder().decode(AgentActivity.Row.self, from: Data(json.utf8))
+    }
+
+    @Test func failedTurnStillAwaitsInputAndKeepsItsOriginalChildNumber() throws {
+        for stage in ["위임 거절", "승인 거부", "위임 실패", "작업 실패", "오류"] {
+            let child = try claudeRow("""
+                "state":"waiting","stage":"\(stage)","active":true,"title":"조사 1 · Price"
+                """)
+            #expect(child.name(number: 3) == "조사 1 · Price")
+            #expect(child.status.0.contains("실패") && child.status.0.contains("대기"))
+            let outline = AgentActivityOutline([row("root"), child])
+            #expect(outline.waiting == 1 && outline.failed == 0)
+        }
+        #expect(!row("ready", state: "waiting", active: true).status.0.contains("실패"))
+        #expect(row("closed").status.0 == "종료")
+    }
+
+    @Test func usageSeparatesRequestContextAndSessionAndPreservesUnknownValues() throws {
+        func usage(_ fields: String) throws -> String {
+            try claudeRow("""
+                "state":"done","stage":"종료","active":false,"title":"조사 1",\(fields)
+                """).usage
+        }
+        let context = try usage(#""usageScope":"context","output":0,"cost":0.0000001"#)
+        #expect(context.contains("최근 컨텍스트") && context.contains("세션 추정 비용(하위 포함)"))
+        #expect(context.contains("입력 미상") && context.contains("출력 0 토큰") && context.contains("미만"))
+        let request = try usage(#""usageScope":"request","input":3"#)
+        #expect(request.contains("최근 모델 요청") && request.contains("추정 비용 미상"))
+        let session = try usage(#""usageScope":"session","cost":0"#)
+        #expect(session.contains("세션 합계(하위 포함)") && !session.contains("추정 비용 미상"))
+        let agent = try usage(#""input":0,"output":0"#)
+        #expect(agent.contains("에이전트 합계") && agent.contains("입력 0 토큰"))
     }
 
     @Test func finishedParentsDoNotHideActiveGrandchildrenOrFailures() throws {
