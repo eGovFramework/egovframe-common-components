@@ -144,7 +144,10 @@ private struct RunList: View {
         let linkedIDs = Set(links.map(\.key))
         let unlinked = runs.filter { !linkedIDs.contains($0.id) }
         VStack(alignment: .leading, spacing: 8) {
-            if selected == nil { AgentActivityMonitor(project: project, feed: feed) }
+            if selected == nil {
+                AgentActivityMonitor(project: project, expanded: $feed.expanded, board: feed.board,
+                                     checked: feed.checked, issue: feed.issue) { feed.reload += 1 }
+            }
             HStack {
                 Text("실행 영수증 · \(project)").font(.caption).foregroundStyle(.secondary)
                 Spacer()

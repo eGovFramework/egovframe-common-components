@@ -145,13 +145,13 @@ def _tree(rows, managed=()):
     return result
 
 
-def _collect(project):
+def _collect(project, observed=None):
     import agent_panes
     import relay
     from workspace_map import CHANGED, digest
     w.require(Path(project).is_absolute() and Path(project).is_dir() and
               Path(project).resolve()==Path(project) and Path(project) not in (w.HOME,Path('/')), CHANGED)
-    panes,issues = agent_panes.observe(project)
+    panes,issues = agent_panes.observe(project) if observed is None else observed
     runs = []
     if (relay.ROOT/'sessions.sqlite3').is_file():
         import portfolio, sprint_guard
@@ -200,8 +200,8 @@ def _collect(project):
     return dict(rows=rows,issues=issues,runs=runs),targets
 
 
-def snapshot(project):
-    return _collect(project)[0]
+def snapshot(project, *, observed=None):
+    return _collect(project, observed)[0]
 
 
 def focus(project, identifier):

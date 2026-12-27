@@ -669,6 +669,52 @@ class HerdrSpaces(unittest.TestCase):
         self.assertFalse(pending['focusable'])
         self.assertEqual(pending['kind'],'claude')
 
+    def test_expanded_inventory_uses_one_foreground_observation_even_if_agent_exits_mid_read(self):
+        import spaces
+        self.launch()
+        self.kind = 'claude'
+        self.snapshot['agents'][0].update(agent='claude',name='external')
+        # The agent exits immediately after the first process-info response.
+        def exit_after_probe(*args):
+            result = self.rpc(*args)
+            if args[2]=='pane.process_info':
+                self.foreground = 12
+            return result
+        self.requests.side_effect = exit_after_probe
+        selected, other = spaces.command(['list', self.projects[0]])['projects']
+        self.assertNotIn('board', other)
+        worker, = selected['board']['rows']
+        self.assertEqual((selected['running'], worker['active'], worker['focusable']), (1, True, False))
+        # Herdr's last label can outlive its foreground process.
+        for state in ('idle','working','blocked'):
+            self.snapshot['agents'][0]['agent_status'] = state
+            result = spaces.command(['list', self.projects[0]])
+            selected = result['projects'][0]
+            self.assertEqual((selected['running'], selected['working'], selected['board']['rows']), (0,0,[]))
+            self.assertFalse(any(s['agents'] for s in result['spaces']))
+        self.assertNotIn('board', spaces.command(['list'])['projects'][0])
+
+    def test_expanded_inventory_preserves_healthy_activity_when_another_session_disappears(self):
+        import spaces
+        self.launch()
+        self.sessions['unreachable'] = str(self.folder/'missing.sock')
+        result = spaces.command(['list', self.projects[0]])
+        selected = result['projects'][0]
+        self.assertEqual(result['failed'], ['unreachable'])
+        self.assertEqual(selected['running'], 1)
+        self.assertTrue(selected['board']['issues'])
+        worker, = selected['board']['rows']
+        self.assertTrue(worker['active'] and worker['focusable'])
+        self.assertEqual(worker['terminal'], self.terminal)
+        self.assertIsNone(self.focused)
+
+    def test_expanded_inventory_does_not_substitute_a_project_after_removal(self):
+        import spaces
+        self.rows.pop(0)
+        remaining, = spaces.command(['list', self.projects[0]])['projects']
+        self.assertEqual(remaining['id'], self.projects[1])
+        self.assertNotIn('board', remaining)
+
     def test_agent_board_id_from_another_generation_never_focuses(self):
         import agent_panes
         self.launch()

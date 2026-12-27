@@ -177,7 +177,7 @@ def automatic(snapshot,roots):
     return {owner:value[0] for owner,value in mapping.items()}
 
 
-def describe(name,stamp,snapshot,projects,roots,links,managed,verify):
+def describe(name,stamp,snapshot,projects,roots,links,managed,verify,*,returned_to_shell=None):
     agents = defaultdict(list)
     names = Counter(a.get('name') for a in snapshot['agents'])
     terminals = Counter(a['terminal_id'] for a in snapshot['agents'])
@@ -186,7 +186,8 @@ def describe(name,stamp,snapshot,projects,roots,links,managed,verify):
         terminal = agent['terminal_id']
         if agent.get('agent') and terminal not in seen:
             seen.add(terminal)
-            agents[agent['workspace_id']].append(agent)
+            if not returned_to_shell or not returned_to_shell(agent):
+                agents[agent['workspace_id']].append(agent)
     rows = []
     for space,panes,paths,owner,reason in matches(snapshot,roots):
         wid = space['workspace_id']

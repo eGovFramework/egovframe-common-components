@@ -5,8 +5,9 @@ import Testing
 struct NodeRestoreViewTests {
     private let backup = NodeRestoreFlow.Selection(kind: .backup, rehearsal: false, source: "/export", destination: "/media")
 
-    private func reply(token: String? = nil, path: String? = nil, verified: Bool? = nil) -> NodeRestoreFlow.Result {
-        .init(message: "", rows: [], token: token, backupID: "generation", path: path, verified: verified, rehearsal: false)
+    private func reply(token: String? = nil, path: String? = nil, verified: Bool? = nil,
+                       rows: [OperationItem] = []) -> NodeRestoreFlow.Result {
+        .init(message: "", rows: rows, token: token, backupID: "generation", path: path, verified: verified, rehearsal: false)
     }
 
     private func begin(_ flow: inout NodeRestoreFlow, applying: Bool = false) throws -> NodeRestoreFlow.Request {
@@ -71,6 +72,40 @@ struct NodeRestoreViewTests {
         flow.finish(compare, reply(verified: true))
         flow.select(backup)
         #expect(!flow.canReview)
+    }
+
+    @Test func permissionDifferencesWarnWithoutBypassingApprovalOrBlockingComparison() throws {
+        var flow = NodeRestoreFlow()
+        flow.select(.init(kind: .restore, rehearsal: false, source: "/media/copy", destination: "/isolated"))
+        let modes = OperationItem(id: "modes", title: "권한 차이", status: "5건", detail: "실행 권한 상실",
+                                  warning: true, url: nil, revision: nil, count: nil)
+        let plan = try begin(&flow)
+        flow.finish(plan, reply(token: "review", rows: [modes]))
+        #expect(flow.result?.hasDifferences == true)
+        #expect(!flow.canApply)
+        flow.acknowledged = true
+        let apply = try begin(&flow, applying: true)
+        flow.finish(apply, reply(path: "/isolated/restored", verified: true, rows: [modes]))
+        #expect(flow.result?.hasDifferences == true)
+        #expect(!flow.unknown)
+        let next = try #require(flow.nextSelection)
+        flow.select(next)
+        let compare = try begin(&flow)
+        #expect(compare.action == .compare)
+        flow.finish(compare, reply(verified: true, rows: [modes]))
+        #expect(flow.result?.hasDifferences == true)
+        #expect(!flow.canApply)
+    }
+
+    @Test func contentDifferencesWarnIndependentlyOfScopeAndMatchingPermissions() {
+        let rows = [
+            OperationItem(id: "scope", title: "검증 범위", status: "파일 대조만", detail: "별도 검증 필요",
+                          warning: true, url: nil, revision: nil, count: nil),
+            OperationItem(id: "modes", title: "권한 차이", status: "0건", detail: "권한 대조",
+                          warning: false, url: nil, revision: nil, count: nil)
+        ]
+        #expect(!reply(verified: true, rows: rows).hasDifferences)
+        #expect(reply(verified: false, rows: rows).hasDifferences)
     }
 
     @Test func verifiedChildrenCarryBackupAndModeIntoIsolatedRestoreAndComparison() throws {

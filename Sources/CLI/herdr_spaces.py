@@ -253,7 +253,7 @@ def _count(agents, roots, dedicated, observation):
         if not row:
             continue
         state = agent['agent_status']
-        if state not in ('working','blocked') and observation.returned_to_shell(agent):
+        if observation.returned_to_shell(agent):
             continue
         row['running'] += 1
         row['working'] += int(state=='working')
@@ -283,7 +283,13 @@ def _count(agents, roots, dedicated, observation):
                     row['agents'].append(dict(id=agent['name'],name=label,state=state,kind=record['kind']))
 
 
-def _inventory(projects, roots, message='', *, observed=None):
+def _inventory(projects, roots, message='', *, observed=None, board_id=None):
+    # Only the expanded desktop project needs activity data. Reuse the same
+    # session generation and foreground checks, including an empty final scan.
+    selected = projects.get(board_id)
+    if selected:
+        import agent_board, agent_panes
+        panes = []
     online = False
     spaces,failed = [],[]
     links = _links()
@@ -297,16 +303,23 @@ def _inventory(projects, roots, message='', *, observed=None):
             stamp,snapshot = observed if managed and observed else mapping.inspect_session(path)
             require(mapping.incarnation(path)==stamp,mapping.CHANGED)
             observation = _Observation(path,stamp)
-            rows = mapping.describe(name,stamp,snapshot,projects,roots,links,managed,observation.receipt)
+            rows = mapping.describe(name,stamp,snapshot,projects,roots,links,managed,observation.receipt,
+                                    returned_to_shell=observation.returned_to_shell)
+            if selected:
+                detail = agent_panes.inventory_rows(selected['path'], managed, snapshot, observation)
             if managed:
                 for uid,wid in mapping.automatic(snapshot,roots).items():
                     if uid in projects:
                         projects[uid]['space'] = wid
             _count(snapshot['agents'],roots,managed,observation)
+            if selected:
+                panes.extend(detail)
             spaces.extend(rows)
             online |= managed
         except (OSError,KeyError,TypeError,ValueError):
             failed.append(name)
+    if selected:
+        selected['board'] = agent_board.snapshot(selected['path'], observed=agent_panes.report(panes, len(failed)))
     present = {s['id'] for s in spaces}
     for key,link in links.items():
         if key not in present and SESSION not in failed:
@@ -373,8 +386,8 @@ def create(project_id):
     return _inventory(projects,roots,'새 공간을 만들었습니다.')
 
 
-def inventory():
-    return _inventory(*_projects())
+def inventory(board_id=None):
+    return _inventory(*_projects(), board_id=board_id)
 
 
 def _lock():

@@ -42,6 +42,7 @@ struct SpaceList: Decodable, Equatable {
         let running, working:Int
         let predictions:Bool
         let agents, spaceAgents:[Agent]
+        var board: AgentActivity?
         var label:String {
             let category = ProjectCategory.title(group)
             return "\(category) · \(name)"
@@ -58,6 +59,8 @@ struct SpaceList: Decodable, Equatable {
     @Published private(set) var activity = ""
     @Published private(set) var issue = ""
     private var reading = false
+    private var pendingRead = false
+    private var boardID: String?
     @Published private(set) var readError = false
     @Published fileprivate private(set) var refreshing = false
     private var generation = 0
@@ -88,9 +91,19 @@ struct SpaceList: Decodable, Equatable {
             if Date().timeIntervalSince(lastRead) >= delay - 0.1 { await load(["list"]) }
         }
     }
+    func monitor(_ projectID: String, expanded: Bool) {
+        if expanded {
+            guard boardID != projectID else { return }
+            boardID = projectID
+            update()
+        } else if boardID == projectID {
+            boardID = nil
+        }
+    }
     func update(_ args:[String] = ["list"]) {
         if args == ["list"] {
-            guard !reading, !refreshing, activity.isEmpty else { return }
+            if reading || !activity.isEmpty { pendingRead = true; return }
+            guard !refreshing else { return }
             refreshing = true
             Task { await load(args); refreshing = false }
         } else { Task { await load(args) } }
@@ -99,12 +112,22 @@ struct SpaceList: Decodable, Equatable {
         let read = args == ["list"]
         guard activity.isEmpty, !read || !reading else { return }
         if read { reading = true } else { activity = args.first == "sync" ? "공간 연결 중…":"실행 중…" }
-        defer { if read { reading = false } else { activity = "" } }
+        defer {
+            if read { reading = false } else { activity = "" }
+            if pendingRead && !reading && activity.isEmpty {
+                pendingRead = false
+                Task { await load(["list"]) }
+            }
+        }
         generation += 1
         let version = generation
+        // A pane can disappear between CLI calls. Request both projections
+        // together; a mutation returns only the inventory, so refresh afterwards.
+        let request = read ? boardID.map { ["list", $0] } ?? args : args
+        if !read && boardID != nil { pendingRead = true }
         do {
             var value = try await Task.detached(priority:.utility) {
-                try JSONDecoder().decode(SpaceList.self,from:queryData("spaces",args))
+                try JSONDecoder().decode(SpaceList.self,from:queryData("spaces",request))
             }.value
             guard version == generation else { return }
             if !value.failed.isEmpty, let previous = list {
@@ -288,6 +311,10 @@ private struct SpaceAgents:View {
                         WBBadge(agent.status, tint: agent.state == "blocked" ? .orange : agent.state == "working" ? .teal : .secondary)
                     }
                 }
+                if project.spaceAgents.contains(where: { $0.state == "unknown" }) {
+                    Text("상태가 확인되지 않은 창은 작업 중인지 대기 중인지 알 수 없습니다. Herdr에서 직접 확인하세요.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             } label: {
                 HStack {
                     Text("이 공간의 에이전트 \(project.spaceAgents.count)개")
@@ -395,17 +422,24 @@ struct HerdrLaunchControls: View {
 }
 
 private struct HerdrActivity: View {
-    let project: String
+    let project: SpaceList.Project
+    @ObservedObject private var model = HerdrModel.shared
     @Environment(\.scenePhase) private var phase
-    @Environment(\.isEnabled) private var enabled
-    @StateObject private var feed = AgentActivityFeed()
+    @ViewState private var expanded = false
 
     var body: some View {
-        let active = phase == .active && enabled && feed.expanded
-        AgentActivityMonitor(project: project, feed: feed)
-            .task(id: active ? feed.reload : nil) {
-                if active { await feed.observe(project) }
-            }
+        let active = phase == .active && expanded
+        AgentActivityMonitor(project: project.path, expanded: $expanded, board: project.board,
+                             checked: model.lastRead, issue: model.readError ? "공간을 다시 확인하세요." : "") {
+            model.update()
+        }
+        .onChange(of: active, initial: true) { _, visible in model.monitor(project.id, expanded: visible) }
+        .onDisappear { model.monitor(project.id, expanded: false) }
+        .task(id: active) {
+            // HerdrModel owns periodic reads. Keep local tool events responsive
+            // without starting a second independent Herdr poll.
+            if active { await AgentActivityFeed.watchJournals { model.update() } }
+        }
     }
 }
 
@@ -438,7 +472,8 @@ struct HerdrPanel:View {
                     WBMetric("전용 세션", value: model.readError ? "미확인" : list.online ? "연결됨" : "연결 안 됨",
                              symbol: "rectangle.3.group", tint: list.online && !model.readError ? .teal : .orange)
                     WBMetric("공간 연결", value: "\(projects.count - unlinked) / \(projects.count)", symbol: "folder")
-                    WBMetric("전체 에이전트", value: "\(projects.reduce(0){$0+$1.running})개 실행", symbol: "terminal", tint: .teal)
+                    WBMetric("전체 에이전트", value: model.readError || !list.failed.isEmpty ? "미확인" : "\(projects.reduce(0){$0+$1.running})개 실행",
+                             symbol: "terminal", tint: .teal)
                 }
                 if !model.readError && !list.message.isEmpty { WBNotice(list.message) }
                 if !model.readError {
@@ -512,13 +547,14 @@ struct HerdrPanel:View {
                     Text("프로젝트 선택").tag("")
                     ForEach(projects) { p in
                         let connected = spacesEnabled ? model.list?.spaces.contains { $0.project == p.id } == true : !p.space.isEmpty
-                        Text("\(p.label) · \(connected ? "연결됨" : "미연결") · \(p.running)개 실행").tag(p.path)
+                        let count = model.readError || model.list?.failed.isEmpty == false ? "실행 수 미확인" : "\(p.running)개 실행"
+                        Text("\(p.label) · \(connected ? "연결됨" : "미연결") · \(count)").tag(p.path)
                     }
                 }.font(.headline)
             }
             if let p = selected {
                 Text(verbatim:p.path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                if timelineEnabled { HerdrActivity(project: p.path).id(p.path).disabled(model.readError) }
+                if timelineEnabled { HerdrActivity(project: p).id(p.id).disabled(model.readError) }
                 if spacesEnabled { WorkspacePanel(project:p).disabled(model.readError) }
                 ManagedTerminalChoice(selection:$terminal)
                 HerdrLaunchControls(space:p.space, working:p.working, personal:p.personalAllowed,

@@ -19,8 +19,8 @@ def command(args):
     if args[:1] == ['mobile']:
         import mobile_resume
         return mobile_resume.command(args[1:])
-    if args == ['list']:
-        return spaces.inventory()
+    if args[:1] == ['list'] and len(args) <= 2:
+        return spaces.inventory(*args[1:])
     if args == ['sync']:
         return spaces.sync()
     if len(args)==2 and args[0]=='create':
@@ -58,7 +58,7 @@ def command(args):
         data = json.loads(sys.stdin.buffer.read(32768))
         w.require(isinstance(data,dict) and all(isinstance(data.get(k),str) for k in ('previous','reply','draft')),'추천 요청을 확인하세요.')
         return spaces.space_memory.predict(spaces.personal_path(args[1]),args[2],data['previous'],data['reply'],data['draft'])
-    raise ValueError('maru spaces list | sync | create <project> | focus|focus-agent|link|unlink <project> <space> <ticket> | open <project> <terminal> | start <project> <kind> | start <project> omp <permission> on|off <terminal> | prompt <project> <agent> | files <project> | suggest <project> <agent> | memory <project> status|enable|disable | serve | mobile list|allow <device> status|chat|revoke <device>|open <request>|checked <request>')
+    raise ValueError('maru spaces list [project-id] | sync | create <project> | focus|focus-agent|link|unlink <project> <space> <ticket> | open <project> <terminal> | start <project> <kind> | start <project> omp <permission> on|off <terminal> | prompt <project> <agent> | files <project> | suggest <project> <agent> | memory <project> status|enable|disable | serve | mobile list|allow <device> status|chat|revoke <device>|open <request>|checked <request>')
 
 
 if __name__=='__main__':

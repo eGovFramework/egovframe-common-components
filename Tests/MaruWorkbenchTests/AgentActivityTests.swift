@@ -78,6 +78,39 @@ struct AgentActivityTests {
         #expect(board.running == 0 && board.waiting == 0 && board.blocked == 0)
     }
 
+    private func workspace(_ agents: [SpaceList.Agent], label: String = "검토", managed: Bool = true) -> SpaceList.Space {
+        .init(id: "space-id", session: "개발", workspace: "ws_42", label: label, project: "project-id",
+              reason: "경로", manual: "", ticket: "space-ticket", paths: ["/private/project"], registered: [],
+              managed: managed, agents: agents)
+    }
+
+    @Test func observedAgentsKeepReportedStatesWithoutGainingFocus() throws {
+        let unknown = SpaceList.Agent(id: "term_1", name: "term_1", kind: "omp", state: "unknown", model: nil, ticket: "")
+        let blocked = SpaceList.Agent(id: "term_2", name: "검토", kind: "codex", state: "blocked", model: nil, ticket: nil)
+        let space = workspace([unknown, blocked])
+        #expect(unknown.workspaceStatus.contains("Herdr") && unknown.workspaceStatus.contains("정보 없음"))
+        #expect(blocked.workspaceStatus == "확인 필요")
+        #expect(unknown.focusTicket(in: space) == nil && blocked.focusTicket(in: space) == nil)
+        let guide = try #require(space.observationGuide)
+        #expect(guide.contains("Herdr에서 직접") && guide.contains("전용 세션") && guide.contains("프로세스"))
+        #expect(space.observationTitle == "세션 개발 · 공간 검토")
+        for label in ["ws_42", "/private/project"] {
+            #expect(workspace([unknown], label: label).observationTitle == "세션 개발")
+        }
+    }
+
+    @Test func unknownStatusDoesNotPreventVerifiedFocusButStaleSpaceDoes() {
+        let managed = SpaceList.Agent(id: "term_1", name: "maru-internal", kind: "omp", state: "unknown",
+                                      model: nil, ticket: "verified")
+        var space = workspace([managed])
+        #expect(managed.workspaceStatus.contains("정보 없음"))
+        #expect(managed.focusTicket(in: space) == "verified")
+        #expect(space.observationGuide == nil)
+        space.stale = Date(timeIntervalSince1970: 10)
+        #expect(managed.focusTicket(in: space) == nil)
+        #expect(managed.focusTicket(in: workspace([managed], managed: false)) == nil)
+    }
+
     @Test func finishingRemovesActiveCountAndFreezesElapsedTime() {
         let lead = row("root", state: "waiting", active: true)
         let running = row("edit", parent: "root", state: "running", active: true, conflict: true)

@@ -37,12 +37,17 @@ def _live_group(pid):
 
 class _Scan:
     """한 세션의 고정된 스냅샷. 같은 세대에서만 프로세스 정보를 묻는다."""
-    def __init__(self, project, path, managed, *, focusing=False):
+    def __init__(self, project, managed, snapshot, observation, *, focusing=False):
         self.project, self.managed, self.roots = project, managed, None
         self.focusing = focusing
         self.key = mapping.canonical(project)
-        self.stamp, self.snap = mapping.inspect_session(path)
-        self.obs = hs._Observation(path, self.stamp)
+        self.stamp, self.snap = observation.stamp, snapshot
+        self.obs = observation
+
+    @classmethod
+    def inspect(cls, project, path, managed, *, focusing=False):
+        stamp, snapshot = mapping.inspect_session(path)
+        return cls(project, managed, snapshot, hs._Observation(path, stamp), focusing=focusing)
 
     def receipt(self, agent):
         """현재 세대의 유효한 maru-spaces 실행 영수증. 하나라도 불확실하면 None."""
@@ -106,6 +111,15 @@ class _Scan:
         return found
 
 
+def inventory_rows(project, managed, snapshot, observation):
+    return [row for row, _ in _Scan(project, managed, snapshot, observation).rows()]
+
+
+def report(rows, failed):
+    rows.sort(key=lambda r: (-r['started'], r['id']))
+    return rows, [f'Herdr 세션 {failed}개를 확인하지 못했습니다.'] if failed else []
+
+
 def observe(project):
     """모든 실행 중 Herdr 세션의 프로젝트 에이전트 행과 issues. project는 정규화된 절대 경로."""
     if not mapping.canonical(project):
@@ -117,11 +131,10 @@ def observe(project):
     rows, failed = [], 0
     for name, path in sessions.items():
         try:
-            rows += [row for row, _ in _Scan(project, path, name == hs.SESSION).rows()]
+            rows += [row for row, _ in _Scan.inspect(project, path, name == hs.SESSION).rows()]
         except ERRORS:
             failed += 1
-    rows.sort(key=lambda r: (-r['started'], r['id']))
-    return rows, [f'Herdr 세션 {failed}개를 확인하지 못했습니다.'] if failed else []
+    return report(rows, failed)
 
 
 def focus(project, id):
@@ -132,7 +145,7 @@ def focus(project, id):
         with hs._lock():
             path = hs._sessions().get(hs.SESSION)
             require(path, hs.OFFLINE)
-            scan = _Scan(project, path, True, focusing=True)
+            scan = _Scan.inspect(project, path, True, focusing=True)
             found = [agent for row, agent in scan.rows() if row['id'] == id and row['focusable']]
             require(len(found) == 1, mapping.CHANGED)
             mapping.rpc(path, scan.stamp, 'agent.focus', dict(target=found[0]['name']))

@@ -27,6 +27,10 @@ struct NodeRestoreFlow {
         let token, backupID, path: String?
         let verified, rehearsal: Bool?
         var verifiedAt: Double?
+
+        var hasDifferences: Bool {
+            verified == false || rows.contains { $0.id == "modes" && $0.warning }
+        }
     }
 
     struct Request {
@@ -140,6 +144,10 @@ struct NodeRestoreView: View {
                 Button("닫기") { dismiss() }.keyboardShortcut(.cancelAction).disabled(flow.pending != nil)
             }
             WBNotice("서비스 자료만 다룹니다. 파일 대조는 제품별 복구 시험이나 쓰기 전환 승인이 아닙니다. 서비스와 예약은 시작하지 않습니다.")
+            if let result = flow.result {
+                if result.hasDifferences { SecurityWarning(result.message) }
+                else { WBNotice(result.message) }
+            }
             if flow.unknown {
                 SecurityWarning("실행 결과 불명 · 재실행하지 마세요. 양쪽 쓰기를 중지한 채 담당자와 작업 기록 및 생성된 사본을 대조하세요. 이미 반영된 변경은 취소되지 않습니다.")
             }
@@ -218,13 +226,12 @@ struct NodeRestoreView: View {
             }
             if result.verified == true {
                 if let time = result.verifiedAt {
-                    LabeledContent("파일 검증 시각", value: Date(timeIntervalSince1970: time).formatted())
+                    LabeledContent("파일 내용·목록 검증 시각", value: Date(timeIntervalSince1970: time).formatted())
                 }
             } else {
-                SecurityWarning("검증 통과를 확인하지 못했습니다. 다음 단계로 진행하지 마세요.")
+                SecurityWarning("파일 내용·목록의 일치를 확인하지 못했습니다. 다음 단계로 진행하지 마세요.")
             }
         }
-        WBNotice(result.message)
         ForEach(result.rows) { row in
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(row.title) · \(row.status)").font(.headline)

@@ -9,6 +9,36 @@ private struct WorkspaceObservation: ViewModifier {
     }
 }
 
+extension SpaceList.Agent {
+    var observationOnly: Bool { ticket?.isEmpty != false }
+
+    var workspaceStatus: String {
+        switch state {
+        case "unknown", "": "Herdr에 작업 상태 정보 없음"
+        case "done": "완료 보고"
+        default: status
+        }
+    }
+
+    func focusTicket(in space: SpaceList.Space) -> String? {
+        guard space.available, !space.project.isEmpty, !observationOnly else { return nil }
+        return ticket
+    }
+}
+
+extension SpaceList.Space {
+    var observationTitle: String {
+        let source = session.contains("/") || session.isEmpty ? "Herdr 세션" : "세션 \(session)"
+        guard label != workspace, !label.isEmpty, !label.contains("/") else { return source }
+        return "\(source) · 공간 \(label)"
+    }
+
+    var observationGuide: String? {
+        guard agents.contains(where: \.observationOnly) else { return nil }
+        return "관측 전용 창은 Herdr에서 직접 확인하세요. 에이전트로 이동하려면 전용 세션에서 실행 기록과 현재 프로세스가 일치해야 합니다."
+    }
+}
+
 struct WorkspaceFocusButton:View {
     let project:String
     let terminal:String?
@@ -22,12 +52,12 @@ struct WorkspaceFocusButton:View {
             guard space.available, !space.project.isEmpty,
                   owner.map({ $0 == space.project }) ?? space.registered.contains(project) else { return false }
             guard let terminal else { return true }
-            return space.agents.contains { $0.id == terminal && $0.ticket?.isEmpty == false }
+            return space.agents.contains { $0.id == terminal && $0.focusTicket(in: space) != nil }
         }
     }
     private func move(_ space:SpaceList.Space) {
         if let terminal {
-            if let ticket = space.agents.first(where:{$0.id == terminal})?.ticket {
+            if let ticket = space.agents.first(where:{$0.id == terminal})?.focusTicket(in: space) {
                 model.update(["focus-agent",space.project,space.id,ticket])
             }
         } else { model.update(["focus",space.project,space.id,space.ticket]) }
@@ -70,12 +100,14 @@ private struct WorkspaceFeedback: View {
 
 private struct ObservedSpace:View {
     let space:SpaceList.Space
+    var showPaths = true
     @EnvironmentObject private var sprint: SprintStore
     @ObservedObject private var model = HerdrModel.shared
     var body:some View {
         VStack(alignment:.leading,spacing:6) {
             HStack {
-                Text(verbatim:space.title).font(.headline).textSelection(.enabled)
+                Text(verbatim: space.agents.isEmpty ? space.title : space.observationTitle).font(.headline).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                 WBBadge(space.reason)
                 Spacer()
                 if space.available && !space.project.isEmpty {
@@ -83,12 +115,17 @@ private struct ObservedSpace:View {
                 } else { Text("읽기 전용").foregroundStyle(.secondary) }
             }
             if let date = space.stale ?? (model.readError ? model.lastRead : nil) {
-                Text("오래된 정보 · \(date.formatted())").foregroundStyle(.orange)
+                Text("오래된 정보 · \(date.formatted()) · 새로고침해 현재 상태를 확인하세요.").foregroundStyle(.orange)
             }
-            ForEach(space.paths,id:\.self) { path in
-                Text(verbatim:path).font(.caption.monospaced()).textSelection(.enabled).foregroundStyle(.secondary)
+            if showPaths {
+                ForEach(space.paths,id:\.self) { path in
+                    Text(verbatim:path).font(.caption.monospaced()).textSelection(.enabled).foregroundStyle(.secondary)
+                }
             }
             if !space.agents.isEmpty {
+                if let guide = space.observationGuide {
+                    Text(verbatim: guide).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
                 let path = model.list?.projects.first { $0.id == space.project }?.path
                 let tasks = sprint.data.tasks.filter { !$0.project.isEmpty && $0.project == path }
                 ForEach(space.agents) { agent in
@@ -102,14 +139,18 @@ private struct ObservedSpace:View {
     private func agentRow(_ agent: SpaceList.Agent, number: Int, tasks: [SprintTask]) -> some View {
         let key = HerdrModel.Window(space, agent)
         let selected = tasks.first { $0.id == model.displayedTasks[key] }
-        let managed = agent.ticket?.isEmpty == false
-        return HStack {
+        let name = agent.name.contains("/") ? agent.kind : agent.displayName
+        let details = HStack {
             VStack(alignment:.leading) {
-                Text(verbatim: selected?.title ?? agent.displayName).font(.headline).lineLimit(2)
-                Text("\(selected == nil ? "" : agent.displayName + " · ")\(managed ? "관리형" : "관측 전용") · 창 \(number)")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: selected?.title ?? name).font(.headline).lineLimit(2)
+                Text("\(selected == nil ? "" : name + " · ")\(agent.observationOnly ? "관측 전용 · 이동 불가" : "관리형") · 창 \(number)")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let model = agent.model, !model.isEmpty { Text(verbatim:model).font(.caption) }
-            }.help("Herdr · \(agent.name) · \(agent.id)")
+            }
+            Spacer(minLength: 0)
+            WBBadge(agent.workspaceStatus, tint: agent.state == "blocked" ? .orange : .secondary).fixedSize()
+        }.accessibilityElement(children: .combine)
+        let controls = HStack {
             if space.available && !tasks.isEmpty {
                 Menu(selected == nil ? "작업명 표시" : "작업명 변경") {
                     ForEach(tasks) { task in
@@ -120,12 +161,15 @@ private struct ObservedSpace:View {
                     }
                 }.fixedSize().help("현재 창의 표시만 변경합니다. 작업 내용은 전송하지 않습니다.")
             }
-            Spacer()
-            WBBadge(agent.state == "done" ? "완료 보고" : agent.status,tint:agent.state == "blocked" ? .orange : .secondary)
-            Button("에이전트로 이동") {
-                if let ticket = agent.ticket { model.update(["focus-agent",space.project,space.id,ticket]) }
-            }.disabled(!space.available || !managed)
-                .help("전용 세션에서 실행 영수증과 현재 프로세스가 일치하는 창으로만 이동합니다.")
+            if let ticket = agent.focusTicket(in: space) {
+                Button("에이전트로 이동") { model.update(["focus-agent",space.project,space.id,ticket]) }
+                    .fixedSize().accessibilityLabel("창 \(number) 에이전트로 이동")
+                    .help("전용 세션에서 실행 기록과 현재 프로세스가 일치하는 창으로만 이동합니다.")
+            }
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack { details; controls }
+            VStack(alignment: .leading) { details; controls }
         }
     }
 }
@@ -228,7 +272,7 @@ struct WorkspaceObservedAgents:View {
                     if observed.isEmpty { WBNotice("감지된 에이전트가 없습니다.") }
                     ForEach(observed) { space in
                         Text(list.projects.first { $0.id == space.project }?.label ?? "연결된 프로젝트 없음").font(.headline)
-                        ObservedSpace(space:space)
+                        ObservedSpace(space:space, showPaths:false)
                     }
                     if !list.failed.isEmpty { WBNotice(list.message) }
                 }

@@ -233,17 +233,24 @@ class _Tree:
         require(_revision(info) == _revision(os.fstat(fd)), _CHANGED)
 
 
-def _differences(expected, actual):
-    missing = changed = modes = 0
-    for path, entry in expected.items():
-        other = actual.get(path)
-        if other is None:
-            missing += 1
-        elif entry['sha256'] != other['sha256'] or entry['size'] != other['size']:
-            changed += 1
-        elif entry['mode'] != other['mode']:
-            modes += 1
-    return changed, missing, len(actual) - len(expected) + missing, modes
+class _Differences:
+    def __init__(self, expected, actual):
+        self.missing = self.changed = self.modes = self.lost_execution = 0
+        for path, entry in expected.items():
+            other = actual.get(path)
+            if other is None:
+                self.missing += 1
+                continue
+            if entry['sha256'] != other['sha256'] or entry['size'] != other['size']:
+                self.changed += 1
+            # A changed file can also lose permissions. Directory search bits aren't file execution.
+            if entry['mode'] == other['mode'] or (entry['sha256'] is None) != (other['sha256'] is None):
+                continue
+            self.modes += 1
+            if entry['sha256'] is not None and entry['mode'] & 0o111 and not other['mode'] & 0o111:
+                self.lost_execution += 1
+        self.extra = len(actual) - len(expected) + self.missing
+        self.contents_match = not (self.changed or self.missing or self.extra)
 
 
 def _backup(root, backup_id, output=None, *, hashing=True, expected=None, created=None):
@@ -455,18 +462,32 @@ def _result(tree, manifest, backup_id, message, **fields):
     return dict(message=message, rows=rows, backupID=backup_id, rehearsal=rehearsal, **fields)
 
 
+def _report_permissions(result, diff, *, planned=False):
+    title = '복원 시 예상 권한 차이' if planned else '권한 차이'
+    status = f'{diff.modes:,}건'
+    summary = f'{title} {status}'
+    detail = '원래 내보내기와 같은 종류의 파일·폴더에서 POSIX 권한을 대조합니다. 격리 복원은 원래 권한을 적용하지 않고 파일 0600·폴더 0700으로 제한합니다.'
+    if diff.lost_execution:
+        impact = f'파일 {diff.lost_execution:,}개는 실행 권한을 잃어 직접 실행할 수 없습니다.'
+        summary += f' · {impact}'
+        detail = f'{impact} {detail}'
+    result['message'] += f'\n{summary}'
+    result['rows'].append(_row('modes', title, status, detail, diff.modes != 0))
+
+
 def _compare(src, dst, backup_id):
     tree, manifest = _backup(src, backup_id)
     actual = _Tree(dst)
-    changed, missing, extra, modes = _differences(manifest['entries'], actual.entries)
+    diff = _Differences(manifest['entries'], actual.entries)
     require(tree.revision.digest() == _backup(src, backup_id, hashing=False)[0].revision.digest()
             and actual.revision.digest() == _Tree(dst, hashing=False).revision.digest(), _CHANGED)
-    result = _result(tree, manifest, backup_id, '읽기 전용 대조 · 서비스와 권한은 변경하지 않았습니다.',
-                     verified=not (changed or missing or extra))
-    for key, title, count in [('changed', '내용·종류 변경', changed), ('missing', '누락', missing),
-                              ('extra', '추가', extra), ('modes', '권한 차이', modes)]:
-        detail = '원래 권한은 기록만 하고 복원하지 않습니다.' if key == 'modes' else '사본 목록 대비 · 파일과 폴더'
-        result['rows'].append(_row(key, title, f'{count:,}건', detail, count != 0))
+    summary = ('파일 내용·목록 일치' if diff.contents_match else
+               f'내용·종류 변경 {diff.changed:,}건 · 누락 {diff.missing:,}건 · 추가 {diff.extra:,}건')
+    result = _result(tree, manifest, backup_id, f'읽기 전용 대조 · {summary}', verified=diff.contents_match)
+    for key, title, count in [('changed', '내용·종류 변경', diff.changed), ('missing', '누락', diff.missing),
+                              ('extra', '추가', diff.extra)]:
+        result['rows'].append(_row(key, title, f'{count:,}건', '사본 목록 대비 · 파일과 폴더', count != 0))
+    _report_permissions(result, diff)
     return result
 
 
@@ -515,6 +536,9 @@ def _run(action, r, src, dst, source, destination):
             backup_id = _digest(raw)
         token = _issue(proof, backup_id, nonce, manifest['createdAt'])
         result = _result(tree, manifest, backup_id, '5분 안에 검토 후 한 번만 승인할 수 있습니다.', token=token)
+        if not backup:
+            # The private backup payload already has the modes enforced on isolated copies.
+            _report_permissions(result, _Differences(manifest['entries'], tree.entries), planned=True)
         result['rows'].append(_row('plan', '새 사본' if backup else '빈 폴더에 격리 복원', '승인 대기',
                                    '쓰기가 멈춘 제품 내보내기만 사용하세요. 로그인·승인·실행 상태를 제외하고 통신·예약·발송을 차단하세요.', True))
         return result
@@ -548,7 +572,8 @@ def _run(action, r, src, dst, source, destination):
             copied, manifest = _backup(src, backup_id, root, expected=tree.entries, created=created)
             require(copied.revision.hexdigest() == revision, _CHANGED)
             checked = _Tree(root, private=True)
-            require(_differences(manifest['entries'], checked.entries)[:3] == (0, 0, 0), _BROKEN)
+            diff = _Differences(manifest['entries'], checked.entries)
+            require(diff.contents_match, _BROKEN)
         checked_revision = checked.revision.digest()
         del copied, checked
         require(_media(src, dst, kind, rehearsal) == media, _CHANGED)
@@ -569,9 +594,12 @@ def _run(action, r, src, dst, source, destination):
         os.fsync(dst)
     except OSError:
         raise ValueError('새 폴더 게시 후 기록 결과 미확인 · 다시 복사하지 말고 사본을 대조하세요.') from None
-    return _result(tree, manifest, backup_id,
-                   '새 사본 무결성 확인 · 복원 시험 전입니다.' if backup else '격리 복사·파일 대조 일치 · 서비스는 시작하지 않았습니다.',
-                   path=str(Path(destination) / final), verified=True, verifiedAt=int(time.time()))
+    result = _result(tree, manifest, backup_id,
+                     '새 사본 무결성 확인 · 복원 시험 전입니다.' if backup else '격리 복원 · 파일 내용·목록 일치 · 서비스는 시작하지 않았습니다.',
+                     path=str(Path(destination) / final), verified=True, verifiedAt=int(time.time()))
+    if not backup:
+        _report_permissions(result, diff)
+    return result
 
 
 def dispatch(action, r):

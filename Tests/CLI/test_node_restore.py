@@ -84,7 +84,60 @@ class NodeRestore(unittest.TestCase):
         self.assertNotEqual(self.apply(self.restore(saved))['path'], str(output))
         self.assertEqual((root / 'manifest.json').read_bytes(), raw)
 
+    def test_restore_warns_about_permission_and_execution_loss_before_and_after_approval(self):
+        self.source.chmod(0o755)
+        self.file.chmod(0o755)
+        for name in ('first', 'second', 'third'):
+            item = self.source / name
+            item.write_bytes(b'data')
+            item.chmod(0o644)
+        for rehearsal in (True, False):
+            with self.subTest(rehearsal=rehearsal), patch.object(dr, '_media', return_value=['a', 'b']):
+                saved = self.apply(dict(self.backup, rehearsal=rehearsal))
+                request = dict(self.restore(saved), rehearsal=rehearsal)
+                plan = self.plan(request)
+                self.assertNotIn('verified', plan)
+                self.assertIn('예상 권한 차이 5건', plan['message'])
+                restored = self.apply(request, plan)
+                output = Path(restored['path'])
+                self.assertEqual(stat.S_IMODE((output / self.file.name).stat().st_mode), 0o600)
+                comparison = dr.dispatch('dr-compare', dict(source=saved['path'], destination=str(output)))
+                for result in (restored, comparison):
+                    self.assertTrue(result['verified'])
+                    self.assertIn('파일 내용·목록 일치', result['message'])
+                for result in (plan, restored, comparison):
+                    self.assertIn('권한 차이 5건', result['message'])
+                    self.assertIn('파일 1개는 실행 권한', result['message'])
+                    row = next(row for row in result['rows'] if row['id'] == 'modes')
+                    self.assertEqual(row['status'], '5건')
+                    self.assertTrue(row['warning'])
+                    self.assertIn('직접 실행할 수 없습니다', row['detail'])
+                    self.assertNotIn(self.file.name, str(result))
+                    self.assertNotIn(str(self.base), result['message'] + str(result['rows']))
+
+    def test_matching_private_modes_do_not_warn_or_hide_content_changes(self):
+        self.source.chmod(0o700)
+        self.file.chmod(0o600)
+        saved = self.apply(self.backup)
+        request = self.restore(saved)
+        plan = self.plan(request)
+        restored = self.apply(request, plan)
+        compare = dict(source=saved['path'], destination=restored['path'])
+        matching = dr.dispatch('dr-compare', compare)
+        self.assertTrue(matching['verified'])
+        (Path(restored['path']) / self.file.name).write_bytes(b'changed')
+        changed = dr.dispatch('dr-compare', compare)
+        self.assertFalse(changed['verified'])
+        self.assertIn('내용·종류 변경 1건', changed['message'])
+        self.assertNotIn('목록 일치', changed['message'])
+        for result in (plan, restored, matching, changed):
+            self.assertIn('권한 차이 0건', result['message'])
+            self.assertNotIn('실행 권한', result['message'])
+            row = next(row for row in result['rows'] if row['id'] == 'modes')
+            self.assertFalse(row['warning'])
+
     def test_compare_counts_content_and_permission_deltas_without_changing_files(self):
+        self.source.chmod(0o700)
         other = self.source / 'private-field'
         other.write_bytes(b'preserve')
         self.file.chmod(0o755)
@@ -102,8 +155,10 @@ class NodeRestore(unittest.TestCase):
         self.assertNotIn('private-field', str(diff))
         self.assertNotIn('verifiedAt', diff)
         rows = {row['id']: row['status'] for row in diff['rows']}
-        for key in ('changed', 'missing', 'extra'):
+        for key in ('changed', 'missing', 'extra', 'modes'):
             self.assertEqual(rows[key], '1건')
+        self.assertIn('권한 차이 1건', diff['message'])
+        self.assertIn('파일 1개는 실행 권한', diff['message'])
         self.assertFalse((output / other.name).exists())
         self.assertEqual((output / self.file.name).read_bytes(), b'X' * self.file.stat().st_size)
         self.assertEqual((Path(saved['path']) / 'data' / other.name).read_bytes(), b'preserve')

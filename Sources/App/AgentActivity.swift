@@ -118,6 +118,20 @@ struct AgentActivity: Decodable, Equatable, Sendable {
         }
     }
 
+    static func watchJournals(onChange: () -> Void) async {
+        var receiptTime = modification(receipts)
+        var activityTime = modification(activity)
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(350)) }
+            catch { return }
+            if changed(receipts, since: receiptTime) || changed(activity, since: activityTime) {
+                receiptTime = modification(receipts)
+                activityTime = modification(activity)
+                onChange()
+            }
+        }
+    }
+
     func observe(_ project: String) async {
         let monitor = expanded
         while !Task.isCancelled {
@@ -164,7 +178,11 @@ struct AgentActivity: Decodable, Equatable, Sendable {
 
 struct AgentActivityMonitor: View {
     let project: String
-    @ObservedObject var feed: AgentActivityFeed
+    @Binding var expanded: Bool
+    let board: AgentActivity?
+    let checked: Date?
+    let issue: String
+    let refresh: () -> Void
     @EnvironmentObject private var sprint: SprintStore
     @ObservedObject private var herdr = HerdrModel.shared
     @Environment(\.scenePhase) private var phase
@@ -173,24 +191,24 @@ struct AgentActivityMonitor: View {
     @ViewState private var focusIssue = ""
 
     var body: some View {
-        DisclosureGroup(isExpanded: $feed.expanded) {
+        DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     if phase != .active { Text("일시 정지") }
-                    else if let checked = feed.checked, feed.board != nil {
-                        Text("\(feed.issue.isEmpty ? "마지막 확인" : "이전 정보") · \(checked.formatted(date: .omitted, time: .standard))")
-                    } else if feed.issue.isEmpty { WBInlineProgress("활동 확인 중…") }
+                    else if let checked, board != nil {
+                        Text("\(issue.isEmpty ? "마지막 확인" : "이전 정보") · \(checked.formatted(date: .omitted, time: .standard))")
+                    } else if issue.isEmpty { WBInlineProgress("활동 확인 중…") }
                     Spacer()
-                    Button("새로고침", systemImage: "arrow.clockwise") { feed.reload += 1 }.controlSize(.small)
+                    Button("새로고침", systemImage: "arrow.clockwise", action: refresh).controlSize(.small)
                 }.font(.caption).foregroundStyle(.secondary)
-                if !feed.issue.isEmpty { WBNotice(feed.issue, symbol: "exclamationmark.triangle", tint: .orange) }
+                if !issue.isEmpty { WBNotice(issue, symbol: "exclamationmark.triangle", tint: .orange) }
                 if !focusIssue.isEmpty { WBNotice(focusIssue, symbol: "exclamationmark.triangle", tint: .orange) }
-                if let board = feed.board, let checked = feed.checked {
+                if let board, let checked {
                     if !board.issues.isEmpty {
                         WBNotice(board.issues.joined(separator: " · "), symbol: "exclamationmark.triangle", tint: .orange)
                     }
                     AgentActivityBoard(rows: board.rows, links: titles(board), asOf: checked,
-                        canFocus: phase == .active && feed.issue.isEmpty && !moving,
+                        canFocus: phase == .active && issue.isEmpty && !moving,
                         allowHerdr: spaces && !herdr.readError, focus: focus)
                 }
                 Text("‘종료’는 세션이 끝났다는 뜻이며 성공 여부나 스프린트 상태와는 별개입니다. Herdr 셸에서 `maru agents split`으로 옆에 열고 `q`로 닫습니다.")
@@ -199,7 +217,7 @@ struct AgentActivityMonitor: View {
         } label: {
             Label("병렬 에이전트 · 작업과 하위 활동", systemImage: "point.3.connected.trianglepath.dotted").font(.headline)
         }.disclosureGroupStyle(WBDisclosureStyle())
-        .onChange(of: feed.expanded) { focusIssue = "" }
+        .onChange(of: expanded) { focusIssue = "" }
     }
 
     private func titles(_ board: AgentActivity) -> [String: String] {
