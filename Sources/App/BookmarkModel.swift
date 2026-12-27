@@ -211,25 +211,34 @@ struct BookmarkDisk {
         return try save(previous, replacing: library)
     }
 
-    func save(_ next: BookmarkLibrary, replacing old: BookmarkLibrary) throws -> BookmarkLibrary {
-        let fm = FileManager.default
-        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    func withWriteLock<Result>(_ write: (Int32) throws -> Result) throws -> Result {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw BookmarkIssue("보관 폴더에 접근할 수 없습니다.") }
         defer { close(fd) }
-        guard fchmod(fd, 0o700) == 0, flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw BookmarkIssue("보관 폴더를 잠글 수 없습니다.") }
-        guard Set(next.profiles.map(\.id)).count == next.profiles.count else { throw BookmarkIssue("중복된 프로필입니다.") }
-        if fm.fileExists(atPath: current.path) {
-            guard try load().revision == old.revision else { throw BookmarkIssue("다른 창에서 변경했습니다. 다시 읽으세요.") }
-            let backup = directory.appending(path: "backup-\(Date().timeIntervalSince1970)-\(old.revision).json")
-            try fm.copyItem(at: current, to: backup)
-        } else if !old.profiles.isEmpty { throw BookmarkIssue("보관 파일이 사라졌습니다. 다시 읽으세요.") }
-        var library = next
-        // Exact rollback is available only until the next successful edit.
-        if library.beforeRestore != old.revision { library.beforeRestore = nil }
-        library.revision = UUID()
-        for profile in library.profiles { try profile.validate() }
-        try JSONEncoder().encode(library).write(to: current, options: .atomic)
-        return library
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw BookmarkIssue("보관 폴더를 잠글 수 없습니다.") }
+        // A fork can retain the same lock until exec. Unlock before close, even on errors.
+        defer { _ = flock(fd, LOCK_UN) }
+        return try write(fd)
+    }
+
+    func save(_ next: BookmarkLibrary, replacing old: BookmarkLibrary) throws -> BookmarkLibrary {
+        try withWriteLock { fd in
+            guard fchmod(fd, 0o700) == 0 else { throw BookmarkIssue("보관 폴더 권한을 설정할 수 없습니다.") }
+            guard Set(next.profiles.map(\.id)).count == next.profiles.count else { throw BookmarkIssue("중복된 프로필입니다.") }
+            let fm = FileManager.default
+            if fm.fileExists(atPath: current.path) {
+                guard try load().revision == old.revision else { throw BookmarkIssue("다른 창에서 변경했습니다. 다시 읽으세요.") }
+                let backup = directory.appending(path: "backup-\(Date().timeIntervalSince1970)-\(old.revision).json")
+                try fm.copyItem(at: current, to: backup)
+            } else if !old.profiles.isEmpty { throw BookmarkIssue("보관 파일이 사라졌습니다. 다시 읽으세요.") }
+            var library = next
+            // Exact rollback is available only until the next successful edit.
+            if library.beforeRestore != old.revision { library.beforeRestore = nil }
+            library.revision = UUID()
+            for profile in library.profiles { try profile.validate() }
+            try JSONEncoder().encode(library).write(to: current, options: .atomic)
+            return library
+        }
     }
 }

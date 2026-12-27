@@ -178,6 +178,22 @@ class JavaContractTests(unittest.TestCase):
         self.assertEqual(compare('17.0.1', ['>=temurin-17'], 'java'), 'unknown')
         self.assertEqual(compare('temurin-17', ['17'], 'java'), 'ready')
 
+    def test_java_mise_build_pin(self):
+        pin = 'temurin-21.0.13.1+2.0.LTS'
+        self.assertEqual(compare(pin, ['21',pin], 'java'), 'ready')
+        self.assertEqual(compare('zulu-21.0.13.1+2.0.LTS', [pin], 'java'), 'different')
+        self.assertEqual(compare('temurin-21.0.13.1', [pin], 'java'), 'unknown')
+        other = 'temurin-21.0.13.1+3.0.LTS'
+        self.assertEqual(compare(other, [pin], 'java'), 'different')
+        self.assertEqual(compare(pin, [pin,other], 'java'), 'conflict')
+        self.assertEqual(compare('temurin-17.0.12+8', ['temurin-17.0.12+7'], 'java'), 'different')
+        for invalid in (pin+'X', pin+'.x', '>=21+2', '21+2..LTS', '21+LTS'):
+            self.assertIsNone(ranges(invalid,'java'), invalid)
+            self.assertEqual(compare(pin,[invalid],'java'), 'unknown')
+        for ecosystem in ('node','python','go',''):
+            self.assertIsNone(ranges('21+2.0.LTS',ecosystem))
+            self.assertEqual(compare('21+2.0.LTS',['21'],ecosystem),'unknown')
+
 
 if __name__ == '__main__':
     unittest.main()

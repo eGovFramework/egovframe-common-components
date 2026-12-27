@@ -140,7 +140,7 @@ def inspect(folder,active,requirements=None,*,include_notes=True):
         if tool not in TOOLS or not isinstance(value,str):
             return
         value = value.strip()
-        if len(value)>64 or not (re.fullmatch(CONSTRAINT,value) or
+        if len(value)>64 or (tool!='java' and '.LTS' in value) or not (re.fullmatch(CONSTRAINT,value) or
                 (tool=="java" and re.fullmatch(r"(?:temurin|zulu|corretto|openjdk|graalvm|liberica)-\d[\d.+]*(?:LTS)?",value))):
             if include_notes:
                 notes.append(f"{filename} · {tool} 버전 형식 확인 필요")

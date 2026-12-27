@@ -208,7 +208,7 @@ def hwp_table(rows, number):
         table.append('<hp:tr>')
         for j, cell in enumerate(row):
             content = hwp_paragraph(f'<hp:t>{escape(cell)}</hp:t>', i == 0)
-            table.append(f'''<hp:tc name="" header="{int(i == 0)}" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="2">
+            table.append(f'''<hp:tc name="" header="{int(i == 0)}" hasMargin="0" protect="0" editable="1" dirty="0" borderFillIDRef="2">
 <hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">{content}</hp:subList>
 <hp:cellAddr colAddr="{j}" rowAddr="{i}"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="{width}" height="2400"/><hp:cellMargin left="250" right="250" top="100" bottom="100"/></hp:tc>''')
         table.append('</hp:tr>')

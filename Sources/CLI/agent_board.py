@@ -29,7 +29,7 @@ def _sidebar(pid, update):
     if count and not ended:
         name = 'OMP' if kind=='omp' else 'Claude'
         display = f'{name} · 하위 {count}' + (f' · 확인 {blocked}' if blocked else '')
-    mapping.report_activity(pid,kind,sequence,'idle' if ended else state,display,0 if ended else count)
+    return mapping.report_activity(pid,kind,sequence,'idle' if ended else state,display,0 if ended else count)
 
 
 def record(project, pid, event, birth=None):
@@ -38,10 +38,12 @@ def record(project, pid, event, birth=None):
     birth = birth or activity.births([pid]).get(pid)
     if not birth:
         return
-    update = activity.append(project,pid,birth,event)
-    if update:
+    report = activity.append(project,pid,birth,event)
+    if report:
+        ticket,update = report
         try:
-            _sidebar(pid,update)
+            if _sidebar(pid,update):
+                activity.published(*ticket)
         except ERRORS:
             pass  # A failed sidebar update must never block the agent.
 

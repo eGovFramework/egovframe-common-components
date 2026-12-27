@@ -43,7 +43,10 @@ def _request(path,stamp,method,params,timeout=3):
         sock.sendall(json.dumps(request).encode()+b'\n')
         with sock.makefile('rb') as stream:
             response = json.loads(stream.readline(16*1024*1024))
-        require(isinstance(response,dict) and response.get('id')=='maru' and 'result' in response,CHANGED)
+        require(isinstance(response,dict) and response.get('id')=='maru',CHANGED)
+        if method=='agent.get' and isinstance(response.get('error'),dict) and response['error'].get('code')=='agent_not_found':
+            return {'agent':None}
+        require('result' in response,CHANGED)
         return response['result']
 
 
@@ -65,12 +68,18 @@ def report_activity(pid,kind,sequence,state,display,children):
     foreign = False
     if state!='idle':
         agent = call('agent.get',dict(target=pane))['agent']
-        if agent.get('pane_id')!=pane or agent.get('agent')!=kind:
-            return
-        foreign = agent.get('screen_detection_skipped') or agent.get('agent_session') is not None
+        if agent is not None:
+            if not isinstance(agent,dict) or agent.get('pane_id')!=pane or agent.get('agent')!=kind:
+                return
+            foreign = agent.get('screen_detection_skipped') or agent.get('agent_session') is not None
     info = call('pane.process_info',dict(pane_id=pane))['process_info']
     if (info.get('pane_id')!=pane or info.get('foreground_process_group_id')!=pid
             or info.get('shell_pid')==pid or os.getppid()!=pid):
+        return
+    # Headless agents can emit hooks before Herdr detects their screen. Only
+    # claim an unassigned pane for the actual foreground executable, not argv.
+    if state!='idle' and agent is None and not any(
+            p.get('pid')==pid and p.get('name')==kind for p in info.get('foreground_processes',[])):
         return
     params = dict(pane_id=pane,source='maru:activity',agent=kind,seq=sequence)
     if state=='idle':
@@ -85,6 +94,7 @@ def report_activity(pid,kind,sequence,state,display,children):
     else:
         metadata.update(clear_display_agent=True)
     call('pane.report_metadata',metadata)
+    return True
 
 
 def split_board(direction):

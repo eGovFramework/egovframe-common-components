@@ -89,10 +89,12 @@ class AgentBoard(unittest.TestCase):
 
     def test_out_of_project_paths_and_secrets_do_not_reach_the_board(self):
         (Path(self.project)/'link').symlink_to(self.home)
+        (Path(self.project)/'loop').symlink_to('loop')
         self.emit(model='sk-PRIVATE',title='PRIVATE',prompt='PRIVATE')
-        for path in ('../outside.py','link/app.py','/tmp/app.py','secrets.ts','private_key.py','.env'):
+        for path in ('../outside.py','link/app.py','/tmp/app.py','secrets.ts','private_key.py','.env','loop/app.py'):
             self.emit(stage='read',file=path)
         row, = self.rows()
+        self.assertEqual(sum(step['label']=='파일 읽기' for step in row['steps']),7)
         self.assertEqual((row['model'],row['title'],row['file']),('','',''))
         self.assertNotIn('PRIVATE',json.dumps(row))
         self.assertTrue(all(step['label'] in ('시작','파일 읽기') for step in row['steps']))

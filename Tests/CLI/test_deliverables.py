@@ -75,6 +75,124 @@ class Documents(unittest.TestCase):
         self.assertEqual(dest.read_text(),'새 파일')
         self.assertEqual(self.readme.read_text(),'# 소개\nREQ-12 로그인\n')
 
+    def approved(self,*keys):
+        args = dict(docs=self.call('preview',keys=list(keys))['docs'],
+                    version=self.call('list')['version'],state='작성 중')
+        args['approval'] = self.call('diff',**args)['approval']
+        return args
+
+    def test_settings_parent_file_does_not_consume_readme_approval(self):
+        conflict = self.project/'.maru'
+        conflict.write_text('기존 파일')
+        original = self.readme.read_bytes()
+        args = self.approved('readme')
+        with self.assertRaises((OSError,ValueError)):
+            self.call('save',**args)
+        self.assertEqual(self.readme.read_bytes(),original)
+        self.assertEqual(conflict.read_text(),'기존 파일')
+        self.assertEqual(self.call('list')['version'],'missing')
+        conflict.unlink()
+        self.call('save',**args)
+        self.assertEqual(self.readme.read_text(),args['docs'][0]['body'])
+        self.assertEqual(self.call('list')['rows'][0]['state'],'작성 중')
+
+    def test_docs_parent_file_rejects_entire_batch_until_removed(self):
+        conflict = self.project/'docs'
+        conflict.write_text('기존 파일')
+        original = self.readme.read_bytes()
+        args = self.approved('readme','requirements')
+        with self.assertRaises((OSError,ValueError)):
+            self.call('save',**args)
+        self.assertEqual(self.readme.read_bytes(),original)
+        self.assertEqual(conflict.read_text(),'기존 파일')
+        self.assertFalse((self.project/'.maru').exists())
+        conflict.unlink()
+        self.call('save',**args)
+        for doc in args['docs']:
+            self.assertEqual((self.project/doc['path']).read_text(),doc['body'])
+        self.assertEqual({r['id'] for r in self.call('list')['rows'] if r['state']=='작성 중'},
+                         {'readme','requirements'})
+
+    def test_late_config_collision_restores_original_and_removes_new_document(self):
+        self.readme.chmod(0o640)
+        original,info = self.readme.read_bytes(),self.readme.stat()
+        args = self.approved('readme','requirements')
+        config = self.project/d.CONFIG
+        rename = d._rename
+
+        def race(fd,src,dst,swap):
+            if dst==config.name:
+                for doc in args['docs']:
+                    self.assertEqual((self.project/doc['path']).read_text(),doc['body'])
+                config.write_text('외부 설정')
+            rename(fd,src,dst,swap)
+
+        with patch.object(d,'_rename',race),self.assertRaises(FileExistsError):
+            self.call('save',**args)
+        self.assertEqual(config.read_text(),'외부 설정')
+        self.assertEqual(self.readme.read_bytes(),original)
+        self.assertEqual(self.readme.stat().st_ino,info.st_ino)
+        self.assertEqual(self.readme.stat().st_mode,info.st_mode)
+        self.assertEqual(set(self.project.rglob('*')),{self.readme,config.parent,config})
+        config.unlink()
+        self.call('save',**args)
+        self.assertEqual(self.readme.stat().st_mode,info.st_mode)
+        self.assertEqual(config.stat().st_mode & 0o777,0o600)
+        self.assertEqual((self.project/args['docs'][1]['path']).stat().st_mode & 0o777,0o600)
+
+    def test_post_publish_conflict_restores_settings_but_keeps_other_writer(self):
+        self.call('level',key='readme',level='권장',version='missing')
+        config = self.project/d.CONFIG
+        original = self.readme.read_bytes(),config.read_bytes()
+        args = self.approved('readme','requirements')
+        created = self.project/args['docs'][1]['path']
+        rename = d._rename
+
+        def edit(fd,src,dst,swap):
+            rename(fd,src,dst,swap)
+            if dst==config.name:
+                created.write_text('외부 수정')
+
+        with patch.object(d,'_rename',edit),self.assertRaises(ValueError):
+            self.call('save',**args)
+        self.assertEqual(created.read_text(),'외부 수정')
+        self.assertEqual((self.readme.read_bytes(),config.read_bytes()),original)
+        self.assertEqual(self.call('list')['version'],args['version'])
+        self.assertEqual(list(self.project.rglob('.maru-*')),[])
+
+    def test_review_only_rechecks_unchanged_document_after_staging(self):
+        docs = self.call('read',path='README.md')['docs']
+        args = dict(docs=docs,version='missing',state='완료')
+        token = self.call('diff',**args)['approval']
+        with patch.object(d.os,'fsync',side_effect=lambda fd:self.readme.write_text('외부 수정')), \
+                self.assertRaises(ValueError):
+            self.call('save',approval=token,**args)
+        self.assertEqual(self.readme.read_text(),'외부 수정')
+        self.assertFalse((self.project/'.maru').exists())
+
+    def test_parent_redirect_while_staging_cannot_publish_or_clean_outside(self):
+        original = self.readme.read_bytes()
+        args = self.approved('readme','requirements')
+        docs = self.project/'docs'
+        docs.mkdir()
+        outside = self.root/'outside'
+        outside.mkdir()
+        moved = self.project/'moved'
+        sync = d.os.fsync
+
+        def redirect(fd):
+            sync(fd)
+            if not moved.exists():
+                docs.rename(moved)
+                docs.symlink_to(outside)
+
+        with patch.object(d.os,'fsync',redirect),self.assertRaises((ValueError,OSError)):
+            self.call('save',**args)
+        self.assertEqual(self.readme.read_bytes(),original)
+        self.assertEqual(list(outside.iterdir()),[])
+        self.assertEqual(list(moved.iterdir()),[])
+        self.assertFalse((self.project/'.maru').exists())
+
     def test_links_and_arbitrary_paths(self):
         (self.project/'docs').symlink_to(self.root)
         with self.assertRaises(ValueError):

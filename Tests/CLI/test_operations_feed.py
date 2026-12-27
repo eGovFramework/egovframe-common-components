@@ -177,8 +177,10 @@ class EvidenceTests(unittest.TestCase):
             plan=op.dispatch(self.db,'recovery-plan',dict(kind='delivery-retry',route='ntfy'))
             plan['approval']=dict(confirmed=True,scope=plan['scopeHash'])
             self.assertEqual('applied',op.dispatch(self.db,'recovery-apply',plan)['status'])
-            self.assertEqual(['ntfy'],list(op.claim_deliveries(self.db,routes)))
-            op.dispatch(self.db,'delivered',dict(route='ntfy',routes=routes,counts={'service.error':1}))
+            batch=op.claim_deliveries(self.db,routes)
+            self.assertEqual(['ntfy'],list(batch))
+            op.dispatch(self.db,'delivered',dict(route='ntfy',routes=routes,counts={'service.error':1},
+                                                  recoveryTickets={'service.error':batch['ntfy'][0]['recoveryTicket']}))
             self.assertEqual([],op.events(self.db,True))
 
     def test_old_receipt_cannot_suppress_escalation_or_reopened_event(self):

@@ -13,7 +13,7 @@ type Stage = 'start' | 'work' | 'read' | 'search' | 'edit' | 'write' | 'command'
 // Specific outcomes that stay on a row until a new prompt or a successful delegation clears them.
 type Failure = 'denied' | 'refused' | 'delegation_error';
 // gated: a delegation that asked for approval and was not approved, so nothing actually started.
-type Tool = { stage: Stage; file?: string; gated?: boolean };
+type Tool = { stage: Stage; file?: string; gated?: boolean; reported?: boolean };
 type Usage = { input?: number; output?: number; cost?: number };
 type Run = { id: string; project: string; stream: Writable; agents: Map<string, Activity> };
 
@@ -102,9 +102,16 @@ function model(provider?: string, id?: string) {
     return sensitive.test(name) ? '' : name;
 }
 
-function source(project: string, cwd: string, path: unknown) {
+// OMP read accepts :raw alone, before or after a range list, including tail ranges.
+const range = String.raw`(?:-\d+|L?\d+(?:(?:-|\.\.)(?:L?\d+)?|\+\d+)?)`;
+const ranges = `${range}(?:,${range})*`;
+const readSelector = new RegExp(`:(?:raw|conflicts|raw:${ranges}|${ranges}(?::raw)?)$`, 'i');
+
+function source(project: string, cwd: string, path: unknown, read: boolean) {
     if (typeof path !== 'string' || path.length > 1024 || /(?:^|\/)\.\.(?:\/|$)/.test(path)) return '';
-    const file = relative(project, resolve(cwd, path.replace(/:\d+(?:[-+]\d*)?(?::raw)?$/, '')));
+    const target = read ? path.replace(readSelector, '').replace(/^@(?=\/)/, '') : path;
+    if (!target || !isAbsolute(cwd) && !isAbsolute(target)) return '';
+    const file = relative(project, resolve(cwd, target));
     return file.length <= 240 && !sensitive.test(file) &&
         /^(?:[\w가-힣-]{1,48}\/){0,12}[\w가-힣-][\w가-힣.-]{0,63}\.(swift|py|[cm]?[jt]sx?|rs|go|java|c|cpp|h|sh|css|html|kt|rb|md|sql|vue|m|mm)$/.test(file) ? file : '';
 }
@@ -116,7 +123,7 @@ function tool(project: string, cwd: string, name: string, input: unknown): Tool 
         const path = name === 'edit' && typeof input === 'string'
             ? /^@@:open ([^\r\n]+)/m.exec(input)?.[1]
             : args?.path ?? (Array.isArray(args?.paths) ? args.paths[0] : undefined);
-        return { stage: name === 'ast_edit' ? 'edit' : name, file: source(project, cwd, path) };
+        return { stage: name === 'ast_edit' ? 'edit' : name, file: source(project, cwd, path, name === 'read') };
     }
     case 'grep': case 'glob': case 'find': case 'web_search': return { stage: 'search' };
     case 'bash':
@@ -163,7 +170,7 @@ class Activity {
         this.send(this.active ? 'running' : 'waiting', 'start');
     }
 
-    send(state: State, stage: Stage, file?: string, usage?: Usage) {
+    send(state: State, stage: Stage, file?: string, usage?: Usage, resumed?: boolean) {
         const { run, id, parent, role, model, title } = this;
         const { stream } = run;
         if (this.closed || !stream.writable) return;
@@ -171,7 +178,7 @@ class Activity {
         if (stream.writableLength > 256 * 1024) { stream.destroy(); return; }
         this.stage = stage;
         const line = JSON.stringify({ kind: 'omp', run: run.id, id, parent, role, seq: ++this.seq,
-            model, title, state, stage, file, ...usage }) + '\n';
+            model, title, state, stage, file, resumed, ...usage }) + '\n';
         try { stream.write(line); }
         catch { stream.destroy(); }
     }
@@ -185,7 +192,10 @@ class Activity {
             if (next?.stage !== 'edit' && next?.stage !== 'write') next = item;
         }
         const stage = next?.stage ?? (this.role === 'review' ? 'review' : 'work');
-        this.send(stage === 'wait' ? 'waiting' : 'running', stage, next?.file, usage);
+        // Finishing a sibling can surface this same read again. Refresh the
+        // live row without pushing another copy into the bounded history.
+        this.send(stage === 'wait' ? 'waiting' : 'running', stage, next?.file, usage, next?.reported);
+        if (next?.stage === 'read') next.reported = true;
     }
 
     fail(failure: Failure) {
@@ -284,16 +294,19 @@ export function observe(pi: ExtensionAPI, open: (project: string) => Writable) {
     pi.on('before_agent_start', (event, ctx) => begin(ctx, event.prompt));
     pi.on('agent_start', (_, ctx) => begin(ctx));
     pi.on('turn_start', (_, ctx) => begin(ctx));
-    pi.on('tool_call', (event, ctx) => {
+    function startTool(ctx: ExtensionContext, id: string, name: string, input: unknown) {
         if (!current) return;
-        current.tools.set(event.toolCallId, tool(current.run.project, ctx.cwd, event.toolName, event.input));
+        // The two notifications share an id. Only enrich an incomplete read;
+        // never replace a known path with a partial mirror or reset approval state.
+        const previous = current.tools.get(id);
+        if (previous && (previous.stage !== 'read' || previous.file || name !== 'read')) return;
+        const item = tool(current.run.project, ctx.cwd, name, input);
+        if (previous && !item.file) return;
+        current.tools.set(id, item);
         current.show();
-    });
-    pi.on('tool_execution_start', (event, ctx) => {
-        if (!current || current.tools.has(event.toolCallId)) return;
-        current.tools.set(event.toolCallId, tool(current.run.project, ctx.cwd, event.toolName, event.args));
-        current.show();
-    });
+    }
+    pi.on('tool_call', (event, ctx) => startTool(ctx, event.toolCallId, event.toolName, event.input));
+    pi.on('tool_execution_start', (event, ctx) => startTool(ctx, event.toolCallId, event.toolName, event.args));
     pi.on('tool_result', event => current?.finishTool(event.toolCallId, event.isError, event.content));
     pi.on('tool_execution_end', event => current?.finishTool(event.toolCallId, event.isError, event.result));
     pi.on('tool_approval_requested', event => {

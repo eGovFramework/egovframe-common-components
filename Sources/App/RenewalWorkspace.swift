@@ -27,6 +27,7 @@ struct OperationItem: Decodable, Identifiable {
     let warning: Bool
     let url, revision: String?
     let count: Int?
+    var recoveryTicket: String?
     struct Patch: Decodable {
         var verdict = "근거 부족", product = "", version = "", response = "미정", note = "", proof = ""
     }
@@ -48,6 +49,16 @@ struct OperationResult: Decodable {
 }
 
 enum OperationsEvent {
+    static func deliveryReceipt(_ rows: [OperationItem], route: String, routes: [String]) -> [String: Any] {
+        var counts = [String: Int]()
+        var tickets = [String: String]()
+        for row in rows {
+            counts[row.id] = row.count ?? 0
+            tickets[row.id] = row.recoveryTicket
+        }
+        return ["route": route, "routes": routes, "counts": counts, "recoveryTickets": tickets]
+    }
+
     static func request(_ action: String, _ args: [String: Any] = [:]) async throws -> OperationResult {
         let payload = String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)
         return try await Task.detached(priority: .utility) {
@@ -240,8 +251,8 @@ private final class NoNtfyRedirects: NSObject, URLSessionTaskDelegate {
                 } else if route == "ntfy", mode == "발행" || mode == "양방향" {
                     try await publish(message, urgent: rows.contains(where:\.warning), background: background)
                 } else { continue }
-                let counts = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.count ?? 0) })
-                _ = try await OperationsEvent.request("delivered", ["route":route, "routes":routes, "counts":counts])
+                let receipt = OperationsEvent.deliveryReceipt(rows, route: route, routes: routes)
+                _ = try await OperationsEvent.request("delivered", receipt)
             } catch { failure = error }
         }
         if let failure { throw failure }

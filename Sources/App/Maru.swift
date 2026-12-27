@@ -747,11 +747,17 @@ struct Board:View {
             ToolbarItemGroup(placement:.primaryAction) {
                 WorkbenchFlow(model:m,expert:expert,sprint:sprint)
                 ActivityButton(open:openProject,ops:ops)
-                if !ProjectSection.contains(selected) || selected == 0 || m.projectPath == nil {
+            }
+            if !ProjectSection.contains(selected) || selected == 0 || m.projectPath == nil {
+                ToolbarItem(id:"refresh",placement:.primaryAction) {
                     Button("새로고침",systemImage:"arrow.clockwise"){reload(selected,manual:true)}
                         .keyboardShortcut("r").disabled(refreshBusy).help("현재 화면 새로고침 (⌘R)")
                 }
+            }
+            ToolbarItem(id:"pin",placement:.primaryAction) {
                 WBPinButton(pins:pins,route:selected)
+            }
+            ToolbarItem(id:"search",placement:.primaryAction) {
                 Button("작업 검색",systemImage:"magnifyingglass"){m.showPalette()}.help("작업 검색 (⌘K)")
             }
         }

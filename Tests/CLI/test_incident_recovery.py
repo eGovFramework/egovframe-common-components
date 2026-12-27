@@ -270,7 +270,8 @@ class Apply(Recovery):
         batch=op.claim_deliveries(self.db,['ntfy'])
         self.assertEqual([EVENT],[item['id'] for item in batch['ntfy']])
         self.assertEqual('applied',self.lookup(plan)['status'])
-        op.dispatch(self.db,'delivered',dict(route='ntfy',routes=['ntfy'],counts={EVENT:1}))
+        op.dispatch(self.db,'delivered',dict(route='ntfy',routes=['ntfy'],counts={EVENT:1},
+                                              recoveryTickets={EVENT:batch['ntfy'][0]['recoveryTicket']}))
         done=self.lookup(plan)
         self.assertEqual('resolved',done['status'])
         self.assertTrue(all(c['ok'] for c in done['receipt']['checks']))
@@ -279,10 +280,13 @@ class Apply(Recovery):
     def test_acceptance_with_a_stopped_collector_is_not_resolved(self):
         plan=self.plan()
         self.apply(plan)
-        op.claim_deliveries(self.db,['ntfy'])
-        op.dispatch(self.db,'delivered',dict(route='ntfy',routes=['ntfy'],counts={EVENT:1}))
+        batch=op.claim_deliveries(self.db,['ntfy'])
+        op.dispatch(self.db,'delivered',dict(route='ntfy',routes=['ntfy'],counts={EVENT:1},
+                                              recoveryTickets={EVENT:batch['ntfy'][0]['recoveryTicket']}))
         self.now+=1000
         self.assertEqual('applied',self.lookup(plan)['status'])
+        op.put(self.db,'logCheck',str(self.now))
+        self.assertEqual('resolved',self.lookup(plan)['status'])
 
     def test_retry_that_fails_again_is_reported_not_resolved(self):
         plan=self.plan()
@@ -431,6 +435,176 @@ class Rollback(Recovery):
         out=self.rollback(self.approval)
         self.assertEqual('blocked',out['status'])
         self.assertEqual(rows,self.rows())
+
+
+class ReceiptScope(Recovery):
+    def release(self,route='ntfy'):
+        plan=self.plan(route=route)
+        self.assertEqual('ready',plan['status'],plan)
+        self.assertEqual('applied',self.apply(plan)['status'])
+        return plan
+
+    def retry_three_times(self,route='ntfy'):
+        for step in (0,60,300):
+            self.now+=step
+            batch=op.dispatch(self.db,'tick',dict(background=True,routes=[route]))
+            self.assertEqual([EVENT],[item['id'] for item in batch['deliveries'][route]])
+        self.now+=300
+        op.put(self.db,'logCheck',str(self.now))
+        self.db.commit()
+
+    def undo(self,plan):
+        return op.dispatch(self.db,'recovery-rollback',self.request(plan))['status']
+
+    def accept(self,route,**extra):
+        op.dispatch(self.db,'delivered',dict(route=route,routes=[route],counts={EVENT:1},**extra))
+
+    def test_old_rollback_cannot_undo_a_second_release_before_lookup(self):
+        self.defer()
+        first=self.release()
+        self.retry_three_times()
+        latest=self.rows()
+        second=self.release()
+        self.assertEqual('stale',self.undo(first))
+        self.assertEqual([],self.rows())
+        self.assertEqual('duplicate',self.apply(first)['status'])
+        self.assertEqual('rolled_back',self.undo(second))
+        self.assertEqual(latest,self.rows())
+        self.assertEqual('failed',self.lookup(first)['status'])
+        self.assertEqual('not-rollbackable',self.undo(second))
+
+    def test_late_or_duplicate_receipts_do_not_cross_generations(self):
+        self.defer()
+        first=self.release()
+        self.retry_three_times()
+        second=self.release()
+        batch=op.claim_deliveries(self.db,['ntfy'])
+        self.assertEqual(second['ticket'],batch['ntfy'][0]['recoveryTicket'])
+        for tickets in ({EVENT:first['ticket']},{}):
+            self.accept('ntfy',recoveryTickets=tickets)
+            self.assertEqual('applied',self.lookup(second)['status'])
+        self.accept('ntfy',recoveryTickets={EVENT:second['ticket']})
+        self.accept('ntfy',recoveryTickets={EVENT:second['ticket']})
+        self.assertEqual([],self.rows())
+        self.assertEqual('failed',self.lookup(first)['status'])
+        self.assertEqual('resolved',self.lookup(second)['status'])
+        self.assertEqual('failed',self.apply(first)['receipt']['state'])
+
+    def test_untagged_callback_cannot_consume_a_newer_retry(self):
+        self.defer()
+        first=self.release()
+        self.retry_three_times()
+        second=self.release()
+        item=op.claim_deliveries(self.db,['ntfy'])['ntfy'][0]
+        active=self.rows()
+        self.accept('ntfy')
+        self.assertEqual(active,self.rows())
+        self.assertEqual([EVENT],[row['id'] for row in op.events(self.db,True)])
+        self.assertEqual('applied',self.lookup(second)['status'])
+        self.accept('ntfy',recoveryTickets={EVENT:item['recoveryTicket']})
+        self.assertEqual('failed',self.lookup(first)['status'])
+        self.assertEqual('resolved',self.lookup(second)['status'])
+
+    def test_legacy_receipt_without_route_evidence_cannot_inherit_success_or_rollback(self):
+        self.defer()
+        old=self.release()
+        self.db.execute('DELETE FROM recovery_targets')
+        self.db.commit()
+        self.assertEqual('stale',self.undo(old))
+        op.claim_deliveries(self.db,['local'])
+        self.accept('local')
+        self.assertEqual([],op.events(self.db,True))
+        result=self.lookup(old)
+        self.assertNotEqual('resolved',result['status'])
+        self.assertIn('경로별 접수 기록',result['message'])
+
+    def test_identical_same_second_hold_still_requires_a_fresh_review(self):
+        self.defer()
+        original=self.rows()
+        older_review=self.plan(route='')
+        first=self.release()
+        self.assertEqual('rolled_back',self.undo(first))
+        self.assertEqual(original,self.rows())
+        self.assertEqual('stale',self.apply(older_review)['status'])
+        second=self.release()
+        self.assertNotEqual(first['ticket'],second['ticket'])
+        self.assertEqual('duplicate',self.apply(first)['status'])
+        self.assertEqual('rolled_back',self.undo(second))
+        self.assertEqual(original,self.rows())
+
+    def test_other_route_cannot_resolve_a_release_and_does_not_repeat(self):
+        self.defer()
+        plan=self.release()
+        self.assertIn('local',op.claim_deliveries(self.db,['local']))
+        self.accept('local')
+        check=self.lookup(plan)
+        self.assertEqual('applied',check['status'])
+        self.assertIn('접수 0 · 대기 1',check['receipt']['checks'][0]['text'])
+        batch=op.claim_deliveries(self.db,['local','ntfy'])
+        self.assertEqual(['ntfy'],list(batch))
+        self.accept('ntfy',recoveryTickets={EVENT:batch['ntfy'][0]['recoveryTicket']})
+        self.assertEqual('resolved',self.lookup(plan)['status'])
+
+    def test_two_released_routes_need_two_distinct_acceptances(self):
+        self.defer(route='local')
+        self.defer()
+        both=self.release('')
+        self.assertEqual(2,both['count'])
+        batch=op.claim_deliveries(self.db,['local'])
+        tickets={EVENT:batch['local'][0]['recoveryTicket']}
+        self.accept('local',recoveryTickets=tickets)
+        self.accept('local',recoveryTickets=tickets)
+        partial=self.lookup(both)
+        self.assertEqual('applied',partial['status'])
+        self.assertIn('접수 1 · 대기 1',partial['receipt']['checks'][0]['text'])
+        self.assertFalse(partial['receipt']['checks'][0]['ok'])
+        checks={c['name']:c['ok'] for c in partial['receipt']['checks']}
+        self.assertTrue(checks['macOS 알림 접수'])
+        self.assertFalse(checks['ntfy 접수'])
+        batch=op.claim_deliveries(self.db,['local','ntfy'])
+        self.assertEqual(['ntfy'],list(batch))
+        self.accept('ntfy',recoveryTickets={EVENT:batch['ntfy'][0]['recoveryTicket']})
+        self.assertEqual([],self.rows())
+        done=self.lookup(both)
+        self.assertEqual('resolved',done['status'])
+        self.assertIn('접수 2 · 대기 0',done['receipt']['checks'][0]['text'])
+
+    def test_partial_overlap_invalidates_only_the_old_scope(self):
+        self.defer(route='local')
+        self.defer()
+        both=self.release('')
+        self.retry_three_times()
+        newer=self.release()
+        self.assertEqual('stale',self.undo(both))
+        self.assertEqual([],self.rows())
+        batch=op.claim_deliveries(self.db,['local','ntfy'])
+        self.accept('local',recoveryTickets={EVENT:batch['local'][0]['recoveryTicket']})
+        self.accept('ntfy',recoveryTickets={EVENT:batch['ntfy'][0]['recoveryTicket']})
+        self.assertEqual('resolved',self.lookup(newer)['status'])
+        older=self.lookup(both)
+        self.assertEqual('failed',older['status'])
+        self.assertIn('접수 1 · 대기 0 · 재실패 1',older['receipt']['checks'][0]['text'])
+
+    def test_disjoint_releases_do_not_invalidate_each_other(self):
+        self.defer(route='local')
+        self.defer()
+        original=self.rows()
+        first=self.release('local')
+        second=self.release()
+        self.assertEqual('rolled_back',self.undo(first))
+        self.assertEqual('rolled_back',self.undo(second))
+        self.assertEqual(original,self.rows())
+
+    def test_reopened_event_acceptance_does_not_resolve_prior_generation(self):
+        self.defer()
+        plan=self.release()
+        op.dispatch(self.db,'ack',op.events(self.db)[0])
+        op.emit(self.db,'service','error','재발')
+        row=op.claim_deliveries(self.db,['ntfy'])['ntfy'][0]
+        self.assertEqual(2,row['count'])
+        self.assertNotIn('recoveryTicket',row)
+        op.dispatch(self.db,'delivered',dict(route='ntfy',routes=['ntfy'],counts={EVENT:2}))
+        self.assertEqual('closed',self.lookup(plan)['status'])
 
 
 class Wiring(Recovery):

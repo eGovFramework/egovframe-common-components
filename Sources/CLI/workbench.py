@@ -425,6 +425,16 @@ def open_tool(name, terminal, selector=None):
 SESSION_TOOLS = ("omp", "claude", "codex", "copilot", "agy")
 
 
+def herdr_keybinds():
+    # Deliver the prefix immediately so Herdr still handles unbound keys and Esc.
+    # Only the next shortcut uses physical keys, never regular Korean typing.
+    return [r"--keybind=ctrl+KeyB=text:\x02",
+            "--keybind=chain=activate_key_table_once:maru_herdr",
+            "--keybind=maru_herdr/unconsumed:catch_all=deactivate_key_table",
+            "--keybind=maru_herdr/Minus=text:-",
+            *(f"--keybind=maru_herdr/Key{key.upper()}=text:{key}" for key in "vxhjkl")]
+
+
 def launch_terminal(name, terminal, root, binary, selector=None, *, spaces=False, permission=None):
     require((name in SESSION_TOOLS or name in ("herdr", "hermes")) and terminal in ("ghostty", "terminal")
             and (not selector or name == "omp") and Path(binary).is_absolute(), "실행 옵션을 확인하세요.")
@@ -454,6 +464,8 @@ def launch_terminal(name, terminal, root, binary, selector=None, *, spaces=False
         require((ghostty/"Contents/MacOS/ghostty").is_file(),"Ghostty가 필요합니다.")
         config = folder/"Maru.conf"
         flags = ["--config-file="+str(config)] if config.is_file() else []
+        if name == "herdr":
+            flags.extend(herdr_keybinds())
         run("/usr/bin/open","-na",ghostty,"--args",*flags,"--working-directory="+str(root),"-e",*command)
     else:
         folder.mkdir(parents=True,exist_ok=True)

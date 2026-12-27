@@ -1,4 +1,6 @@
 """Project-local Markdown inventory, staged drafts and explicit review actions."""
+from contextlib import ExitStack
+import ctypes
 import datetime
 import difflib
 import fcntl
@@ -7,10 +9,11 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
-import tempfile
 import unicodedata
+import uuid
 
 sys.dont_write_bytecode = True
 sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -85,24 +88,132 @@ def content(path):
     return raw.decode('utf-8'),hashlib.sha256(raw).hexdigest()
 
 
-def store(folder,rel,body,version):
-    require(body.strip() and len(body.encode())<=LIMIT and '\0' not in body,'빈 문서 또는 256 KiB 초과')
-    target = protected(folder,rel)
-    target.parent.mkdir(parents=True,exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=target.parent,delete=False) as f:
-        tmp = Path(f.name)
-        try:
-            f.write(body.encode())
-            f.flush()
-            os.fsync(f.fileno())
+def _info(fd,name):
+    try:
+        return os.stat(name,dir_fd=fd,follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _same(a,b):
+    # Renaming changes ctime, but must not change the file, contents or permissions.
+    return (a is b or (a is not None and b is not None and os.path.samestat(a,b)
+            and a.st_nlink==b.st_nlink and a.st_mode==b.st_mode
+            and a.st_size==b.st_size and a.st_mtime_ns==b.st_mtime_ns))
+
+
+def _rename(fd,src,dst,swap):
+    # macOS: RENAME_SWAP keeps the displaced original for undo; RENAME_EXCL
+    # refuses to overwrite a file created since the comparison.
+    rename = ctypes.CDLL(None,use_errno=True).renameatx_np
+    if rename(fd,os.fsencode(src),fd,os.fsencode(dst),2 if swap else 4):
+        error = ctypes.get_errno()
+        raise OSError(error,os.strerror(error),dst)
+
+
+def _discard(fd,name,original):
+    current = _info(fd,name)
+    if current and os.path.samestat(current,original):
+        os.unlink(name,dir_fd=fd)
+
+
+def _remove_empty(parent,name,child):
+    current = _info(parent,name)
+    if current and os.path.samestat(current,os.fstat(child)) and not os.listdir(child):
+        os.rmdir(name,dir_fd=parent)
+
+
+class _DocumentWrite:
+    def __init__(self,fd,path,data,rollback):
+        self.fd,self.path = fd,path
+        self.old = _info(fd,path.name)
+        self.new = self.old
+        self.temp = None
+        if data is None:  # Review only: still check the original before committing.
+            return
+        if self.old:
+            require(stat.S_ISREG(self.old.st_mode) and self.old.st_nlink==1 and os.access(path,os.W_OK),
+                    '파일 형식 또는 쓰기 권한 확인 필요: '+path.name)
+        self.temp = '.maru-'+uuid.uuid4().hex
+        flags = os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW
+        with os.fdopen(os.open(self.temp,flags,0o600,dir_fd=fd),'wb') as stream:
+            file = stream.fileno()
+            rollback.callback(_discard,fd,self.temp,os.fstat(file))
+            stream.write(data)
+            stream.flush()
+            if self.old:
+                os.fchmod(file,self.old.st_mode & 0o777)
+            os.fsync(file)
+            self.new = os.fstat(file)
+
+    def check(self,expected):
+        require(self.path.resolve()==self.path and os.path.samestat(self.path.parent.stat(),os.fstat(self.fd))
+                and _same(_info(self.fd,self.path.name),expected),'원본 변경 감지 · 다시 열어 비교하세요: '+self.path.name)
+
+    def publish(self,rollback):
+        if not self.temp:
+            return
+        self.check(self.old)
+        require(_same(_info(self.fd,self.temp),self.new),'임시 문서 변경 감지: '+self.path.name)
+        _rename(self.fd,self.temp,self.path.name,self.old is not None)
+        rollback.callback(self.undo)
+        self.check_backup()
+
+    def check_backup(self):
+        if self.temp:
+            require(_same(_info(self.fd,self.temp),self.old),'저장 중 원본 변경 감지: '+self.path.name)
+
+    def undo(self):
+        # Never replace an editor's later change, even when unwinding a failed batch.
+        require(_same(_info(self.fd,self.path.name),self.new),
+                '저장 중 외부 변경 · 원복 확인 필요: '+self.path.name+' / '+self.temp)
+        _rename(self.fd,self.path.name,self.temp,self.old is not None)
+
+
+def store(folder,root,updates,parents):
+    with ExitStack() as handles, ExitStack() as rollback:
+        directories = {folder:root}
+
+        def directory(path):
+            if path not in directories:
+                parent = directory(path.parent)
+                created = False
+                try:
+                    os.mkdir(path.name,0o700,dir_fd=parent)
+                    created = True
+                except FileExistsError:
+                    pass
+                child = os.open(path.name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=parent)
+                handles.callback(os.close,child)
+                if created:
+                    rollback.callback(_remove_empty,parent,path.name,child)
+                directories[path] = child
+            return directories[path]
+
+        for parent in parents:
+            directory(parent)
+        for rel,_,_ in updates:
+            directory(protected(folder,rel).parent)
+        writes = [_DocumentWrite(directories[(folder/rel).parent],folder/rel,data,rollback)
+                  for rel,data,_ in updates]
+        for write,(rel,_,version) in zip(writes,updates):
+            write.check(write.old)
             require(content(protected(folder,rel))[1]==version,'원본 변경 감지 · 다시 열어 비교하세요: '+rel)
-            if version=='missing':
-                os.link(tmp,target)  # publish atomically, never replace an existing file
-            else:
-                tmp.chmod(target.stat().st_mode & 0o777)
-                os.replace(tmp,target)
-        finally:
-            tmp.unlink(missing_ok=True)
+        for write in writes:
+            write.publish(rollback)
+        for write in writes:
+            write.check(write.new)
+            write.check_backup()
+        rollback.pop_all()
+        # A cleanup error after commit is not a failed save: retrying would be stale.
+        leftovers = []
+        for write in writes:
+            if write.temp and write.old:
+                try:
+                    _discard(write.fd,write.temp,write.old)
+                except OSError:
+                    leftovers.append(str(write.path.with_name(write.temp).relative_to(folder)))
+        return leftovers
 
 
 def config(folder):
@@ -176,7 +287,7 @@ def ai(folder,req,paths,targets):
     return dict(text=ax_fleet.infer(cfg,prompt))
 
 
-def execute(folder,action,req,group):
+def execute(folder,action,req,group,root=None):
     paths = [str(p.relative_to(folder)) for p in knowledge.markdown_files(folder)]
     targets = identify(paths)
     if action=='search':
@@ -215,48 +326,54 @@ def execute(folder,action,req,group):
     require(req['version']==version,'설정 변경 감지 · 새로고침하세요.')
     if action=='adr':
         return dict(text=knowledge.adr(folder,req['title']))
+    parents,updates = (),[]
+    settings = True
     if action=='init':
         require(req['structure'] or req['settings'],'생성할 항목을 선택하세요.')
         if req['structure']:
             parents = {protected(folder,v[1]).parent for v in CATALOG.values()}
-            for parent in parents:
-                parent.mkdir(parents=True,exist_ok=True)
-        if not req['settings'] or version!='missing':
-            return dict(text='기존 파일을 유지했습니다.')
-        cfg['levels'] = {k:default_level(group,k) for k in CATALOG}
+        settings = req['settings'] and version=='missing'
+        if settings:
+            cfg['levels'] = {k:default_level(group,k) for k in CATALOG}
     elif action=='level':
         require(req['key'] in targets and req['level'] in LEVELS,'산출물 구분 확인 필요')
         cfg['levels'][req['key']] = req['level']
     elif action in ('diff','save'):
         docs = req['docs']
         require(0<len(docs)<=len(CATALOG) and len({d['path'] for d in docs})==len(docs),'문서 선택 확인 필요')
-        changes,updates = [],[]
+        changes = []
         for d in docs:
             rel,body = d['path'],d['body']
             require(rel in paths or rel in targets.values(),'대상 경로가 변경되었습니다.')
             old,digest = content(protected(folder,rel))
             require(digest==d['version'] and (digest!='missing' or rel in targets.values()),'원본 변경 감지 · 다시 여세요: '+rel)
-            require(body.strip() and len(body.encode())<=LIMIT and '\0' not in body,'빈 문서 또는 256 KiB 초과: '+rel)
-            if body!=old:
-                updates.append((rel,body,digest))
-                if action=='diff':
-                    changes.extend(difflib.unified_diff(old.splitlines(True),body.splitlines(True),rel,rel+' (새 내용)'))
+            data = body.encode()
+            require(body.strip() and len(data)<=LIMIT and '\0' not in body,'빈 문서 또는 256 KiB 초과: '+rel)
+            if action=='save':
+                updates.append((rel,data if body!=old else None,digest))
+            elif body!=old:
+                changes.extend(difflib.unified_diff(old.splitlines(True),body.splitlines(True),rel,rel+' (새 내용)'))
             key = next((k for k,v in targets.items() if v==rel),None)
             if key:
                 state = req['state']
                 require(state in STATES and (state!='완료' or len(docs)==1),'한 번에 한 문서씩 검토 완료하세요.')
-                cfg['reviews'][key] = dict(path=rel,digest=hashlib.sha256(body.encode()).hexdigest(),state=state)
+                cfg['reviews'][key] = dict(path=rel,digest=hashlib.sha256(data).hexdigest(),state=state)
         approval = ops.digest([str(folder),req['version'],docs,req['state']])
         if action=='diff':
             return dict(text=''.join(changes) or '본문 변경 없음',approval=approval)
         require(approval==req.get('approval'),'변경 사항을 먼저 비교하세요.')
-        for args in updates:
-            store(folder,*args)
-        if not cfg['reviews']:
-            return dict(text='문서를 저장했습니다.')
+        settings = bool(cfg['reviews'])
     else:
         raise ValueError('알 수 없는 산출물 작업')
-    store(folder,CONFIG,json.dumps(cfg,ensure_ascii=False,indent=2)+'\n',version)
+    if settings:
+        data = (json.dumps(cfg,ensure_ascii=False,indent=2)+'\n').encode()
+        require(len(data)<=LIMIT,CONFIG+' 크기 초과 · 256 KiB 이하만 지원합니다.')
+        updates.append((CONFIG,data,version))
+    leftovers = store(folder,root,updates,parents)
+    if leftovers:
+        return dict(text='저장했습니다. 이전 파일 정리 필요: '+', '.join(leftovers))
+    if not settings:
+        return dict(text='기존 파일을 유지했습니다.' if action=='init' else '문서를 저장했습니다.')
     return dict(text='저장했습니다.')
 
 
@@ -271,7 +388,7 @@ def run(folder,action,req):
     fd = os.open(folder,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        return execute(folder,action,req,group)
+        return execute(folder,action,req,group,fd)
     finally:
         os.close(fd)
 

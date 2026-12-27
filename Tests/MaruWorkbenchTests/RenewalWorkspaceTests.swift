@@ -20,6 +20,19 @@ struct RenewalWorkspaceTests {
         #expect(store.data.tasks.count==1)
     }
 
+    @Test func deliveryReceiptPreservesEachRetryGenerationInMixedBatch() throws {
+        let batch = """
+        [{"id":"a","title":"알림","status":"긴급","detail":"","warning":true,"count":2,"recoveryTicket":"old"},
+         {"id":"b","title":"알림","status":"일반","detail":"","warning":false,"count":1},
+         {"id":"c","title":"알림","status":"일반","detail":"","warning":false,"count":2,"recoveryTicket":"new"}]
+        """
+        let rows = try JSONDecoder().decode([OperationItem].self, from: Data(batch.utf8))
+        let receipt = OperationsEvent.deliveryReceipt(rows, route: "ntfy", routes: ["local", "ntfy"])
+        #expect(receipt["counts"] as? [String: Int] == ["a": 2, "b": 1, "c": 2])
+        #expect(receipt["recoveryTickets"] as? [String: String] == ["a": "old", "c": "new"])
+        #expect(receipt["route"] as? String == "ntfy")
+    }
+
     @Test func topicScopedMessageIdentities() throws {
         let one = NtfyTransport(session:.shared,url:try NotificationChannel.endpoint("https://example.org/one"),token:nil)
         let two = NtfyTransport(session:.shared,url:try NotificationChannel.endpoint("https://example.org/two"),token:nil)

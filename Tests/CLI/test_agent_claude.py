@@ -181,6 +181,16 @@ class ClaudeHooks(unittest.TestCase):
             self.send('PostToolUse',tool_name='Agent',tool_response=dict(response,status='async_launched'))
             report.assert_not_called()
 
+    def test_completed_child_usage_timeout_does_not_drop_delegation_recovery(self):
+        def timeout(*args):
+            self.assertTrue(self.record.call_args.args[2]['delegated'])
+            raise subprocess.TimeoutExpired('ps',2)
+        response = dict(status='completed',agentId='worker',usage=dict(input_tokens=1,output_tokens=2))
+        with patch('agent_activity.claude_usage',side_effect=timeout) as usage:
+            event = self.send('PostToolUse',tool_name='Agent',tool_response=response)
+        usage.assert_called_once()
+        self.assertEqual((event['stage'],event['state']),('work','running'))
+
     def test_status_never_uses_cwd_or_a_replaced_checkout(self):
         args = shlex.split(self.settings['statusLine']['command'])[-3:-1]
         lead = self.send('SessionStart')

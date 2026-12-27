@@ -51,7 +51,17 @@ def schema(db):
     db.executescript('''CREATE TABLE IF NOT EXISTS recovery_receipts(
         ticket TEXT PRIMARY KEY,kind TEXT NOT NULL,state TEXT NOT NULL,revision TEXT,scope_hash TEXT,
         created INTEGER,updated INTEGER,expires INTEGER,before_json TEXT,after_json TEXT,
-        snapshot TEXT,snapshot_hash TEXT,after_revision TEXT,detail TEXT);''')
+        snapshot TEXT,snapshot_hash TEXT,after_revision TEXT,detail TEXT);
+        CREATE TABLE IF NOT EXISTS recovery_targets(
+            generation INTEGER PRIMARY KEY,ticket TEXT NOT NULL,event TEXT NOT NULL,route TEXT NOT NULL,
+            state TEXT NOT NULL,UNIQUE(ticket,route,event));
+        CREATE INDEX IF NOT EXISTS recovery_history ON recovery_targets(event,route);
+        CREATE UNIQUE INDEX IF NOT EXISTS recovery_owner ON recovery_targets(event,route) WHERE state='pending';
+        CREATE TRIGGER IF NOT EXISTS close_deleted_recovery AFTER DELETE ON events
+            BEGIN UPDATE recovery_targets SET state='closed' WHERE event=old.id AND state='pending'; END;
+        CREATE TRIGGER IF NOT EXISTS close_changed_recovery AFTER UPDATE ON events
+            WHEN new.ack=1 OR new.sent=1 OR new.total!=old.total OR new.urgent>old.urgent
+            BEGIN UPDATE recovery_targets SET state='closed' WHERE event=new.id AND state='pending'; END;''')
 
 
 class _Stop(Exception):
@@ -252,7 +262,9 @@ def _backup_ready(db):
 
 
 def _scope(db,route):
-    sql='''SELECT d.event,d.route,d.attempts,d.due,e.id FROM delivery d LEFT JOIN events e ON e.id=d.event
+    sql='''SELECT d.event,d.route,d.attempts,d.due,e.id,
+               (SELECT max(generation) FROM recovery_targets WHERE event=d.event AND route=d.route)
+           FROM delivery d LEFT JOIN events e ON e.id=d.event
            WHERE d.accepted=0 AND d.attempts>=3'''
     args=()
     if route:
@@ -312,10 +324,12 @@ def assess(db,r,now):
         if not _backup_ready(db):
             blockers.append(_block('backup-missing','이전 값을 보관할 수 없어 복구를 승인할 수 없습니다.'))
     revision=_digest(_pairs_state(db,pairs))
-    scope=_digest(pairs)
+    # A fresh hold can have identical values and even the same clock second as the last one.
+    # Bind approval to the last generation of each pair, including rolled-back generations.
+    scope=_digest([(row[0],row[1],row[5]) for row in rows])
     expires=now+LIFETIME
     diff=[]
-    for event,rt,attempts,due,known in rows:
+    for event,rt,attempts,due,known,generation in rows:
         title=db.execute('SELECT title FROM events WHERE id=?',(event,)).fetchone()
         diff.append(dict(event=event,title=(title[0] if title else '원본 사건 없음')[:80],route=rt,routeText=ROUTES.get(rt,rt),
                          before=f'시도 {attempts}회 · 자동 재시도 중단',after='보류 해제 · 다음 수집에서 재시도'))
@@ -477,6 +491,9 @@ def _apply_locked(db,r,ticket,approval,now):
         changed=db.execute('DELETE FROM delivery WHERE event=? AND route=? AND accepted=0 AND attempts>=3',(event,rt)).rowcount
         if changed!=1:
             raise _Stop(_result('stale','검토한 뒤 대상 상태가 바뀌어 적용하지 않았습니다. 새 차이를 확인하세요.',plan=_public(current)))
+        # Reaching another hold proves the preceding retry failed, even if nobody looked it up.
+        db.execute("UPDATE recovery_targets SET state='failed' WHERE event=? AND route=? AND state='pending'",(event,rt))
+        db.execute("INSERT INTO recovery_targets(ticket,event,route,state) VALUES(?,?,?,'pending')",(ticket,event,rt))
     ok,checks=_verify_applied(db,pairs,now)
     if not ok:
         raise _Stop(_result('rolled_back','검증에 실패해 변경 전 상태를 그대로 두었습니다. 같은 요청은 다시 쓰지 않습니다.',checks=checks),
@@ -512,13 +529,20 @@ def _move(db,full,state,message,checks,now):
     if state!=full['state']:
         try:
             db.execute('BEGIN IMMEDIATE')
-            db.execute('UPDATE recovery_receipts SET state=?,updated=?,detail=? WHERE ticket=? AND state=?',
-                       (state,now,detail,full['ticket'],full['state']))
+            changed=db.execute('UPDATE recovery_receipts SET state=?,updated=?,detail=? WHERE ticket=? AND state=?',
+                               (state,now,detail,full['ticket'],full['state'])).rowcount
             db.commit()
-            moved=dict(full,state=state,updated=now,detail=detail)
+            moved=dict(full,state=state,updated=now,detail=detail) if changed else _full(db,full['ticket'])
         except sqlite3.Error:
             _quiet_rollback(db)
     return moved
+
+
+def _targets(db,ticket):
+    # The delivery rows disappear when the event is sent; the per-ticket evidence must survive.
+    return db.execute('''SELECT t.event,t.route,t.state,d.attempts FROM recovery_targets t
+        LEFT JOIN delivery d ON d.event=t.event AND d.route=t.route
+        WHERE t.ticket=? ORDER BY t.route,t.event''',(ticket,)).fetchall()
 
 
 def _evaluate(db,full,now):
@@ -537,30 +561,36 @@ def _evaluate(db,full,now):
             return _move(db,full,'not_applied','실행 전 상태 그대로입니다. 적용되지 않았음을 확인했습니다. 필요하면 새로 검토하세요.',[],now)
         return dict(full,detail=_detail(len(pairs),str(_info(full).get('route','')),
                                          '현재 상태가 실행 전과 달라 결과를 확정하지 못했습니다. 재실행하지 않습니다.',[]))
+    targets=_targets(db,full['ticket'])
+    if _digest(snapshot)!=full['snapshot_hash'] or pairs!=[[t[0],t[1]] for t in targets]:
+        return dict(full,detail=_detail(len(pairs),str(_info(full).get('route','')),
+                        '이 영수증의 경로별 접수 기록을 확인할 수 없어 해결로 표시하지 않습니다.',[]))
     accepted=failed=pending=closed=0
-    for event,route in pairs:
-        row=db.execute('SELECT attempts,accepted FROM delivery WHERE event=? AND route=?',(event,route)).fetchone()
-        owner=db.execute('SELECT ack,sent FROM events WHERE id=?',(event,)).fetchone()
-        # Once every claimed route accepted, the store marks the event sent and its trigger purges the delivery
-        # rows. The event was unsent when we applied, so sent=1 now is acceptance after the recovery.
-        if (row and row[1]) or (owner and owner[1]):
+    by_route={}
+    for event,route,state,attempts in targets:
+        done,count=by_route.get(route,(0,0))
+        by_route[route]=(done+(state=='accepted'),count+1)
+        if state=='accepted':
             accepted+=1
-        elif not owner or owner[0]:
-            closed+=1
-        elif row and row[0]>=3:
+        elif state=='failed' or (state=='pending' and attempts and attempts>=3):
             failed+=1
-        else:
+        elif state=='pending':
             pending+=1
+        else:
+            closed+=1
     last,stale=_worker(db,now)
     total=len(pairs)
     checks=[_check('전달 접수',accepted==total,f'접수 {accepted} · 대기 {pending} · 재실패 {failed} · 확인 처리 {closed} / {total}'),
             _check('수집기 확인',not stale,f'마지막 확인 {_clock(last)}')]
+    if len(by_route)>1:
+        checks.extend(_check(ROUTES.get(route,route)+' 접수',done==count,f'접수 {done} / {count}')
+                      for route,(done,count) in by_route.items())
     if failed:
         state,message='failed','재시도했지만 전달이 다시 실패했습니다. 해결되지 않았습니다. 경로 설정과 대상 서버를 진단하세요.'
     elif pending:
         state,message='applied','전달 접수를 기다리는 중입니다. 아직 해결이 아닙니다.'
     elif closed:
-        state,message='closed','사건이 확인 처리되어 전달 접수 여부를 검증하지 못했습니다. 해결로 표시하지 않습니다.'
+        state,message='closed','사건이 변경되거나 확인 처리되어 전달 접수 여부를 검증하지 못했습니다. 해결로 표시하지 않습니다.'
     elif stale:
         state,message='applied','전달은 접수됐지만 수집기 확인이 오래되어 해결로 표시하지 않습니다.'
     else:
@@ -613,12 +643,15 @@ def rollback(db,r,now):
             raise _Stop(_result('blocked','보관한 이전 값을 확인할 수 없어 원복하지 않았습니다.',receipt=receipt,
                                 blockers=[_block('backup-missing','보관본이 없거나 달라졌습니다.')]))
         pairs=[[s['event'],s['route']] for s in snapshot]
-        if _digest(_pairs_state(db,pairs))!=full['after_revision']:
+        targets=_targets(db,ticket)
+        if (pairs!=[[t[0],t[1]] for t in targets if t[2]=='pending']
+                or _digest(_pairs_state(db,pairs))!=full['after_revision']):
             raise _Stop(_result('stale','이미 재시도가 시작되었거나 사건이 바뀌어 원복하지 않았습니다.',receipt=receipt))
         for s in snapshot:
             db.execute('INSERT INTO delivery VALUES(?,?,?,?,?)',(s['event'],s['route'],s['attempts'],s['due'],s['accepted']))
         if _digest(_pairs_state(db,pairs))!=full['revision']:
             raise _Stop(_result('failed','원복 검증에 실패해 변경하지 않았습니다.',receipt=receipt))
+        db.execute("UPDATE recovery_targets SET state='rolled_back' WHERE ticket=?",(ticket,))
         checks=[_check('이전 값 복원',True,f'전달 보류 {len(pairs)}건을 실행 전 값으로 복원')]
         info=_info(full)
         db.execute("UPDATE recovery_receipts SET state='rolled_back',updated=?,detail=? WHERE ticket=? AND state='applied'",

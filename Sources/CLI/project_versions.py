@@ -1,7 +1,7 @@
 """Static numeric subsets only. An unsupported expression must never establish readiness."""
 import re
 
-VERSION = r'(?:temurin-|zulu-|v)?[0-9]{1,5}(?:\.[0-9]{1,5}){0,3}(?:\+[0-9.]+)?'
+VERSION = r'(?:temurin-|zulu-|v)?[0-9]{1,5}(?:\.[0-9]{1,5}){0,3}(?:\+[0-9]+(?:\.[0-9]+)*(?:\.LTS)?)?'
 ATOM = re.compile(r'(>=|<=|==|!=|~=|>|<|=|~|\^)?\s*('+VERSION+r')(\.[xX*])?')
 NODE_NUM = r'v?([0-9]{1,5}(?:\.[0-9]{1,5}){0,2})'
 NODE_HYPHEN = re.compile(NODE_NUM+r'\s+-\s+'+NODE_NUM)
@@ -53,6 +53,11 @@ def ranges(text, ecosystem=''):
             if not match:
                 return None
             op,version,wild = match.groups()
+            if version.endswith('.LTS') and ecosystem!='java':
+                return None
+            # A Java build is a complete installation pin, not an ordered range.
+            if ecosystem=='java' and '+' in version and version!=text.strip():
+                return None
             if ecosystem in ('node','python') and ('+' in version or not version[0].isdigit() and version[0]!='v'):
                 return None
             if ecosystem in ('node','python') and _padded(version):
@@ -115,6 +120,7 @@ def compare(current, expressions, ecosystem):
     possible = [(ZERO,END)]
     unknown = False
     vendor = ''
+    java_pin = ''
     for expression in expressions:
         if ecosystem=='java':
             named = set(re.findall(r'\b(temurin|zulu)-[0-9]',expression))
@@ -126,12 +132,17 @@ def compare(current, expressions, ecosystem):
         if allowed is None:
             unknown = True
         else:
+            if ecosystem=='java' and '+' in expression:
+                pin = expression.strip().split('-',1)[-1]
+                if java_pin and java_pin!=pin:
+                    return 'conflict'
+                java_pin = pin
             possible = _intersection(possible,allowed)
         if not possible:
             return 'conflict'
     if not re.fullmatch(VERSION,current):
         return 'unknown'
-    if ecosystem!='java' and re.match(r'(?:temurin|zulu)-',current):
+    if ecosystem!='java' and (re.match(r'(?:temurin|zulu)-',current) or current.endswith('.LTS')):
         return 'unknown'
     if ecosystem in ('node','python') and _padded(current):
         return 'unknown'
@@ -146,4 +157,6 @@ def compare(current, expressions, ecosystem):
     value = parts+(0,)*(4-len(parts))
     if not any(lo <= value < hi for lo,hi in possible):
         return 'different'
+    if java_pin and current.split('-',1)[-1]!=java_pin:
+        return 'different' if '+' in current else 'unknown'
     return 'unknown' if unknown else 'ready'

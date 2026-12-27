@@ -127,7 +127,7 @@ def _optional(func, *args):
     """Optional details must never drop the state event."""
     try:
         return func(*args)
-    except (ImportError, OSError, ValueError):
+    except (ImportError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
         return ''
 
 
@@ -218,6 +218,7 @@ def hook(data, identity, launch):
     role = _role(data.get('agent_type')) if child else 'lead'
     event = dict(run=run, id=_id(run, child) if child else run, parent=run if child else '',
                  role=role, kind='claude')
+    child_usage = None
     if name == 'PreToolUse':
         tool = data.get('tool_name')
         if not isinstance(tool, str):
@@ -236,7 +237,7 @@ def hook(data, identity, launch):
         if isinstance(response,dict) and response.get('status') in ('completed','async_launched'):
             event['delegated'] = True
             if response['status']=='completed':
-                _child_usage(project,pid,run,response)
+                child_usage = response
     elif name in ('Stop','SubagentStop') and _refused(data.get('last_assistant_message')):
         state,stage = ('failed' if child else 'waiting'),'refused'
     elif name == 'SessionStart' and data.get('source') == 'compact':
@@ -254,6 +255,10 @@ def hook(data, identity, launch):
     event.update(state=state, stage=stage)
     import agent_board
     agent_board.record(str(project), pid, event)
+    # The hook has a short deadline. Publish the state before the optional
+    # post-stop usage lookup, which may race a sibling or a history clear.
+    if child_usage is not None:
+        _optional(_child_usage,project,pid,run,child_usage)
 
 
 if __name__ == '__main__':

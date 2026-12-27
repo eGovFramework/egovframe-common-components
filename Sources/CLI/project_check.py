@@ -269,7 +269,11 @@ def _inspect_module(module,relative,active,digest,developer_dir,selected_swift,i
                      ('.python-version','python'),('.go-version','go'),('.swift-version','swift'),
                      ('.ruby-version','ruby'),('.php-version','php'),('.terraform-version','terraform')):
         if name in files:
-            pin(key,name,read(name))
+            # Match runtime.inspect's comments without guessing between multiple pins.
+            values = ((i,line.partition('#')[0].strip()) for i,line in enumerate(read(name).splitlines(),1))
+            pins_in_file = ((i,value) for i,value in values if value)
+            number,value = next(pins_in_file,(1,''))
+            pin(key,name,value if next(pins_in_file,None) is None else '',number)
     for number,line in enumerate(read('.tool-versions').splitlines(),1):
         match = re.match(r'\s*([\w-]+)\s+([^#]+)',line)
         if match:

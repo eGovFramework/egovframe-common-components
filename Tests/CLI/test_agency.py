@@ -1,8 +1,13 @@
 import io
+import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
-from AgencyDocuments import impact, render
 from base64 import b64decode
+from pathlib import Path
+
+import doc_export
+from AgencyDocuments import impact, render
 
 
 class AgencyTests(unittest.TestCase):
@@ -83,6 +88,35 @@ class AgencyTests(unittest.TestCase):
         self.assertIn('셀 B4', result['slots'][0]['location'])
         with zipfile.ZipFile(io.BytesIO(b64decode(result['data']))) as output:
             self.assertEqual(output.read(path).decode(), sheet.replace('{{기관}}', '연구 &amp; 개발'))
+
+    def test_exported_hwpx_table_round_trip(self):
+        table = '| 항목 | 값 |\n| --- | --- |\n| 기관 | 고정 |\n'
+        for body, row in [('', '| 신청인 | {{이름}} |'), ('{{이름}}\n\n', ''), ('{{이름}}\n\n', '| 신청인 | {{이름}} |')]:
+            with self.subTest(body=body, row=row), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / '신청서.hwpx'
+                markdown = body + table + row
+                doc_export.hwpx(path, doc_export.printable(doc_export.parse(markdown)), markdown)
+                data = path.read_bytes()
+                form = render(data, 'hwpx')
+                self.assertEqual(form['names'], ['이름'])
+                self.assertEqual(any('표 1' in s['location'] for s in form['slots']), bool(row))
+                result = render(data, 'hwpx', {'이름': '홍 & 길동'})
+                with zipfile.ZipFile(io.BytesIO(b64decode(result['data']))) as output:
+                    root = ET.fromstring(output.read('Contents/section0.xml'))
+                    texts = [node.text for node in root.findall('.//{*}t')]
+                    self.assertEqual(texts.count('홍 & 길동'), markdown.count('{{이름}}'))
+                    self.assertIn('고정', texts)
+                    self.assertEqual(output.read('Preview/PrvText.txt').decode(),
+                                     markdown.replace('{{이름}}', '홍 & 길동'))
+
+    def test_hwpx_locked_table_still_blocks_form_changes(self):
+        for restriction in ['protect="1"', 'editable="0"']:
+            with self.subTest(restriction=restriction):
+                data = self.package('Contents/section0.xml',
+                                    '<r><t>{{이름}}</t><tbl><tr><tc ' + restriction + '><t>고정</t></tc></tr></tbl></r>')
+                for values in [None, {'이름': '홍길동'}]:
+                    with self.assertRaises(ValueError):
+                        render(data, 'hwpx', values)
 
     def test_hwpx_preview_before_body_keeps_field_order_and_plain_text(self):
         preview = 'Preview/PrvText.txt'

@@ -62,6 +62,8 @@ def database(write=False):
         db.row_factory = sqlite3.Row
         if write:
             db.execute(SCHEMA)
+            db.execute('''CREATE TABLE IF NOT EXISTS sidebar(
+                project TEXT, run TEXT, sequence INTEGER, published REAL, PRIMARY KEY(project,run))''')
         with db:
             yield db
     finally:
@@ -75,8 +77,11 @@ def source_file(project, path):
         return ''
     base = Path(project)
     target = base/path
-    if target.name.startswith('.') or target.resolve()!=target or not target.is_relative_to(base):
-        return ''
+    try:
+        if target.name.startswith('.') or target.resolve()!=target or not target.is_relative_to(base):
+            return ''
+    except (OSError, RuntimeError):
+        return ''  # An unavailable source or a symlink loop must not lose the activity.
     return path
 
 
@@ -104,8 +109,10 @@ def _prune(db, cutoff):
     stale = db.execute('''SELECT project,run,pid,birth FROM activity GROUP BY project,run
                           HAVING max(updated)<?''',(cutoff,)).fetchall()
     live = births({r['pid'] for r in stale})
-    db.executemany('DELETE FROM activity WHERE project=? AND run=?',
-                   ((r['project'],r['run']) for r in stale if live.get(r['pid'])!=r['birth']))
+    for r in stale:
+        if live.get(r['pid'])!=r['birth']:
+            for table in ('activity','sidebar'):
+                db.execute(f'DELETE FROM {table} WHERE project=? AND run=?',(r['project'],r['run']))
 
 
 def _label(value, pattern):
@@ -149,12 +156,27 @@ def claude_usage(project, pid, run, agent, tokens_in, tokens_out, cost=None):
     append(project,pid,birth,event,snapshot=values)
 
 
-def _sidebar_state(db, project, run, kind, now, ended):
+def _sidebar_state(db, project, run, kind, now, ended, changed):
+    # Claude hooks run in separate processes. Order reports under the same lock
+    # as the rows, even on a clock tie. Never hold this lock over a Herdr RPC.
+    last = db.execute('SELECT sequence,published FROM sidebar WHERE project=? AND run=?',(project,run)).fetchone()
+    if not changed and last and last['published'] is not None and now-last['published']<120:
+        return
+    sequence = max(int(now*1_000_000),last['sequence']+1 if last else 1)
+    db.execute('INSERT OR REPLACE INTO sidebar(project,run,sequence) VALUES(?,?,?)',(project,run,sequence))
     count,blocked,busy,asking = db.execute("""SELECT coalesce(sum(parent<>''),0),
         coalesce(sum(parent<>'' AND state='blocked'),0),max(state='running'),max(state='blocked')
         FROM activity WHERE project=? AND run=? AND state IN (?,?,?)""",(project,run,*ACTIVE)).fetchone()
     status = 'blocked' if asking else 'working' if busy or count else 'idle'
-    return kind,count,blocked,int(now*1_000_000),ended,status
+    return (project,run,sequence),(kind,count,blocked,sequence,ended,status)
+
+
+def published(project,run,sequence):
+    # Until the counter itself is delivered, the next event (even running →
+    # running) republishes the current aggregate. A late ack cannot erase it.
+    with database(True) as db:
+        db.execute('UPDATE sidebar SET published=? WHERE project=? AND run=? AND sequence=?',
+                   (time.time(),project,run,sequence))
 
 
 def append(project, pid, birth, event, *, snapshot=None):
@@ -193,6 +215,8 @@ def append(project, pid, birth, event, *, snapshot=None):
                       and old['state'] in ('failed','interrupted'))
         if old and (old['seq']>=seq or (old['state'] in END and not restarting)):
             return
+        if old and kind=='claude' and stage=='start' and old['stage']!='start' and (parent or state=='waiting'):
+            return  # Delayed startup hooks cannot undo a tool or an approval request.
         if not old and parent:
             owner = db.execute('SELECT pid,birth,state FROM activity WHERE project=? AND run=? AND id=?',
                                (project_id,run,parent)).fetchone()
@@ -224,7 +248,9 @@ def append(project, pid, birth, event, *, snapshot=None):
             if failure and state in ACTIVE:
                 step['failure'] = failure
         step['label'] = STAGES[stage] + (' · '+file if file else '')
-        if not (old and kind=='claude' and stage==old['stage']=='start' and state==old['state']):
+        repeat_start = old and kind=='claude' and stage==old['stage']=='start' and state==old['state']
+        resumed_read = old and kind=='omp' and stage=='read' and event.get('resumed') is True
+        if not repeat_start and not resumed_read:
             steps.insert(0,step)
         if stage in ('edit','write') and file and (not old or old['file']!=file or old['stage']!=stage):
             warning = _overlap(db,*args,file,now)
@@ -237,8 +263,9 @@ def append(project, pid, birth, event, *, snapshot=None):
         if not parent and state in END:
             db.execute("""UPDATE activity SET state='interrupted',stage='stop',updated=?
                           WHERE project=? AND run=? AND state IN (?,?,?)""", (now,project_id,run,*ACTIVE))
-        if os.environ.get('HERDR_ENV')=='1' and (not old or state!=old['state'] or int(now/120)!=int(old['updated']/120)):
-            return _sidebar_state(db,project_id,run,kind,now,not parent and state in END)
+        if os.environ.get('HERDR_ENV')=='1' and snapshot is None:
+            return _sidebar_state(db,project_id,run,kind,now,not parent and state in END,
+                                  not old or state!=old['state'])
 
 
 def rows(project,clear=False):
@@ -280,4 +307,6 @@ def rows(project,clear=False):
             result.append(row)
         if clear:
             db.executemany('DELETE FROM activity WHERE project=? AND run=? AND id=?',remove)
+            db.executemany('DELETE FROM sidebar WHERE project=? AND run=?',
+                           ((p,run) for p,run,agent in remove if agent==run))
         return result

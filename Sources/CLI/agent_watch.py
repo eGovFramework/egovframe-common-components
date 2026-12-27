@@ -354,7 +354,12 @@ class Board:
         if head:
             self.put(1, fit("  " + " ".join(fit(n, c or flex) for n, c in cols), W), curses.A_DIM)
         if not v:
-            empty = "불러오는 중…" if not self.loaded else pick(W, "활성 에이전트가 없습니다 (h: 이력 보기)", "활성 없음 (h 이력)")
+            if not self.loaded:
+                empty = "불러오는 중…"
+            elif self.hist:
+                empty = pick(W, "에이전트 이력이 없습니다 (h: 이력 숨기기)", "이력 없음 (h 이력 숨기기)")
+            else:
+                empty = pick(W, "활성 에이전트가 없습니다 (h: 이력 보기)", "활성 없음 (h 이력)")
             self.put(1 + head, fit(empty, W))
         for y, r in enumerate(v[self.top:self.top + self.area], 1 + head):
             a = self.attr(r) | (curses.A_REVERSE if r["id"] == self.sel else 0)

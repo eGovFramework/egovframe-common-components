@@ -196,8 +196,9 @@ async function boardState(request) {
   if (refreshing !== request) return;
   online = true;
   $("pairing").hidden = true;
-  $("connection").textContent = "내 기기 확인됨 · 상태 조회 전용";
-  $("toChat").hidden = scope !== "chat";
+  const canChat = scope === "chat";
+  $("connection").textContent = canChat ? "내 기기 확인됨 · 개인 채팅 승인됨" : "내 기기 확인됨 · 상태 조회 전용";
+  $("toChat").hidden = !canChat;
   checked(result.checked);
   displayTasks(result.tasks);
 }
@@ -786,6 +787,7 @@ window.addEventListener("offline", () => {
   refreshing?.abort();
   refreshing = null;
   $("connection").textContent = "오프라인 · 마지막 확인 상태입니다. 작성한 내용은 자동 전송하지 않습니다.";
+  $("toChat").hidden = true;
   $("work").querySelectorAll("button").forEach(button => button.disabled = true);
   render();
 });

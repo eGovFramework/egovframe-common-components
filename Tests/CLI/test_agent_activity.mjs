@@ -289,6 +289,49 @@ test('a parked child can return without mutating a retired row or an unrelated r
     assert.equal(last(), live);
 });
 
+test('two OMP workers keep every batch read across cwd, raw and multi-range selectors', t => {
+    const { events, last } = board(t);
+    const warehouse = child('WarehouseAudit'), geometry = child('GeometryAudit');
+    geometry.ctx.cwd = `${project}/Geometry`;
+    const suffixes = [':raw', ':raw:1-2', ':1,3-5:raw', ':-4', ':raw:2+3,-2'];
+    const expected = [];
+    for (const [i, suffix] of suffixes.entries()) {
+        const file = `Batch${i + 1}.py`;
+        for (const [actor, folder] of [[warehouse, 'Warehouse'], [geometry, 'Geometry']]) {
+            const toolCallId = `read-${i}`;
+            const relative = `${folder}/${file}`;
+            const path = (actor === geometry ? file : i % 2 ? `${project}/${relative}` : relative) + suffix;
+            const args = { path, i: 'PRIVATE' };
+            call(actor, toolCallId, 'read', args);
+            actor.emit('tool_execution_start', { toolCallId, toolName: 'read', args });
+            expected.push([`${folder}Audit`, relative]);
+            assert.equal(last().file, relative);
+        }
+    }
+    for (const i of [1, 3, 4, 2, 0]) {
+        for (const actor of [geometry, warehouse]) actor.emit('tool_result', { toolCallId: `read-${i}` });
+        if (i === 4) assert.equal(last().file, 'Warehouse/Batch3.py');
+    }
+    assert.deepEqual(events.filter(e => e.stage === 'read' && !e.resumed).map(e => [e.title, e.file]), expected);
+    assert.doesNotMatch(JSON.stringify(events), /PRIVATE|:raw/);
+});
+
+test('read mirrors fill absent arguments in either order without erasing safe paths', t => {
+    const { last } = board(t);
+    const actor = child('WarehouseAudit');
+    for (const first of ['tool_call', 'tool_execution_start']) {
+        const second = first === 'tool_call' ? 'tool_execution_start' : 'tool_call';
+        const notify = (event, args) => actor.emit(event, {
+            toolCallId: first, toolName: 'read', [event === 'tool_call' ? 'input' : 'args']: args,
+        });
+        notify(first, {});
+        notify(second, { path: 'Warehouse/Batch1.py:raw' });
+        notify(first, {});
+        assert.equal(last().file, 'Warehouse/Batch1.py');
+        actor.emit('tool_execution_end', { toolCallId: first });
+    }
+});
+
 test('unsafe identifiers, paths, provider failures and model text never cross the NDJSON boundary', t => {
     const { last, events } = board(t);
     const actor = child('sk-PRIVATE', 'PRIVATE');
@@ -296,7 +339,9 @@ test('unsafe identifiers, paths, provider failures and model text never cross th
     start(actor);
     assert.equal(last().title, '동작 검증');
     assert.equal(last().model, '');
-    for (const path of ['/PRIVATE/app.py', '../PRIVATE.py', '.env', 'secrets.py', 'sk-PRIVATE.py', 'agent://PRIVATE.py']) {
+    for (const path of ['/PRIVATE/app.py', '../PRIVATE.py', '.env', 'secrets.py', 'sk-PRIVATE.py', 'agent://PRIVATE.py',
+        `${project}/../outside.py:raw`, '/other/app.py:raw', 'agent://worker/a.py:raw', 'token.py:raw:1-2',
+        '.hidden/app.py:raw', 'src/a.py:raw:PRIVATE', 'src/a.py:1,2;outside.py', 'src/a.py:raw?key=PRIVATE']) {
         call(actor, 'PRIVATE', 'read', { path });
         assert.equal(last().file, '');
         actor.emit('tool_result', { toolCallId: 'PRIVATE', content: 'PRIVATE' });

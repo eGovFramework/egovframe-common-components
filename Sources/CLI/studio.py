@@ -468,12 +468,12 @@ def launch(folder,tool,permission=None):
     if tool:
         path = shutil.which(tool)
         require(path,"실행 파일이 없습니다.")
+        if tool=="herdr":
+            return w.launch_terminal(tool,"ghostty",folder,path)
         cmd += ["-e","/usr/bin/env","-C",folder,"PATH="+os.environ["PATH"],path]
         if tool=="omp":
             cmd += permissions.arguments(tool,permission or permissions.effective(folder))
     w.run(*cmd)
-    if tool=="herdr":
-        w.focus_herdr(path,folder)
     return "Ghostty 실행 요청 완료"
 
 

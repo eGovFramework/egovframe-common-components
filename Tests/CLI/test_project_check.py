@@ -98,6 +98,31 @@ class ProjectCheckTests(unittest.TestCase):
         self.assertEqual(rows['libpq']['route'],10)
         self.assertFalse((self.project/'unexpected').exists())
 
+    def test_default_java_template_and_commented_node_pin_agree_with_runtime(self):
+        java = 'temurin-21.0.13.1+2.0.LTS'
+        self.write('pom.xml','<project><java.version>21</java.version></project>')
+        self.write('mise.toml','[tools]\njava = "'+java+'"\n')
+        self.write('package.json','{}')
+        self.write('.nvmrc','22 # test\n')
+        requirements = {}
+        pc.runtime.inspect(self.project,{},requirements)
+        with patch.object(pc.shutil,'which',return_value=None):
+            rows = {r['label']:r for r in pc.inspect(self.project,{'java':java,'node':'22.1.0'})['rows']}
+        for key,label,pin in [('java','JDK',java),('node','Node.js','22')]:
+            self.assertIn(pin,requirements[key])
+            self.assertEqual(rows[label]['state'],'ready')
+            self.assertIn(pin,[e['requested'] for e in rows[label]['evidence']])
+
+    def test_pin_file_comments_preserve_line_and_ambiguous_values_are_not_ready(self):
+        self.write('package.json','{}')
+        def node(text):
+            self.write('.nvmrc',text)
+            return next(r for r in pc.inspect(self.project,{'node':'22.1.0'})['rows'] if r['label']=='Node.js')
+        row = node('# lts\n\nv20 # pinned\n')
+        self.assertEqual((row['state'],row['evidence'][0]['line']),('different',3))
+        for text in ('22\n20\n','# only a comment\n','','22.0.0-rc.1 # test'):
+            self.assertEqual(node(text)['state'],'unknown',text)
+
     def test_apple_shims_need_selected_tools_and_sdk(self):
         self.write('App.swift','import Foundation')
         self.write('helper.c','int main(void) { return 0; }')

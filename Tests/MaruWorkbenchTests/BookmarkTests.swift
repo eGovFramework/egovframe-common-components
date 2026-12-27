@@ -300,6 +300,47 @@ struct BookmarkTests {
         #expect(next.changes.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func writeLockEndsEvenWithAnInheritedDescriptor(abort: Bool) throws {
+        let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let disk = BookmarkDisk(directory: dir)
+        let before = BookmarkLibrary()
+        let next = BookmarkLibrary(profiles: [try fixture()])
+        var inherited: Int32 = -1
+        defer { if inherited >= 0 { close(inherited) } }
+        struct Aborted: Error {}
+        do {
+            try disk.withWriteLock { fd in
+                // dup shares the flock just like fork, without depending on process timing.
+                inherited = dup(fd)
+                try #require(inherited >= 0)
+                #expect(throws: BookmarkIssue.self) { try disk.save(next, replacing: before) }
+                if abort { throw Aborted() }
+            }
+        } catch is Aborted {}
+        let saved = try disk.save(next, replacing: before)
+        #expect(try disk.load().revision == saved.revision)
+    }
+
+    @Test func staleRollbackPreservesAnotherWritersEdit() throws {
+        let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let disk = BookmarkDisk(directory: dir)
+        let before = try disk.save(BookmarkLibrary(), replacing: BookmarkLibrary())
+        var restore = before
+        try restore.restore(try fixture(), item: nil)
+        let after = try disk.save(restore, replacing: before)
+        var edit = after
+        edit.profiles[0].name = "Edited after restore"
+        let current = try disk.save(edit, replacing: after)
+        let backups = try disk.backups()
+        #expect(current.beforeRestore == nil)
+        #expect(throws: BookmarkIssue.self) { try disk.undoRestore(after) }
+        #expect(try disk.load() == current)
+        #expect(try disk.backups() == backups)
+    }
+
     @Test func rollbackRemovesOnlyTheJustRestoredCopy() throws {
         let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

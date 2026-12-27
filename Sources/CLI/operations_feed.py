@@ -70,8 +70,12 @@ def record(source,key,title,urgent=True):
 
 
 def events(db,unsent=False,route=None):
-    sql='SELECT id,title,updated,total,urgent,ack FROM events '
+    sql='SELECT id,title,updated,total,urgent,ack'
     args=()
+    if route:
+        sql+=", (SELECT ticket FROM recovery_targets WHERE event=events.id AND route=? AND state='pending')"
+        args=(route,)
+    sql+=' FROM events '
     if unsent:
         sql+='WHERE sent=0 AND ack=0 '
     if route:
@@ -79,10 +83,16 @@ def events(db,unsent=False,route=None):
             sql+="AND id NOT LIKE 'ntfy.%' "
         sql+='''AND NOT EXISTS (SELECT 1 FROM delivery WHERE event=id AND route=?
                  AND (accepted=1 OR attempts>=3 OR due>?)) '''
-        args=(route,int(time.time()))
-    return [dict(id=i,title=t,detail=f'{time.strftime("%m-%d %H:%M",time.localtime(u))} · 누적 {n}회',
-                 status='확인함' if ack else '긴급' if urgent else '일반',warning=bool(urgent and not ack),count=n)
-            for i,t,u,n,urgent,ack in db.execute(sql+'ORDER BY ack,urgent DESC,updated DESC LIMIT 100',args)]
+        args+=(route,int(time.time()))
+    items=[]
+    for row in db.execute(sql+'ORDER BY ack,urgent DESC,updated DESC LIMIT 100',args):
+        i,t,u,n,urgent,ack=row[:6]
+        item=dict(id=i,title=t,detail=f'{time.strftime("%m-%d %H:%M",time.localtime(u))} · 누적 {n}회',
+                  status='확인함' if ack else '긴급' if urgent else '일반',warning=bool(urgent and not ack),count=n)
+        if route and row[6]:
+            item['recoveryTicket']=row[6]
+        items.append(item)
+    return items
 
 
 def claim_deliveries(db,routes):
@@ -110,14 +120,24 @@ def accept_delivery(db,request):
     route=request['route']
     if route not in ('local','ntfy') or route not in request['routes']:
         raise ValueError('알림 경로를 확인하세요.')
+    tickets=request.get('recoveryTickets',{})
+    if not isinstance(tickets,dict):
+        raise ValueError('복구 영수증을 확인하세요.')
     for key,count in request['counts'].items():
-        changed=db.execute('''UPDATE delivery SET accepted=1 WHERE event=? AND route=?
-            AND EXISTS (SELECT 1 FROM events WHERE id=? AND total=? AND ack=0)''',
-            (key,route,key,count)).rowcount
-        if changed:
-            put(db,'delivery.accepted.'+route,str(int(time.time())))
-        if changed and not db.execute('SELECT 1 FROM delivery WHERE event=? AND accepted=0',(key,)).fetchone():
-            db.execute('UPDATE events SET sent=1 WHERE id=? AND total=?',(key,count))
+        changed=db.execute('''UPDATE delivery SET accepted=1 WHERE event=? AND route=? AND accepted=0
+            AND EXISTS (SELECT 1 FROM events WHERE id=? AND total=? AND ack=0)
+            AND coalesce((SELECT ticket FROM recovery_targets
+                WHERE event=delivery.event AND route=delivery.route AND state='pending'),'')=?''',
+            (key,route,key,count,tickets.get(key,''))).rowcount
+        if not changed:
+            continue
+        put(db,'delivery.accepted.'+route,str(int(time.time())))
+        db.execute("UPDATE recovery_targets SET state='accepted' WHERE event=? AND route=? AND state='pending'",(key,route))
+        # A released path may not yet have been claimed. Keep it eligible and avoid resending
+        # accepted paths until every outstanding delivery, including those retries, is accounted for.
+        db.execute('''UPDATE events SET sent=1 WHERE id=? AND total=?
+            AND NOT EXISTS (SELECT 1 FROM delivery WHERE event=events.id AND accepted=0)
+            AND NOT EXISTS (SELECT 1 FROM recovery_targets WHERE event=events.id AND state='pending')''',(key,count))
 
 
 def monitoring_status(db):
