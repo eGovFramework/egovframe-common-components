@@ -174,7 +174,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
             precondition(!model.reviewingQuestion && !model.canApply && model.preview.isEmpty)
         }
         // Exercise button eligibility and request construction locally, without invoking a model.
-        model.rows = [.init(title:"",detail:"",buttons:[.init(id:"repair-run",label:"")],kind:nil,role:nil,alias:nil,status:nil,checked:nil,ready:nil,warning:nil)]
+        model.rows = [.init(title:"",detail:"",buttons:[.init(id:"repair-run",label:"")],kind:nil,role:nil,alias:nil,status:nil,checked:nil,ready:nil,warning:nil,findings:nil)]
         model.updateModels([.init(id:a,label:"OMP")])
         model.chooseModel(a,second:true)
         precondition(model.fallbackID.isEmpty && !model.canPlan("repair-delegate"))
@@ -200,7 +200,7 @@ cat >> "$temp/Studio.swift" <<'SWIFT'
         }
         model.repair.tests = "["+Array(repeating:test,count:32).joined(separator:",")+"]"
         model.rows[0] = .init(title:"",detail:"",buttons:model.rows[0].buttons + [
-            .init(id:"repair-delegate",label:""),.init(id:"repair-clear",label:"")],kind:nil,role:nil,alias:nil,status:nil,checked:nil,ready:nil,warning:nil)
+            .init(id:"repair-delegate",label:""),.init(id:"repair-clear",label:"")],kind:nil,role:nil,alias:nil,status:nil,checked:nil,ready:nil,warning:nil,findings:nil)
         precondition(model.canPlan("repair-run") && !model.canPlan("repair-delegate"))
         model.chooseModel(a,second:true)
         precondition(model.canPlan("repair-delegate") && model.modelA == a && model.modelB == b)
