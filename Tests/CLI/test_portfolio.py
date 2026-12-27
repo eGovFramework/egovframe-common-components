@@ -163,13 +163,13 @@ class Inventory(unittest.TestCase):
         self.assertEqual(stacks,{str(self.project):["Python"],str(make):["Make"]})
         self.assertIn(".py",inventory["watch"]["extensions"])
         self.assertIn("makefile",inventory["watch"]["markers"])
-        for folder,title,command in ((self.project,"테스트 보강","python3 -m unittest discover"),
-                                     (make,"빌드 확인","make test")):
+        for folder,title,source in ((self.project,"테스트 보강","test_local.py"),
+                                    (make,"빌드 확인","Makefile")):
             with self.subTest(project=folder.name),patch.object(project_check.shutil,"which",return_value=None):
                 rows = project_tasks.command(["list",str(folder)])["rows"]
                 self.assertEqual([r["title"] for r in rows],[title])
                 checks = project_check.inspect(folder,{})
-                self.assertIn(command,[c["command"] for c in checks["commands"]])
+                self.assertIn(source,[c["source"] for c in checks["commands"] if c["kind"]=="테스트"])
 
         (self.project/"test_local.py").unlink()
         (make/"Makefile").unlink()

@@ -6,8 +6,10 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import uuid
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
+import zlib
 
 import local_ai
 import ops
@@ -92,15 +94,85 @@ def _java(key, active):
     return ('ready' if ok else 'different'), f'mise 활성 JDK {major}'
 
 
+_CLASS_LIMIT = 1024 * 1024
+# JVMS §4.4: fixed payload sizes, excluding Utf8 and Class handled below.
+_CONSTANT_SIZE = {3: 4, 4: 4, 5: 8, 6: 8, 9: 4, 10: 4, 11: 4, 12: 4,
+                  15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
+
+
+def _class_structure(data, expected):
+    """Check the declared class and table boundaries, not bytecode or linkage."""
+    if not data.startswith(b'\xca\xfe\xba\xbe'):
+        return False
+    minor, major, count = struct.unpack_from('>HHH', data, 4)
+    if major < 45 or (major >= 56 and minor not in (0, 65535)):
+        return False
+    pos = 10
+
+    def u2():
+        nonlocal pos
+        value, = struct.unpack_from('>H', data, pos)
+        pos += 2
+        return value
+
+    classes = {}
+    matching = set()
+    index = 1
+    while index < count:
+        tag = data[pos]
+        pos += 1
+        if tag == 1:
+            size = u2()
+            if size == len(expected) and data.startswith(expected, pos):
+                matching.add(index)
+            pos += size
+        elif tag == 7:
+            classes[index] = u2()
+        elif tag in _CONSTANT_SIZE:
+            pos += _CONSTANT_SIZE[tag]
+            if tag in (5, 6):  # Long and Double occupy two pool slots.
+                index += 1
+        else:
+            return False
+        index += 1
+
+    _, this, parent, interfaces = struct.unpack_from('>4H', data, pos)
+    if index != count or classes.get(this) not in matching or parent not in classes or this == parent:
+        return False
+    pos += 8 + 2 * interfaces
+
+    def attributes():
+        nonlocal pos
+        for _ in range(u2()):
+            _, size = struct.unpack_from('>HI', data, pos)
+            pos += 6 + size
+
+    for _ in range(2):  # fields, then methods
+        for _ in range(u2()):
+            pos += 6  # access flags, name and descriptor
+            attributes()
+    attributes()
+    return pos == len(data)
+
+
 def _has_class(jar, name):
     try:
         with ZipFile(jar) as archive:
             if name.startswith('rte/'):
                 package = 'org/egovframe/'+name+'/'
-                return any(entry.startswith(package) and entry.endswith('.class')
-                           for entry in archive.NameToInfo)
-            return CLASSES[name]+'.class' in archive.NameToInfo
-    except (BadZipFile, UnicodeError, OSError):
+                info = next((entry for path, entry in archive.NameToInfo.items()
+                             if path.startswith(package) and path.endswith('.class')), None)
+            else:
+                info = archive.NameToInfo.get(CLASSES[name]+'.class')
+            if (not info or not 0 < info.file_size <= _CLASS_LIMIT or info.compress_size > 2 * _CLASS_LIMIT
+                    or info.compress_type not in (ZIP_STORED, ZIP_DEFLATED) or info.flag_bits & 1):
+                return False
+            # Read just this entry through EOF so zipfile verifies its CRC.
+            with archive.open(info) as stream:
+                data = stream.read(info.file_size+1)
+            return len(data) == info.file_size and _class_structure(data, info.filename[:-6].encode())
+    except (BadZipFile, UnicodeError, OSError, EOFError, NotImplementedError, zlib.error,
+            IndexError, struct.error):
         return False
 
 

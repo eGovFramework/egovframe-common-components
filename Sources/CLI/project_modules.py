@@ -35,6 +35,7 @@ class Module:
     files: set = field(default_factory=set)
     sources: dict = field(default_factory=dict)
     xcode: str = ''
+    python_test: str = ''
     partial: set = field(default_factory=set)
     optional: bool = False
     jars: dict = field(default_factory=dict)
@@ -117,6 +118,10 @@ def discover(root, digest):
                 # ctime also changes on in-place edits that restore size and mtime.
                 info = path.lstat()
                 digest.update(os.fsencode(path)+f'\0{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}\0'.encode())
+            if (ext=='.py' and not owner.python_test and not name.startswith('.')
+                    and (name.startswith('test_') or name.endswith('_test.py'))
+                    and (folder==owner.path or folder.is_relative_to(owner.path/'tests'))):
+                owner.python_test = str(path.relative_to(owner.path))
             if ext=='.jar':
                 jar = re.fullmatch(r'(.+?)-([0-9]+(?:\.[0-9]+)+)(?:[.-][\w.]+)?\.jar',name)
                 if jar:

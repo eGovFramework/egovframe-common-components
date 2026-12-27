@@ -288,14 +288,10 @@ def summary_between(start,end):
         if file.is_symlink() or not file.is_file():
             continue
         with file.open(errors="replace") as f:
-            _,title,notice=[f.readline(1024).strip() for _ in range(3)]
-        if title.endswith("개 검사 · 탐지 없음"):
-            kind="clear"
-        elif title.startswith("탐지"):
-            kind="alert"
-        else:
-            kind="empty" if title=="검사한 파일 없음" else "partial"
-        scans[kind]+=1
+            f.readline(1024)
+            title=f.readline(1024)
+            notice=f.readline(1024)
+        scans[antivirus.scan_kind(title)]+=1
         scans["updateFailed"]+=int("실패" in notice)
     return dict(start=start.isoformat(),end=end.isoformat(),days=(end-start).days+1,
                 totals=totals,warnings=flagged,reasons=reasons,scans=scans,antivirus=antivirus.health())

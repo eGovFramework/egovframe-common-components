@@ -1,6 +1,7 @@
 """Local sprint preview. Relay remains the only issuer and consumer of launch approvals."""
 import json
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -8,7 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ops
 import portfolio
-from relay_journal import _ref
+from relay_journal import _number, _ref
 from workbench import require
 
 
@@ -60,8 +61,40 @@ def compare(saved, current):
         require(saved.get(key) == current[key], name + ' 상태가 달라졌습니다. 새 세션으로 시작하세요.')
 
 
+def _checkpoint(row, project, identity):
+    import relay
+    sid = row['id']
+    if (not isinstance(sid, str) or not re.fullmatch('[a-f0-9]{32}', sid) or
+            not _number(row['updated']) or not isinstance(row['repo'], str) or
+            not all(isinstance(row[key], str) for key in ('model', 'goal', 'summary'))):
+        return None
+    folder = relay.ROOT/sid
+    try:
+        if folder.is_symlink() or folder.resolve() != folder:
+            return None
+        scope = relay.read(folder/'scope.json')
+        if (not isinstance(scope, dict) or scope.get('project') != project or
+                scope.get('identity') != identity or not all(type(n) is int for n in scope['identity'])):
+            return None
+        repo = json.loads(row['repo'])
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(repo, dict):
+        return None
+    # The journal stores {} when Git metadata was unavailable.
+    files = repo.get('files') if repo else []
+    if (not isinstance(files, list) or len(files) > 24 or
+            not all(isinstance(f, str) and _ref(re.sub(r'^(?:\?|[.MADRCUT]{2}) ', '', f)) for f in files)):
+        return None
+    return dict(id=sid, model=row['model'], updated=row['updated'], goal=row['goal'],
+                summary=row['summary'], files=files)
+
+
 def checkpoints(project):
     import relay
+    require(relay.ROOT.resolve() == relay.ROOT, '협업 기록 경로를 확인하세요.')
+    info = Path(project).stat()
+    identity = [info.st_dev, info.st_ino]
     db = relay.Journal(relay.ROOT/'sessions.sqlite3')
     with db._db() as conn:
         rows = conn.execute('''SELECT id, model, updated, coalesce(nullif(memoGoal,''),goal) AS goal,
@@ -70,9 +103,9 @@ def checkpoints(project):
             ORDER BY updated DESC''', (project,))
         result = []
         for row in rows:
-            item = dict(row)
-            item['files'] = json.loads(item.pop('repo')).get('files', [])
-            result.append(item)
+            item = _checkpoint(row, project, identity)
+            if item is not None:
+                result.append(item)
         return result
 
 

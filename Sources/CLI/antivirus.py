@@ -431,23 +431,26 @@ def _history():
     return headers, modified
 
 
+def scan_kind(title):
+    title = title.strip()
+    if re.fullmatch(r"[1-9][0-9]*개 검사 · 탐지 없음", title):
+        return "clear"
+    if title.startswith("탐지 또는"):
+        return "alert"
+    if title == "검사한 파일 없음":
+        return "empty"
+    return "partial"
+
+
 def _health(headers, modified):
     results = {"clear":0,"alert":0,"empty":0,"partial":0}
     failed = 0
     weekly = None
     now = time.time()
     for _, timestamp, first, title, notice in headers:
-        title = title.strip()
         if weekly is None and "정기 검사" in first:
             weekly = int((now-timestamp)//86400)
-        if re.fullmatch(r"[1-9][0-9]*개 검사 · 탐지 없음",title):
-            results["clear"] += 1
-        elif title.startswith("탐지 또는"):
-            results["alert"] += 1
-        elif title=="검사한 파일 없음":
-            results["empty"] += 1
-        else:
-            results["partial"] += 1
+        results[scan_kind(title)] += 1
         failed += int("실패" in notice)
     age = int((now-modified)//3600) if modified is not None else None
     lines = [f"최근 {sum(results.values())}건 · 탐지 없음 {results['clear']} · 탐지 또는 한도 초과 {results['alert']}",

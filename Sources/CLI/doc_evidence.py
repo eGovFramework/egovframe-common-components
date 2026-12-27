@@ -29,6 +29,20 @@ MAX_ROWS = 160
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
+def markdown_lines(lines):
+    """Keep original line numbers; only a matching, long enough fence closes a block."""
+    fence = ''
+    for i, line in enumerate(lines, 1):
+        marker = re.match(r'^\s*(`{3,}|~{3,})', line)
+        if marker:
+            if not fence:
+                fence = marker[1]
+            elif marker[1].startswith(fence) and not line[marker.end():].strip():
+                fence = ''
+        elif not fence:
+            yield i, line
+
+
 def label(value):
     # Only short titles, never Markdown links, HTML, code, assignments or command lines.
     if isinstance(value,str) and re.fullmatch(r'[\w가-힣][\w가-힣 .(),/-]{0,95}',value) and not SENSITIVE.search(value):
@@ -325,8 +339,7 @@ def collect(folder: Path) -> dict[str,list[str]]:
         table = ''
         pending = ''
         generated_end = ''
-        fenced = False
-        for i,line in enumerate(lines,1):
+        for i,line in (markdown_lines(lines) if doc else enumerate(lines,1)):
             if doc:
                 if generated_end:
                     if line.strip()==generated_end:
@@ -336,9 +349,7 @@ def collect(folder: Path) -> dict[str,list[str]]:
                 if marker:
                     generated_end = f'<!-- /maru:{marker[1]} -->'
                     continue
-            if doc and line.lstrip().startswith(('```','~~~')):
-                fenced = not fenced
-            if fenced or len(line)>1024 or not line.strip():
+            if len(line)>1024 or not line.strip():
                 continue
             ref = f'{rel}:{i}'
             if doc or source:

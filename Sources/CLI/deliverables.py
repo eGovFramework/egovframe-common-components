@@ -326,7 +326,7 @@ def execute(folder,action,req,group,root=None):
         return dict(docs=docs)
     require(req['version']==version,'설정 변경 감지 · 새로고침하세요.')
     if action=='adr':
-        return dict(text=knowledge.adr(folder,req['title']))
+        return dict(text=knowledge.adr(folder,req.get('title')))
     parents,updates = (),[]
     settings = True
     if action=='init':
@@ -340,8 +340,11 @@ def execute(folder,action,req,group,root=None):
         require(req['key'] in targets and req['level'] in LEVELS,'산출물 구분 확인 필요')
         cfg['levels'][req['key']] = req['level']
     elif action in ('diff','save'):
-        docs = req['docs']
-        require(0<len(docs)<=len(CATALOG) and len({d['path'] for d in docs})==len(docs),'문서 선택 확인 필요')
+        docs = req.get('docs')
+        require(isinstance(docs,list) and 0<len(docs)<=len(CATALOG)
+                and all(isinstance(d,dict) and isinstance(d.get('path'),str) for d in docs)
+                and len({d['path'] for d in docs})==len(docs),'문서 선택 확인 필요')
+        require(all(isinstance(d.get('body'),str) for d in docs),'문서 본문을 문자열로 입력하세요.')
         changes = []
         for d in docs:
             rel,body = d['path'],d['body']

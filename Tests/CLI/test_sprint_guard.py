@@ -25,6 +25,86 @@ class SprintApproval(unittest.TestCase):
         reply = sprint_guard.main('launch', dict(self.request, token=plan['token']))
         return reply['checkpoint']
 
+    def finish(self, state):
+        sid = self.launch()
+        self.db.record(sid, dict(event='memo', goal=state + ' 목표', summary=state + ' 요약'))
+        self.db.record(sid, dict(event='finish', state=state))
+        return sid
+
+    def checkpoints(self):
+        return sprint_guard.main('checkpoints', self.request)
+
+    def test_replaced_project_sees_only_its_own_checkpoints(self):
+        root = Path(self.project)
+        (root/'original.txt').write_text('original')
+        old = {self.finish(state): state for state in ('completed', 'interrupted')}
+        original = self.checkpoints()
+        self.assertCountEqual([row['id'] for row in original], old)
+        for row in original:
+            self.assertEqual(row['goal'], old[row['id']] + ' 목표')
+            self.assertEqual(row['summary'], old[row['id']] + ' 요약')
+            self.assertEqual(row['files'], ['? original.txt'])
+        moved = root.rename(root.with_name('original'))
+        root.mkdir()
+        self.assertEqual(self.checkpoints(), [])
+        self.git('init', '-b', 'main')
+        self.git('commit', '-m', 'other', '--allow-empty')
+        new = self.finish('completed')
+        self.assertEqual([row['id'] for row in self.checkpoints()], [new])
+        root.rename(root.with_name('replacement'))
+        moved.rename(root)
+        self.assertEqual(self.checkpoints(), original)
+
+    def test_bad_metadata_is_isolated_without_rewriting_history(self):
+        (Path(self.project)/'change.py').touch()
+        self.finish('completed')
+        self.finish('interrupted')
+        original = self.checkpoints()
+        self.assertEqual({row['goal'] for row in original}, {'completed 목표', 'interrupted 목표'})
+        for row in original:
+            sid = row['id']
+            valid = [other for other in original if other['id'] != sid]
+            path = relay.ROOT/sid/'scope.json'
+            scope = relay.read(path)
+            path.unlink()
+            self.assertEqual(self.checkpoints(), valid)
+            for bad in ([], {}, dict(scope, project='elsewhere'), dict(scope, identity=None),
+                        dict(scope, identity=list(map(float, scope['identity'])))):
+                with self.subTest(goal=row['goal'], scope=bad):
+                    relay.store(path, bad)
+                    self.assertEqual(self.checkpoints(), valid)
+            relay.store(path, scope)
+            with self.db._db() as conn:
+                saved = conn.execute('SELECT repo FROM sessions WHERE id=?', (sid,)).fetchone()[0]
+            for bad in (None, '{', '[]', 'null', '{"HEAD":"abc"}', '{"files":null}',
+                        '{"files":"change.py"}', '{"files":["? change.py",42]}', '{"files":["? .env"]}'):
+                with self.subTest(goal=row['goal'], repo=bad):
+                    with self.db._db(True) as conn:
+                        conn.execute('UPDATE sessions SET repo=? WHERE id=?', (bad, sid))
+                    self.assertEqual(self.checkpoints(), valid)
+                    with self.db._db() as conn:
+                        self.assertEqual(conn.execute('SELECT repo FROM sessions WHERE id=?', (sid,)).fetchone()[0], bad)
+            with self.db._db(True) as conn:
+                conn.execute('UPDATE sessions SET repo=? WHERE id=?', (saved, sid))
+            self.assertEqual(self.checkpoints(), original)
+
+    def test_missing_git_snapshot_is_readable_but_redirected_receipts_are_not(self):
+        sid = self.finish('completed')
+        with self.db._db(True) as conn:
+            conn.execute("UPDATE sessions SET repo='{}' WHERE id=?", (sid,))
+        record, = self.checkpoints()
+        self.assertEqual((record['id'], record['files']), (sid, []))
+        folder = relay.ROOT/sid
+        moved = folder.rename(relay.ROOT/'moved')
+        folder.symlink_to(moved)
+        self.assertEqual(self.checkpoints(), [])
+        folder.unlink()
+        moved.rename(folder)
+        path = folder/'scope.json'
+        saved = path.rename(folder/'saved.json')
+        path.symlink_to(saved)
+        self.assertEqual(self.checkpoints(), [])
+
     def test_resume_requires_matching_branch_and_keeps_checkpoint(self):
         sid = self.launch()
         with patch.object(relay.subprocess, 'call', return_value=0):

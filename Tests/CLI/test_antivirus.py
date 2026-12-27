@@ -1,8 +1,10 @@
+from datetime import date
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 import antivirus as av
+import ax_security
 
 
 class ScannerTests(unittest.TestCase):
@@ -14,6 +16,44 @@ class ScannerTests(unittest.TestCase):
                              DB=root/"db", PLIST=root/"agent.plist")
         ctx.start()
         self.addCleanup(ctx.stop)
+        supply = patch.object(ax_security, "ROOT", root/"supply")
+        supply.start()
+        self.addCleanup(supply.stop)
+
+    def test_period_and_recent_scan_results(self):
+        av.REPORTS.mkdir()
+        day = date(2024, 2, 29)
+        titles = ("12개 검사 · 탐지 없음", "탐지 또는 검사 한도 초과 · 상세 보고서 확인",
+                  "검사한 파일 없음", "오류 또는 일부 검사 미완료")
+        for index, title in enumerate(titles):
+            notice = "서명 갱신 실패" if index == 0 else "갱신 완료"
+            (av.REPORTS/f"20240229-{index}.txt").write_text(f"수동 검사\n{title}\n{notice}\n")
+        extra = av.REPORTS/"20240229-extra.txt"
+        for title in (None, "0개 검사 · 탐지 없음", "탐지 여부 확인 불가"):
+            with self.subTest(title=title):
+                if title is not None:
+                    extra.write_text(f"수동 검사\n{title}\n갱신 완료\n")
+                text = ax_security.markdown(ax_security.summary_between(day, day))
+                partial = 1 if title is None else 2
+                self.assertIn("- 탐지 없음 1회 · 대상 없음 1회", text)
+                self.assertIn(f"- 탐지 또는 한도 초과 1회 · 미완료 {partial}회 · 갱신 실패 1회", text)
+                self.assertIn(f"최근 {3+partial}건 · 탐지 없음 1 · 탐지 또는 한도 초과 1", text)
+                self.assertIn(f"대상 없음 1 · 미완료 {partial} · 갱신 실패 1", text)
+
+    def test_period_includes_both_endpoints_but_not_adjacent_reports(self):
+        av.REPORTS.mkdir()
+        for stamp in ("20240227", "20240228", "20240301", "20240302"):
+            title = "1개 검사 · 탐지 없음" if stamp in ("20240228", "20240301") else "검사한 파일 없음"
+            (av.REPORTS/f"{stamp}-scan.txt").write_text(f"수동 검사\n{title}\n갱신 완료\n")
+        start, end = date(2024, 2, 28), date(2024, 3, 1)
+        text = ax_security.markdown(ax_security.summary_between(start, end))
+        self.assertIn("- 탐지 없음 2회 · 대상 없음 0회", text)
+        empty = date(2024, 2, 29)
+        text = ax_security.markdown(ax_security.summary_between(empty, empty))
+        self.assertIn("- 탐지 없음 0회 · 대상 없음 0회", text)
+        self.assertIn("- 탐지 또는 한도 초과 0회 · 미완료 0회 · 갱신 실패 0회", text)
+        self.assertIn("최근 4건 · 탐지 없음 2", text)
+        self.assertIn("대상 없음 2 · 미완료 0 · 갱신 실패 0", text)
 
     def test_summary(self):
         self.assertIn("없음", av.summary(0, "Scanned files: 0\nInfected files: 0"))

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -258,7 +259,7 @@ def _inspect_module(module,relative,active,digest,developer_dir,selected_swift,i
             stat = target.stat()
             digest.update(os.fsencode(target)+f':{stat.st_ino}:{stat.st_mtime_ns}'.encode())
         commands.append(dict(kind=kind,source=path(source),argv=args,
-                             command=' '.join(args),available=available))
+                             command=shlex.join(args),available=available))
 
     pins = {}
     def pin(key,name,value,line=1):
@@ -541,10 +542,16 @@ def _inspect_module(module,relative,active,digest,developer_dir,selected_swift,i
         python = '.venv/bin/python' if venv else 'python3'
         if '[build-system]' in read('pyproject.toml'):
             command('빌드','pyproject.toml',python,'-m','build')
+        # -B prevents writes only. Redirect reads too: timestamp .pyc files can
+        # still match a same-size edit even after a fresh approval.
+        test_python = (python,'-B','-X','pycache_prefix='+os.devnull)
         if first('pytest.ini') or 'pytest' in python_text:
-            command('테스트',first('pytest.ini') or py,python,'-m','pytest')
-        elif py_root and directory(folder,'tests') or suffix('_test.py') or any(n.startswith('test_') and n.endswith('.py') for n in files):
-            command('테스트',py,python,'-m','unittest','discover',*(['-s','tests'] if directory(folder,'tests') else []))
+            command('테스트',first('pytest.ini') or py,*test_python,'-m','pytest')
+        elif (py_root and directory(folder,'tests')) or module.python_test:
+            runner = str(Path(__file__).resolve().with_name('project_unittest.py'))
+            source = py_root if py_root and read(py_root) else module.python_test
+            if source:
+                command('테스트',source,*test_python,runner)
 
     swift_root = first('Package.swift','Package.resolved') or (nested('.swift') if '/' not in nested('.swift') else '')
     swift = swift_root or nested('.swift')

@@ -1,9 +1,11 @@
 import io
+import json
+import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from pathlib import Path
 
 import doc_export
@@ -18,6 +20,72 @@ class AgencyTests(unittest.TestCase):
             for key, value in (extras or {}).items():
                 package.writestr(key, value)
         return stream.getvalue()
+
+    def run_form(self, data, ext, **fields):
+        script = Path(__file__).resolve().parents[2] / 'Sources/CLI/AgencyDocuments.py'
+        request = dict(data=b64encode(data).decode(), ext=ext, **fields)
+        with tempfile.TemporaryDirectory() as home:
+            result = subprocess.run(['/usr/bin/python3', '-I', '-B', script], cwd=home,
+                                    env={'HOME': home, 'TMPDIR': home, 'PATH': '/usr/bin:/bin'},
+                                    input=json.dumps(request, ensure_ascii=False), text=True,
+                                    capture_output=True, timeout=10)
+            self.assertEqual(list(Path(home).iterdir()), [])
+            return result
+
+    def hwpx_form(self):
+        text = '수신: {{기관}}'
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / '양식.hwpx'
+            doc_export.hwpx(path, doc_export.printable(doc_export.parse(text)), text)
+            return path.read_bytes()
+
+    def test_cli_analyzes_without_values_and_fills_unicode_hwpx(self):
+        data = self.hwpx_form()
+        analysis = self.run_form(data, 'hwpx')
+        self.assertEqual(analysis.returncode, 0, analysis.stderr)
+        form = json.loads(analysis.stdout)
+        self.assertEqual(form['names'], ['기관'])
+        self.assertEqual(form['slots'][0]['original'], '{{기관}}')
+        self.assertEqual((form['checked'], form['data']), (0, ''))
+
+        value = '한글 & 研究所 <École>'
+        filled = self.run_form(data, 'hwpx', values={'기관': value})
+        self.assertEqual(filled.returncode, 0, filled.stderr)
+        result = json.loads(filled.stdout)
+        self.assertEqual(result['slots'], form['slots'])
+        with zipfile.ZipFile(io.BytesIO(b64decode(result['data']))) as output:
+            self.assertEqual(result['checked'], len(output.namelist()))
+            body = ET.fromstring(output.read('Contents/section0.xml'))
+            self.assertIn('수신: ' + value, ''.join(body.itertext()))
+            self.assertEqual(output.read('Preview/PrvText.txt').decode(), '수신: ' + value)
+
+    def test_cli_rejects_invalid_fill_inputs_without_disclosing_details(self):
+        hwpx = self.hwpx_form()
+        text = '{{기관}}'.encode()
+        docx = self.package('word/document.xml', '<t>{{기관}}</t>')
+        xlsx = self.package('xl/sharedStrings.xml', '<t>{{기관}}</t>', {'xl/workbook.xml': '<workbook/>'})
+        split = self.package('Contents/section0.xml', '<p><run><t>{{기</t></run><run><t>관}}</t></run></p>')
+        mapping = '양식 입력값은 필드 이름과 값을 짝지은 객체로 보내세요.'
+        strings = '양식의 필드 이름과 입력값은 모두 문자열로 입력하세요.'
+        required = '양식의 모든 필수 항목에 값을 입력하세요.'
+        for ext, data, values, message in [
+            ('hwpx', hwpx, {'기관': None}, strings),
+            ('hwpx', hwpx, None, mapping),
+            ('txt', text, ['기관'], mapping),
+            ('md', text, '비공개', mapping),
+            ('txt', text, {'기관': False}, strings),
+            ('md', text, {'기관': {'내용': '비공개'}}, strings),
+            ('docx', docx, {'기관': ['비공개']}, strings),
+            ('xlsx', xlsx, {'기관': 123}, strings),
+            ('hwpx', hwpx, {}, required),
+            ('txt', text, {'기관': ' \t'}, required),
+            ('hwpx', split, {'기관': '기관명'}, '한 글자 영역 안에 {{필드명}}을 넣으세요. 분할된 필드는 지원하지 않습니다.'),
+        ]:
+            with self.subTest(ext=ext, values=values):
+                result = self.run_form(data, ext, values=values)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(result.stderr.strip(), message)
 
     def test_only_named_runs_change(self):
         for ext, path in [('hwpx', 'Contents/section0.xml'), ('docx', 'word/document.xml'), ('xlsx', 'xl/sharedStrings.xml')]:
@@ -114,9 +182,10 @@ class AgencyTests(unittest.TestCase):
             with self.subTest(restriction=restriction):
                 data = self.package('Contents/section0.xml',
                                     '<r><t>{{이름}}</t><tbl><tr><tc ' + restriction + '><t>고정</t></tc></tr></tbl></r>')
-                for values in [None, {'이름': '홍길동'}]:
-                    with self.assertRaises(ValueError):
-                        render(data, 'hwpx', values)
+                with self.assertRaises(ValueError):
+                    render(data, 'hwpx')
+                with self.assertRaises(ValueError):
+                    render(data, 'hwpx', {'이름': '홍길동'})
 
     def test_hwpx_preview_before_body_keeps_field_order_and_plain_text(self):
         preview = 'Preview/PrvText.txt'

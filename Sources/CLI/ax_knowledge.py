@@ -8,6 +8,7 @@ import re
 import tempfile
 import xml.etree.ElementTree as ET
 import ax_fleet
+from doc_evidence import markdown_lines
 import network
 import ops
 import portfolio
@@ -53,12 +54,8 @@ def documents(folder):
 
 def matching_lines(folder,words):
     for path,text in documents(folder):
-        fenced = False
-        for idx,line in enumerate(text.splitlines(),1):
-            if line.strip().startswith(("```","~~~")):
-                fenced = not fenced
-                continue
-            if fenced or SENSITIVE.search(line):
+        for idx,line in markdown_lines(text.splitlines()):
+            if SENSITIVE.search(line):
                 continue
             folded = line.casefold()
             hits = sum(term in folded for term in words)
@@ -85,6 +82,7 @@ def brain(folder):
 
 
 def adr(folder,title):
+    require(isinstance(title,str),"ADR 제목을 문자열로 입력하세요.")
     title = title.strip()
     require(title and len(title)<=100 and all(c.isprintable() for c in title) and not SENSITIVE.search(title),"ADR 제목을 확인하세요.")
     dest = folder/"docs/adr"
@@ -100,7 +98,7 @@ def evidence(folder):
     docs = list(documents(folder))
     reqs,tests,apis,tables,programs = [],[],[],[],[]
     for path,text in docs:
-        for i,line in enumerate(text.splitlines(),1):
+        for i,line in markdown_lines(text.splitlines()):
             if SENSITIVE.search(line):
                 continue
             for req in re.findall(r"\b(?:REQ|SFR|NFR|FUN)-[0-9]{1,6}\b",line):

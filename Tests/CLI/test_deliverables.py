@@ -213,6 +213,37 @@ class Documents(unittest.TestCase):
             self.call('level',key='readme',level='선택',version='missing')
         self.assertFalse((self.root/'deliverables.json').exists())
 
+    def test_invalid_title_and_body_are_rejected_before_writing(self):
+        readme = self.call('read',path='README.md')['docs'][0]
+        for value in (None,False,12,[],{}):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError,'ADR 제목'):
+                    self.call('adr',version='missing',title=value)
+                for action in ('diff','save'):
+                    with self.assertRaisesRegex(ValueError,'문서 본문'):
+                        self.call(action,version='missing',docs=[dict(readme,body=value)],state='작성 중')
+        self.assertFalse((self.project/'docs').exists())
+        self.assertEqual(self.readme.read_text(),readme['body'])
+        diff = self.call('diff',version='missing',docs=[dict(readme,body='수정한 본문')],state='작성 중')
+        self.assertIn('+수정한 본문',diff['text'])
+
+    def test_fenced_examples_are_not_evidence_or_search_results(self):
+        self.readme.write_text('REQ-12 시작\n````md\n```\nREQ-99 예제\n~~~\n````\n'
+                               'SFR-22 실제\n~~~text\nNFR-23 예제\n~~~~\nFUN-24 실제\n')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d.knowledge,'ROOT',Path(tmp)):
+            folder = Path(d.knowledge.export(self.project))
+            definition = (folder/'01 요구사항 정의서.md').read_text()
+            trace = (folder/'02 요구사항 추적표.md').read_text()
+        preview = self.call('preview',keys=['requirements'])['docs'][0]['body']
+        for text in (definition,trace,preview):
+            for number,line in [('REQ-12',1),('SFR-22',7),('FUN-24',11)]:
+                self.assertIn(number,text)
+                self.assertIn(f'README.md:{line}',text)
+            for example in ('REQ-99','NFR-23'):
+                self.assertNotIn(example,text)
+        self.assertEqual(self.call('search',question='예제')['text'],'검색 결과 없음')
+        self.assertIn('README.md:11',self.call('search',question='실제')['text'])
+
     def test_adr_and_export(self):
         result = self.call('adr',title='큐 도입',version='missing')
         self.assertIn('큐 도입',Path(result['text']).read_text())

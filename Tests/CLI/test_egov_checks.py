@@ -2,11 +2,33 @@ import hashlib
 from io import BytesIO
 import unittest
 from pathlib import Path
+from struct import pack
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
+import baseline
 import egov_checks as egov
+import environment_choices
+
+
+SQL_SESSION = 'org/apache/ibatis/session/SqlSession'
+
+
+def class_file(name, source=b'Sample.java'):
+    """Java 8 interface with one abstract method and a SourceFile attribute."""
+    def utf8(value):
+        return pack('>BH', 1, len(value)) + value
+
+    return b''.join((
+        pack('>IHHH', 0xcafebabe, 0, 52, 9),
+        pack('>BH', 7, 2), utf8(name.encode()),
+        pack('>BH', 7, 4), utf8(b'java/lang/Object'),
+        utf8(b'close'), utf8(b'()V'), utf8(b'SourceFile'), utf8(source),
+        pack('>6H', 0x0601, 1, 3, 0, 0, 1),  # this, super, no interfaces/fields, one method
+        pack('>4H', 0x0401, 5, 6, 0),
+        pack('>HHIH', 1, 7, 2, 8),
+    ))
 
 
 class MyBatisPreparation(unittest.TestCase):
@@ -16,8 +38,8 @@ class MyBatisPreparation(unittest.TestCase):
         self.home = Path(sandbox.name)
         self.target = self.home/'.m2/repository/org/mybatis/mybatis/3.5.19/mybatis-3.5.19.jar'
         jar = BytesIO()
-        with ZipFile(jar, 'w') as archive:
-            archive.writestr('org/apache/ibatis/session/SqlSession.class', b'fixture')
+        with ZipFile(jar, 'w', ZIP_DEFLATED) as archive:
+            archive.writestr(SQL_SESSION+'.class', class_file(SQL_SESSION))
         self.data = jar.getvalue()
         env = patch.multiple(egov, HOME=self.home, _MYBATIS_BYTES=len(self.data),
                              _MYBATIS_SHA256=hashlib.sha256(self.data).hexdigest())
@@ -63,6 +85,18 @@ class MyBatisPreparation(unittest.TestCase):
                 egov.prepare_mybatis(token)
             self.assertFalse(self.target.exists())
 
+    def test_invalid_class_is_not_published_even_when_download_digest_matches(self):
+        jar = BytesIO()
+        with ZipFile(jar, 'w') as archive:
+            archive.writestr(SQL_SESSION+'.class', b'')
+        data = jar.getvalue()
+        self.response.read.return_value = data
+        with patch.multiple(egov, _MYBATIS_BYTES=len(data), _MYBATIS_SHA256=hashlib.sha256(data).hexdigest()):
+            token = egov.prepare_mybatis()['token']
+            with self.assertRaisesRegex(ValueError, '필수 클래스'):
+                egov.prepare_mybatis(token)
+        self.assertEqual(list(self.target.parent.iterdir()), [])
+
     def test_redirected_or_changed_cache_invalidates_confirmation(self):
         token = egov.prepare_mybatis()['token']
         cache = self.home/'.m2'
@@ -97,7 +131,7 @@ class EgovChecks(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         paths = patch.multiple(egov, HOME=self.root, BREW=self.root/'brew', SYSTEM={'log': self.root/'bin/log'})
         paths.start()
         self.addCleanup(paths.stop)
@@ -108,11 +142,59 @@ class EgovChecks(unittest.TestCase):
         path.touch()
         path.chmod(0o700)
 
-    def jar(self, artifact, version, suffix='.jar', entry='org/springframework/web/servlet/DispatcherServlet'):
+    def jar(self, artifact, version, suffix='.jar', entry='org/springframework/web/servlet/DispatcherServlet',
+            data=None, compression=ZIP_STORED):
         directory = self.root/'.m2/repository'/artifact/version
         directory.mkdir(parents=True, exist_ok=True)
-        with ZipFile(directory/f'{Path(artifact).name}-{version}{suffix}', 'w') as jar:
-            jar.writestr(entry+'.class', b'cached')
+        path = directory/f'{Path(artifact).name}-{version}{suffix}'
+        with ZipFile(path, 'w', compression) as jar:
+            jar.writestr(entry+'.class', class_file(entry) if data is None else data)
+        return path
+
+    def test_empty_sql_session_is_unconfirmed_in_both_baseline_views(self):
+        self.jar('org/mybatis/mybatis', '3.5.18', entry=SQL_SESSION, data=b'')
+        jars = baseline.main(['si', 'jars'])
+        row = next(row for row in jars if row['label'] == 'MyBatis')
+        self.assertEqual((row['filename'], row['state']), ('mybatis-3.5.18.jar', 'unknown'))
+        self.assertIn('필수 클래스 확인 불가', row['detail'])
+
+        policies = Path(__file__).resolve().parents[2]/'Resources/Policies'
+        local = dict(profile='si', revision='local', rows=[])
+        with patch.object(baseline.w, 'BASE', policies), patch.object(baseline, 'policy_root', return_value=None), \
+             patch.object(baseline, 'local_report', return_value=(local, {'java': '17'})), \
+             patch.object(baseline, 'EXPORTS', self.root/'reports'), \
+             patch.object(environment_choices, 'ROOT', self.root/'environment'), \
+             patch.object(egov.runtime, '_query', return_value=''):
+            report = baseline.main(['si'])
+        summary = next(row for row in report['rows'] if row['id'] == 'mybatis')
+        self.assertEqual(summary['state'], 'unknown')
+        self.assertIn('바이너리 확인 불가', summary['detail'])
+
+    def test_invalid_or_truncated_class_never_certifies_a_release(self):
+        valid = class_file(SQL_SESSION)
+        for case, payload in [('random', b'x'*len(valid)), ('fake header', valid[:10]+bytes(len(valid)-10)),
+                              ('wrong class', class_file('other/SqlSession')), ('truncated pool', valid[:25]),
+                              ('truncated method', valid[:-14]), ('truncated attribute', valid[:-1])]:
+            with self.subTest(case=case):
+                self.jar('org/mybatis/mybatis', '3.5.18', entry=SQL_SESSION, data=payload)
+                self.assertEqual(egov.inspect(['mybatis'], {})['mybatis'][0], 'unknown')
+
+    def test_bad_crc_cannot_hide_behind_a_structurally_valid_class(self):
+        path = self.jar('org/mybatis/mybatis', '3.5.18', entry=SQL_SESSION)
+        path.write_bytes(path.read_bytes().replace(b'Sample.java', b'Broken.java'))
+        self.assertEqual(egov.inspect(['mybatis'], {})['mybatis'][0], 'unknown')
+
+    def test_bounded_deflated_class_and_compatible_summary(self):
+        valid = class_file(SQL_SESSION)
+        self.jar('org/mybatis/mybatis', '3.5.18', entry=SQL_SESSION, data=valid, compression=ZIP_DEFLATED)
+        self.jar('org/mybatis/mybatis', '3.5.19', entry=SQL_SESSION,
+                 data=class_file(SQL_SESSION, b'Samples.java'), compression=ZIP_DEFLATED)
+        with patch.object(egov, '_CLASS_LIMIT', len(valid)):
+            rows = [r for r in baseline.main(['si', 'jars']) if r['label'] == 'MyBatis']
+            self.assertEqual({r['version']: r['state'] for r in rows}, {'3.5.18': 'ready', '3.5.19': 'unknown'})
+            state, detail = egov.inspect(['mybatis'], {})['mybatis']
+            self.assertEqual(state, 'ready')
+            self.assertIn('3.5.18', detail)
 
     def test_home_java_is_not_the_ide_configuration(self):
         for version, ide, runtime in [('temurin-21.0.8+9', 'ready', 'ready'),
@@ -149,7 +231,7 @@ class EgovChecks(unittest.TestCase):
         self.assertEqual(egov.inspect(['spring-mvc'], None)['spring-mvc'][0], 'different')
         self.jar(artifact, '6.2.0')
         self.jar('org/egovframe/rte/egovframe-rte-psl-dataaccess', '5.0.0', entry='org/egovframe/rte/psl/dataaccess/EgovAbstractMapper')
-        self.jar('org/mybatis/mybatis', '3.5.19', entry='org/apache/ibatis/session/SqlSession')
+        self.jar('org/mybatis/mybatis', '3.5.19', entry=SQL_SESSION)
         self.jar('org/junit/jupiter/junit-jupiter-api', '5.11.1')
         for state, detail in egov.inspect(['spring-mvc', 'rte', 'mybatis', 'junit'], None).values():
             self.assertEqual(state, 'ready')
@@ -183,13 +265,15 @@ class EgovChecks(unittest.TestCase):
         base = 'org/egovframe/rte/'
         entry = base+'ptl/mvc/EgovController'
         self.jar(base+'egovframe-rte-ptl-mvc', '5.0.2', entry=entry)
+        self.jar(base+'egovframe-rte-ptl-mvc', '5.0.3', entry=entry, data=b'')
         self.jar(base+'org.egovframe.rte.ptl.mvc', '4.3.0', entry=entry)
         self.jar(base+'egovframe-rte-fdl-cmmn', '5.0.2', entry=entry)
         self.jar(base+'egovframe-rte-private-name', '5.0.2', entry=entry)
-        self.jar('org/mybatis/mybatis', '3.0-private-name', entry='org/apache/ibatis/session/SqlSession')
+        self.jar('org/mybatis/mybatis', '3.0-private-name', entry=SQL_SESSION)
         rows = egov.jar_inventory()
         self.assertEqual({row['filename']: row['state'] for row in rows if row['filename']},
                          {'egovframe-rte-ptl-mvc-5.0.2.jar': 'ready',
+                          'egovframe-rte-ptl-mvc-5.0.3.jar': 'unknown',
                           'org.egovframe.rte.ptl.mvc-4.3.0.jar': 'different',
                           'egovframe-rte-fdl-cmmn-5.0.2.jar': 'unknown'})
         self.assertNotIn('private-name', str(rows))

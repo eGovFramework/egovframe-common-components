@@ -19,6 +19,7 @@ from doc_evidence import SENSITIVE, label
 LIMIT = 8 * 1024 * 1024
 FIELD = re.compile(r'\{\{([\w .가-힣-]{1,64})\}\}')
 UNSUPPORTED = '안전하게 채울 수 없는 서식입니다. 원본을 유지하고 외부 편집기에서 검토하세요.'
+_ANALYZE = object()
 
 
 def changes(project, base, target, scope=''):
@@ -146,9 +147,15 @@ def impact(raw, git, before, after):
     return rows
 
 
-def render(data, ext, values=None):
+def render(data, ext, values=_ANALYZE):
     if not 0 < len(data) <= LIMIT:
         raise ValueError(UNSUPPORTED)
+    if values is _ANALYZE:
+        values = None
+    elif not isinstance(values, dict):
+        raise ValueError('양식 입력값은 필드 이름과 값을 짝지은 객체로 보내세요.')
+    elif any(not isinstance(key, str) or not isinstance(value, str) for key, value in values.items()):
+        raise ValueError('양식의 필드 이름과 입력값은 모두 문자열로 입력하세요.')
     names, slots = [], []
     preview_names = set()
     checked = 0
@@ -174,8 +181,10 @@ def render(data, ext, values=None):
             if values is None:
                 return match[0]
             value = values.get(key, '')
-            if not value.strip() or '{{' in value or '}}' in value or (ext == 'xlsx' and value.lstrip().startswith(('=', '+', '-', '@'))):
-                raise ValueError('필수 입력값과 수식으로 해석될 수 있는 값을 확인하세요.')
+            if not value.strip():
+                raise ValueError('양식의 모든 필수 항목에 값을 입력하세요.')
+            if '{{' in value or '}}' in value or (ext == 'xlsx' and value.lstrip().startswith(('=', '+', '-', '@'))):
+                raise ValueError('필드 표시나 수식으로 해석될 수 있는 값을 확인하세요.')
             if xml:
                 value = escape(value).replace('\r', '&#13;')
             remaining -= len(value.encode(preview_encoding or 'utf-8'))
@@ -415,7 +424,7 @@ if __name__ == '__main__':
         if 'project' in request:
             reply = changes(**request)
         else:
-            reply = render(base64.b64decode(request['data'], validate=True), request['ext'], request.get('values'))
+            reply = render(base64.b64decode(request['data'], validate=True), request['ext'], request.get('values', _ANALYZE))
         print(json.dumps(reply, ensure_ascii=False))
     except (UnicodeError, ET.ParseError, zipfile.BadZipFile, RuntimeError, OSError):
         sys.exit(UNSUPPORTED)
