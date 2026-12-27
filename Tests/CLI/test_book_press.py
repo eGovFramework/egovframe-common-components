@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unicodedata
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 
 
@@ -24,6 +25,73 @@ class BookPressTests(unittest.TestCase):
         self.book = dict(title='비 & 바람', author='마루', language='ko', fixed=False, edition='초판', rights='자작',
                          category='자연', summary='여행', ebookID='urn:uuid:87c11655-591d-43b5-b689-f9edb266420a',
                          chapters=[dict(title='먼저', sections=[self.first]), dict(title='다음', sections=[self.second])], refs=[self.note])
+
+    def assert_publication_blocked(self, message, **options):
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT), folder], text=True,
+                                    input=json.dumps(dict(book=self.book, cover=PNG, **options)), capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(message, result.stderr)
+            self.assertEqual(result.stdout, '')
+            self.assertEqual(list(Path(folder).iterdir()), [])
+            return result.stderr
+
+    def test_only_explicit_boolean_grants_when_rights_are_supplied(self):
+        for obj in (self.first, self.note):
+            for value in (False, 'false', 'true', 1, None):
+                obj['allowed'] = value
+                with self.subTest(key=obj['key'], value=value):
+                    if value in (False, 'false'):
+                        self.assert_publication_blocked('재출판')
+                    else:
+                        with self.assertRaisesRegex(press.ProofError, '재출판'):
+                            press.compile_book(self.book, PNG)
+            obj['allowed'] = True
+
+    def test_rendered_paragraphs_and_decoded_links_cannot_disclose_memos(self):
+        self.first['memo'] = '교정\n비밀'
+        prefix = unicodedata.normalize('NFD', '교정')
+        self.second['body'] = prefix+'\u2028비밀'
+        self.assert_publication_blocked('비공개 메모')
+        self.first['memo'] = ''
+        self.second['body'] = prefix+' & [^rain]\u2029비밀'
+        # The sanitized macOS draft carries comparison terms separately on stdin.
+        error = self.assert_publication_blocked('비공개 메모', privateTerms=['교정 & [각주 1]\r\n비밀'])
+        self.assertNotIn('비밀', error)
+        self.assert_publication_blocked('비공개 메모', privateTerms=['직접 작성 본문 1로 돌아가기'])
+
+    def test_print_caption_and_table_are_checked_in_rendered_order(self):
+        self.first['memo'] = '측정값\r\n지역|횟수'
+        self.first['body'] = '[@rain]'
+        self.second['body'] = '공개'
+        self.note.update(kind='표', text='측정값', value='지역|횟수\n서울|1')
+        with self.assertRaisesRegex(press.ProofError, '비공개 메모'):
+            press.compile_book(self.book, PNG)
+
+    def test_published_unicode_paragraphs_and_accented_links_preserve_manuscript(self):
+        accent = unicodedata.normalize('NFD', 'café')
+        self.note['key'] = 'café'
+        self.first['memo'] = '교정\n비밀'
+        self.first['body'] = '다시 [^café]'
+        prefix = unicodedata.normalize('NFD', '교정')
+        body = f'{prefix} & [^{accent}]\u2028공개\u2029문장\r\n끝'
+        self.second['body'] = body
+        expected = [prefix+' & [각주 1]', '공개', '문장', '끝']
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT), folder], text=True,
+                                    input=json.dumps(dict(book=self.book, cover=PNG)), capture_output=True, check=True)
+            self.assertEqual([b['text'] for b in json.loads(result.stdout)['blocks'] if b['kind'] == 'body'][-4:], expected)
+            with zipfile.ZipFile(Path(folder)/'book.epub') as archive:
+                root = ET.fromstring(archive.read('EPUB/c2s1.xhtml'))
+                self.assertEqual([''.join(p.itertext()) for p in root.findall('.//{*}p')], expected)
+                self.assertIn('c2s1.xhtml#back', archive.read('EPUB/notes.xhtml').decode())
+        self.note['key'] = accent
+        files, _ = press.compile_book(self.book, PNG)
+        self.assertIn('c1s1.xhtml#back', files['notes.xhtml'])
+        self.assertEqual(self.second['body'], body)
+        self.book['refs'].append(dict(self.note, key='café'))
+        with self.assertRaisesRegex(press.ProofError, '중복.*참조 키'):
+            press.compile_book(self.book, PNG)
 
     def test_reordered_toc_cross_references_and_multiple_backlinks(self):
         self.book['chapters'].reverse()
@@ -46,12 +114,7 @@ class BookPressTests(unittest.TestCase):
         decomposed = unicodedata.normalize('NFD', memo)
         self.first['memo'] = memo
         self.second['body'] = '본문 '+decomposed
-        with tempfile.TemporaryDirectory() as folder:
-            result = subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT), folder], text=True,
-                                    input=json.dumps(dict(book=self.book, cover=PNG)), capture_output=True)
-            self.assertEqual(result.returncode, 1)
-            self.assertIn('비공개 메모', result.stderr)
-            self.assertFalse((Path(folder)/'book.epub').exists())
+        self.assert_publication_blocked('비공개 메모')
         self.first['memo'] = decomposed
         self.second['body'] = unicodedata.normalize('NFD', '일반 본문')
         for obj, key, text in [(self.book, 'summary', memo), (self.note, 'source', memo),
@@ -67,9 +130,9 @@ class BookPressTests(unittest.TestCase):
     def test_multiline_memo_and_fullwidth_marker_in_every_public_surface(self):
         for obj, key in [(self.second, 'body'), (self.book, 'preview'), (self.note, 'source')]:
             previous = obj.get(key, '')
-            for memo_break in ('\n', '\r\n', '\r'):
+            for memo_break in ('\n', '\r\n', '\r', '\u2028', '\u2029'):
                 self.first['memo'] = '  교정'+memo_break+'메모  '
-                for public_break in ('\n', '\r\n', '\r'):
+                for public_break in ('\n', '\r\n', '\r', '\u2028', '\u2029', '\x85'):
                     obj[key] = '앞 '+unicodedata.normalize('NFD', '교정'+public_break+'메모')+' 뒤'
                     with self.subTest(key=key, memo=memo_break, public=public_break), self.assertRaisesRegex(press.ProofError, '비공개'):
                         press.compile_book(self.book, PNG)
@@ -130,7 +193,7 @@ class BookPressTests(unittest.TestCase):
         self.assertEqual([b['key'] for b in blocks if b['kind']=='image'], [key])
 
     def test_broken_private_and_unauthorized_material(self):
-        for text in ['[^missing]', '[@rain]', '[^rain', '[private] 평가', '![그림](photo.png)']:
+        for text in ['[^missing]', '[@rain]', '[^rain', '[^rain!]', '[private] 평가', '![그림](photo.png)']:
             self.first['body'] = text
             with self.subTest(text=text), self.assertRaises(press.ProofError):
                 press.compile_book(self.book, PNG)

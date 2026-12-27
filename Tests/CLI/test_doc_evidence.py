@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -70,6 +71,14 @@ class Evidence(unittest.TestCase):
         self.assertEqual(result['requirements'][0],'REQ-101 확인 · README.md:1')
         self.assertIn('REQ-101 · 정의 README.md:1 · 소스 src/App.py:1 · 시험 tests/test_app.py:1',result['trace'])
         self.assertIn('FUN-105 · 정의 README.md:4 · 소스 src/App.py:2 · 시험 tests/test_app.py:2',result['trace'])
+
+    def test_decomposed_particles_in_definitions_sources_and_tests(self):
+        self.put('README.md',unicodedata.normalize('NFD','REQ-124를 검토\nREQ-125도구 REQ-126은A\n'))
+        self.put('src/App.py','# REQ-124에'+unicodedata.normalize('NFD','서 처리'))
+        self.put('tests/test_app.py',unicodedata.normalize('NFD','# REQ-124입니다.'))
+        result = docs.collect(self.folder)
+        self.assertEqual(result['requirements'],['REQ-124 '+unicodedata.normalize('NFD','검토')+' · README.md:1'])
+        self.assertEqual(result['trace'],['REQ-124 · 정의 README.md:1 · 소스 src/App.py:1 · 시험 tests/test_app.py:1'])
 
     def test_html_examples_do_not_interrupt_real_markers_or_citations(self):
         self.put('README.md','설명 `REQ-10 실제\n<script>\n` REQ-11 예시\n</script>\n'

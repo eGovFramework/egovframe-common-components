@@ -10,6 +10,7 @@ import sqlite3
 import stat
 import subprocess
 import time
+import unicodedata
 
 from relay_usage import ALIASES, PROVIDERS
 
@@ -85,15 +86,22 @@ GOALS = ('보안·권한 점검', '오류 수정', '변경 사항 검토', '동�
 SOURCE = re.compile(r'(?:[\w-]{1,32}/){0,8}[\w-]{1,48}\.(?:swift|py|ts|tsx|js|jsx|rs|go|java|c|cpp|h|sh|css|html)')
 
 # Discard a suspected secret's entire field, not just a potentially incomplete match.
-PRIVATE = re.compile(
-    r'(?i)-----BEGIN|://|@|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|AIza|eyJ)|'
+CREDENTIAL = (
+    r'-----BEGIN|://|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|AIza|eyJ)|'
     r'password|passwd|passphrase|bearer|authorization|cookie|secret|credential|private[ _-]?key|'
-    r'api[ _-]?key|\btoken\b|(?:access|refresh|auth)[ _-]?token|비밀|암호|인증키|토큰\s*[:=]|'
-    r'[a-z0-9_+-]{28,}|[a-z_][\w.-]*\s*=|<think|<reasoning')
+    r'api[ _-]?key|비밀|암호|인증키|(?:token|토큰)["\']?\s*[:=]')
+PRIVATE = re.compile(CREDENTIAL + r'|@|\btoken\b|(?:access|refresh|auth)[ _-]?token|'
+                     r'[a-z0-9_+-]{28,}|[a-z_][\w.-]*\s*=|<think|<reasoning', re.I)
+
+
+def contains_private(text, pattern=PRIVATE):
+    # Compare compatibility forms (including full-width separators), never rewrite safe text.
+    normalized = unicodedata.normalize('NFKC', text)
+    return pattern.search(normalized) is not None or (normalized != text and pattern.search(text) is not None)
 
 
 def _text(value):
-    if not isinstance(value, str) or len(value) > 2000 or PRIVATE.search(value):
+    if not isinstance(value, str) or len(value) > 2000 or contains_private(value):
         return ''
     return ' '.join(value.split())[:320]
 
@@ -208,11 +216,21 @@ def _usage(event):
                              (event.get('role') == 'review' and event.get('done') is True)))
 
 
+def _redact_notes(row):
+    # Old journals predate the current filter. Check each field before choosing a fallback.
+    result = dict(row)
+    for key in ('memoGoal', 'memoSummary', 'goal', 'summary'):
+        value = result[key]
+        if isinstance(value, str) and value and contains_private(value):
+            result[key] = ''
+    return result
+
+
 def _session(db, sid):
     row = db.execute('SELECT * FROM sessions WHERE id=?', (sid,)).fetchone()
     if row is None:
         raise ValueError('작업 기록을 찾을 수 없습니다.')
-    return dict(row)
+    return _redact_notes(row)
 
 
 def _public(row):
@@ -308,11 +326,18 @@ class Journal:
     def sessions(self):
         with self._db() as db:
             db.text_factory = _display_text
-            return [dict(row) for row in db.execute('''SELECT id,project,updated,
-                coalesce(nullif(memoSummary,''),nullif(memoGoal,''),nullif(summary,''),goal)
-                AS summary,state,provider FROM sessions
-                WHERE checkpoint=1 ORDER BY updated DESC''')
-                if _valid_row(row, ('id','project','summary','state','provider'), ('updated',))]
+            rows = db.execute('''SELECT id,project,updated,memoSummary,memoGoal,summary,goal,state,provider
+                FROM sessions WHERE checkpoint=1 ORDER BY updated DESC''')
+            result = []
+            for row in rows:
+                if not _valid_row(row, ('id','project','memoSummary','memoGoal','summary','goal','state','provider'),
+                                  ('updated',)):
+                    continue
+                item = _redact_notes(row)
+                summary, goal, fallback = item.pop('memoSummary'), item.pop('memoGoal'), item.pop('goal')
+                item['summary'] = summary or goal or item['summary'] or fallback
+                result.append(item)
+            return result
 
     def check_result(self, event):
         """A final stop cannot upgrade a refusal, missing child or lost receipt."""

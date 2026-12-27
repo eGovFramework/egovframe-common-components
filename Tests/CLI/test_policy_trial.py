@@ -69,6 +69,18 @@ class PolicyTrialTests(unittest.TestCase):
         self.call('confirm', confirmed=True)
         self.assertFalse(self.call('restore')['canRestore'])
 
+    def test_mapped_deny_cannot_be_bypassed_by_default_allow_or_confirmation(self):
+        rule = dict(countries='', defaultDeny=False, deny='::ffff:8.8.8.8/128', seconds=30)
+        self.call('deploy', rejected=True, permit='8.8.8.0/24', until=2**40, **rule)
+        pending = self.call('deploy', **rule)
+        for address in ('::ffff:8.8.8.8', '8.8.8.8'):
+            with self.subTest(address=address):
+                self.assertTrue(self.call('evaluate', address=address)['decision'].startswith('차단'))
+                self.call('confirm', address=address, confirmed=True, rejected=True)
+                self.assertEqual(pending, self.call('status'))
+        self.call('restore')
+        self.assertTrue(self.call('evaluate')['decision'].startswith('허용'))
+
     def test_invalid_deployment_input_does_not_create_a_policy_or_incident(self):
         for field in ('address', 'permit', 'until', 'defaultDeny'):
             with self.subTest(field=field):

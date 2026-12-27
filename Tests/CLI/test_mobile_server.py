@@ -256,6 +256,24 @@ class MobileTests(unittest.TestCase):
             self.assertNotIn('tasks',denied)
         self.assertEqual(spaces.command(['mobile','list'])['receipts'], [])
 
+    def test_malformed_mobile_rows_refuse_listing_and_updates_without_replacing_file(self):
+        file = self.root/'ledger'/'mobile.json'
+        state = mobile_resume.relay.read(file)
+        device = state['devices'][self.device_id]
+        receipt = dict(device=self.device_id, task='task', action='prompt', status='sent', at=1, project='', agent='')
+        for section, row in (('devices', {}), ('devices', dict(device, expires='now')),
+                             ('devices', dict(device, scope='other')), ('receipts', dict(action='prompt',status='sent')),
+                             ('receipts', dict(receipt, task=[])), ('receipts', dict(receipt, at=True))):
+            with self.subTest(section=section, row=row):
+                data = dict(state)
+                data[section] = dict(state[section], test=row)
+                mobile_resume.relay.store(file, data)
+                original = file.read_bytes()
+                for args in (['list'], ['revoke', self.device_id]):
+                    with self.assertRaisesRegex(ValueError, '새로고침'):
+                        spaces.command(['mobile', *args])
+                    self.assertEqual(file.read_bytes(), original)
+
     def test_killed_server_cannot_restore_grants_or_mark_inflight_successful(self):
         mobile_resume.begin(self.server.share,self.device_id,'pending','prompt','task')
         (self.root/'ledger'/'mobile-owner.lock').touch()
@@ -342,6 +360,28 @@ class MobileTests(unittest.TestCase):
                 code, result = self.request('/api/prompt',body)
                 self.assertEqual((code,result['delivery']), (409,'not_sent'))
         self.spaces.prompt.assert_not_called()
+
+    def test_mobile_memory_hides_blocked_token_and_cleans_legacy_offers(self):
+        memory = mobile.space_memory
+        memory.status(self.root, 'enable')
+        memory.begin(self.root, 'keep', '테스트 이어서')
+        secret = 'access_token=synthetic'
+        token = memory.begin(self.root, 'agent', secret)
+        memory.complete(self.root, 'agent', token, dict(state='blocked', text='확인 필요'))
+        file, _ = memory._location(self.root)
+        self.assertNotIn('synthetic', file.read_text())
+        saved = memory.relay.read(file)
+        saved['items']['agent'] = dict(id='old',agent='agent',text=secret,state='pending',at=1)
+        saved['items']['keep']['choices'] = [secret, '검사 계속']
+        saved['history'] = {'.':secret, 'other':'검사 계속'}
+        memory.relay.store(file, saved)
+        code, view = self.request('/api/memory', dict(project=PROJECT,action='status'))
+        self.assertEqual(code, 200)
+        self.assertNotIn('synthetic', str(view))
+        item, = view['items']
+        self.assertEqual((item['text'], item['choices']), ('테스트 이어서', ['검사 계속']))
+        self.assertNotIn('synthetic', file.read_text())
+        self.assertEqual(memory.relay.read(file)['history'], {'other':'검사 계속'})
 
     def test_memory_toggle_requires_matching_review_and_does_not_replay(self):
         state = dict(project=PROJECT,action='status')

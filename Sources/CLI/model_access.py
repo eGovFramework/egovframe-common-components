@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 
+from runtime import unique_object
+
 PATH = Path.home() / 'Library/Application Support/MARU WorkBench/model-access.json'
 AREAS = ('public', 'knowledge', 'expert', 'sprint', 'collaboration')
 PUBLIC = ('public',)
@@ -32,7 +34,7 @@ def _validate(selector, rule):
 def load():
     try:
         with os.fdopen(os.open(PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
-            data = json.load(f)
+            data = json.load(f, object_pairs_hook=unique_object)
     except FileNotFoundError:
         return {}
     if not isinstance(data, dict) or data.get('version') != 1 or not isinstance(data.get('rules'), dict):

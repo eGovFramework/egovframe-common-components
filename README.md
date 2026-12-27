@@ -6,7 +6,7 @@
 
 **개발 환경과 에이전트를 관리하고, 문서에서 찾은 근거를 스프린트 작업으로 연결합니다.**
 
-`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `11.21.1`　 `Private`
+`macOS 14+`　 `Apple Silicon`　 `SwiftUI`　 `11.21.2`　 `Private`
 
 [설치와 업데이트](#설치와-업데이트) · [패키지 관리](#패키지-관리) · [프로젝트 진단](#프로젝트-진단) · [기기 연결](#작업-계획과-재개) · [CLI](#cli) · [소스에서 빌드](#빠른-시작) · [변경 기록](CHANGELOG.md)
 
@@ -83,9 +83,9 @@ Python 프로젝트에서 pytest를 선언하지 않았다면 모듈 루트와 `
 [비공개 정식 릴리스](https://github.com/leejongyoung/maru-workbench/releases/latest)에서 Apple Silicon용 ZIP과 SHA-256 파일을 같은 폴더에 내려받으세요. 로컬 서명 빌드이며 Apple 공증은 받지 않았습니다. 파일명은 내려받은 버전에 맞추세요.
 
 ```bash
-shasum -a 256 -c MARU-WorkBench-11.21.1-arm64.zip.sha256
-ditto -x -k MARU-WorkBench-11.21.1-arm64.zip .
-cd MARU-WorkBench-11.21.1-arm64
+shasum -a 256 -c MARU-WorkBench-11.21.2-arm64.zip.sha256
+ditto -x -k MARU-WorkBench-11.21.2-arm64.zip .
+cd MARU-WorkBench-11.21.2-arm64
 # 처음 설치하는 경우
 ./install.command --offline
 # 기존 정식판이 있다면 앱을 종료하고 위 설치 명령 대신 아래 명령 사용

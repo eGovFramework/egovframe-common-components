@@ -78,6 +78,39 @@ class ModelLibrary(unittest.TestCase):
             self.request('import',target,path=str(source))
         self.assertEqual(list(outside.iterdir()),[])
 
+    def test_import_rejects_incomplete_metadata_descriptors_and_weight_ranges(self):
+        source=self.root/'invalid.gguf'
+        target=library.LOCAL_GROUP
+        def header(tensors=1,fields=0):
+            return struct.pack('<4sIQQ',b'GGUF',3,tensors,fields)
+        def tensor(name=b'x',length=1,kind=0,offset=0):
+            return struct.pack('<Q1sIQIQ',1,name,1,length,kind,offset)
+        for data in (header()+bytes(25), self.gguf()[:-1],
+                     header(fields=1)+struct.pack('<Q1sIIQ',1,b'k',9,8,2)+bytes(40),
+                     header()+tensor(length=0)+bytes(80), header()+tensor(kind=999)+bytes(80),
+                     header()+tensor(offset=32)+bytes(32), header()+tensor(offset=1)+bytes(80),
+                     header()+tensor(length=31,kind=2)+bytes(80),
+                     header(2)+tensor()+tensor(b'y')+bytes(80)):
+            with self.subTest(data=data):
+                source.write_bytes(data)
+                with self.assertRaisesRegex(ValueError,'GGUF'):
+                    self.request('import',target,path=str(source))
+                self.assertEqual(source.read_bytes(),data)
+                self.assertFalse((self.root/'models'/target).exists())
+
+    def test_import_validates_big_endian_quantized_blocks_with_custom_alignment(self):
+        source=self.root/'quantized.gguf'
+        key=b'general.alignment'
+        header=(struct.pack('>4sIQQQ',b'GGUF',3,1,1,len(key))+key+struct.pack('>II',4,64)
+                +struct.pack('>Q1sIQIQ',1,b'x',1,256,12,0))
+        data=header.ljust(128,b'\0')+bytes(144)
+        source.write_bytes(data[:-1])
+        with self.assertRaisesRegex(ValueError,'GGUF'):
+            self.request('import',library.LOCAL_GROUP,path=str(source))
+        source.write_bytes(data)
+        result=self.request('import',library.LOCAL_GROUP,path=str(source))
+        self.assertEqual([m['bytes'] for m in result['models']],[len(data)])
+
     def test_import_never_publishes_changed_source_or_overwrites_racing_file(self):
         source=self.root/'model.gguf'
         source.write_bytes(self.gguf())
@@ -101,12 +134,13 @@ class ModelLibrary(unittest.TestCase):
             folder=self.root/'models'/name
             self.assertEqual(Path(group['modelFolder']),folder)
             self.assertEqual(group['models'],[])
-            (folder/'local.gguf').write_bytes(b'GGUF1')
-            (folder/'Local-MMPROJ.GGUF').write_bytes(b'GGUF2')
+            (folder/'local.gguf').write_bytes(self.gguf())
+            (folder/'Local-MMPROJ.GGUF').write_bytes(self.gguf())
+            (folder/'truncated.gguf').write_bytes(self.gguf()[:-1])
             (folder/'bad.gguf').write_bytes(b'not a model')
             (folder/'alias.gguf').symlink_to(folder/'local.gguf')
             outside=self.root/'outside.gguf'
-            outside.write_bytes(b'GGUF3')
+            outside.write_bytes(self.gguf())
             os.link(outside,folder/'linked.gguf')
             (folder/'nested.gguf').mkdir()
             self.assertEqual(self.request('create','Second')['models'],[])

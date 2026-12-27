@@ -146,13 +146,26 @@ def _package(root,name,suggested,mise_pending):
                 remove=status=="MARU 관리" and name not in w.REQUIRED)
 
 
+def policy_profiles(source,version=1):
+    error = "프로필 규격 확인 필요 · "+source.name
+    try:
+        spec = json.loads(source.read_text())
+    except (ValueError,RecursionError):
+        raise ValueError(error) from None
+    require(isinstance(spec,dict) and spec.get("version")==version and isinstance(spec.get("profiles"),dict),error)
+    return spec["profiles"]
+
+
+def _packages(names):
+    return (isinstance(names,list) and all(isinstance(n,str) and (n in w.TOOLS or n in CASKS) for n in names)
+            and len(names)==len(set(names)))
+
+
 def _profile(source,key):
     require(key in PROFILES,"프로필 확인 필요")
     require(source.is_file() and not source.is_symlink() and source.stat().st_size<8192,"dotfiles 설치 규격 확인 필요")
-    spec = json.loads(source.read_text())
-    names = spec["profiles"][key]
-    require(spec["version"]==1 and isinstance(names,list) and len(names)==len(set(names))
-            and all(n in w.TOOLS or n in CASKS for n in names),"허용 목록과 설치 규격이 다릅니다.")
+    names = policy_profiles(source).get(key)
+    require(_packages(names),"허용 목록과 설치 규격이 다릅니다.")
     return names
 
 
@@ -186,7 +199,7 @@ def plan(root,key,*,receipts=None):
         defaults = Path(__file__).resolve().parent/defaults.name
     required = set()
     if defaults.is_file() and not defaults.is_symlink() and defaults.stat().st_size < 8192:
-        required = set(json.loads(defaults.read_text())["profiles"][key]["required"])
+        required = set(policy_profiles(defaults)[key]["required"])
     mise_pending = False
     for name in names:
         row = _package(root,name,name in required,mise_pending)
@@ -639,9 +652,8 @@ def recovery(current,path):
     record = _operation_record(path,8192)
     data = record["data"]
     names = data["packages"]
-    require(data["version"]==1 and data["profile"]==key and digest(data)==record["checksum"] and
-            isinstance(names,list) and len(names)==len(set(names)) and
-            all(n in w.TOOLS or n in CASKS for n in names),"복구 목록 무결성 확인 실패")
+    require(data["version"]==1 and data["profile"]==key and _packages(names) and digest(data)==record["checksum"],
+            "복구 목록 무결성 확인 실패")
     versions = data.get("versions",{})
     require(isinstance(versions,dict) and set(versions).issubset(names) and
             all(_version(v) for v in versions.values()),"복구 버전 확인 필요")
@@ -657,13 +669,20 @@ def batch_status(path,current):
     action = log["action"]
     require(action in ("install","remove"),"작업 유형 확인 필요")
     completed = log["completed"]
-    requested = log.get("requested",completed+([log["pending"]] if log["pending"] else []))
-    require(log["profile"] in PROFILES and isinstance(completed,list) and isinstance(requested,list)
-            and all(n in w.TOOLS or n in CASKS for n in requested+completed)
-            and isinstance(log["status"],str) and isinstance(log["pending"],str)
+    pending = log["pending"]
+    status = log["status"]
+    require(log["profile"] in PROFILES and isinstance(completed,list)
+            and isinstance(status,str) and isinstance(pending,str)
             and ("finished" not in log or re.fullmatch(r"\d{8}-\d{6}-\d{6}",log["finished"])),
             "작업 항목 확인 필요")
-    status = log["status"]
+    # Older batches recorded only the completed prefix and the in-flight item.
+    requested = log["requested"] if "requested" in log else completed+([pending] if pending else [])
+    count = len(completed)
+    require(requested and _packages(requested) and completed==requested[:count]
+            and (not pending or (count<len(requested) and pending==requested[count]))
+            and (status!="완료" or count==len(requested))
+            and (not log["installed"] or (action=="install" and all(n in completed for n in log["installed"]))),
+            "작업 항목 확인 필요")
     if status=="진행 중" and not w.package_busy():
         status="중단"
     retry = []
@@ -685,7 +704,7 @@ def batch_status(path,current):
                 status=status,action=action,profile=log["profile"],completed=completed,requested=requested,
                 finished=log.get("finished"),undo=reversible,
                 undoToken=digest([path.name,current["token"],log]) if reversible else None,
-                pending=log["pending"],retry=retry,owned=owned)
+                pending=pending,retry=retry,owned=owned)
 
 
 def dashboard(key,fetch=False):
@@ -724,11 +743,13 @@ def dashboard(key,fetch=False):
         if len(batches)>=10:
             break
     selections = []
-    for file in sorted(STATE.glob(f"selection-{key}-*.json"),reverse=True)[:5]:
+    for file in sorted(STATE.glob(f"selection-{key}-*.json"),reverse=True):
         try:
             selections.append(recovery(result,file))
         except (OSError,KeyError,TypeError,ValueError):
             errors.append("복구 목록 확인 필요 · "+file.name)
+        if len(selections)>=5:
+            break
     return dict(**result,selections=selections,repos=repos,backups=backups,batches=batches,errors=errors,
                 unlinked=unlinked,fetchRequested=fetch,observed=datetime.datetime.now().timestamp())
 

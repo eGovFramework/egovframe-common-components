@@ -285,7 +285,7 @@ def valid_model_id(value):
     return isinstance(value,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}",value) is not None
 
 
-def check(value,candidate=None,*,inspect_models=None,benchmark_model=None):
+def check(value,candidate=None,*,inspect_models=None,benchmark_model=None,for_completion=False):
     base = address(value)
     device = allowed(base)
     status,data = listing(base)
@@ -303,6 +303,8 @@ def check(value,candidate=None,*,inspect_models=None,benchmark_model=None):
     models = sorted({item["id"] for item in data["data"] if isinstance(item,dict) and valid_model_id(item.get("id"))})
     require(0<len(models)<=512,"사용 가능한 모델 ID가 없거나 512개를 초과합니다.")
     result = dict(base=base,device=device,auth=auth,models=models)
+    if for_completion or benchmark_model is not None:
+        result['entries'] = data['data']
     if benchmark_model in models:
         # Only probe likely LM Studio servers. An OpenAI owner or port alone is not proof.
         result['studio'] = any(isinstance(row,dict) and row.get('id')==benchmark_model and
@@ -373,7 +375,7 @@ def _ollama_model(base,model):
 
 def _usage(base,models,measurement=None):
     """Local WorkBench requests only. Never persist text, credentials or model names."""
-    if not models or urlsplit(base).hostname!=LOOP or base=='http://127.0.0.1:18765/v1':
+    if not models or transport(base)!='loopback':
         return {}
     path = HOME/'Library/Application Support/MARU WorkBench/llm-usage.sqlite3'
     try:
@@ -428,7 +430,59 @@ def sample(result,seconds,*,ollama=False):
                 tps=output/seconds if output is not None and seconds>0 else None,decodeTPS=decode)
 
 
-def completion(base,model,prompt,secret,*,benchmark=False,backend=None):
+def _response_alias(model,reported,entries,base,secret):
+    """Only accept aliases linked to the selected ID by this provider."""
+    if not valid_model_id(reported):
+        return False
+    rows = {row['id']:row for row in entries if isinstance(row,dict) and valid_model_id(row.get('id'))}
+    selected = rows.get(model,{})
+    owner = str(selected.get('owned_by','')).lower()
+    if owner=='splash':
+        root = selected.get('root',model)
+        return (valid_model_id(root) and root in rows and rows[root].get('root',root)==root
+                and reported in rows and rows[reported].get('root',reported)==root
+                and all(str(rows[key].get('owned_by','')).lower()=='splash' for key in (root,reported)))
+    if owner=='ollama':
+        return (':' not in model and reported==model+':latest') or (':' not in reported and model==reported+':latest')
+    if not base or owner not in ('organization_owner','lmstudio','lm studio','system'):
+        return False
+    # LM Studio's instance IDs are linked to the model key only in the native inventory.
+    allowed(base)
+    status,data = listing(base,secret,path='/api/v1/models')
+    models = data.get('models') if status==200 and isinstance(data,dict) else None
+    for row in models if isinstance(models,list) else ():
+        if not isinstance(row,dict) or not isinstance(row.get('loaded_instances'),list):
+            continue
+        key = row.get('key') or row.get('id')
+        if key in (model,reported):
+            alias = reported if key==model else model
+            if any(isinstance(item,dict) and item.get('id')==alias for item in row['loaded_instances']):
+                return True
+    return False
+
+
+def completion_text(result,model,*,benchmark,ollama=False,entries=(),base=None,secret=None):
+    require(isinstance(result,dict),"모델 응답 형식을 확인하세요.")
+    reported = result.get('model',model)
+    require(reported==model or _response_alias(model,reported,entries,base,secret),
+            "응답 모델이 선택한 모델과 다릅니다. 모델 설정을 확인하세요.")
+    try:
+        message = result['message'] if ollama else result['choices'][0]['message']
+    except (KeyError,TypeError,IndexError):
+        raise ValueError("모델 응답 형식을 확인하세요.") from None
+    require(isinstance(message,dict),"모델 응답 형식을 확인하세요.")
+    if benchmark:
+        fields = ('content','thinking') if ollama else ('content','reasoning_content','reasoning')
+        require((not ollama or result.get('done') is True) and
+                any(isinstance(message.get(key),str) and message[key].strip() for key in fields),
+                '벤치마크 응답에 생성 결과가 없습니다.')
+        return
+    answer = message.get('content')
+    require(isinstance(answer,str) and answer.strip(),"모델이 빈 답변을 반환했습니다.")
+    return answer
+
+
+def completion(base,model,prompt,secret,*,benchmark=False,backend=None,entries=()):
     ollama = benchmark and backend=='ollama'
     url=urlsplit(base)
     client=(HTTPSConnection if url.scheme=="https" else HTTPConnection)(url.hostname,url.port,timeout=120)
@@ -452,20 +506,10 @@ def completion(base,model,prompt,secret,*,benchmark=False,backend=None):
         raw=response.read(1048577)
         require(len(raw)<=1048576,"모델 응답 크기 초과")
         elapsed=monotonic()-start
-        result=json.loads(raw)
-        if ollama:
-            message=result["message"]
-            require(result.get('done') is True and isinstance(message,dict) and
-                    any(isinstance(message.get(k),str) and message[k].strip() for k in ('content','thinking')),
-                    '벤치마크 응답에 생성 결과가 없습니다.')
-            return sample(result,elapsed,ollama=True)
-        message=result["choices"][0]["message"]
+        result=json.loads(raw,object_pairs_hook=runtime.unique_object)
+        answer=completion_text(result,model,benchmark=benchmark,ollama=ollama,entries=entries,base=base,secret=secret)
         if benchmark:
-            require(isinstance(message,dict) and (message.get('content') or message.get('reasoning_content') or message.get('reasoning')),
-                    '벤치마크 응답에 생성 결과가 없습니다.')
-            return sample(result,elapsed)
-        answer=message["content"]
-        require(isinstance(answer,str) and answer.strip(),"모델이 빈 답변을 반환했습니다.")
+            return sample(result,elapsed,ollama=ollama)
         if isinstance(result.get('usage'),dict):
             _usage(base,[model],sample(result,elapsed))
         return answer
@@ -501,7 +545,7 @@ def benchmark(endpoint,model):
             result,seconds = ax_fleet.infer(dict(cfg,model=model),BENCH_PROMPT,benchmark=True)
             samples.append(sample(result,seconds))
         else:
-            measurement = completion(base,model,BENCH_PROMPT,secret,benchmark=True,backend=backend)
+            measurement = completion(base,model,BENCH_PROMPT,secret,benchmark=True,backend=backend,entries=current['entries'])
             _usage(base,[model],measurement)
             samples.append(measurement)
     return dict(samples=samples,usage=_usage(base,[model]).get(model))
@@ -517,7 +561,7 @@ def ask(base,data):
         folder=Path(data["folder"]).resolve()
         require(folder.is_dir() and folder.parent==portfolio.project_root()/"personal" and portfolio.personal_project(folder),
                 "개인 프로젝트를 선택하거나 작업 폴더를 해제하세요.")
-    result=check(base)
+    result=check(base,for_completion=True)
     require(selected in result["models"] and result["auth"] is data["auth"],
             "모델 목록 또는 인증 상태 변경 · 연결을 다시 확인하세요.")
     if base=="http://127.0.0.1:18765/v1":
@@ -528,7 +572,7 @@ def ask(base,data):
     else:
         secret=key(base) if data["auth"] else None
         allowed(base)
-        answer=completion(base,selected,prompt,secret)
+        answer=completion(base,selected,prompt,secret,entries=result['entries'])
     return dict(model=selected,answer=answer)
 
 

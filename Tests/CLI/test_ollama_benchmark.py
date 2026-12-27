@@ -62,6 +62,14 @@ class OllamaBenchmark(unittest.TestCase):
                 self.assertEqual([r.args[1] for r in self.requests],['/v1/models']*(2 if auth else 1)+
                                  ['/api/tags']*len(extra)+['/v1/chat/completions']*3)
 
+    def test_native_default_tag_is_an_alias_but_different_model_is_not_counted(self):
+        tags = response(dict(models=[dict(name=self.model)]))
+        reply = dict(model='demo',message=dict(content='answer'),done=True,prompt_eval_count=3,eval_count=4)
+        with self.assertRaises(ValueError):
+            self.run_benchmark([tags,response(reply),response(dict(reply,model='other:latest'))])
+        self.assertEqual([r.args[1] for r in self.requests if r.args[0]=='POST'],['/api/chat']*2)
+        self.assertEqual(ai._usage(self.base,[self.model]),{self.model:dict(requests=1,input=3,output=4)})
+
     def test_native_failure_never_replays_on_openai_route(self):
         tags = response(dict(models=[dict(name=self.model)]))
         with self.assertRaisesRegex(ValueError,'HTTP 503'):

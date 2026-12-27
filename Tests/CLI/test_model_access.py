@@ -81,6 +81,20 @@ class ModelAccessTests(unittest.TestCase):
         self.assertFalse(access.permits(self.selector, 'collaboration'))
         self.assertFalse(access.permits(self.selector, 'public'))
 
+    def test_duplicate_keys_deny_all_areas_and_preserve_original_on_save(self):
+        for original in (
+            '{"version":1,"rules":{"meta/a":{"publicOnly":false,"areas":[]}},"rules":{}}',
+            '{"version":1,"rules":{"meta/a":{"publicOnly":false,"areas":[]},"meta/a":{"publicOnly":false,"areas":["expert"]}}}',
+            '{"version":1,"rules":{"meta/a":{"publicOnly":false,"areas":[],"\\u0061reas":["expert"]}}}',
+        ):
+            with self.subTest(original=original):
+                access.PATH.write_text(original)
+                for area in access.AREAS:
+                    self.assertFalse(access.permits(self.selector, area))
+                with self.assertRaisesRegex(ValueError, '중복'):
+                    access.save(self.selector, dict(publicOnly=False, areas=['expert']), access.revision({}))
+                self.assertEqual(access.PATH.read_text(), original)
+
     def test_public_preview_never_accepts_user_text_or_follows_a_changed_release(self):
         selector = 'meta/muse-spark-1.3-contributor'
         row = dict(id=selector, approval='identity', label='model', location='external', publicOnly=True)

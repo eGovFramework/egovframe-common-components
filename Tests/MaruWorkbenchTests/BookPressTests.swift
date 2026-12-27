@@ -27,7 +27,7 @@ struct BookPressTests {
 
     @Test func manuscriptAndMetadataCannotExposeMultilineNotes() throws {
         var book = draft()
-        for lineBreak in ["\r\n", "\r", "\n"] {
+        for lineBreak in ["\r\n", "\r", "\n", "\u{85}", "\u{2028}", "\u{2029}"] {
             book.chapters[0].sections[0].memo = " 교정\(lineBreak)메모 "
             book.chapters[1].sections[0].body = "교정\n메모".decomposedStringWithCanonicalMapping
             #expect(throws: BookIssue.self) { try book.validated() }
@@ -43,8 +43,10 @@ struct BookPressTests {
         #expect(throws: BookIssue.self) { try book.validated() }
         book.printID = "공개 식별자"
         book.summary = "공개\r\n소개".decomposedStringWithCanonicalMapping
+        book.chapters[1].sections[0].body = "교정".decomposedStringWithCanonicalMapping + "\u{2028}공개\u{2029}본문"
         let clean = try book.validated()
         #expect(clean.summary.utf8.elementsEqual(book.summary.utf8))
+        #expect(clean.chapters[1].sections[0].body.utf8.elementsEqual(book.chapters[1].sections[0].body.utf8))
         #expect(clean.chapters[0].sections[0].memo.isEmpty)
     }
 
@@ -61,18 +63,29 @@ struct BookPressTests {
         defer { try? FileManager.default.removeItem(at: root) }
         var book = draft()
         book.chapters[0].sections[0].memo = "교정\n메모"
-        book.territory = "교정\r\n메모".decomposedStringWithCanonicalMapping
         let files = ["interior.pdf", "cover.pdf"]
         let bytes = Data("교정본".utf8)
         for file in files { try bytes.write(to: root.appendingPathComponent(file)) }
         let hashes = Dictionary(uniqueKeysWithValues: files.map { ($0, BookProof.hash(bytes)) })
-        let proof = BookProof(book: book, folder: root, hashes: hashes, pages: 8, spine: 1.4, checked: false, warning: false, report: "")
         var review = BookReview(channel: "인쇄소", privateCheck: true, contract: true, reviewed: true, merged: true, proofRead: true, colorChecked: true)
         review.stage = "승인"
         review.printEvidence = "실물 확인"
-        try review.validate(proof)
-        #expect(throws: BookIssue.self) { try review.package(proof, at: root) }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == files.sorted())
+        func reject(_ draft: BookDraft) throws {
+            let proof = BookProof(book: draft, folder: root, hashes: hashes, pages: 8, spine: 1.4, checked: false, warning: false, report: "")
+            try review.validate(proof)
+            #expect(throws: BookIssue.self) { try review.package(proof, at: root) }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == files.sorted())
+        }
+        for separator in ["\r\n", "\u{2028}", "\u{2029}"] {
+            book.territory = "교정".decomposedStringWithCanonicalMapping + separator + "메모"
+            try reject(book)
+        }
+        book.territory = "KR"
+        book.chapters[0].sections[0].allowed = false
+        try reject(book)
+        book.chapters[0].sections[0].allowed = true
+        book.refs[0].allowed = false
+        try reject(book)
     }
 
     @Test func changedReferenceOnlyInvalidatesApprovedChaptersUsingIt() {

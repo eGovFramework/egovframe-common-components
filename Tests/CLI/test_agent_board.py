@@ -244,7 +244,23 @@ class AgentBoard(unittest.TestCase):
             self.assertEqual(refresh(),[])
             agents[1]['agent_status'] = 'unknown'
             starts.clear()
-            self.assertEqual(refresh(),[])
+            with patch.object(os,'getpgid',side_effect=ProcessLookupError):
+                self.assertEqual(refresh(),[])
+            with patch.object(os,'getpgid',return_value=22):
+                observed, = agent_panes.observe(self.project)[0]
+                self.assertFalse(observed['pid'])  # no binding to a recorded run without process identity
+                row, = refresh()
+                self.assertEqual((row['state'],row['focusable'],row['started']),('unknown',False,0))
+                agents[1]['agent_status'] = 'idle'
+                row, = refresh()
+                self.assertEqual((row['state'],row['active'],row['focusable']),('waiting',True,False))
+            with patch.object(os,'getpgid',return_value=10):
+                self.assertEqual(refresh(),[])
+            for invalid in (-1, True, '22'):
+                processes['p2']['foreground_process_group_id'] = invalid
+                processes['p2']['foreground_processes'][0]['pid'] = invalid
+                with self.subTest(invalid=invalid):
+                    self.assertEqual(refresh(),[])
             processes['p2']['foreground_process_group_id'] = 10
             self.assertEqual(refresh(),[])
             self.assertEqual(panel.rows,[])
@@ -350,6 +366,56 @@ class AgentBoard(unittest.TestCase):
             lead,child = self.rows()
         self.assertTrue(lead['active'])
         self.assertEqual((child['state'],child['steps'][1]['label']),('done','파일 읽기 · src/App.swift'))
+
+    def test_split_uses_calling_pane_even_when_another_tab_is_active(self):
+        source = dict(pane_id='w1:p1',tab_id='w1:t1',workspace_id='w1',terminal_id='first')
+        other = dict(source,pane_id='w1:p2',tab_id='w1:t2',terminal_id='second')
+        panes = [source,other]
+        snapshot = dict(focused_pane_id=other['pane_id'])
+        inputs = []
+        splits = []
+
+        def request(path,stamp,method,params,timeout=3):
+            if method=='pane.process_info':
+                return dict(process_info=dict(pane_id=params['pane_id'],foreground_process_group_id=os.getpgrp()))
+            if method=='pane.split':
+                parent = params.get('target_pane_id',snapshot['focused_pane_id'])
+                origin = next(p for p in panes if p['pane_id']==parent)
+                splits.append((parent,params['direction'],params['focus']))
+                created = dict(origin,pane_id=f'w1:p{len(panes)+1}',terminal_id=f'new{len(panes)}')
+                panes.append(created)
+                return dict(pane=created)
+            self.assertEqual(method,'pane.send_input')
+            inputs.append(params['pane_id'])
+            return {}
+
+        with patch.dict(os.environ,HERDR_ENV='1',HERDR_SOCKET_PATH='/tmp/herdr.sock',
+                        HERDR_PANE_ID='w1:p1',HERDR_TAB_ID='w1:t1'), \
+                patch.object(os,'isatty',return_value=True),patch.object(os,'tcgetpgrp',return_value=os.getpgrp()), \
+                patch.object(workspace_map,'inspect_session',side_effect=lambda _: ('stamp',dict(snapshot,panes=panes[:]))), \
+                patch.object(workspace_map,'_request',side_effect=request):
+            board.command(['split','down'])
+            snapshot['focused_pane_id'] = 'w1:p1'
+            board.command(['split'])
+            with patch.dict(os.environ,HERDR_TAB_ID='w1:t2'), self.assertRaises(ValueError):
+                board.command(['split'])
+        self.assertEqual(splits,[('w1:p1','down',False),('w1:p1','right',True)])
+        self.assertEqual(inputs,['w1:p3','w1:p4'])
+        self.assertEqual([p['tab_id'] for p in panes[2:]],['w1:t1','w1:t1'])
+
+    def test_split_never_types_into_or_closes_a_reused_terminal(self):
+        origin = dict(pane_id='w1:p1',tab_id='w1:t1',workspace_id='w1',terminal_id='term')
+        snapshot = dict(panes=[origin],focused_pane_id='w1:p1')
+        info = dict(process_info=dict(pane_id='w1:p1',foreground_process_group_id=os.getpgrp()))
+        with patch.dict(os.environ,HERDR_ENV='1',HERDR_SOCKET_PATH='/tmp/herdr.sock',
+                        HERDR_PANE_ID='w1:p1',HERDR_TAB_ID='w1:t1'), \
+                patch.object(os,'isatty',return_value=True),patch.object(os,'tcgetpgrp',return_value=os.getpgrp()), \
+                patch.object(workspace_map,'inspect_session',return_value=('stamp',snapshot)), \
+                patch.object(workspace_map,'rpc',return_value=info), \
+                patch.object(workspace_map,'_request',return_value=dict(pane=dict(origin,pane_id='w1:p2'))) as send:
+            with self.assertRaises(ValueError):
+                board.command(['split','right'])
+            self.assertEqual([call.args[2] for call in send.call_args_list],['pane.split'])
 
     def test_split_requires_a_local_foreground_pane(self):
         with patch.object(workspace_map,'_request') as send:

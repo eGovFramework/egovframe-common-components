@@ -159,6 +159,50 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 self.assertEqual((folder/'seen').read_text(), seen)
                 (folder/'seen').unlink()
 
+    def test_flat_discovery_uses_each_retained_prefix_and_name_selection(self):
+        root = self.python_project()
+        flat = root/'tests/flat'
+        flat.mkdir(parents=True)
+        (flat/'test_a.py').write_text(
+            'import unittest\nclass T(unittest.TestCase):\n'
+            ' def test_first(self):\n  with open("seen","a") as f: f.write("a")\n'
+            ' def test_second(self):\n  with open("seen","a") as f: f.write("b")\n'
+            ' def test_z(self): self.fail()\n'
+            ' def check_bad(self):\n  with open("seen","a") as f: f.write("c")\n  self.fail()\n')
+        hook = root/'tests/__init__.py'
+        hook.write_text(
+            'def load_tests(loader, tests, pattern):\n'
+            ' loader.testMethodPrefix = "check"\n'
+            ' return loader.discover("tests", pattern="test*.py", top_level_dir=".")\n')
+        self.run_python(1)
+        self.assertEqual((root/'seen').read_text(), 'c')
+        (root/'seen').unlink()
+        hook.write_text(
+            'def load_tests(loader, tests, pattern):\n'
+            ' loader.testNamePatterns = []\n'
+            ' for names in ([], ["*.test_first"], ["*.test_second"]):\n'
+            '  loader.testNamePatterns[:] = names\n'
+            '  tests.addTests(loader.discover("tests", pattern="test*.py", top_level_dir="."))\n'
+            ' loader.testNamePatterns[:] = ["*.test_z"]\n'
+            ' return tests\n')
+        self.run_python(0)
+        self.assertEqual((root/'seen').read_text(), 'ab')
+
+    def test_hook_can_return_multiple_loader_cases_for_the_same_method(self):
+        root = self.python_project()
+        (root/'test_variants.py').write_text(
+            'import unittest\nclass T(unittest.TestCase):\n'
+            ' def test_variant(self):\n'
+            '  with open("seen","a") as f: f.write(str(self.i))\n'
+            '  self.assertEqual(self.i, 1)\n'
+            'def load_tests(loader, tests, pattern):\n'
+            ' first, = loader.loadTestsFromTestCase(T)\n'
+            ' second, = loader.loadTestsFromTestCase(T)\n'
+            ' first.i, second.i = 1, 2\n'
+            ' return unittest.TestSuite([first, first, second])\n')
+        self.run_python(1)
+        self.assertEqual((root/'seen').read_text(), '112')
+
     def test_nested_skip_requires_a_reported_success(self):
         test = self.python_project()/'test_cases.py'
         source = ('import unittest\nclass T(unittest.TestCase):\n def test_values(self):\n'
@@ -426,6 +470,36 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 path.unlink()
         (tests/'test_exit.py').write_text('raise SystemExit(0)\n')
         self.run_python(1, 'tests')
+
+    def test_interrupted_suite_cannot_pass_even_after_another_success(self):
+        root = self.python_project()
+        flat = root/'tests'
+        flat.mkdir()
+        (root/'test_a.py').write_text('import unittest\nclass T(unittest.TestCase):\n def test_ok(self): pass\n')
+        for folder in (root, flat):
+            for action in ('def test_first(self): self._outcome.result.stop()',
+                           'def test_first(self): os._exit(0)',
+                           '@classmethod\n def setUpClass(cls): raise SystemExit(0)'):
+                with self.subTest(folder=folder.name, action=action):
+                    test = folder/'test_stop.py'
+                    test.write_text('import os, unittest\nclass T(unittest.TestCase):\n'
+                                    f' {action}\n def test_z(self): self.fail()\n')
+                    self.run_python(1)
+                    test.unlink()
+
+    def test_expected_failures_alone_are_not_verification(self):
+        root = self.python_project()
+        flat = root/'tests'
+        flat.mkdir()
+        source = ('import unittest\nclass T(unittest.TestCase):\n'
+                  ' @unittest.expectedFailure\n def test_known(self):\n'
+                  '  with self.subTest(): pass\n  self.fail()\n')
+        (root/'test_known.py').write_text(source)
+        self.run_python(5)
+        (flat/'test_known.py').write_text(source)
+        self.run_python(5)
+        (flat/'test_ok.py').write_text('import unittest\nclass T(unittest.TestCase):\n def test_ok(self): pass\n')
+        self.run_python(0)
 
     def test_declared_tests_package_owns_its_hook_and_not_the_parent_suite(self):
         folder = self.python_project()

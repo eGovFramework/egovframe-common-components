@@ -44,12 +44,11 @@ def selected(path, create=False):
         os.close(fd)
 
 
-def parse(data, crlf=True):
+def parse(data, crlf=True, current=()):
     entries = {}
-    if crlf and data.count(b'\r\n') == data.count(b'\n'):
-        data = data.replace(b'\r\n', b'\n')
-    for number, line in enumerate(data.decode('utf-8-sig').split('\n'), 1):
-        if not line or line.startswith('#'):
+    lines = data.decode('utf-8-sig').split('\n')
+    for number, line in enumerate(lines, 1):
+        if not line or line == '\r' or line.startswith('#'):
             continue
         match = LINE.fullmatch(line)
         if not match:
@@ -61,6 +60,10 @@ def parse(data, crlf=True):
             name = re.sub(r'\\([\\n])', lambda m: '\n' if m[1] == 'n' else '\\', name)
         if name.startswith('./'):
             name = name[2:]
+        # A literal CR can end a filename. Resolve each terminated line
+        # separately: lists can mix LF, CRLF and an unterminated final line.
+        if crlf and number < len(lines) and name.endswith('\r') and key(name) not in current:
+            name = name[:-1]
         if ('\0' in name or any(p in ('', '.', '..') for p in name.split('/'))
                 or key(name) in entries):
             raise ValueError(f'{number}행: 안전하지 않거나 중복된 상대경로입니다.')
@@ -102,7 +105,7 @@ def scan(path, manifest=None, single=False, expected=None):
             with os.fdopen(fd, 'rb', closefd=False) as stream:
                 data = stream.read()
                 baseline = parse(data, crlf=False)
-                if not all(name.endswith('\r') for name in baseline):
+                if b'\r\n' not in data:
                     data = None
     current = {}
     skipped = 0
@@ -122,7 +125,8 @@ def scan(path, manifest=None, single=False, expected=None):
                 finally:
                     os.close(child)
         elif not (excluded is not None and os.path.samestat(info, excluded)
-                  and (not folder or key(os.path.abspath(os.path.join(path, name))) == key(os.path.abspath(manifest)))):
+                  and (not folder or info.st_nlink == 1 or
+                       key(os.path.abspath(os.path.join(path, name))).casefold() == key(os.path.abspath(manifest)).casefold())):
             if key(name) in current:
                 raise ValueError('유니코드 정규화 후 중복되는 파일명이 있습니다.')
             current[key(name)] = (name, checksum(fd, info))
@@ -140,9 +144,8 @@ def scan(path, manifest=None, single=False, expected=None):
     if not folder and not current:
         raise ValueError('목록 자체는 검사 대상으로 사용할 수 없습니다.')
     if manifest:
-        # A literal CR may be the last byte of a filename, not a DOS line ending.
-        if data and current.keys().isdisjoint(baseline):
-            baseline = parse(data)
+        if data and any(name.endswith('\r') and name not in current for name in baseline):
+            baseline = parse(data, current=current)
         if not folder and (len(baseline) != 1 or key(filename) not in baseline):
             raise ValueError('선택한 파일과 같은 이름의 단일 항목 목록을 선택하세요.')
 

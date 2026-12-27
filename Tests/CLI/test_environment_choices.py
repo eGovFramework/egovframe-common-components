@@ -1,3 +1,4 @@
+import json
 import tempfile
 from pathlib import Path
 import unittest
@@ -24,7 +25,6 @@ class EnvironmentScope(unittest.TestCase):
 
     def test_cached_scope_cannot_overwrite_newer_confirmation(self):
         import io
-        import json
         choices=dict(scope.defaults('si'),was='external')
         with patch.object(scope.time,'time',return_value=1000):
             scope.save('si',dict(choices=choices,confirm=['was']))
@@ -57,6 +57,26 @@ class EnvironmentScope(unittest.TestCase):
             self.assertEqual(checks['monitor'][0],'unknown')
             self.assertEqual(checks['notify'][0],'ready')
             self.assertIn('사용자 확인',checks['notify'][1])
+
+    def test_invalid_confirmation_is_isolated_and_requires_explicit_renewal(self):
+        choices=dict(scope.defaults('public'),monitor='external',notify='external')
+        labels=baseline.ENVIRONMENTS['public']
+        with patch.object(scope.time,'time',return_value=1000):
+            scope.save('public',dict(choices=choices,confirm=['monitor','notify']))
+            path=scope.ROOT/'public.json'
+            for stamp in (10**25,10**400,-1,1001):
+                with self.subTest(stamp=stamp):
+                    dates=dict(monitor=stamp,notify=1000)
+                    path.write_text(json.dumps(dict(choices=choices,confirmed=dates)))
+                    checks,settings,revision,_=scope.assess('public',['monitor','notify'],labels,None)
+                    self.assertEqual(checks['monitor'][0],'unknown')
+                    self.assertIsNone(next(row['date'] for row in settings if row['id']=='monitor'))
+                    self.assertEqual(checks['notify'][0],'ready')
+                    self.assertEqual(revision[:2],[choices,dates])
+                    with self.assertRaisesRegex(ValueError,'실제로 확인'):
+                        scope.save('public',dict(choices=choices,confirm=[]))
+            scope.save('public',dict(choices=choices,confirm=['monitor']))
+            self.assertEqual(scope.assess('public',['monitor'],labels,None)[0]['monitor'][0],'ready')
 
     def test_package_presence_is_not_service_evidence(self):
         with patch('ops_config.summary',return_value=('ready','패키지 있음',{'home':['grafana']})):

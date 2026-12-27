@@ -169,11 +169,17 @@ class OperationTests(unittest.TestCase):
     def test_missing_repository_notices(self):
         def missing(name):
             raise o.w.MissingRepository(name + " 저장소를 연결하세요.")
-        with patch.object(o.w, "repo", side_effect=missing):
-            result = o.dashboard("personal")
-        self.assertCountEqual(result["errors"], [name + " 저장소를 연결하세요." for name in o.REPOS])
-        self.assertEqual(result["unlinked"],list(o.REPOS))
-        self.assertFalse(result["fetchRequested"])
+        resources = self.root/"Contents/Resources"
+        resources.mkdir(parents=True)
+        (resources/self.spec.name).write_bytes(self.spec.read_bytes())
+        notices = [name + " 저장소를 연결하세요." for name in o.REPOS]
+        bundled = "구성 저장소 미연결 · 앱에 포함된 설치 목록을 사용하며 실행 전 개인 서명을 확인합니다."
+        for base, expected in ((self.root,notices),(resources,notices+[bundled])):
+            with self.subTest(base=base), patch.object(o.w,"BASE",base), patch.object(o.w,"repo",side_effect=missing):
+                result = o.dashboard("personal")
+                self.assertCountEqual(result["errors"],expected)
+                self.assertEqual(result["unlinked"],list(o.REPOS))
+                self.assertFalse(result["fetchRequested"])
 
     def test_failed_fetch_does_not_mean_unconfigured(self):
         with patch.object(o, "repository", side_effect=ValueError("Git 작업 실패")):
@@ -241,9 +247,21 @@ class OperationTests(unittest.TestCase):
             self.assertFalse(app["install"] or app["remove"])
             self.assertTrue(tool["install"])
 
+    def test_deeply_nested_policy_blocks_only_the_install_plan(self):
+        standards = self.spec.with_name("maru-standards-v1.json")
+        for file in (self.spec,standards):
+            with self.subTest(file=file.name), patch.object(o,'profile_root',return_value=self.root), patch.object(o,'REPOS',()):
+                self.spec.write_text(json.dumps(dict(version=1,profiles={'public':['uv']})))
+                file.write_text('['*1200+']'*1200)
+                result = o.dispatch(['plan','public'])
+                self.assertEqual(result['rows'],[])
+                self.assertEqual(result['token'],'')
+                self.assertEqual(result['errors'],['프로필 규격 확인 필요 · '+file.name])
+
     def test_deeply_nested_records_do_not_hide_the_plan_or_valid_history(self):
         ident = '20261220-100000-000001'
-        broken = ['selection-public-'+ident+'.json', 'batch-'+ident+'.json']
+        broken = [f'selection-public-20261220-100000-{i:06d}.json' for i in range(1,6)]
+        broken.append('batch-'+ident+'.json')
         for name in broken:
             (o.STATE/name).write_text('['*1200+']'*1200)
         older = '20261219-100000-000001'
@@ -260,6 +278,26 @@ class OperationTests(unittest.TestCase):
         self.assertCountEqual([error.split(' · ')[-1] for error in result['errors']],broken)
         with self.assertRaisesRegex(ValueError,'작업 기록'):
             o.execute(['undo',ident,'old-token'])
+
+    def test_inconsistent_batches_are_excluded_from_history(self):
+        invalid = [
+            (['git'], [], 'not-a-package', '완료'),
+            (['git'], [], '', '완료'),
+            (['git'], ['git'], 'git', '완료'),
+            (['git','uv'], ['uv'], 'git', '진행 중'),
+            (['git','uv'], [], 'uv', '실패'),
+            (['git','git'], ['git','git'], '', '완료'),
+        ]
+        files = []
+        for i,(requested,completed,pending,status) in enumerate(invalid):
+            name = f'batch-20261220-100000-{i:06d}.json'
+            files.append(name)
+            o.save(o.STATE/name,dict(profile='personal',action='install',installed={},requested=requested,
+                                    completed=completed,pending=pending,status=status))
+        with patch.object(o,'profile_root',return_value=self.root), patch.object(o,'REPOS',()):
+            result = o.dispatch(['plan','personal'])
+        self.assertEqual(result['batches'],[])
+        self.assertCountEqual(result['errors'],['작업 기록 확인 필요 · '+name for name in files])
 
     def test_batch_retry_ownership(self):
         path = o.STATE/"batch-id.json"

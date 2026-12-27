@@ -2,6 +2,8 @@ import json
 import os
 import shlex
 import signal
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -61,6 +63,13 @@ class ManagedSession(unittest.TestCase):
         if model:
             data['provider'],data['model']=model.split('/',1)
         return relay.main('event',dict(event=event,id=self.sid,project=self.project,**data))
+
+    def test_deep_event_input_returns_only_a_blocked_reply(self):
+        result = subprocess.run([sys.executable, '-I', '-B', relay.__file__, 'event'],
+                                input=b'['*1100 + b'"synthetic"' + b']'*1100, capture_output=True,
+                                env={'HOME':self.project, 'PATH':'/usr/bin:/bin'})
+        self.assertEqual((result.returncode, result.stderr), (0, b''))
+        self.assertEqual(json.loads(result.stdout), {'blocked':'협업 요청과 기록을 확인하세요.'})
 
     def test_terminal_selection_is_required_available_and_approved(self):
         request = dict(project=self.project)

@@ -483,7 +483,7 @@ def _foreground(agent,kind):
 
 def _foreground_pid(info,kind):
     pid = info.get('foreground_process_group_id')
-    require(pid and pid!=info.get('shell_pid'),NOT_READY)
+    require(type(pid) is int and pid>1 and pid!=info.get('shell_pid'),NOT_READY)
     for proc in info.get('foreground_processes',[]):
         if proc['pid']!=pid:
             continue

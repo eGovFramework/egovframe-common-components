@@ -11,17 +11,17 @@ import unicodedata
 
 import next_task
 import relay
+from relay_journal import CREDENTIAL, contains_private
 import session_permissions as permissions
 import workbench as w
 
-_PRIVATE = re.compile(r'-----BEGIN|://|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|eyJ)|password|passwd|passphrase|bearer|authorization|cookie|secret|credential|private[ _-]?key|api[ _-]?key|비밀|암호|인증키|비밀번호|토큰\s*[:：=＝]|[a-z0-9_+-]{32,}',re.I)
+_PRIVATE = re.compile(CREDENTIAL + r'|[a-z0-9_+-]{32,}',re.I)
 
 
 def _safe(text):
     if not isinstance(text,str) or not 0<len(text)<=4000 or not text.isprintable():
         return False
-    normalized = unicodedata.normalize('NFC',text)
-    return not _PRIVATE.search(normalized) and (normalized==text or not _PRIVATE.search(text))
+    return not contains_private(text,_PRIVATE)
 
 
 def _filter_legacy(data):
@@ -222,4 +222,4 @@ def predict(path,agent,previous,reply,draft):
                     item['choices'] = list(dict.fromkeys([*offered,*item.get('choices',())]))[:8]
                 else:
                     item.update(text=offered[0],choices=offered)
-    return choices
+    return offered

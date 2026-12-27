@@ -168,6 +168,10 @@ class EgovChecks(unittest.TestCase):
         for case, data in [
             ('empty', b''),
             ('invalid return type', valid.replace(b'()V', b'()X')),
+            ('duplicate method', valid.replace(pack('>4H', 0x0401, 11, 12, 0), pack('>4H', 0x0401, 5, 6, 0))),
+            ('duplicate method text', class_file(SQL_SESSION, method=b'()V').replace(b'\x00\x06select', b'\x00\x05close')),
+            ('duplicate field', valid.replace(pack('>5HIH', 0x0019, 20, 21, 1, 22, 2, 23),
+                                              pack('>4H', 0x0019, 9, 10, 0))),
             ('zero method name', valid.replace(pack('>4H', 0x0401, 5, 6, 0), pack('>4H', 0x0401, 0, 6, 0))),
         ]:
             with self.subTest(case=case):
@@ -191,6 +195,11 @@ class EgovChecks(unittest.TestCase):
         summary = next(row for row in report['rows'] if row['id'] == 'mybatis')
         self.assertEqual(summary['state'], 'unknown')
         self.assertIn('바이너리 확인 불가', summary['detail'])
+
+    def test_overloaded_methods_remain_valid(self):
+        data = class_file(SQL_SESSION).replace(b'\x00\x06select', b'\x00\x05close')
+        self.jar('org/mybatis/mybatis', '3.5.18', entry=SQL_SESSION, data=data)
+        self.assertEqual(egov.inspect(['mybatis'], {})['mybatis'][0], 'ready')
 
     def test_member_indices_must_reference_the_right_constant_pool_types(self):
         valid = class_file(SQL_SESSION)
@@ -292,11 +301,24 @@ class EgovChecks(unittest.TestCase):
         self.jar(artifact, '6.2.0')
         self.jar('org/egovframe/rte/egovframe-rte-psl-dataaccess', '5.0.0', entry='org/egovframe/rte/psl/dataaccess/EgovAbstractMapper')
         self.jar('org/mybatis/mybatis', '3.5.19', entry=SQL_SESSION)
-        self.jar('org/junit/jupiter/junit-jupiter-api', '5.11.1')
+        self.jar('org/junit/jupiter/junit-jupiter-api', '5.11.1', entry='org/junit/jupiter/api/Test')
         for state, detail in egov.inspect(['spring-mvc', 'rte', 'mybatis', 'junit'], None).values():
             self.assertEqual(state, 'ready')
             self.assertIn('Maven 캐시', detail)
             self.assertIn('구동 미확인', detail)
+
+    def test_junit_requires_a_matching_valid_class_not_just_a_nonempty_file(self):
+        artifact = 'org/junit/jupiter/junit-jupiter-api'
+        path = self.jar(artifact, '5.10.0')
+        self.assertEqual(egov.inspect(['junit'], {})['junit'][0], 'unknown')
+        path.write_bytes(b'x')
+        self.assertEqual(egov.inspect(['junit'], {})['junit'][0], 'unknown')
+        self.jar(artifact, '5.10.0', entry='org/junit/jupiter/api/Test', data=b'x')
+        self.assertEqual(egov.inspect(['junit'], {})['junit'][0], 'unknown')
+        self.jar('junit/junit', '4.13.2', entry='org/junit/Test')
+        state, detail = egov.inspect(['junit'], {})['junit']
+        self.assertEqual(state, 'ready')
+        self.assertIn('4.13.2', detail)
 
     def test_inventory_missing_and_non_binary_artifacts(self):
         for suffix in ('-sources.jar', '.jar.lastUpdated', '.pom'):

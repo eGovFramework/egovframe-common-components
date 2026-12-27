@@ -119,7 +119,8 @@ class Endpoints(unittest.TestCase):
              patch.object(ai,'key',return_value='fixture'), patch.object(ai,'completion') as post:
             with self.assertRaisesRegex(ValueError,'offline'):
                 ai.main(['benchmark',base,'demo'])
-            post.assert_called_once_with(base,'demo',ai.BENCH_PROMPT,'fixture',benchmark=True,backend=None)
+            post.assert_called_once_with(base,'demo',ai.BENCH_PROMPT,'fixture',benchmark=True,backend=None,
+                                         entries=[dict(id='demo')])
         with patch.object(ai,'HTTPConnection') as client:
             client.return_value.getresponse.side_effect=TimeoutError()
             with self.assertRaisesRegex(ValueError,'재시도하지'):
@@ -173,6 +174,62 @@ class Endpoints(unittest.TestCase):
             self.assertEqual(ai.main(['inspect',base])['usage'],{'a':total})
             self.assertEqual(ai._usage(ai.address('localhost:1235'),['a']),{})
             self.assertNotIn(b'private',(self.home/'Library/Application Support/MARU WorkBench/llm-usage.sqlite3').read_bytes())
+
+    def test_wrong_model_or_invalid_generation_stops_before_counting(self):
+        base = ai.address('localhost')
+        endpoint = dict(base=base,transport='loopback',models=['demo'])
+        question = dict(prompt='hello',model='demo',confirmed=base,auth=False)
+        def reply(model,content):
+            return json.dumps(dict(model=model,choices=[dict(message=dict(content=content))],
+                                   usage=dict(prompt_tokens=2,completion_tokens=3))).encode()
+        with patch.object(ai,'listing',return_value=(200,dict(data=[dict(id='demo'),dict(id='another-model')]))), \
+             patch.object(ai,'registered',return_value=['demo']), patch.object(ai,'HTTPConnection') as client:
+            conn = client.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+            for model,content in [('another-model','answer'),('demo','  \n'),('demo',{'bad':1})]:
+                with self.subTest(model=model,content=content):
+                    response.read.return_value = reply(model,content)
+                    conn.request.reset_mock()
+                    with self.assertRaises(ValueError):
+                        ai.ask(base,question)
+                    with self.assertRaises(ValueError):
+                        ai.benchmark(endpoint,'demo')
+                    self.assertEqual(conn.request.call_count,2)
+                    self.assertEqual(ai._usage(base,['demo','another-model']),{})
+            conn.request.reset_mock()
+            response.read.side_effect = [reply('demo','valid'),reply('another-model','answer')]
+            with self.assertRaises(ValueError):
+                ai.benchmark(endpoint,'demo')
+            self.assertEqual(conn.request.call_count,2)
+            self.assertEqual(ai._usage(base,['demo','another-model']),{'demo':dict(requests=1,input=2,output=3)})
+
+    def test_ask_accepts_only_provider_linked_aliases(self):
+        base = ai.address('localhost')
+        question = dict(prompt='hello',model='alias',confirmed=base,auth=False)
+        splash = [dict(id='alias',owned_by='splash'),dict(id='org/model',root='alias',owned_by='splash')]
+        studio = [dict(id='alias',owned_by='lmstudio')]
+        native = dict(models=[dict(key='org/model',loaded_instances=[dict(id='alias')])])
+        with patch.object(ai,'HTTPConnection') as client, patch.object(ai,'listing') as listing:
+            response = client.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"model":"org/model","choices":[{"message":{"content":"answer"}}]}'
+            listing.side_effect = [(200,dict(data=splash)),(200,dict(data=studio)),(200,native),
+                                   (200,dict(data=[splash[0],dict(id='org/model',owned_by='splash')]))]
+            for _ in range(2):
+                self.assertEqual(ai.ask(base,question),dict(model='alias',answer='answer'))
+            with self.assertRaises(ValueError):
+                ai.ask(base,question)
+
+    def test_local_usage_excludes_both_tunnel_schemes(self):
+        for address in ('http://localhost:18765','https://localhost:18765','https://100.80.1.2'):
+            base = ai.address(address)
+            ai._usage(base,['demo'],dict(input=3,output=4))
+            self.assertEqual(ai._usage(base,['demo']),{})
+        self.assertFalse((self.home/'Library/Application Support/MARU WorkBench/llm-usage.sqlite3').exists())
+        local = ai.address('https://localhost:8080')
+        ai._usage(local,['demo'],dict(input=3,output=4))
+        self.assertEqual(ai._usage(local,['demo']),{'demo':dict(requests=1,input=3,output=4)})
 
     def test_invalid_usage_is_not_reported_as_zero(self):
         result=ai.sample(dict(usage=dict(prompt_tokens=True,completion_tokens=-1),

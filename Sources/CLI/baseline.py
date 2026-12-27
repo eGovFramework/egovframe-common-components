@@ -42,11 +42,10 @@ def load(filename,root):
     file = w.BASE/filename if bundled else local
     require(file.is_file() and not file.is_symlink() and file.stat().st_size<16384,
             "기준 파일 확인 필요 · "+filename)
-    obj = json.loads(file.read_text())
     expected = ENVIRONMENTS if filename==EXTRA else ops.PROFILES
-    version = 3 if filename==EXTRA else 1
-    require(obj["version"]==version and set(obj["profiles"])==set(expected),"프로필 규격 확인 필요")
-    return obj["profiles"],bundled
+    profiles = ops.policy_profiles(file,3 if filename==EXTRA else 1)
+    require(set(profiles)==set(expected),"프로필 규격 확인 필요")
+    return profiles,bundled
 
 
 def validate(names,allowed):

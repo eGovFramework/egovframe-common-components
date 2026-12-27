@@ -87,7 +87,7 @@ def _inventory(rows, coverage):
 def service(name, domain, output, triggers):
     # Only inspect top-level launchd fields, never arguments or environment.
     fields = {}
-    for key, value in re.findall(r'^\t(state|last exit code|last terminating signal|runs) = ([^\n]+)', output or '', re.M):
+    for key, value in re.findall(r'^\t(state|last exit code|last terminating signal|runs) = ([^\r\n]+)\r?$', output or '', re.M):
         if fields.setdefault(key, value) != value:
             fields[key] = '확인 제한'
     state = fields.get('state')

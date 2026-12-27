@@ -69,6 +69,28 @@ class ProjectTasks(unittest.TestCase):
             pending = [title for title, closed, _ in expected if not closed]
             self.assertEqual((result['tasks'], result['todos'], result['pending']), (0, len(pending), pending))
 
+    def test_hidden_comments_are_not_task_titles_or_cached_text(self):
+        (self.folder/'TODO.md').write_text('- [ ] `make` <!-- HIDDEN-A --> 실행\n'
+                                           '> - [x] 검토 <!-- HIDDEN-B -->\n'
+                                           '- [ ] <!-- HIDDEN-C -->\n'
+                                           '- [ ] `<!-- example -->` 표시\n'
+                                           '- [ ] 확인 <!-- HIDDEN-D\n  HIDDEN-E -->\n')
+        (self.folder/'main.py').write_text('# TODO: 수정 <!-- HIDDEN-F -->\n')
+        rows = t.local_tasks(self.folder)['rows']
+        self.assertEqual([(r['title'],r['detail']) for r in rows],
+                         [('`make` 실행','TODO.md:1'),('검토','TODO.md:2'),
+                          ('`<!-- example -->` 표시','TODO.md:4'),('확인','TODO.md:5'),('수정','main.py:1')])
+        cache = self.home/'Library/Caches/MARU WorkBench/project-tasks'
+        for index in cache.glob('*.json'):
+            self.assertNotIn('HIDDEN-',index.read_text())
+
+    def test_reject_unicode_line_breaks_before_saving(self):
+        revision = t.load(self.folder)[1]
+        for separator in ('\u2028','\u2029','\x85'):
+            with self.subTest(separator=separator), self.assertRaisesRegex(ValueError,'한 줄'):
+                t.save(self.folder,dict(id='',title='가'+separator+'나',status='대기',revision=revision))
+        self.assertFalse(t.state_path(self.folder).exists())
+
     def test_source_versions_distinguish_movement_from_line_reuse(self):
         path = self.folder/'main.py'
         text = 'private = 1\n# TODO: verify\npass\n'

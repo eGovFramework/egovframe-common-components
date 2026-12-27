@@ -77,7 +77,7 @@ class Splash(unittest.TestCase):
     def test_question(self):
         selected="local/test"
         req=dict(model=selected,prompt="hello",auth=True,confirmed=self.base,folder="")
-        ep=dict(base=self.base,auth=True,models=["test",selected])
+        ep=dict(base=self.base,auth=True,models=["test",selected],entries=[dict(id=selected)])
         with patch.object(ai,"check",return_value=ep),patch.object(ai,"key",return_value="fixture"), \
                 patch.object(ai,"allowed"),patch.object(ai,"completion",return_value="ok") as post:
             for bad in [dict(model="unknown"),dict(confirmed="other"),dict(auth=False),dict(prompt=" "),
@@ -86,7 +86,7 @@ class Splash(unittest.TestCase):
                     ai.ask(self.base,dict(req,**bad))
             post.assert_not_called()
             self.assertEqual(ai.ask(self.base,req),dict(model=selected,answer="ok"))
-            post.assert_called_once_with(self.base,selected,"hello","fixture")
+            post.assert_called_once_with(self.base,selected,"hello","fixture",entries=ep['entries'])
 
     def test_local_chat_transport(self):
         from http.server import HTTPServer,BaseHTTPRequestHandler

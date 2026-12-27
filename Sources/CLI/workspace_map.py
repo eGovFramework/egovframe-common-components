@@ -107,15 +107,19 @@ def split_board(direction):
             and os.path.isabs(socket) and os.isatty(0),'Herdr 탭의 셸에서 maru agents split [right|down]을 실행하세요.')
     stamp,snap = inspect_session(socket)
     panes = snap['panes']
-    require(any(p['pane_id']==source and p['tab_id']==tab for p in panes),CHANGED)
+    origin = next((p for p in panes if p['pane_id']==source and p['tab_id']==tab),None)
+    require(origin and origin['terminal_id'],CHANGED)
     info = rpc(socket,stamp,'pane.process_info',dict(pane_id=source))['process_info']
-    require(info.get('foreground_process_group_id')==os.getpgrp()==os.tcgetpgrp(0),CHANGED)
+    require(info['pane_id']==source and info.get('foreground_process_group_id')==os.getpgrp()==os.tcgetpgrp(0),CHANGED)
     root = os.getcwd()
     script = str(Path(__file__).resolve().with_name('agent_board.py'))
-    created = _request(socket,stamp,'pane.split',dict(pane_id=source,direction=direction,cwd=root,
-                       env=dict(MARU_BOARD_SCRIPT=script,MARU_BOARD_ROOT=root),focus=True))['pane']
+    # pane.split uses target_pane_id; pane_id silently splits the focused pane instead.
+    created = _request(socket,stamp,'pane.split',dict(target_pane_id=source,direction=direction,cwd=root,
+                       env=dict(MARU_BOARD_SCRIPT=script,MARU_BOARD_ROOT=root),
+                       focus=snap.get('focused_pane_id')==source))['pane']
     target = created['pane_id']
-    require(target and created['tab_id']==tab and not created.get('agent')
+    require(target and created['tab_id']==tab and created['workspace_id']==origin['workspace_id']
+            and created['terminal_id'] and not created.get('agent')
             and all(target!=p['pane_id'] and created['terminal_id']!=p['terminal_id'] for p in panes),CHANGED)
     # No caller text, filenames or prompts are interpolated into shell input. exec makes q
     # close only the view's own pane, without a pane.close on a potentially recycled ID.

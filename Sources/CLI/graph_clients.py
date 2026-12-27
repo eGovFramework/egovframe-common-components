@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 import workbench as w
+from runtime import unique_object
 from workbench import require
 
 ARGS = ['serve','--mcp','--no-telemetry']
@@ -40,7 +41,7 @@ def config(path):
     if not path.exists():
         return {}
     require(path.is_file() and path.stat().st_size<=16*1024*1024,'설정 파일 확인 필요')
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(),object_pairs_hook=unique_object)
     require(isinstance(data,dict) and isinstance(data.get('mcpServers',{}),dict),'MCP 설정 형식 확인 필요')
     return data
 

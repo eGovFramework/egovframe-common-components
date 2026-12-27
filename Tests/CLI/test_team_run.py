@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -55,6 +56,86 @@ class TeamRun(unittest.TestCase):
                 db.execute('UPDATE ledger SET data=? WHERE id=1', (json.dumps(data, indent=2),))
                 db.commit()
             return db.execute('SELECT data FROM ledger WHERE id=1').fetchone()[0]
+
+    def test_generation_requires_an_integer_before_mutating_a_task(self):
+        with team.transaction() as state:
+            run = state['runs'][0]
+            task = run['tasks'][0]
+            request = dict(self.approval, revision=run['revision'], taskID=task['taskID'])
+            for generation, status, actions in ((0, 'waiting', ('cancel',)), (1, 'claimed', ('cancel',)),
+                                                (1, 'cancelled', ('retry',)), (1, 'review', ('accept', 'reject'))):
+                task.update(generation=generation, status=status, leaseUntil=team.now()+60, reviewer='하루')
+                for action in actions:
+                    for value in (bool(generation), float(generation)):
+                        with self.subTest(action=action, value=value), self.assertRaisesRegex(ValueError, '세대'):
+                            team.control(state, action, dict(request, generation=value))
+                self.assertEqual((task['generation'], task['status']), (generation, status))
+            team.control(state, 'reject', dict(request, generation=1))
+            self.assertEqual(task['status'], 'failed')
+
+    def test_equivalent_git_paths_and_legacy_reservations(self):
+        nfc = '가이드.md'
+        nfd = unicodedata.normalize('NFD', nfc)
+        (self.project/nfc).write_text('first')
+        distinct = not (self.project/nfd).exists()
+        if distinct:
+            (self.project/nfd).write_text('second')
+        team.git(self.project, 'add', '-A')
+        team.git(self.project, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'guide')
+        with team.transaction() as state:
+            original = state['runs'][0]
+            team.control(state, 'pause', dict(self.approval, revision=original['revision']))
+            request = dict(original, budget=5, daily=5, tasks=[dict(kind='docs', path=p) for p in (nfc, nfd)])
+            if not distinct:
+                with self.assertRaisesRegex(ValueError, '중복'):
+                    team.register(state, request)
+                request['tasks'].pop()
+            run = team.register(state, request)
+            team.control(state, 'approve', dict(actor='user', revision=run['revision'], runID=run['runID'], baseSHA=run['baseSHA']))
+            team.claim(state, 4)
+            if not distinct:
+                run['tasks'].append(dict(original['tasks'][0], taskID='legacy', status='waiting', path=nfd))
+        with team.transaction() as state:
+            run = state['runs'][0]
+            result = team.claim(state, 4)
+            if distinct:
+                self.assertEqual(result[1]['path'], nfd)
+                self.assertEqual(run['spent'], 2)
+            else:
+                self.assertIsNone(result)
+                self.assertFalse(run['approved'])
+                self.assertEqual((run['spent'], run['dailySpent'], run['tasks'][1]['cost']), (1, 1, 0))
+                with self.assertRaisesRegex(ValueError, '중복'):
+                    team.control(state, 'approve', dict(actor='user', revision=run['revision'], runID=run['runID'], baseSHA=run['baseSHA']))
+
+    def test_project_aliases_cannot_overlap_after_restart_or_block_another_repository(self):
+        first = self.project.parent/'가이드'
+        other = self.project.parent/unicodedata.normalize('NFD', first.name)
+        team.git(self.project, 'clone', '-q', '.', str(first))
+        distinct = not other.exists()
+        if distinct:
+            team.git(self.project, 'clone', '-q', '.', str(other))
+        with team.transaction() as state:
+            original = state['runs'][0]
+            for path in (first, other):
+                run = team.register(state, dict(original, project=str(path)))
+                approval = dict(actor='user', revision=run['revision'], runID=run['runID'], baseSHA=run['baseSHA'])
+                if path == other and not distinct:
+                    with self.assertRaisesRegex(ValueError, '같은 프로젝트'):
+                        team.control(state, 'approve', approval)
+                    run['approved'] = True  # An overlapping contract saved by a previous release.
+                    run.pop('identity')
+                else:
+                    team.control(state, 'approve', approval)
+        with team.transaction() as state:
+            self.assertEqual(team.claim(state, 4)[0]['runID'], self.approval['runID'])
+            aliases = state['runs'][:2]
+            if distinct:
+                self.assertEqual(team.claim(state, 4)[0]['runID'], aliases[1]['runID'])
+                self.assertTrue(all(r['approved'] for r in aliases))
+            else:
+                self.assertIsNone(team.claim(state, 4))
+                self.assertTrue(all(not r['approved'] and not r['spent'] for r in aliases))
 
     def test_bad_spent_preserves_other_contract_and_history_without_recovery_or_execution(self):
         data = json.loads(self.ledger())

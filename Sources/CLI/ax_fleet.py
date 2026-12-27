@@ -99,7 +99,7 @@ def request(path,secret,body=None):
         require(response.status==200,"중계기 응답 "+str(response.status))
         data = response.read(1048577)
         require(len(data)<=1048576,"응답 크기 초과")
-        return json.loads(data)
+        return json.loads(data,object_pairs_hook=runtime.unique_object)
     except (HTTPException,OSError):
         raise ValueError("기존 루프백 터널 및 원격 추론 중계기를 확인하세요.")
     finally:
@@ -130,11 +130,8 @@ def infer(config,prompt=None,*,benchmark=False):
     result = request("chat/completions",secret,dict(model=selected,stream=False,max_tokens=64 if benchmark else 512,
         brain_fact_check="off",messages=[dict(role="user",content=prompt)]))
     elapsed = monotonic()-start
-    try:
-        reply = result["choices"][0]["message"]["content"]
-    except (KeyError,TypeError,IndexError):
-        raise ValueError("응답 형식 확인 필요") from None
-    require(isinstance(reply,str) and (not benchmark or reply.strip()),"응답 형식 확인 필요")
+    import local_ai
+    reply = local_ai.completion_text(result,selected,benchmark=benchmark,entries=listing['data'])
     return (result,elapsed) if benchmark else reply
 
 

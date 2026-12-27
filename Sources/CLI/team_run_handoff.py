@@ -6,7 +6,6 @@ import re
 import secrets
 import time
 
-import agent_hub
 import herdr_spaces
 import ops
 import portfolio
@@ -64,12 +63,10 @@ def _caller(session):
 
 
 def _project(project):
-    root = Path(project)
-    require(root.is_absolute() and root.resolve() == root and root.is_dir() and
-            root not in (relay.w.HOME, Path('/')) and project in agent_hub.projects()[0]
-            and portfolio.personal_project(root) and relay.ROOT.resolve() == relay.ROOT, '등록된 개인 프로젝트를 확인하세요.')
-    info = root.stat()
-    return [info.st_dev, info.st_ino]
+    project = sprint_guard.registered_project(project)
+    require(relay.ROOT.resolve() == relay.ROOT, '협업 기록 경로를 확인하세요.')
+    info = Path(project).stat()
+    return project, [info.st_dev, info.st_ino]
 
 
 def _herdr(project):
@@ -228,7 +225,8 @@ def _relay(db, project, key, identity, entry):
 
 def _team(team, state, project, body, identity):
     run, task = team.find(state, body['runID'], body['taskID'])
-    require(run['project'] == project and run.get('identity') == identity, CHANGED)
+    require(portfolio.path_key(run['project']) == portfolio.path_key(project) and run.get('identity') == identity
+            and team.project_identity(run), CHANGED)
     proof = dict(actor='팀 OMP · ' + (task['owner'][:8] or '배정 전'), generation=task['generation'],
                  sha=run['baseSHA'], children=0, location='가동 현황 → 격리 폴더 → 검토 사본',
                  check=task['check'] or '검사 전', ended=False, watchable=False, surface=None, reason='',
@@ -248,7 +246,7 @@ def _team(team, state, project, body, identity):
 
 def _observe(team, state, body, caller, entry):
     project, key = body['project'], body['taskID']
-    identity = _project(project)
+    project, identity = _project(project)
     db = relay.Journal(relay.ROOT/'sessions.sqlite3')
     proof = (_team(team, state, project, body, identity) if body.get('runID') else
              _relay(db, project, key, identity, entry))
@@ -308,7 +306,7 @@ def _observe(team, state, body, caller, entry):
                 tab=surface['tab'][:12] if surface else '', holding=bool(entry.get('holding')),
                 cleanup='승인한 전용 대기 종료 · 탭이 남으면 수동 정리' if entry.get('released') else
                         '검토 후 이 전용 탭만 정리 가능' if 'release' in actions else terminal.MANUAL)
-    return card, dict(source=source, gate=gate, surface=surface, neighbors=neighbors)
+    return card, dict(source=source, gate=gate, surface=surface, neighbors=neighbors, project=project)
 
 
 def _revoke(entry):
@@ -359,8 +357,8 @@ def dispatch(team, body):
     require(body.get('actor') == 'user', '이 Mac의 사용자만 직접 검토할 수 있습니다.')
     phase = body['phase']
     if phase in ('roster','focusHerdr'):
-        _project(body['project'])
-        rows, issue = _roster(body['project'])
+        project, _ = _project(body['project'])
+        rows, issue = _roster(project)
         if phase == 'focusHerdr':
             row = next((r for r in rows if r['id'] == body['target']), None)
             require(row, CHANGED)
@@ -397,7 +395,7 @@ def dispatch(team, body):
                         if plan['action'] == 'revoke':
                             receipt = _apply(team, state, body, caller, entry, plan, card, proof)
                         else:
-                            with _write_gate(body['project'], proof['gate']):
+                            with _write_gate(proof['project'], proof['gate']):
                                 require(team.now() < min(plan['expires'], plan['until']), CHANGED)
                                 receipt = _apply(team, state, body, caller, entry, plan, card, proof)
                 except terminal.UNAVAILABLE:

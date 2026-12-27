@@ -9,7 +9,7 @@ import tempfile
 import unicodedata
 import xml.etree.ElementTree as ET
 import ax_fleet
-from doc_evidence import MARKDOWN, REQ, is_adr_index, markdown_lines
+from doc_evidence import MARKDOWN, REQ, is_adr_index, korean_literals, markdown_lines
 import network
 import ops
 import portfolio
@@ -18,7 +18,9 @@ from workbench import require
 
 ROOT = ops.ROOT/"handover"
 SKIP = {".git","node_modules","vendor","build",".venv",".gradle","dist","coverage"}
-SENSITIVE = re.compile(r"(?i)password|passwd|secret|api.?key|(?:access|refresh)?.?token|authorization|private key|bearer |비밀번호|비밀키|gh[pousr]_|github_pat_|sk-[a-z0-9_-]{12}|AKIA[A-Z0-9]{16}|://[^/\s]+:[^/\s]+@|-----BEGIN|\.env\b")
+SENSITIVE = re.compile(r"(?i)password|passwd|secret|api.?key|(?:access|refresh)?.?token|authorization|private key|bearer |"
+                       +korean_literals("비밀번호 비밀키")+
+                       r"|gh[pousr]_|github_pat_|sk-[a-z0-9_-]{12}|AKIA[A-Z0-9]{16}|://[^/\s]+:[^/\s]+@|-----BEGIN|\.env\b")
 
 
 def walk(folder,limit=2500):
@@ -56,10 +58,9 @@ def documents(folder):
 def matching_lines(folder,words):
     for path,text in documents(folder):
         for idx,line in markdown_lines(text.splitlines()):
-            normalized = unicodedata.normalize("NFC",line)
-            if SENSITIVE.search(line) or (normalized!=line and SENSITIVE.search(normalized)):
+            if SENSITIVE.search(line):
                 continue
-            folded = normalized.casefold()
+            folded = unicodedata.normalize("NFC",line).casefold()
             hits = sum(term in folded for term in words)
             if hits:
                 yield -hits,path,idx,line.strip()[:180]

@@ -133,6 +133,46 @@ class SheetUnittestTests(unittest.TestCase):
                 ''')
                 self.invoke(code, counts)
 
+    def test_flat_walks_replay_their_own_method_prefix_and_name_filters(self):
+        self.put('tests/flat/test_a.py', '''
+            import unittest
+            class T(unittest.TestCase):
+                def test_first(self): pass
+                def test_second(self): pass
+                def test_z(self): self.fail()
+                def check_bad(self): self.fail()
+        ''')
+        self.put('tests/__init__.py', '''
+            def load_tests(loader, tests, pattern):
+                loader.testMethodPrefix = 'check'
+                return loader.discover('tests', pattern='test*.py', top_level_dir='.')
+        ''')
+        self.invoke(1, (0, 1, 0))
+        self.put('tests/__init__.py', '''
+            def load_tests(loader, tests, pattern):
+                loader.testNamePatterns = []
+                for names in ([], ['*.test_first'], ['*.test_second']):
+                    loader.testNamePatterns[:] = names
+                    tests.addTests(loader.discover('tests', pattern='test*.py', top_level_dir='.'))
+                loader.testNamePatterns[:] = ['*.test_z']
+                loader.discover('tests', pattern='test*.py', top_level_dir='.')
+                return tests
+        ''')
+        self.invoke(0, (2, 0, 0))
+
+    def test_returned_loader_instances_and_repeat_references_all_run(self):
+        self.put('test_variants.py', '''
+            import unittest
+            class T(unittest.TestCase):
+                def test_variant(self): self.assertEqual(self.i, 1)
+            def load_tests(loader, tests, pattern):
+                first, = loader.loadTestsFromTestCase(T)
+                second, = loader.loadTestsFromTestCase(T)
+                first.i, second.i = 1, 2
+                return unittest.TestSuite([first, first, second])
+        ''')
+        self.invoke(1, (2, 1, 0))
+
     def test_repeated_discovery_snapshots_name_filters_and_keeps_only_returned_cases(self):
         self.put('tests/__init__.py', '''
             def load_tests(loader, tests, pattern):
@@ -290,6 +330,14 @@ class SheetUnittestTests(unittest.TestCase):
         hook.unlink()
         self.put('flat/test_exit.py', 'import os\nos._exit(0)')
         self.invoke(0)
+        self.put('flat/test_exit.py', '''
+            import unittest
+            class Case(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls): raise SystemExit(0)
+                def test_bad(self): self.fail()
+        ''')
+        self.invoke(0)
 
     def test_nonzero_flat_exit_after_writing_counts_cannot_pass(self):
         self.put('flat/test_exit.py', '''
@@ -301,10 +349,13 @@ class SheetUnittestTests(unittest.TestCase):
         self.invoke(1)
 
     def test_premature_suite_stop_does_not_certify_scope(self):
-        self.put('test_stop.py', '''
-            import unittest
-            class Case(unittest.TestCase):
-                def test_first(self): self._outcome.result.stop()
-                def test_second(self): self.fail()
-        ''')
-        self.invoke(0, (1, 0, 0), complete=False)
+        for path in ('test_stop.py', 'flat/test_stop.py'):
+            with self.subTest(path=path):
+                test = self.put(path, '''
+                    import unittest
+                    class Case(unittest.TestCase):
+                        def test_first(self): self._outcome.result.stop()
+                        def test_second(self): self.fail()
+                ''')
+                self.invoke(0, (1, 0, 0), complete=False)
+                test.unlink()

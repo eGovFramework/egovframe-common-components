@@ -1,3 +1,6 @@
+import subprocess
+import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 import uuid
@@ -20,6 +23,15 @@ class SprintGitHubTests(unittest.TestCase):
         with patch.object(gh, 'repository', return_value='team/repo'), patch.object(gh.time, 'time', return_value=100), \
              patch.object(gh.network, 'run', return_value=(0, 'fixture', '')), patch.object(gh, 'graphql', side_effect=replies) as api:
             return gh.command(args, self.request), api.call_count
+
+    def test_deep_read_input_reports_only_request_error(self):
+        with tempfile.TemporaryDirectory() as home:
+            result = subprocess.run([sys.executable, '-I', '-B', gh.__file__, 'read'],
+                                    input=b'['*1100 + b'"synthetic"' + b']'*1100, capture_output=True,
+                                    env={'HOME':home, 'PATH':'/usr/bin:/bin'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b'')
+        self.assertEqual(result.stderr.decode().strip(), 'GitHub 요청을 확인하세요.')
 
     def test_policy_precedes_authentication(self):
         with patch.object(gh.network, 'read_profile', return_value=('public', {})), \

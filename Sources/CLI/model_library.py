@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import shutil
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -15,6 +14,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import adapter_library as adapters
 import model_backup as backup
 import ops_transport
+from splash_parameters import gguf_parameters
 from workbench import require
 
 FIELDS={'plan':{'id'},'backup':{'id','token'},'adapter-plan':{'repo','revision'},
@@ -56,15 +56,14 @@ def _import(root,group,path):
     changed='복사 중 원본이 변경되었습니다. 파일을 확인하고 다시 시도하세요.'
     with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as src:
         require(os.path.samestat(info,os.fstat(src.fileno())),changed)
-        header=src.read(24)
-        require(len(header)==24 and header[:4]==b'GGUF','GGUF 헤더를 확인하세요.')
-        version,tensors,metadata=struct.unpack_from('>IQQ' if header[4]==0 else '<IQQ',header,4)
-        require(version in (2,3) and tensors>0 and 24*tensors+12*metadata<info.st_size-24,
-                'GGUF v2·v3 모델 헤더와 파일 크기를 확인하세요.')
+        try:
+            gguf_parameters(src,info.st_size)
+        except ValueError:
+            raise ValueError('GGUF v2·v3 모델 헤더와 텐서 데이터 크기를 확인하세요.') from None
         require(shutil.disk_usage(root).free>info.st_size+1024**3,'모델 크기와 추가 여유 공간 1 GiB가 필요합니다.')
         with tempfile.NamedTemporaryFile(dir=root,prefix='.gguf-') as out:
-            out.write(header)
-            remaining=info.st_size-len(header)
+            src.seek(0)
+            remaining=info.st_size
             while remaining:
                 block=src.read(min(remaining,backup.CHUNK))
                 require(block,changed)
@@ -95,8 +94,10 @@ def local_items(folder):
         info=path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
             continue
-        with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb',buffering=0) as src:
-            if src.read(4)!=b'GGUF':
+        with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as src:
+            try:
+                gguf_parameters(src,info.st_size)
+            except ValueError:
                 continue
         projector='mmproj' in path.stem.casefold()
         result.append(dict(id=path.name,label='이미지 입력 · mmproj' if projector else '모델 본체 · GGUF',

@@ -60,6 +60,33 @@ class IntegrityTests(unittest.TestCase):
         rows = integrity.scan(str(self.root), str(manifest))['rows']
         self.assertEqual({r['path']: r['status'] for r in rows}, {'name\r': '정상', 'other': '추가'})
 
+    def test_mixed_and_unterminated_manifest_lines_with_identical_hashes(self):
+        for name in ('a','b'):
+            (self.root / name).touch()
+        digest = hashlib.sha256(b'').hexdigest()
+        manifest = self.root / 'SHA256SUMS'
+        for ending in ('','\n','\r\n'):
+            for blank in ('','\r\n'):
+                with self.subTest(ending=ending, blank=blank):
+                    manifest.write_bytes(f'{digest}  a\r\n{blank}{digest}  b{ending}'.encode())
+                    rows = integrity.scan(str(self.root), str(manifest))['rows']
+                    self.assertEqual([(r['path'],r['status']) for r in rows], [('a','정상'),('b','정상')])
+        (self.root / 'b').rename(self.root / 'b\r')
+        manifest.write_bytes(f'{digest}  a\r\n{digest}  b\r\n'.encode())
+        rows = integrity.scan(str(self.root), str(manifest))['rows']
+        self.assertEqual([(r['path'],r['status']) for r in rows], [('a','정상'),('b\r','정상')])
+
+    def test_manifest_alias_excluded_but_unrelated_hardlink_is_scanned(self):
+        (self.root / 'a').touch()
+        manifest = self.root / 'SHA256SUMS'
+        manifest.write_bytes(integrity.scan(str(self.root))['text'].encode())
+        alias = self.root / 'sha256sums'
+        if not alias.exists():
+            os.link(manifest, alias)
+        os.link(manifest, self.root / 'copy')
+        rows = integrity.scan(str(self.root), str(alias))['rows']
+        self.assertEqual([(r['path'],r['status']) for r in rows], [('a','정상'),('copy','추가')])
+
     def test_invalid_paths_and_duplicates(self):
         digest = 'a' * 64 + '  '
         for name in ('/etc/hosts', '../private', 'sub/../outside', '././bad', 'foo\0', 'x\n' + digest + './x'):

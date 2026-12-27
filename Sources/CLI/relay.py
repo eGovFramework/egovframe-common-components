@@ -729,7 +729,7 @@ if __name__=='__main__':
         result = main(verb,body)
         if result is not None:
             print(json.dumps(result,ensure_ascii=False,allow_nan=False))
-    except (OSError,ValueError,KeyError,IndexError,TypeError,AttributeError,sqlite3.Error,subprocess.SubprocessError) as exc:
+    except (OSError,ValueError,KeyError,IndexError,TypeError,AttributeError,RecursionError,sqlite3.Error,subprocess.SubprocessError) as exc:
         message = str(exc) if isinstance(exc,ValueError) and not isinstance(exc,json.JSONDecodeError) else '협업 요청과 기록을 확인하세요.'
         if sys.argv[1:2]==['event']:
             print(json.dumps({'blocked':message},ensure_ascii=False))

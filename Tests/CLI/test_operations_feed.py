@@ -29,6 +29,39 @@ class EvidenceTests(unittest.TestCase):
         self.assertIn('2026-01-02',op.dispatch(self.db,'host',{'role':'local'})['message'])
         self.assertNotIn('2026-01-02',op.dispatch(self.db,'host',{'role':'home'})['message'])
 
+    def test_damaged_host_cache_is_read_only_until_a_newer_probe_repairs_it(self):
+        role=dict(role='local')
+        stamp='2026-01-02T00:00:00+00:00'
+        row=dict(id='system/example',title='example',detail='',status='직전 오류',warning=True)
+        fresh=dict(observed='2026-01-03T00:00:00+00:00',rows=[row],coverage='limited',assets=[])
+        for damaged in ('{"private-value":','null',json.dumps(dict(fresh,observed=stamp,rows=[{}]))):
+            with self.subTest(damaged=damaged):
+                self.db.execute('INSERT OR REPLACE INTO hosts VALUES(?,?,?)',('local',stamp,damaged))
+                cache=op.dispatch(self.db,'host',role)
+                self.assertEqual(cache['rows'],[])
+                self.assertIn('상태를 확인',cache['message'])
+                self.assertNotIn('private-value',cache['message'])
+                with patch.object(op.service_snapshot,'snapshot',return_value=dict(fresh,observed=stamp)):
+                    with self.assertRaisesRegex(ValueError,'이전 시각'):
+                        op.dispatch(self.db,'probe',role)
+                self.assertEqual(self.db.execute('SELECT data FROM hosts').fetchone(),(damaged,))
+                with patch.object(op.service_snapshot,'snapshot',return_value=fresh):
+                    result=op.dispatch(self.db,'probe',role)
+                self.assertEqual(result['rows'],[row])
+                self.assertEqual(op.dispatch(self.db,'host',role),result)
+                self.assertTrue(any(event['id'].startswith('local.') for event in op.events(self.db)))
+
+    def test_bad_heartbeat_does_not_hide_events_or_block_refresh(self):
+        op.emit(self.db,'service','failure','확인 필요')
+        for value in ('oops',None,'9'*30):
+            with self.subTest(value=value):
+                op.put(self.db,'logCheck',value)
+                result=op.dispatch(self.db,'events',{})
+                self.assertEqual([r['id'] for r in result['rows']],['service.failure'])
+                self.assertIn('오류',result['heartbeat'])
+        result=op.dispatch(self.db,'tick',dict(background=True))
+        self.assertIn('최근 확인',result['heartbeat'])
+
     def test_service_does_not_confuse_old_exit_or_nested_state_with_outage(self):
         output='\tstate = running\n\t\tstate = stopped\n\tlast exit code = 1\n'
         row=service('job','system',output,'')
@@ -259,6 +292,24 @@ class EvidenceTests(unittest.TestCase):
                           countries='KR',country='KR',blocked='')
                 self.assertIn('별도 검토',op.dispatch(self.db,'policy',rule)['message'])
                 self.assertTrue(op.decide(dict(rule,deny=rule['permit'],permit='')).startswith('차단'))
+
+    def test_mapped_ipv4_rules_match_both_forms_and_detect_cross_family_overlap(self):
+        base=dict(address='::ffff:8.8.8.8',deny='',permit='',countries='',blocked='',defaultDeny=False)
+        for address in ('8.8.8.8','::ffff:8.8.8.8'):
+            for network in ('8.8.8.8/32','::ffff:8.8.8.8/128','::ffff:808:800/120','::ffff:0:0/96'):
+                with self.subTest(address=address,network=network):
+                    rule=dict(base,address=address,deny=network)
+                    self.assertIn('차단 · 명시',op.dispatch(self.db,'policy',rule)['message'])
+                    exception=dict(rule,deny='',permit=network,until=2**40,defaultDeny=True)
+                    self.assertIn('허용 · 기한 내',op.decide(exception))
+        subnet=dict(base,deny='::ffff:8.8.8.0/120')
+        self.assertIn('허용 · 기본',op.decide(dict(subnet,address='8.8.9.0')))
+        for deny,permit in [('::ffff:8.8.8.0/120','8.8.8.8'),('8.8.8.0/24','::ffff:8.8.8.8')]:
+            with self.subTest(deny=deny),self.assertRaisesRegex(ValueError,'겹칩니다'):
+                op.decide(dict(base,deny=deny,permit=permit))
+        for network in ('::fffe:0:0/95','::/0','::ffff:8.8.8.8/120'):
+            with self.subTest(network=network),self.assertRaises(ValueError):
+                op.decide(dict(base,permit=network,until=2**40))
 
     def test_country_rules(self):
         base=dict(address='::ffff:8.8.8.8',deny='8.8.8.0/24',permit='',countries='KR',blocked='')

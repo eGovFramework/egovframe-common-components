@@ -60,7 +60,7 @@ def valid(item):
     return (isinstance(item, dict) and isinstance(item.get('id'), str)
             and re.fullmatch('[0-9a-f]{32}', item['id']) and item.get('status') in STATUSES
             and isinstance(item.get('title'), str) and 0 < len(item['title'].strip()) <= 300
-            and not re.search(r'[\x00-\x1f\x7f]', item['title']))
+            and not re.search(r'[\x00-\x1f\x7f\x85\u2028\u2029]', item['title']))
 
 
 def _read_state(path, legacy=False):
@@ -235,22 +235,26 @@ def _matches(text, markdown):
     if markdown and '[' not in text:
         return
     lines = text.splitlines()
-    numbered = markdown_lines(lines) if markdown else enumerate(lines, 1)
+    numbered = markdown_lines(lines, keep_code=True) if markdown else enumerate(lines, 1)
     for number, line in numbered:
         if markdown:
-            # Filter by prose, but keep inline code and formatting in the original task title.
-            match = BOX.match(lines[number-1])
+            match = BOX.match(line)
             if not match:
                 continue
             closed = match[1] != ' '
             source, title = '체크리스트', match[2].strip()
+            if not title:
+                continue
         else:
             match = MARKER.search(line)
             if not match:
                 continue
             closed = False
             source = match[1].upper()
-            title = line[match.end():].strip(' :\t').removesuffix('*/').removesuffix('-->').strip() or source
+            title = line[match.end():]
+            if '<!--' in title:
+                title = ' '.join(part.strip() for part in re.split(r'<!--.*?(?:-->|$)', title) if part.strip())
+            title = title.strip(' :\t').removesuffix('*/').removesuffix('-->').strip() or source
         # Hash the full match and its neighbours, never cache neighbouring source text.
         context = '\n'.join(lines[max(0, number-2):number+1])
         yield [number, source, title[:300], closed, hashlib.sha256(context.encode()).hexdigest()]
@@ -378,7 +382,7 @@ def scan(folder, notes, project):
         return _scan(folder, notes, {}, {})
     try:
         # Bump the key version for changes to parsing or cached record format.
-        name = hashlib.sha256(('v5:'+project).encode()).hexdigest()+'.json'
+        name = hashlib.sha256(('v6:'+project).encode()).hexdigest()+'.json'
         previous = _read_index(fd, name)
         current = {}
         result = _scan(folder, notes, previous, current)

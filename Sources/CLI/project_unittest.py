@@ -1,7 +1,9 @@
 """Run approved unittest discovery from the module directory, never from the bundle."""
 import importlib.util
+import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import unittest
@@ -34,13 +36,13 @@ class DiscoveredSuite(unittest.TestSuite):
 class FlatDiscovery(unittest.TestSuite):
     """Queue the isolated import root only if the hook actually returns it."""
 
-    def __init__(self, folder, pattern):
+    def __init__(self, folder, selection):
         super().__init__()
         self.folder = folder
-        self.pattern = pattern
+        self.selection = selection
 
     def run(self, result, debug=False):
-        result.flat.setdefault(self.folder, {})[self.pattern] = None
+        result.flat.setdefault(self.folder, {})[self.selection] = None
         return result
 
 
@@ -56,18 +58,33 @@ class ProjectLoader(unittest.TestLoader):
         self.files = {}
         self.loaded = {}
         self.cases = {}
+        self.discovery = None
 
-    def suite(self, start, top_level_dir, patterns):
+    def suite(self, start, top_level_dir, selections):
         init = self.root/'__init__.py'
         if ((top_level_dir is None or os.path.abspath(top_level_dir) == str(self.root))
                 and not init.is_symlink() and init.is_file()):
             name = self.root.name
             self.package = name if name.isidentifier() and name not in sys.modules else '_maru_module'
-        suite = unittest.TestSuite(self.discover(start, pattern or DefaultPattern('*.py'), top_level_dir)
-                                   for pattern in patterns or ('',))
-        self._deduplicate(suite, set())
+        suite = unittest.TestSuite()
+        for pattern, prefix, names in selections or (self._selection(DefaultPattern('*.py')),):
+            # Each queued walk starts with the selectors in effect when the
+            # hook requested it, not the state left by the previous walk.
+            self.testMethodPrefix = tuple(prefix) if isinstance(prefix, list) else prefix
+            self.testNamePatterns = names
+            suite.addTest(self.discover(start, DefaultPattern('*.py') if pattern is None else pattern,
+                                        top_level_dir))
+        self._deduplicate(suite, {})
         self.cases.clear()
         return suite
+
+    def discover(self, start_dir, pattern='test*.py', top_level_dir=None):
+        previous = self.discovery
+        self.discovery = object()
+        try:
+            return super().discover(start_dir, pattern, top_level_dir)
+        finally:
+            self.discovery = previous
 
     def _get_name_from_path(self, path):
         name = super()._get_name_from_path(path)
@@ -98,32 +115,32 @@ class ProjectLoader(unittest.TestLoader):
         # Let unittest select afresh and remember only loader-created instances.
         tests = super().loadTestsFromTestCase(testCaseClass)
         for test in tests:
-            self.cases[id(test)] = test
+            self.cases[id(test)] = test, self.discovery
         return tests
 
     def _deduplicate(self, suite, seen):
-        # Only retained discoveries count. Leave custom suites and parameterized
-        # cases supplied directly by hooks alone, even if their test IDs match.
+        # Collapse overlaps between retained walks, not repeated instances
+        # of a method selected by one hook (including parameterized cases).
         kept = 0
         for index, test in enumerate(suite):
             if id(test) in self.cases:
+                _, discovery = self.cases[id(test)]
                 key = type(test), test._testMethodName
-                if key in seen:
+                if seen.setdefault(key, discovery) is not discovery:
                     continue
-                seen.add(key)
             elif type(test) in (unittest.TestSuite, DiscoveredSuite):
                 if id(test) in seen:
                     continue
-                seen.add(id(test))
+                seen[id(test)] = True
                 self._deduplicate(test, seen)
             if kept != index:
                 suite._tests[kept] = test
             kept += 1
         del suite._tests[kept:]
 
-    def _selection(self, full_path, pattern):
+    def _selection(self, pattern):
         names = self.testNamePatterns
-        return (full_path, type(pattern), pattern, self.testMethodPrefix,
+        return (None if isinstance(pattern, DefaultPattern) else pattern, self.testMethodPrefix,
                 None if names is None else tuple(names))
 
     def _matches(self, name, full_path, pattern):
@@ -135,7 +152,7 @@ class ProjectLoader(unittest.TestLoader):
     def _package(self, full_path, pattern, *args, **kwargs):
         # A nested load_tests can forward its pattern to discover. Only reuse
         # its decision for that pattern, not for every visit to the package.
-        key = self._selection(full_path, pattern)
+        key = full_path, self._selection(pattern)
         if key not in self.loaded:
             tests, recurse = super()._find_test_path(full_path, pattern, *args, **kwargs)
             self.loaded[key] = DiscoveredSuite.once(tests), recurse
@@ -165,8 +182,7 @@ class ProjectLoader(unittest.TestLoader):
                             entry.name not in SKIP and entry.is_dir(follow_symlinks=False))
             if not package:
                 if candidate:
-                    key = '' if isinstance(pattern, DefaultPattern) else pattern
-                    return FlatDiscovery(full_path, key), False
+                    return FlatDiscovery(full_path, self._selection(pattern)), False
                 return None, False
             # Preserve package load_tests hooks and relative imports.
             return self._package(full_path, pattern, *args, **kwargs)
@@ -182,7 +198,7 @@ class ProjectLoader(unittest.TestLoader):
         module, failure = self.files[full_path]
         if module is None:
             return failure, False
-        key = self._selection(full_path, pattern)
+        key = full_path, self._selection(pattern)
         if key not in self.loaded:
             tests = self.loadTestsFromModule(module, pattern=pattern)
             self.loaded[key] = DiscoveredSuite.once(tests), False
@@ -201,61 +217,149 @@ class ProjectLoader(unittest.TestLoader):
         return module, None
 
 
-class ProjectResult(unittest.TextTestResult):
-    # Skips can refer to fixtures or subtests, not just individual test cases.
-    passed = False
+# A successful subtest outweighs skipped siblings but not a skipped parent
+# or an expected failure. Fixture and test failures take precedence over both.
+SUBTEST_SKIP, PASS, TEST_SKIP, FAIL = range(1, 5)
+OUTCOME = {SUBTEST_SKIP: 'skipped', PASS: 'passed', TEST_SKIP: 'skipped', FAIL: 'failed'}
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+
+class ProjectResult(unittest.TestResult):
+    def __init__(self):
+        super().__init__()
+        self.counts = {'passed': 0, 'failed': 0, 'skipped': 0}
         self.flat = {}
+        self.complete = True
+        self.pending = None
         self.parent = None
 
     def startTest(self, test):
         super().startTest(test)
         self.parent = test
-        self.subtest_passed = False
+        self.pending = 0
 
     def stopTest(self, test):
-        if self.parent is test and self.subtest_passed:
-            self.passed = True
+        if self.pending:
+            self.counts[OUTCOME[self.pending]] += 1
+        else:
+            self.complete = False
+        self.pending = None
         self.parent = None
         super().stopTest(test)
 
+    def _record(self, outcome):
+        if self.pending is None:
+            # Module/class fixtures can fail or skip outside start/stopTest.
+            self.counts[OUTCOME[outcome]] += 1
+        else:
+            self.pending = max(self.pending, outcome)
+
     def addSuccess(self, test):
-        self.passed = True
-        super().addSuccess(test)
+        self._record(PASS)
 
     def addSkip(self, test, reason):
-        if test is self.parent:
-            self.parent = None
-        super().addSkip(test, reason)
+        self._record(TEST_SKIP if self.parent is None or test is self.parent else SUBTEST_SKIP)
+
+    def addExpectedFailure(self, test, err):
+        self._record(TEST_SKIP)
+
+    def addUnexpectedSuccess(self, test):
+        self._record(FAIL)
+
+    def addFailure(self, test, err):
+        self._record(FAIL)
+
+    def addError(self, test, err):
+        self._record(FAIL)
 
     def addSubTest(self, test, subtest, err):
-        if err is None:
-            self.subtest_passed = True
-        super().addSubTest(test, subtest, err)
+        self._record(PASS if err is None else FAIL)
+
+    def wasSuccessful(self):
+        return not self.counts['failed'] and self.pending != FAIL
 
 
-def run(start='.', top_level_dir=None, *patterns, test_tree=False):
-    sys.path[0] = os.getcwd()
-    loader = ProjectLoader(test_tree)
-    suite = loader.suite(start, top_level_dir, patterns)
-    result = unittest.TextTestRunner(resultclass=ProjectResult).run(suite)
-    # Each flat directory is a new import root. Keep sibling tests and their
-    # helpers isolated, but in the same cwd and approved timeout group.
-    codes = {subprocess.run([sys.executable, '-B', '-X', 'pycache_prefix='+os.devnull,
-                             __file__, '--test-tree', folder, folder, *filters], cwd=loader.root).returncode
-             for folder, filters in result.flat.items()}
-    if not result.wasSuccessful() or codes - {0, 5}:
+# A flat directory needs a fresh import root, e.g. when two siblings have
+# test_main.py and helper.py. Never forward the supervisor's descriptor.
+PART = struct.Struct('!III?')
+
+
+def exit_code(passed, failed):
+    return 1 if failed else 0 if passed else 5
+
+
+def _child(command, cwd, folder, selections):
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, 'rb') as reader, os.fdopen(write_fd, 'wb') as writer:
+        request = {'fd': write_fd, 'folder': folder, 'selections': list(selections)}
+        child = subprocess.run(command, cwd=cwd, input=json.dumps(request).encode(), pass_fds=(write_fd,))
+        writer.close()
+        os.set_blocking(read_fd, False)
+        data = reader.read(PART.size + 1)
+    if not data or len(data) != PART.size:
+        return child.returncode, None
+    part = PART.unpack(data)
+    if child.returncode != exit_code(part[0], part[1]):
+        # An interpreter can still terminate abnormally after writing a frame.
+        return 1 if part[1] else child.returncode, None
+    return child.returncode, part
+
+
+def run_suite(loader, command, selections=(), start=None, top_level_dir=None):
+    cwd = os.getcwd()
+    sys.path[0] = cwd
+    suite = loader.suite(start or str(loader.root), top_level_dir, selections)
+    result = ProjectResult()
+    suite.run(result)
+    result.complete = result.complete and not result.shouldStop and result.pending is None
+    missing = failed = False
+    for folder, filters in result.flat.items():
+        if result.shouldStop:
+            break
+        code, part = _child(command, cwd, folder, filters)
+        if part is None:
+            missing = True
+            failed |= code not in (0, 5)
+            continue
+        passed, failures, skipped, complete = part
+        result.counts['passed'] += passed
+        result.counts['failed'] += failures
+        result.counts['skipped'] += skipped
+        result.complete &= complete
+    if missing:
+        # A normal exit without a child frame is not an empty discovery.
+        raise SystemExit(1 if failed or result.counts['failed'] else 0)
+    return result
+
+
+def worker(loader_type, command, start=None, top_level_dir=None, *, test_tree=True):
+    request = json.load(sys.stdin.buffer)
+    fd = request['fd']
+    if type(fd) is not int or fd < 3:
         return 1
-    return 0 if result.passed or result.expectedFailures or 0 in codes else 5
+    os.set_inheritable(fd, False)
+    loader = loader_type(test_tree, root=Path(request['folder']))
+    result = run_suite(loader, command, request['selections'], start, top_level_dir)
+    counts = result.counts
+    if sum(counts.values()) > 2147483647:
+        return 1
+    os.write(fd, PART.pack(counts['passed'], counts['failed'], counts['skipped'], result.complete))
+    os.close(fd)
+    return exit_code(counts['passed'], counts['failed'])
+
+
+def main():
+    # A bare exit status cannot distinguish os._exit(0) from a completed run.
+    # Keep the approved cwd and process group, and require a final frame even
+    # for the top-level legacy command, which has no external sheet supervisor.
+    command = [sys.executable, '-B', '-X', 'pycache_prefix='+os.devnull, __file__, '--worker']
+    if sys.argv[1:2] == ['--worker']:
+        test_tree = sys.argv[2:3] == ['--test-tree']
+        return worker(ProjectLoader, command + ['--test-tree'], *sys.argv[3 if test_tree else 2:],
+                      test_tree=test_tree)
+    cwd = os.getcwd()
+    code, part = _child(command + sys.argv[1:], cwd, cwd, ())
+    return code if part and part[3] else 1
 
 
 if __name__ == '__main__':
-    test_tree = sys.argv[1:2] == ['--test-tree']
-    try:
-        code = run(*sys.argv[2 if test_tree else 1:], test_tree=test_tree)
-    except SystemExit:
-        # A hook or import exiting is not a completed test run.
-        code = 1
-    sys.exit(code)
+    sys.exit(main())

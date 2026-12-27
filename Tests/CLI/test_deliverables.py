@@ -43,12 +43,59 @@ class Documents(unittest.TestCase):
                 self.assertEqual(self.call('search',question=query)['text'],f'README.md:2 · {source} 원문')
                 self.assertEqual(self.call('search',question='다른검색어')['text'],'검색 결과 없음')
 
+    def test_decomposed_requirements_keep_original_quotes_without_sensitive_titles(self):
+        quote = unicodedata.normalize('NFD','REQ-124를 검토')
+        secret = unicodedata.normalize('NFD','비밀번호')
+        mixed = '비'+unicodedata.normalize('NFD','밀번')+'호'
+        source = f'{quote}\nREQ-125 비밀번호 SAMPLEA\nREQ-126 {secret} SAMPLEB\nREQ-127 {mixed} SAMPLEC\n'
+        self.readme.write_text(source)
+        self.assertEqual(self.call('search',question='검토')['text'],'README.md:1 · '+quote)
+        self.assertEqual(self.call('search',question='SAMPLE')['text'],'검색 결과 없음')
+        keys = ['requirements','trace']
+        docs = self.call('preview',keys=keys)['docs']
+        args = dict(docs=docs,version='missing',state='검토 필요')
+        comparison = self.call('diff',**args)
+        self.call('save',approval=comparison['approval'],**args)
+        exported = self.call('export',keys=keys)['docs']
+        saved = [(self.project/doc['path']).read_text() for doc in docs]
+        for text in (str(docs),comparison['text'],str(exported),*saved):
+            self.assertNotIn('SAMPLE',text)
+            for number in (124,125,126,127):
+                self.assertIn(f'REQ-{number}',text)
+        self.assertIn('REQ-124 '+unicodedata.normalize('NFD','검토')+' · README.md:1',exported[0]['body'])
+        with patch.object(d.knowledge,'ROOT',self.root/'out'):
+            folder = Path(d.knowledge.export(self.project))
+        for name in ('01 요구사항 정의서','02 요구사항 추적표'):
+            text = (folder/(name+'.md')).read_text()
+            self.assertIn('REQ-124',text)
+            self.assertIn('README.md:1',text)
+            self.assertNotIn('REQ-126',text)
+            self.assertNotIn('REQ-127',text)
+        self.assertIn('요구사항 인용 1건',(folder/'10 인수인계 및 완료 보고서.md').read_text())
+        self.assertEqual(self.readme.read_text(),source)
+
+    def test_adr_rejects_sensitive_titles_before_creating_directories(self):
+        for title in ('비밀번호 SAMPLEA',unicodedata.normalize('NFD','비밀번호 SAMPLEB'),
+                      '비'+unicodedata.normalize('NFD','밀')+'키 SAMPLEC'):
+            with self.subTest(title=title), self.assertRaisesRegex(ValueError,'ADR 제목'):
+                self.call('adr',version='missing',title=title)
+        self.assertFalse((self.project/'docs').exists())
+
     def test_keys_must_be_a_nonempty_list_of_distinct_catalog_names(self):
         for action in ('preview','export'):
             for keys in ({'readme':False},'readme',None,[],[['readme']],['readme','readme'],['unknown']):
                 with self.subTest(action=action,keys=keys), self.assertRaisesRegex(ValueError,'산출물'):
                     self.call(action,keys=keys)
         self.assertFalse((self.project/'.maru').exists())
+
+    def test_init_requires_boolean_choices_before_creating_anything(self):
+        for key in ('settings','structure'):
+            for value in ('false',1,None):
+                options = dict(structure=True,settings=True)
+                options[key] = value
+                with self.subTest(**options), self.assertRaises(ValueError):
+                    self.call('init',version='missing',**options)
+                self.assertEqual(set(self.project.iterdir()),{self.readme})
 
     def test_groups_and_optional_initialization(self):
         for group,required in [('personal',2),('si',14),('public',15)]:
@@ -546,9 +593,10 @@ class Documents(unittest.TestCase):
             self.readme.write_text('원본 변경')
             with self.assertRaises(ValueError):
                 self.call('ai',approval=preview['approval'],**args)
-            self.readme.write_text('password=1234')
-            with self.assertRaises(ValueError):
-                self.call('ai',**args)
+            for sensitive in ('password=1234',unicodedata.normalize('NFD','비밀번호 SAMPLEB')):
+                self.readme.write_text(sensitive)
+                with self.assertRaises(ValueError):
+                    self.call('ai',**args)
             policy.return_value = ('si',{'valid':True})
             with self.assertRaises(ValueError):
                 self.call('ai',mode='질의',question='로그인')

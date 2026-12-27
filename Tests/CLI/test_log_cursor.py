@@ -38,6 +38,29 @@ class LogCursorTests(unittest.TestCase):
     def row(self):
         return self.db.execute('SELECT pos,received,errors,identity FROM logs').fetchone()
 
+    def test_escaped_audit_signal_is_decoded_without_retaining_log_text(self):
+        self.path.write_bytes(line('감사 중단 private-value'))
+        request=dict(path=str(self.path),kind='audit',interval=60)
+        result=feed.dispatch(self.db,'register',request)
+        key=result['assets'][0]['id']
+        self.assertEqual([(r['id'],r['warning']) for r in result['rows']],[('audit.'+key,True)])
+        self.assertEqual(self.row()[1:3],(1,0))
+        self.assertNotIn('private-value',''.join(self.db.iterdump()))
+        nested=json.dumps({'eventID':1,'details':[{'message':'감사 중단'}]}).encode()
+        self.assertEqual(feed.scan_log('unified',nested),(1,0,True))
+
+    def test_invalid_utf8_is_one_format_error_not_a_signal(self):
+        for kind,record in [('audit',b'{"event":"audit stopped\xff"}'),
+                            ('unified',b'{"eventMessage":"\xffadministrator added"}'),
+                            ('syslog',b'<12>audit stopped\xff'),('activity',b'CPU \xff')]:
+            with self.subTest(kind=kind):
+                self.assertEqual(feed.scan_log(kind,record),(0,1,False))
+        self.path.write_bytes(b'{"event":"\xff"}\n'+line('valid'))
+        self.register()
+        self.tick()
+        self.assertEqual(self.row()[:3],(self.path.stat().st_size,1,1))
+        self.assertEqual(feed.logs(self.db)[0]['status'],'형식 오류')
+
     def test_format_fault_stays_urgent_until_a_complete_valid_record(self):
         self.path.write_bytes(b'bad json\n')
         request=dict(path=str(self.path),kind='audit',interval=60)
@@ -164,6 +187,48 @@ class LogCursorTests(unittest.TestCase):
         self.tick()
         self.assertEqual(self.row(),before)
         self.assertEqual(feed.setting(self.db,'status.'+self.key),'파일 교체 · 재등록 필요')
+
+    def test_fifo_replacement_isolated_from_other_collectors(self):
+        self.path.write_bytes(line('first'))
+        self.register()
+        self.tick()
+        before=self.row()
+        cursor=self.cursor_raw()
+        other=self.path.with_name('other.log')
+        other.write_bytes(line('audit stopped'))
+        feed.register_log(self.db,dict(path=str(other),kind='audit',interval=60))
+        self.path.rename(self.path.with_suffix('.old'))
+        os.mkfifo(self.path)
+        for _ in range(2):
+            result=feed.dispatch(self.db,'tick',dict(background=True))
+            by_id={item['id']:item for item in result['assets']}
+            self.assertEqual(by_id[self.key]['status'],'파일 교체 · 재등록 필요')
+            self.assertEqual(self.db.execute('SELECT pos,received,errors,identity FROM logs WHERE id=?',
+                                             (self.key,)).fetchone(),before)
+            self.assertEqual(self.cursor_raw(),cursor)
+            second,=[row for key,row in by_id.items() if key!=self.key]
+            self.assertEqual((second['status'],second['cursor']),('수집 중',other.stat().st_size))
+            self.assertEqual({r['id']:r['count'] for r in result['rows']},
+                             {'rotation.'+self.key:1,'audit.'+second['id']:1})
+
+    def test_same_file_changes_format_and_interval_without_replaying_records(self):
+        first=line('audit disabled')
+        self.path.write_bytes(first)
+        request=dict(path=str(self.path),kind='audit',interval=60)
+        with mock.patch.object(feed.time,'time',return_value=1000) as clock:
+            old=feed.dispatch(self.db,'register',request)['assets'][0]
+            clock.return_value=1201
+            result=feed.dispatch(self.db,'register',dict(request,kind='syslog',interval=300))
+            item=result['assets'][0]
+            self.assertEqual((item['id'],item['title'],item['status']),
+                             (old['id'],'syslog · app.log','수집 중'))
+            self.assertIn('예상 주기 300초',item['detail'])
+            self.assertEqual(self.row()[:3],(len(first),1,0))
+            with self.path.open('ab') as out:
+                out.write(b'<12>next record\n')
+            result=feed.dispatch(self.db,'tick',dict(background=True))
+            self.assertEqual(self.row()[:3],(self.path.stat().st_size,2,0))
+            self.assertEqual([(r['id'],r['count']) for r in result['rows']],[('audit.'+old['id'],1)])
 
     def test_explicit_reregistration_only_resets_a_replaced_source(self):
         request=dict(path=str(self.path),kind='audit',interval=60)

@@ -41,6 +41,11 @@ LIBRARIES = {
                  ('io/undertow', 'undertow-servlet', (2, 3), ())),
 }
 CLASSES = {
+    'junit': 'org/junit/Test',
+    'junit-jupiter-api': 'org/junit/jupiter/api/Test',
+    'junit-jupiter-engine': 'org/junit/jupiter/engine/JupiterTestEngine',
+    'junit-jupiter-params': 'org/junit/jupiter/params/ParameterizedTest',
+    'junit-jupiter-migrationsupport': 'org/junit/jupiter/migrationsupport/rules/EnableRuleMigrationSupport',
     'spring-webmvc': 'org/springframework/web/servlet/DispatcherServlet',
     'mybatis': 'org/apache/ibatis/session/SqlSession',
     'jakarta.persistence-api': 'jakarta/persistence/EntityManager',
@@ -236,11 +241,17 @@ def _class_structure(data, expected):
         return True
 
     for method in (False, True):  # fields, then methods
+        signatures = set()
         for _ in range(u2()):
             flags, name, descriptor = struct.unpack_from('>3H', data, pos)
             pos += 6
             if not member(method, name, descriptor, flags) or not attributes():
                 return False
+            # A constant pool may contain multiple indices for the same UTF-8 value.
+            signature = utf8[name], utf8[descriptor]
+            if signature in signatures:
+                return False
+            signatures.add(signature)
     return attributes() and pos == len(data)
 
 
@@ -377,6 +388,8 @@ def _versions(key):
                 name = _RTE_PACKAGES.get(name)
                 if not name:
                     continue
+            elif key == 'junit' and name not in CLASSES:
+                continue
             elif pattern == 'ojdbc*':
                 if not re.fullmatch(r'ojdbc[0-9]{1,2}', name):
                     continue
@@ -387,10 +400,7 @@ def _versions(key):
                 if not jar.is_file():
                     continue
                 version = tuple(map(int, label.split('.'))) if _RELEASE.fullmatch(label) else ()
-                if key == 'junit':
-                    if not jar.stat().st_size:
-                        continue
-                elif not _has_class(jar, name):
+                if not _has_class(jar, name):
                     yield 'unknown', version, jar, 'JAR 형식 또는 필수 클래스 확인 불가'
                     continue
                 if not version:

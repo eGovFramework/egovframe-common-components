@@ -36,10 +36,26 @@ ADR_INDEXES = {f'docs/adr/{stem}{ext}' for stem in ('index','readme',CATALOG['ad
 SKIP = {'node_modules','vendor','venv','__pycache__','dist','coverage','deriveddata','pods','out','classes','generated'}
 LANG = {'java':'Java','kt':'Kotlin','swift':'Swift','py':'Python','js':'JavaScript','ts':'TypeScript',
         'tsx':'TSX','jsx':'JSX','go':'Go','rs':'Rust','rb':'Ruby','cs':'C#','cpp':'C++','c':'C','php':'PHP'}
-SENSITIVE = re.compile(r'password|passwd|pwd\b|secret|api[ _-]?key|token|credential|authorization|bearer|private[ _-]?key|cookie|sessionid|비밀번호|암호|비밀키|인증키|gh[pousr]_|github_pat_|sk-|AKIA|AIza|[a-z0-9_+-]{32}|\d{3}[- ]?\d{3,4}[- ]?\d{4}|\d{6}-?\d{7}|://|www\.|@', re.I)
+
+
+def korean_literals(words):
+    # Match each syllable in place, even in mixed NFC/NFD text. Offsets still
+    # refer to the original title or citation, not to a normalized copy.
+    def syllable(char):
+        jamo = unicodedata.normalize('NFD',char)
+        forms = [char,jamo]
+        if len(jamo)==3:
+            forms.append(unicodedata.normalize('NFC',jamo[:2])+jamo[2])
+        return '(?:'+'|'.join(forms)+')'
+    return '|'.join(''.join(syllable(c) for c in word) for word in words.split())
+
+
+SENSITIVE = re.compile(r'password|passwd|pwd\b|secret|api[ _-]?key|token|credential|authorization|bearer|private[ _-]?key|cookie|sessionid|'
+                       +korean_literals('비밀번호 암호 비밀키 인증키')+
+                       r'|gh[pousr]_|github_pat_|sk-|AKIA|AIza|[a-z0-9_+-]{32}|\d{3}[- ]?\d{3,4}[- ]?\d{4}|\d{6}-?\d{7}|://|www\.|@', re.I)
 # Keep the ID separate from Korean particles, but require a boundary after both.
 REQ = re.compile(r'\b((?:REQ|SFR|NFR|FUN)-[0-9]{1,6})'
-                 r'(?:은|는|이|가|을|를|과|와|의|에|에서|에게|로|으로|도|만|이다|입니다)?\b')
+                 r'(?:'+korean_literals('은 는 이 가 을 를 과 와 의 에 에서 에게 로 으로 도 만 이다 입니다')+r')?\b')
 ROUTE = re.compile(r'/[\w/{}.-]{0,150}')
 METHODS = {'get','post','put','patch','delete','head','options','trace'}
 TABLE = re.compile(r'''\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w.`"\[\]]+)''',re.I)
@@ -115,7 +131,7 @@ def _span_end(lines, i, opening, containers, block):
     return None
 
 
-def _prose(lines, i, line, containers, block, hidden, span):
+def _prose(lines, i, line, containers, block, hidden, span, keep_code):
     if not hidden and not span and '`' not in line and '<' not in line:
         return line, None, None
     if span and i < span[0]:
@@ -127,6 +143,12 @@ def _prose(lines, i, line, containers, block, hidden, span):
             return '', hidden, None
         start = closing.end()
     visible = []
+
+    def joined():
+        if keep_code and len(visible)>1:
+            return ' '.join(part.strip() for part in visible if part.strip())
+        return ' '.join(visible)
+
     pos = start
     while token := _INLINE.search(line, pos):
         pos = token.end()
@@ -137,23 +159,26 @@ def _prose(lines, i, line, containers, block, hidden, span):
             span = _span_end(lines, i, token, containers, block)
             if not span:
                 continue
-            visible.append(line[start:token.start()])
             if span[0] != i:
-                return ' '.join(visible), None, span
+                visible.append(line[start:] if keep_code else line[start:token.start()])
+                return joined(), None, span
             pos = span[1]
+            if keep_code:
+                continue
+            visible.append(line[start:token.start()])
         else:
             visible.append(line[start:token.start()])
             hidden = _CLOSE[(token[1] or token[0]).lower()]
             closing = hidden.search(line, pos)
             if not closing:
-                return ' '.join(visible), hidden, None
+                return joined(), hidden, None
             pos = closing.end()
         start = pos
     visible.append(line[start:])
-    return ' '.join(visible), None, None
+    return joined(), None, None
 
 
-def _markdown(lines):
+def _markdown(lines, keep_code=False):
     """Emit visible prose and standalone MARU markers, never examples of markers."""
     containers = []  # 0: explicit quote prefix; positive: list item's content indent.
     fence = ''
@@ -200,7 +225,7 @@ def _markdown(lines):
                 continue
         block = _BLOCK.match(text, pos)
         html_block = hidden or _HTML_BLOCK.match(text, pos)
-        visible, hidden, span = _prose(lines, i, line, containers, block, hidden, span)
+        visible, hidden, span = _prose(lines, i, line, containers, block, hidden, span, keep_code)
         # Indented code cannot interrupt a paragraph in the same container.
         paragraph = not hidden and not block and bool(
             visible.strip() if html_block else text[pos:].strip())
@@ -215,7 +240,7 @@ def generated_markers(text, key):
                 yield i, marker[1]
 
 
-def markdown_lines(lines):
+def markdown_lines(lines, *, keep_code=False):
     """Keep original line numbers and user additions outside generated evidence."""
     generated = None
     skip_until = 0
@@ -224,7 +249,7 @@ def markdown_lines(lines):
     if len(lines) >= 3 and not lines[1] and (first := _MARKER.fullmatch(lines[2])):
         if not first[1] and first[2] in CATALOG and lines[0].removeprefix('\ufeff') == '# ' + CATALOG[first[2]][0]:
             skip_until = 1
-    for i, visible, marker in _markdown(lines):
+    for i, visible, marker in _markdown(lines, keep_code):
         if marker:
             closing, key = marker.groups()
             if not closing and not generated:

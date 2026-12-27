@@ -3,6 +3,7 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -117,6 +118,36 @@ class JournalTests(unittest.TestCase):
         self.assertNotIn(b'test-only', self.path.read_bytes())
         self.db.record(self.sid, dict(event='memo', summary='', goal=''))
         self.assertEqual(self.db.sessions()[0]['summary'], '도구 작업 진행 중')
+
+    def test_secret_memo_spellings_rejected_on_write_and_filtered_on_legacy_read(self):
+        safe = unicodedata.normalize('NFD', '다음 검사')
+        self.db.record(self.sid, dict(event='memo', goal=safe, summary='이전 요약'))
+        for label in ('비밀번호: ', '토큰：', '토큰＝'):
+            for spelling in (label, unicodedata.normalize('NFD', label),
+                             label[:1] + unicodedata.normalize('NFD', label[1:])):
+                marker = spelling + '합성예시'
+                for field in ('goal', 'summary'):
+                    with self.subTest(field=field, marker=marker), self.assertRaises(ValueError):
+                        self.db.record(self.sid, {'event':'memo', field:marker})
+        self.assertNotIn('합성예시'.encode(), self.path.read_bytes())
+        self.assertEqual(self.db.get(self.sid)['goal'], safe)
+        self.assertEqual(self.db.sessions()[0]['summary'], '이전 요약')
+
+        with self.db._db(True) as db:
+            db.execute('UPDATE sessions SET memoGoal=?,memoSummary=?,goal=?,summary=? WHERE id=?',
+                       (unicodedata.normalize('NFD','비밀번호: 합성예시'), '토큰：합성예시',
+                        '오류 수정', '도구 작업 진행 중', self.sid))
+        saved = self.db.get(self.sid)
+        self.assertEqual((saved['memoGoal'],saved['memoSummary']), ('',''))
+        self.assertEqual(self.db.sessions()[0]['summary'], '도구 작업 진행 중')
+        self.assertNotIn('합성예시', str(saved))
+        self.assertEqual(self.db.context(self.sid), '')
+        with self.db._db(True) as db:
+            db.execute('UPDATE sessions SET memoGoal=? WHERE id=?', (safe, self.sid))
+        self.assertEqual(self.db.sessions()[0]['summary'], safe)
+        context = self.db.context(self.sid)
+        self.assertIn(safe, context)
+        self.assertNotIn('합성예시', context)
 
     def test_resume_distinguishes_previous_and_current_tree(self):
         def status(head, filename):

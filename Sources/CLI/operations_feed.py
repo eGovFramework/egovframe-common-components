@@ -1,4 +1,5 @@
 """Private status, incident and publisher database. All changes use named actions."""
+from datetime import datetime
 import hashlib
 import ipaddress
 import json
@@ -163,13 +164,60 @@ def accept_delivery(db,request):
             AND NOT EXISTS (SELECT 1 FROM recovery_targets WHERE event=events.id AND state='pending')''',(key,count))
 
 
+def log_check(db,key):
+    try:
+        stamp=int(setting(db,key,'0'))
+        if stamp<0:
+            return 0,'오류'
+        return stamp,time.strftime('%m-%d %H:%M:%S',time.localtime(stamp)) if stamp else '없음'
+    except (TypeError,ValueError,OverflowError,OSError):
+        return 0,'오류'
+
+
 def monitoring_status(db):
-    last=int(setting(db,'logCheck','0'))
+    last,check=log_check(db,'logCheck')
     if not last:
-        return '수집기 확인 기록 없음'
+        return '수집기 확인 기록 '+check
     elapsed=time.time()-last
     state='수집 지연 · 예약과 권한 확인 필요' if elapsed>120 or elapsed<0 else '최근 확인'
-    return f'{state} · {time.strftime("%m-%d %H:%M:%S",time.localtime(last))} · {setting(db,"logWorker")}'
+    return f'{state} · {check} · {setting(db,"logWorker")}'
+
+
+def observation_time(value):
+    if not isinstance(value,str):
+        return None
+    try:
+        stamp=datetime.fromisoformat(value[:-1]+'+00:00' if value.endswith('Z') else value)
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else None
+
+
+def valid_snapshot(data):
+    if (not isinstance(data,dict) or not observation_time(data.get('observed'))
+            or not isinstance(data.get('coverage'),str)):
+        return False
+    for group in (data.get('rows'),data.get('assets',[])):
+        if not isinstance(group,list) or any(
+                not isinstance(row,dict) or type(row.get('warning')) is not bool or
+                not all(isinstance(row.get(key),str) for key in ('id','title','status','detail'))
+                for row in group):
+            return False
+    return True
+
+
+def stored_snapshot(db,role):
+    row=db.execute('SELECT observed,data FROM hosts WHERE id=?',(role,)).fetchone()
+    if not row:
+        return None,None
+    observed,raw=row
+    try:
+        data=json.loads(raw)
+    except (TypeError,ValueError,RecursionError):
+        data=None
+    if not valid_snapshot(data) or data['observed']!=observed:
+        return observed,None
+    return observed,data
 
 
 def read_snapshot(db,role):
@@ -184,10 +232,17 @@ def read_snapshot(db,role):
         data=json.loads(result.stdout)
     else:
         raise ValueError('등록 기기를 선택하세요.')
-    old=db.execute('SELECT observed,data FROM hosts WHERE id=?',(role,)).fetchone()
-    if old and old[0]>=data['observed']:
+    if not valid_snapshot(data):
+        raise ValueError('기기 상태 관측 형식을 확인하세요.')
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
+    observed,old=stored_snapshot(db,role)
+    # A damaged payload cannot supply previous warnings, but its timestamp
+    # still guards against replacing the observation with an older probe.
+    last=observation_time(observed)
+    if last and last>=observation_time(data['observed']):
         raise ValueError('이전 시각의 관측입니다. 기기 시간을 확인하세요.')
-    previous={r['id']:r for r in json.loads(old[1])['rows']} if old else {}
+    previous={r['id']:r for r in old['rows']} if old else {}
     for row in data['rows']:
         if row['warning'] and not previous.get(row['id'],{}).get('warning'):
             emit(db,role,hashlib.sha256(row['id'].encode()).hexdigest()[:24],'서비스 직전 실행 오류 · 상태 재확인 필요',False)
@@ -198,6 +253,7 @@ def read_snapshot(db,role):
 LOG_CHUNK=1024*1024
 LOG_CHUNKS=4
 LOG_FINGERPRINT=64
+AUDIT_SIGNAL=re.compile('audit (?:disabled|stopped)|privilege granted|administrator added|감사 중단',re.I)
 
 
 def log_cursor(db,key,status=''):
@@ -225,6 +281,24 @@ def cursor_fingerprint(fd,key,pos):
     return hashlib.sha256(key.encode()+b'\0'+data).hexdigest()
 
 
+def audit_signal(record):
+    if isinstance(record,str):
+        return bool(AUDIT_SIGNAL.search(record))
+    # Match decoded values, not JSON escapes or field names. Avoid recursion
+    # on nested records that were just within the JSON decoder's depth limit.
+    pending=[record]
+    while pending:
+        item=pending.pop()
+        if isinstance(item,str):
+            if AUDIT_SIGNAL.search(item):
+                return True
+        elif isinstance(item,dict):
+            pending.extend(item.values())
+        elif isinstance(item,list):
+            pending.extend(item)
+    return False
+
+
 def scan_log(kind,data):
     good=bad=0
     signal=False
@@ -232,23 +306,23 @@ def scan_log(kind,data):
         if not line.strip():
             continue
         # Retain counters and fixed event types, never log text or account identifiers.
-        text=line.decode('utf-8','replace')
-        if kind=='syslog':
-            valid=re.match(r'^(?:<\d{1,3}>|[A-Z][a-z]{2}\s+\d+\s+\d\d:|\d{4}-\d\d-\d\d[T ])',text)
-        elif kind=='activity':
-            valid=re.search(r'(?:CPU|%idle|%user|\d\d:\d\d:\d\d|Average:)',text)
-        else:
-            try:
-                obj=json.loads(text)
-                valid=isinstance(obj,dict) and any(k in obj for k in ('event','eventID','eventMessage','message'))
-            except (ValueError,RecursionError):
-                # Absurdly deep nesting is one malformed record, never a reason to stall the log.
-                valid=False
+        try:
+            record=line.decode('utf-8')
+            if kind=='syslog':
+                valid=re.match(r'^(?:<\d{1,3}>|[A-Z][a-z]{2}\s+\d+\s+\d\d:|\d{4}-\d\d-\d\d[T ])',record)
+            elif kind=='activity':
+                valid=re.search(r'(?:CPU|%idle|%user|\d\d:\d\d:\d\d|Average:)',record)
+            else:
+                record=json.loads(record)
+                valid=isinstance(record,dict) and any(k in record for k in ('event','eventID','eventMessage','message'))
+        except (ValueError,RecursionError):
+            # Invalid UTF-8, broken JSON or deep nesting faults only this record.
+            valid=False
         if not valid:
             bad+=1
             continue
         good+=1
-        if kind!='activity' and re.search('audit (?:disabled|stopped)|privilege granted|administrator added|감사 중단',text,re.I):
+        if not signal and kind!='activity' and audit_signal(record):
             signal=True
     return good,bad,signal
 
@@ -265,10 +339,8 @@ def inspect_log(db,entry):
     try:
         with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as stream:
             info=os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                raise ValueError('일반 파일만 선택하세요.')
             current=f'{info.st_dev}:{info.st_ino}'
-            if identity and identity!=current:
+            if not stat.S_ISREG(info.st_mode) or (identity and identity!=current):
                 put(db,'status.'+key,'파일 교체 · 재등록 필요')
                 if setting(db,'changed.'+key)!=current:
                     emit(db,'rotation',key,'로그 원본 변경 · 재등록 필요')
@@ -367,14 +439,19 @@ def register_log(db,r):
     info=os.stat(path,follow_symlinks=False)
     if not stat.S_ISREG(info.st_mode):
         raise ValueError('일반 파일만 선택하세요.')
+    interval=max(60,min(int(r['interval']),86400))
     # Only an explicit registration can approve a different file at this path.
     changed=db.execute('''INSERT INTO logs VALUES(?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,identity=excluded.identity,pos=0,
             stamp=excluded.stamp,seen=0,received=0,errors=0,interval=excluded.interval
         WHERE logs.identity!=excluded.identity''',
-        (key,path,kind,f'{info.st_dev}:{info.st_ino}',0,int(time.time()),0,0,0,max(60,min(int(r['interval']),86400))))
+        (key,path,kind,f'{info.st_dev}:{info.st_ino}',0,int(time.time()),0,0,0,interval))
     if changed.rowcount:
         clear_log_state(db,key)
+    else:
+        # The same file keeps its byte cursor, discard state and cumulative counts.
+        db.execute('UPDATE logs SET kind=?,interval=? WHERE id=? AND (kind!=? OR interval!=?)',
+                   (kind,interval,key,kind,interval))
 
 
 def logs(db):
@@ -383,8 +460,7 @@ def logs(db):
         state=setting(db,'status.'+key,'대기')
         last=time.strftime('%m-%d %H:%M',time.localtime(seen)) if seen else '없음'
         cur=log_cursor(db,key)
-        checked=int(setting(db,'checked.'+key,'0') or 0)
-        check=time.strftime('%m-%d %H:%M:%S',time.localtime(checked)) if checked else '없음'
+        _,check=log_check(db,'checked.'+key)
         rows.append(dict(id=key,title=kind+' · '+Path(path).name,status=state,
                          detail=(f'확인 {n} · 형식 오류 {e} · 폐기 {cur["dropped"]} · 마지막 수신 {last} · 수집기 확인 {check}'
                                  f' · 커서 {pos} B · 적체 {cur["backlog"]} B · 예상 주기 {interval}초'),
@@ -397,6 +473,23 @@ def address(text):
     return getattr(addr,'ipv4_mapped',None) or addr
 
 
+MAPPED=ipaddress.IPv6Network('::ffff:0:0/96')
+
+
+def policy_network(text):
+    try:
+        net=ipaddress.ip_network(text.strip())
+    except ValueError:
+        raise ValueError('허용·차단 주소와 대역을 확인하세요.') from None
+    if net.version==6 and net.overlaps(MAPPED):
+        # A wider prefix also covers native IPv6. Never silently discard one
+        # family or expand an exception to all IPv4 addresses.
+        if net.prefixlen<MAPPED.prefixlen:
+            raise ValueError('매핑된 IPv4와 일반 IPv6를 함께 포함하는 대역은 나눠서 지정하세요.')
+        return ipaddress.IPv4Network((net.network_address.ipv4_mapped,net.prefixlen-MAPPED.prefixlen))
+    return net
+
+
 def decide(r):
     if (not all(isinstance(r.get(key),str) for key in ('address','deny','permit','countries','blocked'))
             or not isinstance(r.get('country',''),str) or type(r.get('defaultDeny',True)) is not bool
@@ -404,10 +497,10 @@ def decide(r):
         raise ValueError('주소와 접근 정책 입력 형식을 확인하세요.')
     try:
         target=address(r['address'])
-        deny=[ipaddress.ip_network(x.strip()) for x in r['deny'].split(',') if x.strip()]
-        permit=[ipaddress.ip_network(x.strip()) for x in r['permit'].split(',') if x.strip()]
     except ValueError:
-        raise ValueError('주소와 허용·차단 대역을 확인하세요.') from None
+        raise ValueError('테스트 주소를 확인하세요.') from None
+    deny=[policy_network(x) for x in r['deny'].split(',') if x.strip()]
+    permit=[policy_network(x) for x in r['permit'].split(',') if x.strip()]
     if any(a.overlaps(b) for a in deny for b in permit):
         raise ValueError('허용 예외와 차단 대역이 겹칩니다.')
     allowed={x.upper() for x in r['countries'].replace(',',' ').split()}
@@ -513,10 +606,10 @@ def dispatch(db,action,r):
         if action=='probe':
             data=read_snapshot(db,role)
         else:
-            old=db.execute('SELECT data FROM hosts WHERE id=?',(role,)).fetchone()
-            if not old:
-                return dict(rows=[],message='저장된 관측이 없습니다. 상태를 확인하세요.')
-            data=json.loads(old[0])
+            observed,data=stored_snapshot(db,role)
+            if not data:
+                message='저장된 관측을 읽을 수 없습니다.' if observed is not None else '저장된 관측이 없습니다.'
+                return dict(rows=[],message=message+' 상태를 확인하세요.')
         return dict(data,message=data['observed']+' · '+data['coverage'])
     if action=='evidence':
         evidence(db,r['id'])

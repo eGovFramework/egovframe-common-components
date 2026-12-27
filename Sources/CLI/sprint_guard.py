@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ops
 import portfolio
-from relay_journal import _display_text, _number, _ref
+from relay_journal import _display_text, _number, _redact_notes, _ref
 from workbench import require
 
 
@@ -72,7 +72,7 @@ def _checkpoint(row, project, identity):
     sid = row['id']
     if (not isinstance(sid, str) or not re.fullmatch('[a-f0-9]{32}', sid) or
             not _number(row['updated']) or not isinstance(row['repo'], str) or
-            not all(isinstance(row[key], str) for key in ('model', 'goal', 'summary'))):
+            not all(isinstance(row[key], str) for key in ('model', 'goal', 'summary', 'memoGoal', 'memoSummary'))):
         return None
     folder = relay.ROOT/sid
     try:
@@ -92,8 +92,9 @@ def _checkpoint(row, project, identity):
     if (not isinstance(files, list) or len(files) > 24 or
             not all(isinstance(f, str) and _ref(re.sub(r'^(?:\?|[.MADRCUT]{2}) ', '', f)) for f in files)):
         return None
-    return dict(id=sid, model=row['model'], updated=row['updated'], goal=row['goal'],
-                summary=row['summary'], files=files)
+    notes = _redact_notes(row)
+    return dict(id=sid, model=row['model'], updated=row['updated'], goal=notes['memoGoal'] or notes['goal'],
+                summary=notes['memoSummary'] or notes['summary'], files=files)
 
 
 def checkpoints(project):
@@ -104,8 +105,7 @@ def checkpoints(project):
     db = relay.Journal(relay.ROOT/'sessions.sqlite3')
     with db._db() as conn:
         conn.text_factory = _display_text
-        rows = conn.execute('''SELECT id, model, updated, coalesce(nullif(memoGoal,''),goal) AS goal,
-            coalesce(nullif(memoSummary,''),summary) AS summary, repo FROM sessions
+        rows = conn.execute('''SELECT id, model, updated, memoGoal, memoSummary, goal, summary, repo FROM sessions
             WHERE checkpoint=1 AND project=? AND state IN ('completed','interrupted')
             ORDER BY updated DESC''', (project,))
         result = []
@@ -116,13 +116,23 @@ def checkpoints(project):
         return result
 
 
-def main(action, data):
+def registered_project(project):
     import agent_hub, relay
-    project = data['project']
     root = _project_path(project)
+    message = '등록된 개인 프로젝트 경로와 분류를 확인하세요.'
     require(root.is_absolute() and root.resolve() == root and root.is_dir() and
-            root not in (relay.w.HOME, Path('/')) and project in agent_hub.projects()[0] and
-            portfolio.personal_project(root), '등록된 개인 프로젝트 경로와 분류를 확인하세요.')
+            root not in (relay.w.HOME, Path('/')), message)
+    projects = agent_hub.projects()[0]
+    if project not in projects:
+        key = portfolio.path_key(project)
+        project = next((p for p in projects if portfolio.path_key(p) == key and root.samefile(p)), None)
+    require(project and portfolio.personal_project(Path(project)), message)
+    return project
+
+
+def main(action, data):
+    import relay
+    project = registered_project(data['project'])
     if action in ('timeline','focus-run'):
         import relay_timeline
         require(relay.ROOT.resolve() == relay.ROOT, '협업 기록 경로를 확인하세요.')
@@ -133,7 +143,7 @@ def main(action, data):
     if action == 'checkpoints':
         return checkpoints(project)
     require(action in ('plan', 'launch', 'resume-plan', 'resume'), '스프린트 실행 요청을 확인하세요.')
-    return relay.main(action, data, sprint_project=project)
+    return relay.main(action, dict(data, project=project), sprint_project=project)
 
 
 if __name__ == '__main__':

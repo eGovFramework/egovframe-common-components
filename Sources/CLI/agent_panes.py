@@ -26,6 +26,15 @@ def _epoch(birth):
         return 0.0
 
 
+def _live_group(pid):
+    # Herdr has already matched the foreground executable. If ps cannot report
+    # a start time, verify its group for display only, never for a focus ticket.
+    try:
+        return os.getpgid(pid) == pid
+    except (OSError, OverflowError):
+        return False
+
+
 class _Scan:
     """한 세션의 고정된 스냅샷. 같은 세대에서만 프로세스 정보를 묻는다."""
     def __init__(self, project, path, managed, *, focusing=False):
@@ -71,7 +80,8 @@ class _Scan:
         status = agent.get('agent_status')
         state, stage = STATES.get(status, UNKNOWN)
         # 전경 프로세스가 살아 있어도 작업 중인지 입력 대기인지는 추정하지 않는다.
-        active = status in ('working', 'blocked') or (status in ('idle', 'unknown') and bool(pid and birth))
+        active = status in ('working', 'blocked') or (
+            status in ('idle', 'unknown') and bool(pid and (birth or _live_group(pid))))
         if status == 'unknown' and active:
             stage = '전경 프로세스 확인'
         # 서버 세대, 창, 실행 pid/생성시간 중 하나라도 바뀌면 id도 바뀐다.
@@ -79,7 +89,7 @@ class _Scan:
                              agent['terminal_id'], kind, pid, birth)
         return dict(id=uid, parent='', run=uid, role='lead', kind=kind, model=(record or {}).get('model') or '',
                     state=state, stage=stage, title='', file='', started=_epoch(birth), updated=0.0,
-                    active=active, steps=[], focusable=bool(record), pid=pid,
+                    active=active, steps=[], focusable=bool(record), pid=pid if birth else 0,
                     terminal=str(agent['terminal_id']) if record else None)
 
     def rows(self):

@@ -17,6 +17,19 @@ class ServiceEvidenceTests(unittest.TestCase):
                 self.assertEqual(row['status'], '미적재·확인 제한')
                 self.assertFalse(row['warning'])
 
+    def test_crlf_launchctl_output_preserves_running_and_failure_evidence(self):
+        for state, field, status in (
+                ('running', 'last exit code = 2', '실행 중'),
+                ('not running', 'last exit code = 2', '직전 오류'),
+                ('not running', 'last terminating signal = SIGKILL(9)', '직전 오류')):
+            with self.subTest(state=state, field=field):
+                output = f'\tstate = {state}\r\n\t{field}\r\n\truns = 3\r\n\t\tstate = running\r\n'
+                row = probe.service('task', 'gui', output, 'StartInterval')
+                self.assertEqual(row['status'], status)
+                self.assertEqual(row['warning'], status == '직전 오류')
+                self.assertIn('3회', row['detail'])
+                self.assertNotIn('\r', row['detail'])
+
     def test_signal_is_historical_when_running(self):
         evidence = '\tlast terminating signal = SIGKILL(9)\n\t\tenvironment = private'
         running = probe.service('task', 'system', '\tstate = running\n' + evidence, '')

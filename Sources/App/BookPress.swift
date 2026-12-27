@@ -65,7 +65,7 @@ struct BookDraft: Codable, Equatable {
          "ebookID": ebookID, "printID": printID]
     }
 
-    fileprivate func checkPrivacy() throws {
+    fileprivate var privateTerms: Set<String> {
         var memos = Set<String>()
         for chapter in chapters {
             for part in chapter.sections {
@@ -73,6 +73,11 @@ struct BookDraft: Codable, Equatable {
                 if !memo.isEmpty { memos.insert(memo.bookComparison) }
             }
         }
+        return memos
+    }
+
+    fileprivate func checkPublication(_ memos: Set<String>) throws {
+        guard refs.allSatisfy({ $0.allowed && $0.source.bookFilled }) else { throw BookIssue("각주와 그림 등 각 자료의 공개 출처와 재출판 권리를 확인하세요.") }
         func check(_ text: String) throws {
             let publicText = text.bookComparison
             if publicText.contains("비공개:") || publicText.contains("비공개：") ||
@@ -84,25 +89,30 @@ struct BookDraft: Codable, Equatable {
         for text in publicationMetadata.values { try check(text) }
         for chapter in chapters {
             try check(chapter.title)
-            for part in chapter.sections { try check(part.title); try check(part.body) }
+            for part in chapter.sections {
+                guard part.allowed && part.origin.bookFilled else { throw BookIssue("절의 열람과 별도로 재출판 권리를 확인하세요.") }
+                try check(part.title)
+                try check(part.body)
+            }
         }
         for ref in refs { try check(ref.text); try check(ref.source); try check(ref.value) }
     }
 
     func validated() throws -> Self {
+        try validated(privateTerms: privateTerms)
+    }
+
+    fileprivate func validated(privateTerms: Set<String>) throws -> Self {
         guard [title, author, edition, rights, ebookID, printID].allSatisfy(\.bookFilled), ebookID != printID else {
             throw BookIssue("제목·저자·판본·판권과 서로 다른 형식별 식별자를 입력하세요.")
         }
         guard printLicense && embedLicense else { throw BookIssue("서체의 인쇄와 임베딩 허가를 각각 확인하세요.") }
-        guard refs.allSatisfy({ $0.allowed && $0.source.bookFilled }) else { throw BookIssue("각주와 그림 등 각 자료의 공개 출처와 재출판 권리를 확인하세요.") }
         guard (110...240).contains(width), (170...330).contains(height), (12...35).contains(gutter), (0...10).contains(bleed), (40...250).contains(paper), (0...5).contains(glue) else { throw BookIssue("판형과 제본 규격이 범위를 벗어났습니다.") }
-        try checkPrivacy()
+        try checkPublication(privateTerms)
         var copy = self
         copy.plan = ""; copy.changes = ""; copy.errata = ""
         for i in chapters.indices {
             for j in chapters[i].sections.indices {
-                let part = chapters[i].sections[j]
-                guard part.allowed && part.origin.bookFilled else { throw BookIssue("\(part.title): 열람과 별도로 재출판 권리를 확인하세요.") }
                 copy.chapters[i].sections[j].memo = ""
                 copy.chapters[i].sections[j].proposal = ""
                 copy.chapters[i].sections[j].origin = ""
@@ -116,8 +126,8 @@ extension String {
     var bookFilled: Bool { !trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     fileprivate var bookComparison: String {
         let text = precomposedStringWithCanonicalMapping
-        guard text.utf8.contains(13) else { return text }
-        return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        // ICU's \R plus the record separators recognized by Python's splitlines().
+        return text.replacingOccurrences(of: #"\R|[\x1c-\x1e]"#, with: "\n", options: .regularExpression)
     }
 }
 
@@ -157,11 +167,13 @@ struct BookProof {
     static func hash(_ bytes: Data) -> String { SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() }
 
     static func build(_ book: BookDraft, at parent: URL) throws -> Self {
-        struct Input: Encodable { let book: BookDraft, cover: Data }
-        let clean = try book.validated()
+        // Comparison terms travel only over stdin to the local compiler, never in the public draft.
+        struct Input: Encodable { let book: BookDraft, cover: Data, privateTerms: Set<String> }
+        let terms = book.privateTerms
+        let clean = try book.validated(privateTerms: terms)
         let press = try BookPrinter(clean)
         let cover = try press.coverImage()
-        let input = try JSONEncoder().encode(Input(book: clean, cover: cover))
+        let input = try JSONEncoder().encode(Input(book: clean, cover: cover, privateTerms: terms))
         let folder = try directory(parent, "비공개 교정쇄")
         var complete = false
         defer { if !complete { try? FileManager.default.removeItem(at: folder) } }
@@ -291,7 +303,7 @@ struct BookReview {
         guard stage == "승인" else { throw BookIssue("제출 묶음에 대한 별도 승인이 필요합니다.") }
         try validate(proof)
         let b = proof.book
-        try b.checkPrivacy()
+        try b.checkPublication(b.privateTerms)
         let folder = try BookProof.directory(parent, channel)
         var complete = false
         defer { if !complete { try? FileManager.default.removeItem(at: folder) } }

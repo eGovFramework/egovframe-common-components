@@ -87,10 +87,13 @@ def _same(a,b):
 
 
 def _rename(fd,src,dst,swap):
-    # macOS: RENAME_SWAP keeps the displaced original for undo; RENAME_EXCL
-    # refuses to overwrite a file created since the comparison.
-    rename = ctypes.CDLL(None,use_errno=True).renameatx_np
-    if rename(fd,os.fsencode(src),fd,os.fsencode(dst),2 if swap else 4):
+    # Keep the displaced original for undo, or atomically refuse a late collision.
+    libc = ctypes.CDLL(None,use_errno=True)
+    if sys.platform=='linux':
+        rename,flags = libc.renameat2,2 if swap else 1  # RENAME_EXCHANGE / RENAME_NOREPLACE
+    else:
+        rename,flags = libc.renameatx_np,2 if swap else 4  # RENAME_SWAP / RENAME_EXCL
+    if rename(fd,os.fsencode(src),fd,os.fsencode(dst),flags):
         error = ctypes.get_errno()
         raise OSError(error,os.strerror(error),dst)
 
@@ -346,7 +349,8 @@ def execute(folder,action,req,group,root=None):
     parents,updates = (),[]
     settings = True
     if action=='init':
-        require(req['structure'] or req['settings'],'생성할 항목을 선택하세요.')
+        require(isinstance(req.get('structure'),bool) and isinstance(req.get('settings'),bool)
+                and (req['structure'] or req['settings']),'생성할 항목을 선택하세요.')
         if req['structure']:
             parents = {protected(folder,v[1]).parent for v in CATALOG.values()}
         settings = req['settings'] and version=='missing'

@@ -17,6 +17,11 @@ ACTIONS = ('resume', 'prompt', 'start', 'enable', 'disable')
 _active_share = ''
 
 
+def _valid_row(row, timestamp, fields):
+    return (isinstance(row, dict) and type(row.get(timestamp)) is int and 0 <= row[timestamp] < 2**53
+            and all(isinstance(row.get(key), str) and row[key].isprintable() for key in fields))
+
+
 def _read():
     file = spaces.ROOT / 'mobile.json'
     require(file.resolve() == file, CHANGED)
@@ -28,7 +33,10 @@ def _read():
     require(isinstance(state, dict) and isinstance(state.get('share'), str)
             and isinstance(state.get('generation'), str) and isinstance(state.get('devices'), dict)
             and isinstance(state.get('receipts'), dict)
-            and all(isinstance(r, dict) and r.get('action') in ACTIONS and r.get('status') in
+            and all(_valid_row(d, 'expires', ('binding', 'code')) and d['binding'] and d['code']
+                    and d.get('scope') in ('pending', 'status', 'chat') for d in state['devices'].values())
+            and all(_valid_row(r, 'at', ('device', 'task', 'project', 'agent')) and r['device'] and r['task']
+                    and r.get('action') in ACTIONS and r.get('status') in
                     (*PENDING, 'sent', 'not_sent', 'selected', 'opened', 'checked', 'expired')
                     for r in state['receipts'].values()), CHANGED)
     if state['share'] and not _serving(state):

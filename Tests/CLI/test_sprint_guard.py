@@ -2,6 +2,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -47,6 +48,21 @@ class SprintApproval(unittest.TestCase):
 
     def checkpoints(self):
         return sprint_guard.main('checkpoints', self.request)
+
+    def test_timeline_and_approval_use_registered_spelling_only_for_the_same_directory(self):
+        alias = unicodedata.normalize('NFD', self.project)
+        request = dict(self.request, project=alias)
+        if not Path(alias).exists():
+            Path(alias).mkdir()
+            for action in ('timeline', 'plan', 'checkpoints'):
+                with self.subTest(action=action), self.assertRaisesRegex(ValueError, '등록된'):
+                    sprint_guard.main(action, request)
+            return
+        plan = sprint_guard.main('plan', request)
+        sprint_guard.main('launch', dict(self.request, token=plan['token']))
+        timeline = sprint_guard.main('timeline', self.request)
+        self.assertTrue(timeline)
+        self.assertEqual([r['id'] for r in sprint_guard.main('timeline', request)], [timeline[0]['id']])
 
     def test_invalid_project_path_is_rejected_before_history_or_approval(self):
         for invalid in ('\0', '\ud800', '\udcff'):
@@ -124,6 +140,15 @@ class SprintApproval(unittest.TestCase):
         with self.db._db() as conn:
             raw = conn.execute('SELECT typeof(memoSummary),hex(memoSummary) FROM sessions WHERE id=?', (sid,))
             self.assertEqual(tuple(raw.fetchone()), ('text','FF'))
+
+    def test_legacy_sensitive_memos_fall_back_to_safe_checkpoint_fields(self):
+        sid = self.finish('interrupted')
+        with self.db._db(True) as conn:
+            conn.execute("""UPDATE sessions SET memoGoal=?,memoSummary=?,goal=?,summary=? WHERE id=?""",
+                         ('비밀번호: 합성예시', '토큰：합성예시', '오류 수정', '작업 중단', sid))
+        row, = self.checkpoints()
+        self.assertEqual((row['goal'], row['summary']), ('오류 수정', '작업 중단'))
+        self.assertNotIn('합성예시', str(row))
 
     def test_missing_git_snapshot_is_readable_but_redirected_receipts_are_not(self):
         sid = self.finish('completed')

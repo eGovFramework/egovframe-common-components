@@ -28,7 +28,9 @@ def require(ok, message):
 
 
 esc = html.escape
-TOKEN = re.compile(r'\[([@^])([\w-]+)\]')
+# Match in the original text so offsets survive composition. Validate the NFC key.
+TOKEN = re.compile(r'\[([@^])([^\[\]\s]+)\]')
+LINE_BREAK = re.compile(r'\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]')
 CSS = '''body {font-family:serif;line-height:1.7;overflow-wrap:anywhere;margin:5%;}
 img {max-width:100%;height:auto} figure {margin:1em 0} pre {white-space:pre-wrap;overflow-wrap:anywhere}
 table {border-collapse:collapse;width:100%;table-layout:fixed} th,td {padding:.2em;border:1px solid}
@@ -45,7 +47,7 @@ def png(value):
 
 
 def _comparison_text(text):
-    return unicodedata.normalize('NFC', text.replace('\r\n', '\n').replace('\r', '\n'))
+    return unicodedata.normalize('NFC', LINE_BREAK.sub('\n', text))
 
 
 def _fixed_length(text):
@@ -54,14 +56,18 @@ def _fixed_length(text):
 
 
 def _token_key(match):
-    return unicodedata.normalize('NFC', match[2]) if match else None
+    if not match:
+        return None
+    key = unicodedata.normalize('NFC', match[2])
+    require(re.fullmatch(r'[\w-]+', key), '참조 형식 오류')
+    return key
 
 
-def check_private(book):
-    memos = set()
+def check_private(book, private_terms):
+    memos = {_comparison_text(memo) for memo in map(str.strip, private_terms) if memo}
     for chapter in book['chapters']:
         for section in chapter['sections']:
-            require(section.get('allowed', True), '절 재출판 허가가 필요합니다.')
+            require(section.get('allowed', True) is True, '절 재출판 허가가 필요합니다.')
             memo = section.get('memo', '').strip()
             if memo:
                 memos.add(_comparison_text(memo))
@@ -83,9 +89,10 @@ def check_private(book):
     for ref in book['refs']:
         for key in ('text', 'source', 'value'):
             check(ref.get(key, ''))
+    return check if memos else None
 
 
-def compile_book(book, cover):
+def compile_book(book, cover, private_terms=()):
     lang = book['language']
     require(re.fullmatch('[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*', lang), '언어 태그를 확인하세요.')
     fixed = book['fixed']
@@ -107,13 +114,13 @@ def compile_book(book, cover):
     page('cover.xhtml', book['title'], '<section epub:type="cover"><img class="cover" src="cover.png" alt="'+esc(book['title']+' · '+book['author'])+'"/></section>')
     chapters = book['chapters']
     require(chapters, '장을 추가하세요.')
-    check_private(book)
+    check_rendered = check_private(book, private_terms)
     refs, targets, labels, calls = {}, {}, {}, collections.defaultdict(list)
     numbers = collections.Counter()
     for ref in book['refs']:
         key = unicodedata.normalize('NFC', ref['key'])
-        require(re.fullmatch(r'[\w-]+', ref['key']) and key not in refs, '중복 또는 잘못된 참조 키: '+ref['key'])
-        require(ref['allowed'] and ref['source'].strip(), '재출판 허가와 출처 필요: '+ref['key'])
+        require(re.fullmatch(r'[\w-]+', key) and key not in refs, '중복 또는 잘못된 참조 키: '+ref['key'])
+        require(ref.get('allowed') is True and ref['source'].strip(), '재출판 허가와 출처 필요: '+ref['key'])
         require(ref['text'].strip(), '설명 또는 대체 텍스트 필요: '+ref['key'])
         refs[key] = ref
     # Labels follow reading order. A figure/table/code link must go to its
@@ -124,7 +131,7 @@ def compile_book(book, cover):
         chapter_fits = not fixed or _fixed_length(chapter['title']) <= 14
         for s, section in enumerate(chapter['sections'], 1):
             key, body = unicodedata.normalize('NFC', section['key']), section['body']
-            require(re.fullmatch(r'[\w-]+', section['key']) and key not in refs and key not in targets, '중복 또는 잘못된 절 키: '+section['key'])
+            require(re.fullmatch(r'[\w-]+', key) and key not in refs and key not in targets, '중복 또는 잘못된 절 키: '+section['key'])
             require(section['title'].strip() and body.strip(), '절 제목과 본문 필요: '+section['key'])
             targets[key], labels[key] = f'c{c}s{s}.xhtml', f'{c}장 {s}절'
             require(not re.search(r'!\[|<!--|<img\b|^```', body, re.I | re.M), '미등록 그림·코드: '+section['key'])
@@ -241,12 +248,24 @@ def compile_book(book, cover):
 <meta property="dcterms:modified">{stamp}</meta><meta property="rendition:layout">{layout}</meta></metadata>
 <manifest>{''.join(manifest)}</manifest><spine>{order}</spine></package>'''
     docs = {name: ET.fromstring(text) for name, text in files.items() if name.endswith(('.opf', '.xhtml'))}
-    for root in docs.values():
+    for name, root in docs.items():
+        if check_rendered and name.endswith('.xhtml'):
+            # Preserve inline links, but compare paragraph boundaries like splitlines().
+            tags = ('h1', 'a') if name == 'nav.xhtml' else ('h1', 'h2', 'p', 'figcaption', 'pre', 'th', 'td')
+            visible = []
+            for node in root.iter():
+                if node.get('alt'):
+                    check_rendered(node.get('alt'))
+                if node.tag.rpartition('}')[2] in tags:
+                    visible.append(''.join(node.itertext()))
+            check_rendered('\n'.join(visible))
         for node in root.iter():
             url = node.get('href') or node.get('src')
             if url:
                 dest, _, anchor = url.partition('#')
                 require(dest in files and (not anchor or docs[dest].find(f".//*[@id='{anchor}']") is not None), '끊어진 링크: '+url)
+    if check_rendered:
+        check_rendered('\n'.join(block['text'] for block in blocks))
     return files, blocks
 
 
@@ -327,7 +346,7 @@ def main():
             result = inspect(Path(request['path']), request['digest'], archive)
             print(json.dumps(result, ensure_ascii=False))
             return 0
-        files, blocks = compile_book(request['book'], request['cover'])
+        files, blocks = compile_book(request['book'], request['cover'], request.get('privateTerms', ()))
         path = Path(sys.argv[1])/'book.epub'
         with zipfile.ZipFile(path, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr('mimetype', 'application/epub+zip', zipfile.ZIP_STORED)

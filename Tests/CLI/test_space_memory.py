@@ -186,6 +186,27 @@ class Checkpoints(unittest.TestCase):
         with patch.object(memory.next_task,'suggest',return_value=['다시 검사']):
             self.assertEqual(memory.predict(p,'a','검사','실패',''),['다시 검사'])
 
+    @patch.object(memory.permissions,'predictions_enabled',new=lambda: True)
+    def test_token_assignments_do_not_become_pending_or_learned_suggestions(self):
+        p = self.first
+        memory.status(p,'enable')
+        safe = '토큰 사용량 확인'
+        for secret in ('access_token=synthetic', 'Refresh-Token：synthetic', '"authToken": "synthetic"',
+                       'TOKEN＝synthetic', '토'+unicodedata.normalize('NFD','큰')+'：synthetic'):
+            with self.subTest(secret=secret):
+                self.assertIsNone(memory.begin(p,'agent',secret))
+        token = memory.begin(p,'agent',safe)
+        memory.complete(p,'agent',token,dict(state='idle',text='실패'))
+        file,_ = memory._location(p)
+        data = memory.relay.read(file)
+        data['history'][memory._topic('실패')] = 'access_token=synthetic'
+        memory.relay.store(file,data)
+        with patch.object(memory.next_task,'suggest',return_value=['token: synthetic',safe]):
+            self.assertEqual(memory.predict(p,'agent','검사','실패',''),[safe])
+        item, = memory.status(p)['items']
+        self.assertEqual((item['text'],item['choices']), (safe,[safe]))
+        self.assertNotIn('synthetic',file.read_text())
+
     def legacy_history(self):
         memory.status(self.first,'enable')
         memory.begin(self.first,'a','유지할 작업')

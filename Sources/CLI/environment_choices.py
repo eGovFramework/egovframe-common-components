@@ -66,12 +66,12 @@ def save(profile,body):
             if key in renew:
                 updated[key]=now
             else:
-                require(old[key]=='external' and key in dates,'기능을 실제로 확인한 뒤 체크하세요.')
+                require(old[key]=='external' and 0<=dates.get(key,-1)<=now,'기능을 실제로 확인한 뒤 체크하세요.')
                 updated[key]=dates[key]
     runtime.write(ROOT/(profile+'.json'),json.dumps(dict(choices=choices,confirmed=updated),sort_keys=True))
 
 
-def settings(profile,labels,choices,dates):
+def settings(profile,labels,choices,display_dates):
     names={'tomcat':'Tomcat','jetty':'Jetty','embedded':'내장 WAS',**{p:v[0] for p,v in runtime_checks.SERVERS.items()},
            **{p:v[0].split(' · ')[0] for p,v in ops_evidence.PRODUCTS.items()}}
     result=[]
@@ -85,12 +85,8 @@ def settings(profile,labels,choices,dates):
         if key in CONDITIONS:
             options['skip']='해당 없음'
         result.append(dict(id=key,label=labels[key],condition=CONDITIONS.get(key),options=[dict(id=k,label=v) for k,v in options.items()],
-                           value=choices[key],confirmation=MANUAL.get(key),date=date(dates[key]) if key in dates else None))
+                           value=choices[key],confirmation=MANUAL.get(key),date=display_dates.get(key)))
     return result
-
-
-def date(stamp):
-    return time.strftime('%Y-%m-%d',time.localtime(stamp))
 
 
 def assess(profile,ids,labels,active):
@@ -117,13 +113,20 @@ def assess(profile,ids,labels,active):
         evidence=[key for key in local if key in ops_evidence.GROUPS and key not in checks]
         if evidence:
             checks.update(ops_evidence.inspect(evidence,products))
+    # Keep the original timestamps in the revision, but never format future or invalid dates.
+    now=int(time.time())
+    display_dates={key:time.strftime('%Y-%m-%d',time.localtime(stamp))
+                   for key,stamp in dates.items() if 0<=stamp<=now}
     for key,value in choices.items():
         if key not in ids:
             continue
         if value=='skip':
             checks[key]='unconfigured',CONDITIONS[key]+' 안 함 · 필수 집계 제외'
         elif value=='external':
-            when=dates.get(key,0)
-            valid=0<=time.time()-when<PERIOD
-            checks[key]=('ready' if valid else 'unknown',('사용자 확인 · '+date(when) if valid else '30일 경과 · 다시 확인 필요')+' · 자동 검증 아님')
-    return checks,settings(profile,labels,choices,dates),revision,{k for k,v in choices.items() if v=='skip'}
+            if key not in display_dates:
+                checks[key]='unknown','확인 날짜 오류 · 다시 확인 필요 · 자동 검증 아님'
+            elif now-dates[key]>=PERIOD:
+                checks[key]='unknown','30일 경과 · 다시 확인 필요 · 자동 검증 아님'
+            else:
+                checks[key]='ready','사용자 확인 · '+display_dates[key]+' · 자동 검증 아님'
+    return checks,settings(profile,labels,choices,display_dates),revision,{k for k,v in choices.items() if v=='skip'}

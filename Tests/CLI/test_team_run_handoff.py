@@ -5,10 +5,12 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Sources/CLI'))
+import agent_hub
 import mobile_resume
 import relay
 import team_run as team
@@ -21,7 +23,7 @@ class LocalHandoff(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         root = Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
-        self.project = root/'private-file-name'
+        self.project = root/'private-프로젝트'
         self.project.mkdir()
         self.key = 'a'*32
         self.base = dict(head='b'*40, branch='private-branch', changes='private-changes')
@@ -36,7 +38,7 @@ class LocalHandoff(unittest.TestCase):
                 (team, 'ROOT', root/'team'), (relay, 'ROOT', root/'relay'), (relay.w, 'STATE', root/'local/settings'),
                 (handoff.herdr_spaces, 'ROOT', root/'spaces'), (handoff.herdr_spaces, 'inventory', lambda:self.inventory),
                 (handoff.herdr_spaces, '_sessions', lambda:{}),
-                (handoff.agent_hub, 'projects', lambda:({str(self.project):'개인'}, '')),
+                (agent_hub, 'projects', lambda:({str(self.project):'개인'}, '')),
                 (handoff.portfolio, 'personal_project', lambda _:True), (relay, 'personal', lambda:None),
                 (relay, 'settings', lambda:self.settings), (relay, '_require_access', lambda models:None),
                 (relay.model_access, 'checker', lambda target:lambda model:True),
@@ -78,6 +80,17 @@ class LocalHandoff(unittest.TestCase):
 
     def commit(self, plan):
         return self.call('commit', request=plan['id'], approved=True, revision=plan['revision'])
+
+    def test_registered_alias_returns_only_the_original_handoff(self):
+        alias = unicodedata.normalize('NFD', str(self.project))
+        if not Path(alias).exists():
+            Path(alias).mkdir()
+            with self.assertRaisesRegex(ValueError, '등록된'):
+                self.call('inspect', project=alias)
+            return
+        self.finish()
+        card = self.call('inspect')
+        self.assertEqual(self.call('inspect', project=alias)['revision'], card['revision'])
 
     def test_race_response_loss_and_owner_revocation(self):
         self.finish()

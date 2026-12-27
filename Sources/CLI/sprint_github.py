@@ -175,12 +175,12 @@ def command(args, request):
         return result
     except Failure as error:
         return dict(error=error.code, retry=error.retry, attempted=result.get('attempted', False))
-    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, http.client.HTTPException):
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError, http.client.HTTPException):
         return dict(error='offline', attempted=result.get('attempted', False))
 
 
 if __name__ == '__main__':
     try:
         print(json.dumps(command(sys.argv[1:], json.loads(sys.stdin.buffer.read(512 << 10))), ensure_ascii=False))
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         sys.exit('GitHub 요청을 확인하세요.')

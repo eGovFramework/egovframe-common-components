@@ -58,6 +58,17 @@ class Studio(unittest.TestCase):
             clients.register("OMP",path,"/bin/codegraph")
         self.assertEqual(s.json.loads(path.read_text()),data)
 
+    def test_agent_registration_rejects_duplicate_keys_without_losing_servers(self):
+        clients = s.code_graph.graph_clients
+        path = self.root/"mcp.json"
+        for original in ('{"mcpServers":{"first":{}},"mcpServers":{"second":{}}}',
+                         '{"mcpServers":{"existing":{"command":"first","\\u0063ommand":"second"}}}'):
+            with self.subTest(original=original):
+                path.write_text(original)
+                with self.assertRaisesRegex(ValueError,'중복'):
+                    clients.register("OMP",path,"/bin/codegraph")
+                self.assertEqual(path.read_text(),original)
+
     def test_agent_registration_blocks_malformed_and_linked_files(self):
         clients = s.code_graph.graph_clients
         path = self.root.resolve()/"mcp.json"

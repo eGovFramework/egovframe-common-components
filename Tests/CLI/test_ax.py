@@ -56,6 +56,18 @@ class Fleet(unittest.TestCase):
             finally:
                 server.shutdown()
 
+    def test_tunnel_discards_other_model_for_chat_and_benchmark(self):
+        device = dict(role='brain',id='mini')
+        cfg = dict(devices=[device],model='demo',brain='mini')
+        reply = dict(model='other',choices=[dict(message=dict(content='answer'))])
+        with patch.object(f.network,'read_profile',return_value=('personal',{'valid':True})), \
+             patch.object(f.runtime,'read',return_value='{}'),patch.object(f,'state',return_value=dict(status='OK')), \
+             patch.object(f,'token',return_value='sample'),patch.object(f,'request') as request:
+            for benchmark in (False,True):
+                request.side_effect = [dict(data=[dict(id='demo')]),{},reply]
+                with self.assertRaisesRegex(ValueError,'모델'):
+                    f.infer(cfg,'question',benchmark=benchmark)
+
     def test_reject(self):
         with self.assertRaises(ValueError):
             f.validate(dict(devices=[dict(id="mini",role="brain",host="-o",path="/x/latest.json")]))

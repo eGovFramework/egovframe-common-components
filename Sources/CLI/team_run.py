@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -318,6 +319,28 @@ def prepare(run, task):
     return folder, original
 
 
+def unique_files(run):
+    # Git can precompose a pathspec on macOS. Only treat equivalent spellings
+    # as distinct when the working tree proves they are different files.
+    paths = {}
+    for task in run['tasks']:
+        name = task['path']
+        key = unicodedata.normalize('NFC', name).casefold()
+        if key not in paths:
+            paths[key] = [name]
+            continue
+        root = Path(run['project'])
+        if name.startswith('/') or '..' in name.split('/'):
+            return False
+        try:
+            if any(name == other or (root/name).samefile(root/other) for other in paths[key]):
+                return False
+        except (OSError, ValueError):
+            return False
+        paths[key].append(name)
+    return True
+
+
 def register(state, request):
     project = Path(request['project']).expanduser().resolve(strict=True)
     require(project.is_dir() and git(project, 'rev-parse', '--show-prefix').strip() == b'', '저장소 루트를 지정하세요.')
@@ -334,13 +357,15 @@ def register(state, request):
     require(1 <= len(request['tasks']) <= 80, '작업은 1~80개까지입니다.')
     for item in request['tasks']:
         path, kind = item['path'].strip(), item['kind']
-        require(kind in TYPES and not any(t['path'] == path for t in run['tasks']), '중복 파일·작업 유형 확인 필요')
+        require(kind in TYPES, '작업 유형 확인 필요')
         require(kind != 'docs' or path.lower().endswith(('.md', '.txt', '.rst')), '문서만 정정할 수 있습니다.')
         require(kind != 'test' or 'test' in path.lower(), '기존 테스트 파일만 지정하세요.')
-        raw = source(run, path)
-        run['tasks'].append(dict(taskID=uuid.uuid4().hex, path=path, kind=kind, inputDigest=digest(raw.encode()),
-                                 status='waiting', attempt=0, generation=0, owner='', leaseUntil=0, last=now(), reason='마루 배정 전',
-                                 cost=0, artifactDigest='', tree='', session='', check='', reviewer='', eventSequence=0))
+        run['tasks'].append(dict(taskID=uuid.uuid4().hex, path=path, kind=kind,
+                                status='waiting', attempt=0, generation=0, owner='', leaseUntil=0, last=now(), reason='마루 배정 전',
+                                cost=0, artifactDigest='', tree='', session='', check='', reviewer='', eventSequence=0))
+    require(unique_files(run), '중복 파일 확인 필요')
+    for task in run['tasks']:
+        task['inputDigest'] = digest(source(run, task['path']).encode())
     state['runs'].insert(0, run)
     event(state, '실행 계약 작성 · 사용자 승인 필요')
     return run
@@ -453,13 +478,34 @@ def pending(state):
     return any(authorized(state, r) and any(t['status'] in PENDING for t in r['tasks']) for r in state['runs'])
 
 
+def project_identity(run):
+    try:
+        info = Path(run['project']).stat()
+    except (OSError, ValueError):
+        return None
+    identity = (info.st_dev, info.st_ino)
+    if 'identity' in run and run['identity'] != list(identity):
+        return None
+    return identity
+
+
 def check_project(state, run):
-    require(not any(r is not run and r['project'] == run['project'] and authorized(state, r)
-                    and any(t['status'] in PENDING for t in r['tasks']) for r in state['runs']),
+    identity = project_identity(run)
+    require(identity and unique_files(run), '프로젝트 변경·중복 파일 확인 필요')
+    require(not any(r is not run and authorized(state, r) and any(t['status'] in PENDING for t in r['tasks'])
+                    and project_identity(r) == identity for r in state['runs']),
             '같은 프로젝트의 실행 중인 묶음이 있습니다.')
 
 
+def conflict(state, run, reason):
+    state['conflicts'] += 1
+    run['conflicts'] += 1
+    state['conflictUntil'] = now() + 60
+    revoke(state, run, reason)
+
+
 def recover(state):
+    projects = {}
     for slot in state['schedules'].values():
         if 'revision' not in slot:
             slot['revision'] = uuid.uuid4().hex
@@ -472,6 +518,21 @@ def recover(state):
                     task['status'] = 'waiting'
         if run['approved'] and (run['expires'] <= now() or run['device'] != machine()):
             revoke(state, run, '승인 만료 또는 기기 변경')
+        # Older ledgers may already contain overlapping approvals. Fence all
+        # affected leases before any new reservation, leaving other projects live.
+        if run['approved'] and any(t['status'] in PENDING for t in run['tasks']):
+            identity = project_identity(run)
+            if not identity:
+                revoke(state, run, '프로젝트 변경 · 새 계약 필요')
+            elif not unique_files(run):
+                conflict(state, run, '중복 파일 · 새 계약 필요')
+            elif identity in projects:
+                previous = projects[identity]
+                if previous['approved']:
+                    conflict(state, previous, '같은 프로젝트 중복 승인 · 재승인 필요')
+                conflict(state, run, '같은 프로젝트 중복 승인 · 재승인 필요')
+            else:
+                projects[identity] = run
         for task in run['tasks']:
             if task['status'] in ACTIVE and task['leaseUntil'] <= now():
                 retry = valid(state, run) and task['attempt'] <= run['retry']
@@ -518,11 +579,6 @@ def claim(state, capacity):
             if not assignable(run, task):
                 task['status'] = 'hold'
                 event(state, '재시도 소진 · 새 계약 필요', task, run['alerts'])
-                continue
-            if any(r['project'] == run['project'] and t['path'].casefold() == task['path'].casefold() for r, t in live):
-                state['conflicts'] += 1
-                run['conflicts'] += 1
-                state['conflictUntil'] = now()+60
                 continue
             if run['spent'] + run['rate'] > run['budget'] - run['reserve']:
                 task['status'] = 'limit'
@@ -904,7 +960,7 @@ def control(state, action, body, *, handoff=False):
                     event(state, '재승인 · 마루 배정 대기', item)
             event(state, '범위 승인 · 마루 배정 허용')
         else:
-            require(task and task['generation'] == body['generation'], '이전 세대 작업입니다.')
+            require(task and count(body.get('generation')) and task['generation'] == body['generation'], '이전 세대 작업입니다.')
             if action == 'cancel':
                 require(task['status'] in ACTIVE + ('waiting', 'hold', 'limit','daily'), '취소할 수 없는 상태입니다.')
                 task.update(generation=task['generation']+1, leaseUntil=0, status='cancelled')
