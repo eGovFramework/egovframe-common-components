@@ -152,7 +152,7 @@ function fnIdCheck1(){
     var varParam = new Object();
     varParam.checkId = document.entrprsManageVO.entrprsmberId.value;
     var openParam = "dialogWidth:303px;dialogHeight:250px;scroll:no;status:no;center:yes;resizable:yes;";
-    retVal = window.showModalDialog(url, varParam, openParam);
+    fn_egov_postPopup(url, "egovIdDplctCnfirm", "width=303,height=250,scrollbars=no,status=no,resizable=yes");
     if(retVal) {
         document.entrprsManageVO.entrprsmberId.value = retVal;
     }
@@ -186,6 +186,7 @@ function fnInsert(form){
 <style>
 .modal-content {width: 400px;}
 </style>
+<script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/egovPostNavigate.js'/>"></script>
 </head>
 <body onload="fn_egov_init()">
 

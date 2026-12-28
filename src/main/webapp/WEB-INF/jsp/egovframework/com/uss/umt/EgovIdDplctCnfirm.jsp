@@ -45,7 +45,7 @@ function fnReturnId(){
 	    var parentPanel = null;
 		var browser = navigator.userAgent;
 	    
- 	    if (browser.indexOf('Trident/') > -1) {
+ 	    if (!window.opener) {
 	    	parentPanel = parent.window.document;
 	    }else{
 	    	parentPanel = opener.document;
@@ -107,7 +107,8 @@ function fnCheck(str){
 </script>
 </head>
 <body>
-    <form name="checkForm" action ="<c:url value='/uss/umt/EgovIdDplctCnfirm.do'/>">
+    <form name="checkForm" method="post" action ="<c:url value='/uss/umt/EgovIdDplctCnfirm.do'/>">
+    <c:if test="${not empty _csrf}"><input type="hidden" name="${_csrf.parameterName}" value="${_csrf.token}"/></c:if>
 
     <table border="0" cellspacing="0" cellpadding="0" width="300">
         <tr><td height="20" colspan="2"></td></tr>

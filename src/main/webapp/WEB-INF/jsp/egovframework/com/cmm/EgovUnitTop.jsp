@@ -180,7 +180,7 @@ function reqTimeAjax() {
 
 function logout() {
 	$("#sessionInfo").hide();
-	parent.frames["_content"].location.href = logoutUrl;
+	doLogout();
 }
 
 </script>

@@ -22,6 +22,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 import org.springframework.web.servlet.support.RequestContextUtils;
 
 import egovframework.com.cmm.EgovMessageSource;
+import egovframework.com.cmm.EgovWebUtil;
 import egovframework.com.cmm.LoginVO;
 import egovframework.com.cmm.annotation.IncludedInfo;
 import egovframework.com.cmm.annotation.RequireAdmin;
@@ -243,6 +244,7 @@ public class EgovSynchrnServerController {
 	@PostMapping("/utl/sys/ssy/addSynchrnServer.do")
 	@RequireAdmin
 	public String insertSynchrnServer(@Valid @ModelAttribute("synchrnServer") SynchrnServer synchrnServer, BindingResult bindingResult, RedirectAttributes redirectAttributes) throws Exception {
+		validateServerIp(synchrnServer.getServerIp(), bindingResult);
 		if (bindingResult.hasErrors()) {
 			return "egovframework/com/utl/sys/ssy/EgovSynchrnServerRegist";
 		} else {
@@ -291,6 +293,7 @@ public class EgovSynchrnServerController {
 	@PostMapping("/utl/sys/ssy/updtSynchrnServer.do")
 	@RequireAdmin
 	public String updateSynchrnServer(@Valid @ModelAttribute("synchrnServer") SynchrnServer synchrnServer, BindingResult bindingResult, SessionStatus status, Model model) throws Exception {
+		validateServerIp(synchrnServer.getServerIp(), bindingResult);
 		if (bindingResult.hasErrors()) {
 			return "egovframework/com/utl/sys/ssy/EgovSynchrnServerUpdt";
 		} else {
@@ -404,6 +407,17 @@ public class EgovSynchrnServerController {
 		egovSynchrnServerService.deleteFile(deleteFiles, synchrnServer);
 
 		return "forward:/utl/sys/ssy/selectSynchrnServerList.do";
+	}
+
+
+	/**
+	 * 서버 IP 형식 검증 : 값이 있는데 IP 주소 형식(각 자리 0~255)이 아니면 serverIp 항목의 오류로 등록한다.
+	 * (값이 없는 경우는 기존 필수값 검증에 맡긴다.)
+	 */
+	private static void validateServerIp(String serverIp, BindingResult bindingResult) {
+		if (serverIp != null && !serverIp.isEmpty() && !EgovWebUtil.isIPAddress(serverIp)) {
+			bindingResult.rejectValue("serverIp", "errors.ip", "유효하지 않은 IP주소입니다.");
+		}
 	}
 
 }

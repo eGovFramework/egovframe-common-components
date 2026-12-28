@@ -82,7 +82,7 @@ function fn_egov_inqire_cert() {
 	if (Top < 0) Top = 0;
 	if (Left < 0) Left = 0;
 	Future = "fullscreen=no,toolbar=no,location=no,directories=no,status=no,menubar=no,	scrollbars=no,resizable=no,left=" + Left + ",top=" + Top + ",width=" + popupwidth + ",height=" + popupheight;
-	PopUpWindow = window.open(url, title, Future)
+	PopUpWindow = fn_egov_postPopup(url, "egovGpkiRegist", Future);
 	PopUpWindow.focus();
 }
 
@@ -94,6 +94,7 @@ function fn_egov_dn_info_setting(dn) {
 
 <c:if test="${!empty resultMsg}">alert("<spring:message code="${resultMsg}" text="${resultMsg}" javaScriptEscape="true" />");</c:if>
 </script>
+<script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/egovPostNavigate.js'/>"></script>
 </head>
 <body>
 <!-- content start -->
@@ -130,9 +131,9 @@ function fn_egov_dn_info_setting(dn) {
 		<!-- 업무회원아이디 -->
 		<c:set var="title"><spring:message code="comUssUmt.deptUserManageRegist.id"/></c:set>
 		<tr>
-			<th><label for="emplyrId">${title}</label> <span class="pilsu">*</span></th>
+			<th>${title} <span class="pilsu">*</span></th>
 			<td class="left">
-                    <form:input path="emplyrId" id="emplyrId" cssClass="txaIpUmt" size="20" maxlength="20" readonly="true" title="${title} ${inputTxt}" />
+                    <c:out value="${emplyrManageVO.emplyrId}"/><form:hidden path="emplyrId" id="emplyrId" />
                     <form:errors path="emplyrId" cssClass="error"/>
                     <form:hidden path="uniqId" />
 			</td>

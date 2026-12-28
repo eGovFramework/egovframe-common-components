@@ -144,6 +144,14 @@
         
     </delete>
     
+    <!-- 회원 삭제 시 그 고유ID의 권한 행도 함께 지운다 -->
+    <delete id="deleteEmplyrAuthor_S">
+        
+            DELETE FROM COMTNEMPLYRSCRTYESTBS
+            WHERE SCRTY_DTRMN_TRGET_ID=#{delId}
+        
+    </delete>
+    
     <select id="selectEmplyr_S" resultType="egovframework.com.uss.umt.service.EmplyrManageVO">
         
         SELECT
@@ -184,8 +192,7 @@
     <update id="updateEmplyr_S">
         
             UPDATE COMTNEMPLYRINFO 
-            SET EMPLYR_ID           = #{emplyrId}        , 
-                USER_NM           = #{emplyrNm}        ,
+            SET USER_NM           = #{emplyrNm}        ,
                 PASSWORD_HINT       = #{passwordHint}    ,
                 PASSWORD_CNSR       = #{passwordCnsr}    ,
                 EMPL_NO             = #{emplNo}          ,

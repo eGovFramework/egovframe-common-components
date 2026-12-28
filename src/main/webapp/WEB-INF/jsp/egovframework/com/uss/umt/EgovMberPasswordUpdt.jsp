@@ -94,7 +94,7 @@ function fnUmtPasswordCancel(formId) {
 		<tr>
 			<th>${title}</th>
 			<td class="left">
-                    <input name="mberId" id="mberId" type="text" size="20" value="<c:out value='${mberPasswordManageVO.mberId}'/>"  maxlength="20" readonly>
+                    <c:out value='${mberPasswordManageVO.mberId}'/><input type="hidden" name="mberId" id="mberId" value="<c:out value='${mberPasswordManageVO.mberId}'/>"/>
                     <input name="uniqId" id="uniqId" type="hidden" size="20" value="<c:out value='${mberPasswordManageVO.uniqId}'/>">
                     <input name="userTy" id="userTy" type="hidden" size="20" value="<c:out value='${mberPasswordManageVO.userTy}'/>">
 			</td>

@@ -43,6 +43,23 @@ function fSiteMapng() {
 /* ********************************************************
  * Url Call 함수
  ******************************************************** */
+/* POST 전용 주소용 메뉴 호출 함수 : CSRF 토큰과 함께 POST 로 이동한다 */
+function fCallUrlPost(url) {
+	var form = document.createElement('form');
+	form.method = 'post';
+	form.action = url.replace("//","/");
+	form.style.display = 'none';
+	<c:if test="${not empty _csrf}">
+	var token = document.createElement('input');
+	token.type = 'hidden';
+	token.name = '${_csrf.parameterName}';
+	token.value = '${_csrf.token}';
+	form.appendChild(token);
+	</c:if>
+	document.body.appendChild(form);
+	form.submit();
+}
+
 function fCallUrl(fURL){
 	window.location = fURL.replace("//","/");
 }

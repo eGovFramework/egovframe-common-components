@@ -111,7 +111,6 @@
         
             UPDATE COMTNENTRPRSMBER 
             SET 
-                ENTRPRS_MBER_ID               = #{entrprsmberId},
                 ENTRPRS_SE_CODE              = #{entrprsSeCode},
                 BIZRNO                       = #{bizrno},
                 JURIRNO                      = #{jurirno},

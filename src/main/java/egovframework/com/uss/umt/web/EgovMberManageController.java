@@ -378,6 +378,9 @@ public class EgovMberManageController {
 			mberManageVO.setMberSttus(currentMber.getMberSttus());
 		}
 
+		// 회원정보 수정으로는 아이디를 바꿀 수 없다. 아이디는 항상 기존 저장값으로 고정한다.
+		mberManageVO.setMberId(currentMber.getMberId());
+
 		if (bindingResult.hasErrors()) {
 			String resultMsgCode = bindingResult.getAllErrors().get(0).getCode();
 			model.addAttribute("resultMsg", resultMsgCode);
@@ -590,6 +593,14 @@ public class EgovMberManageController {
 		MberPasswordManageVO resultVO = new MberPasswordManageVO();
 
 		String resultMsg = "";
+		// 전송된 아이디는 쓰지 않는다. 아이디는 항상 기존 저장값으로 고정한다.
+		MberManageVO storedMber = mberManageService.selectMber(mberPasswordManageVO.getUniqId());
+		if (storedMber == null) {
+			model.addAttribute("resultMsg", "fail.common.select");
+			return "egovframework/com/uss/umt/EgovMberPasswordUpdt";
+		}
+		mberPasswordManageVO.setMberId(storedMber.getMberId());
+
 		resultVO = mberManageService.selectPassword(mberPasswordManageVO);
 		// 패스워드 암호화
 		String encryptPass = EgovFileScrty.encryptPassword(mberPasswordManageVO.getOldPassword(), mberPasswordManageVO.getMberId());

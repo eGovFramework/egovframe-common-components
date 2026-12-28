@@ -556,6 +556,14 @@ public class EgovEmplyrManageController {
 		EmplyrPasswordManageVO resultVO = new EmplyrPasswordManageVO();
 
 		String resultMsg = "";
+		// 전송된 아이디는 쓰지 않는다. 아이디는 항상 기존 저장값으로 고정한다.
+		EmplyrManageVO storedEmplyr = emplyrManageService.selectEmplyr(emplyrPasswordManageVO.getUniqId());
+		if (storedEmplyr == null) {
+			model.addAttribute("resultMsg", "fail.common.select");
+			return "egovframework/com/uss/umt/EgovEmplyrPasswordUpdt";
+		}
+		emplyrPasswordManageVO.setEmplyrId(storedEmplyr.getEmplyrId());
+
 		resultVO = emplyrManageService.selectPassword(emplyrPasswordManageVO);
 		// 패스워드 암호화
 		String encryptPass = EgovFileScrty.encryptPassword(emplyrPasswordManageVO.getOldPassword(), emplyrPasswordManageVO.getEmplyrId());
