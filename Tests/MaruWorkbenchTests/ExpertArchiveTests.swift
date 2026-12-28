@@ -70,9 +70,10 @@ struct ExpertArchiveTests {
         #expect(model.tab == WorkPage.expert.rawValue)
         model.travel(back: true)
         #expect(model.tab == ProjectSection.tests && model.projectPath == "/project")
-        #expect(MenuGroup.matches("전문가시스템") == MenuGroup.expertRoutes)
-        #expect(MenuGroup.matches("지식관리시스템") == MenuGroup.knowledgeRoutes)
-        #expect(MenuGroup.shortcuts.first { $0.shortcut == "8" }?.routes == MenuGroup.knowledgeRoutes)
-        #expect(MenuGroup.shortcuts.first { $0.shortcut == "9" }?.routes == MenuGroup.expertRoutes)
+        // 전문가시스템과 지식관리시스템은 "지식·판단" 한 그룹으로 통합되었다.
+        #expect(Set(MenuGroup.matches("전문가시스템")) == Set(MenuGroup.expertRoutes))
+        #expect(Set(MenuGroup.matches("지식관리시스템")) == Set(MenuGroup.knowledgeRoutes))
+        #expect(MenuGroup.matches("지식·판단").count == MenuGroup.knowledgeRoutes.count + MenuGroup.expertRoutes.count)
+        #expect(MenuGroup.shortcuts.first { $0.shortcut == "8" }?.routes == MenuGroup.knowledgeRoutes + MenuGroup.expertRoutes)
     }
 }

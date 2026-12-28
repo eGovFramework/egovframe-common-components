@@ -75,8 +75,26 @@ struct ProjectSettings:View {
                 Button("다시 확인"){locations.update()}.disabled(locations.busy)
             }
             EnergyBudgetSection()
+            AdvancedFeaturesSection()
         }.formStyle(.grouped).frame(width:540,height:520)
          .onAppear {locations.update()}
+    }
+}
+
+/// 고급 기능 스위치. 꺼져 있으면 전문·고급 화면이 사이드바·메뉴에서 감춰진다.
+/// 검색(⌘K)과 단축키·고정·즐겨찾기는 영향을 받지 않는다.
+struct AdvancedFeaturesSection: View {
+    @AppStorage("advancedFeatures") private var advanced = true
+    var body: some View {
+        Section {
+            Toggle("고급 기능 표시", isOn: $advanced)
+            Text(advanced
+                ? "회로·PCB, 디자인, 책 만들기, 워크트리, 파일 무결성, 원격 SSH 등 전문 화면이 사이드바에 표시됩니다."
+                : "전문·고급 화면이 사이드바와 메뉴에서 감춰집니다. 검색(⌘K)으로는 항상 접근할 수 있습니다.")
+                .font(.callout).foregroundStyle(.secondary)
+        } header: {
+            Text("기능")
+        }
     }
 }
 

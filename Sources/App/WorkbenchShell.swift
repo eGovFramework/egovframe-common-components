@@ -114,6 +114,21 @@ struct WorkbenchSidebar: View {
             .textCase(nil).accessibilityAddTraits(.isHeader)
     }
 
+    // 고급 기능 OFF면 해당 그룹의 고급 라우트를 감춘다. 라우트가 모두 감춰지면 그룹도 감춘다.
+    private func visibleGroups(_ groups:[MenuGroup], advanced:Bool) -> [MenuGroup] {
+        advanced ? groups : groups.compactMap { group in
+            let routes = group.routes.filter { !MenuGroup.hides($0) }
+            guard !routes.isEmpty else { return nil }
+            // 라벨을 라우트에 맞춰 다시 매핑한다(프로젝트 그룹은 프로젝트 서브섹션을 추가로 붙인다).
+            var kept = group
+            kept.routes = routes
+            let source = routes.contains(18) ? group.destinations : group.routes.map { ($0, pages[$0]) }
+            kept.labels = routes.map { route in
+                source.first { $0.route == route }?.1 ?? pages[route]
+            }
+            return kept
+        }
+    }
     private func groups(_ items: [MenuGroup], selected: Int) -> some View {
         ForEach(items) { item in
             let active = item.id == selected
@@ -193,7 +208,7 @@ struct WorkbenchSidebar: View {
     }
 
     var body: some View {
-        let selected = model.tab ?? 18
+        let selected = model.tab ?? Model.home
         let owner = selected == WorkPage.sprint.rawValue ? -1 : MenuGroup.sidebarID(selected)
         let starred = portfolio.starredProjects
         let recent = portfolio.recentProjects
@@ -230,8 +245,8 @@ struct WorkbenchSidebar: View {
             List(selection: Binding<Int?>(get: { owner == -1 ? nil : owner }, set: { id in
                 if let id, id != selected { model.navigateMenu(id) }
             })) {
-                Section { groups(MenuGroup.workspaces, selected: owner) } header: { section("작업 공간") }
-                Section { groups(MenuGroup.machine, selected: owner) } header: { section("이 Mac") }
+                Section { groups(visibleGroups(MenuGroup.workspaces, advanced: model.advanced), selected: owner) } header: { section("작업 공간") }
+                Section { groups(visibleGroups(MenuGroup.machine, advanced: model.advanced), selected: owner) } header: { section("이 Mac") }
                 if !pins.routes.isEmpty {
                     Section {
                         ForEach(pins.routes, id: \.self) { route in

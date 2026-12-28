@@ -117,17 +117,26 @@ func commandOutput(_ data: Data, status: Int32, detail: Bool, projectRun: Bool) 
     }
     @Published var previous:[Destination] = []
     @Published var upcoming:[Destination] = []
-    @Published private(set) var tab:Int? = 18
+    @Published private(set) var tab:Int? = Model.home
+    // 홈 화면: 앱 첫 실행 시 스프린트(오늘)가 기본. 프로젝트 복원(resume)은 프로젝트 라우트에서 동작하므로 충돌하지 않는다.
+    static let home = WorkPage.sprint.rawValue
     private let defaults: UserDefaults?
     @Published private(set) var remoteLLM = false
     private var agentRoutes = [false:7, true:7]
     var llmPage: WorkPage { remoteLLM ? .remoteLLM : .macLLM }
     private static func agentKey(_ remote:Bool) -> String { remote ? "remoteAgentRoute" : "lastAgentRoute" }
+    // 고급 기능 스위치. 꺼져 있으면 전문·고급 화면이 사이드바·메뉴에서 감춰진다.
+    @Published var advanced: Bool {
+        didSet { defaults?.set(advanced, forKey: "advancedFeatures") }
+    }
 
-    init(defaults: UserDefaults? = nil) {
+    init(defaults: UserDefaults? = nil, advancedDefault: Bool = true) {
         self.defaults = defaults
-        guard let defaults else { return }
+        guard let defaults else { advanced = advancedDefault; return }
         remoteLLM = defaults.bool(forKey:"remoteLLMSelected")
+        // 기존 사용자는 경험을 유지(기본 ON), 신규 사용자는 기본 OFF. 스위치로 언제든 되돌린다.
+        if defaults.object(forKey:"advancedFeatures") == nil { advanced = advancedDefault }
+        else { advanced = defaults.bool(forKey:"advancedFeatures") }
         for remote in [false,true] {
             let saved = defaults.integer(forKey:Self.agentKey(remote))
             guard MenuGroup.agent.routes.contains(saved) else { continue }
@@ -152,10 +161,10 @@ func commandOutput(_ data: Data, status: Int32, detail: Bool, projectRun: Bool) 
         }
     }
     private var current:Destination {
-        Destination(route:tab ?? 18,path:projectPath,repository:repository,remote:remoteLLM)
+        Destination(route:tab ?? Model.home,path:projectPath,repository:repository,remote:remoteLLM)
     }
     func resumeProject(_ paths: [String]) {
-        guard let defaults, tab == 18, previous.isEmpty, upcoming.isEmpty,
+        guard let defaults, (tab == 18 || tab == Model.home), previous.isEmpty, upcoming.isEmpty,
               let identity = defaults.string(forKey: "resumeProjectID") else { return }
         var route = defaults.integer(forKey: "resumeProjectRoute")
         guard ProjectSection.contains(route),
@@ -317,14 +326,14 @@ func commandOutput(_ data: Data, status: Int32, detail: Bool, projectRun: Bool) 
             guard !busy, file == nil else {return}
             if let prior { file = prior.0; report = prior.1 }
             // Keep the first project listing ahead of background system diagnostics.
-            if ![1,2,4,8].contains(tab ?? 18) {
+            if ![1,2,4,8].contains(tab ?? Model.home) {
                 try? await Task.sleep(nanoseconds:ProcessInfo.processInfo.isLowPowerModeEnabled ? 2_000_000_000 : 450_000_000)
             }
             // Entering management must not launch the report writer or network diagnostics.
-            let route = tab ?? 18
+            let route = tab ?? Model.home
             guard route != 25, MenuGroup.owner(of:route).id != WorkPage.management.rawValue else { return }
             guard !busy, file == prior?.0, await EnergyBudget.shared.admit(.diagnostics) else { return }
-            let current = tab ?? 18
+            let current = tab ?? Model.home
             guard !busy, file == prior?.0, current != 25, MenuGroup.owner(of: current).id != WorkPage.management.rawValue else {
                 EnergyBudget.shared.finish(.diagnostics)
                 return
@@ -374,8 +383,8 @@ let icons:[String] = {
 }()
 struct MenuGroup: Identifiable {
     let title, symbol:String
-    let routes:[Int]
-    let labels:[String]
+    var routes:[Int]
+    var labels:[String]
     var id:Int {routes[0]}
     let shortcut: Character?
     init(_ title:String,_ symbol:String,_ routes:[Int],_ labels:[String], shortcut:Character? = nil) {
@@ -406,6 +415,14 @@ struct MenuGroup: Identifiable {
     static let agent = MenuGroup("에이전트","person.2",agentAreas.flatMap(\.routes),agentAreas.flatMap(\.labels),shortcut:"4")
     static let knowledgeRoutes:[Int] = [WorkPage.knowledgeSearch,.knowledgeLibrary,.knowledgeSources,.knowledgeJobs].map(\.rawValue)
     static let expertRoutes = [WorkPage.expert,.expertHistory,.expertRules].map(\.rawValue)
+    // 고급 기능 OFF일 때 감출 라우트. 검색·단축키·고정·즐겨찾기는 이 목록과 무관하게 동작한다.
+    static func hides(_ route:Int) -> Bool { advancedRoutes.contains(route) }
+    static let advancedRoutes: [Int] = [
+        WorkPage.circuitLab.rawValue, WorkPage.visualReview.rawValue, WorkPage.bookPress.rawValue,
+        22, 23, 24, 25, 26, 27, 28, 40, 41, 42, 57, 58, 60, 69, 78, 82
+    ]
+    // 그룹 재편: 전문가시스템+지식관리시스템은 "지식·판단"으로 통합. 에이전트는 LLM 환경 그룹 안.
+    static let mergedKnowledge = MenuGroup("지식·판단","books.vertical",knowledgeRoutes + expertRoutes,(knowledgeRoutes + expertRoutes).map { pages[$0] },shortcut:"8")
     static let workspaces:[MenuGroup] = {
         let tools = ToolArea.tools.flatMap(\.routes)
         let labels = ToolArea.tools.flatMap { item in item.routes.map { item.title+" "+pages[$0] } }
@@ -415,8 +432,7 @@ struct MenuGroup: Identifiable {
             .init("프로젝트","folder",[18,WorkPage.sprint.rawValue,WorkPage.remote.rawValue,6,WorkPage.circuitLab.rawValue,WorkPage.visualReview.rawValue,WorkPage.bookPress.rawValue],["로컬 프로젝트","스프린트","원격 저장소","Git 계정","회로·PCB","디자인","책 만들기"],shortcut:"1"),
             .init("개발/운영도구","hammer",tools,labels,shortcut:"2"),
             .init("LLM 환경","cpu",llm + agent.routes,llmLabels + agent.labels,shortcut:"3"),
-            .init("전문가시스템","checkmark.seal",expertRoutes,expertRoutes.map { pages[$0] },shortcut:"9"),
-            .init("지식관리시스템","books.vertical",knowledgeRoutes,knowledgeRoutes.map { pages[$0] },shortcut:"8")
+            mergedKnowledge
         ]
     }()
     static let machine:[MenuGroup] = {
@@ -432,6 +448,14 @@ struct MenuGroup: Identifiable {
     static let menu = workspaces + machine
     static let shortcuts = menu + [agent]
     static let all = menu
+    // 메뉴 막대용: 그룹 항목 + 단축키. 단축키가 유지되는 한 그룹은 감추지 않는다(단축키 동작 보장).
+    static func menuItems(advanced:Bool) -> [MenuGroup] {
+        shortcuts
+    }
+    // 그룹이 고급 기능에 속하는지: 그 그룹의 라우트가 고급 목록과 겹치면 항목만 걸러낸다.
+    static func advancedRoutesOf(_ group:MenuGroup) -> [Int] {
+        group.routes.filter { hides($0) }
+    }
     static func sidebarID(_ route:Int) -> Int { owner(of:route).id }
     static let keywords = [26:"RTK Context Mode QMD CodeGraph MCP 인덱스 절감 통계",27:"내 문제 풀이 비교 근거 검색 코딩 자동 수정 원격 LLM JavaScript 측정 이력", 3:"Homebrew brew", 8:"ClamAV 예약 정기 검사 격리 치료 알림 LuLu KnockKnock BlockBlock OverSight", 9:"iCloud Google Exchange 메일 캘린더 연락처 미리알림 메모",
         1:"방화벽 FileVault Gatekeeper SIP XProtect", 23:"Syft Gitleaks Trivy SBOM", 4:"날짜 기간 경고 Markdown 마크다운",
@@ -498,6 +522,13 @@ struct MenuGroup: Identifiable {
         if exact.isEmpty && !words.isEmpty { return ActionCatalog.matches(term) }
         return exact
     }
+    // 검색 별칭: 옛 그룹 이름(전문가시스템·지식관리시스템)을 옛 소속 라우트의 검색 텍스트에 붙인다.
+    // 통합 그룹 "지식·판단" 안에서 라우트별 소속을 유지해 옛 이름 검색이 같은 항목들로 동작한다.
+    static func searchAlias(_ route:Int) -> String? {
+        if expertRoutes.contains(route) { return "전문가시스템" }
+        if knowledgeRoutes.contains(route) { return "지식관리시스템" }
+        return nil
+    }
     private static let searchIndex:[(route:Int,title:String,text:String)] = {
         var entries = [(15,"새 프로젝트",keywords[15] ?? "새 프로젝트")]
         for group in all {
@@ -506,7 +537,10 @@ struct MenuGroup: Identifiable {
                 let title = label + " " + pages[route]
                 let area = agentAreas.first { $0.routes.contains(route) }
                 let path = area.map { group.title + " " + agent.title + " " + $0.title } ?? group.title
-                entries.append((route,title,[path,title,aliases].joined(separator:" ")))
+                let alias = searchAlias(route)
+                var text = [path,title,aliases].joined(separator:" ")
+                if let alias { text += " " + alias }
+                entries.append((route,title,text))
             }
         }
         return entries
@@ -550,7 +584,7 @@ struct Board:View {
  @StateObject var packages=Workspace()
  @StateObject var agents=Workspace()
  @StateObject var gh=GitHubModel()
- var selected:Int {m.tab ?? 18}
+ var selected:Int {m.tab ?? Model.home}
  var tools:[[String]] {m.tools.components(separatedBy:"\n").map{$0.components(separatedBy:"\t")}.filter{$0.count == 2}}
  @ViewBuilder var content:some View {
     switch selected {
@@ -863,11 +897,30 @@ struct Board:View {
                 Divider()
                 Button("작업 검색…"){open(id:"main");m.showPalette()}.keyboardShortcut("k").disabled(presenting)
                 Divider()
-                ForEach(MenuGroup.shortcuts) { item in
+                ForEach(MenuGroup.menuItems(advanced:m.advanced)) { item in
                     if let key = item.shortcut {
-                        Button(item.id == MenuGroup.agent.id ? "\(m.llmPage.title) 에이전트" : item.title) {
+                        Button(item.title) {
                             open(id:"main"); m.navigateMenu(item.id)
                         }.keyboardShortcut(KeyEquivalent(key)).disabled(presenting)
+                    }
+                }
+                // 그룹 하위 메뉴: 각 그룹 안 항목으로 바로 이동. 그룹은 유지하고 항목만 고급 필터로 거른다.
+                Menu("작업 공간") {
+                    ForEach(MenuGroup.workspaces) { group in
+                        Menu(group.title) {
+                            ForEach(group.destinations.filter { m.advanced || !MenuGroup.hides($0.route) }, id: \.route) { destination in
+                                Button(destination.label) { open(id:"main"); m.navigate(destination.route) }
+                            }
+                        }
+                    }
+                }
+                Menu("이 Mac") {
+                    ForEach(MenuGroup.machine) { group in
+                        Menu(group.title) {
+                            ForEach(group.destinations.filter { m.advanced || !MenuGroup.hides($0.route) }, id: \.route) { destination in
+                                Button(destination.label) { open(id:"main"); m.navigate(destination.route) }
+                            }
+                        }
                     }
                 }
             }

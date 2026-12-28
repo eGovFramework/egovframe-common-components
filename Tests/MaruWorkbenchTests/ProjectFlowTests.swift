@@ -166,7 +166,8 @@ struct ProjectFlowTests {
             #expect(restored.tab == route && restored.projectPath == nil)
             model.navigate(WorkPage.remoteLLM.rawValue)
             let home = Model(defaults:defaults)
-            #expect(home.tab == 18)
+            // 홈은 스프린트(오늘)가 기본이지만, 재시작 시 마지막 에이전트 라우트를 복원한다.
+            #expect(home.tab == Model.home)
             home.selectEnvironment(.macLLM)
             home.navigateMenu(MenuGroup.agent.id)
             #expect(home.tab == route)
@@ -191,7 +192,8 @@ struct ProjectFlowTests {
             model.navigateMenu(item.id)
             #expect(model.tab == id)
         }
-        model.searchScope = "지식관리시스템"
+        // 지식관리시스템은 "지식·판단" 그룹으로 통합되었다. 검색 스코프는 그룹 이름이 아니라 경로로 찾는다.
+        model.searchScope = "지식·판단"
         for (index,label) in ["통합 검색","자료 보관함","저장소","색인 작업"].enumerated() {
             model.command = label
             #expect(model.searchRoutes == [MenuGroup.knowledgeRoutes[index]])
