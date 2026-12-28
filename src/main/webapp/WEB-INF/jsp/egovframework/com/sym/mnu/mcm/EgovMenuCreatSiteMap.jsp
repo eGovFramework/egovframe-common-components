@@ -73,6 +73,25 @@ function CreatSiteMap() {
 /* ********************************************************
 * 메뉴 호출 함수
 ******************************************************** */
+/* POST 전용 주소용 메뉴 호출 함수 : CSRF 토큰과 함께 POST 로 이동한다 */
+function fCallUrlPost(url) {
+	var form = document.createElement('form');
+	form.method = 'post';
+	form.action = url;
+	form.style.display = 'none';
+	window.open('about:blank', 'dokdo', 'width=800,height=600,menubar=no,toolbar=no,location=no,resizable=no,status=no,scrollbars=no,top=300,left=700');
+	form.target = 'dokdo';
+	<c:if test="${not empty _csrf}">
+	var token = document.createElement('input');
+	token.type = 'hidden';
+	token.name = '${_csrf.parameterName}';
+	token.value = '${_csrf.token}';
+	form.appendChild(token);
+	</c:if>
+	document.body.appendChild(form);
+	form.submit();
+}
+
 function fCallUrl(url) {
 	window.open(url,'dokdo','width=800,height=600,menubar=no,toolbar=no,location=no,resizable=no,status=no,scrollbars=no,top=300,left=700');
 }
@@ -112,7 +131,7 @@ function fCallUrl(url) {
 	
 	<c:forEach var="result1" items="${list_menulist}" varStatus="status" >
 	<%-- 2026.07.30 보안 조치 - 속성값 이스케이프(HTML 속성 breakout 저장형 XSS 차단) --%>
-	<input type="hidden" name="tmp_menuNmVal" value="<c:out value='${result1.menuNo}'/>|<c:out value='${result1.upperMenuId}'/>|<c:out value='${result1.menuNm}'/>|<c:out value='${result1.menuOrdr}'/>|<c:out value='${result1.chkUrl}'/>|">
+	<input type="hidden" name="tmp_menuNmVal" value="<c:out value='${result1.menuNo}'/>|<c:out value='${result1.upperMenuId}'/>|<c:out value='${result1.menuNm}'/>|<c:out value='${result1.menuOrdr}'/>|<c:out value='${result1.chkUrl}'/>|${postOnlyUrlMap[result1.chkUrl] ? 'P' : ''}|">
 	</c:forEach>
 	
 	<div class="tree" style="width:480px;" id="treeSiteMap">

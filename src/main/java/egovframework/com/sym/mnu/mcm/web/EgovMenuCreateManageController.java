@@ -1,6 +1,14 @@
 package egovframework.com.sym.mnu.mcm.web;
 
 import java.util.List;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 import org.egovframe.rte.fdl.property.EgovPropertyService;
 import org.egovframe.rte.psl.dataaccess.util.EgovMap;
@@ -64,6 +72,10 @@ public class EgovMenuCreateManageController {
 	/** EgovMenuManageService */
 	@Resource(name = "meunCreateManageService")
 	private EgovMenuCreateManageService menuCreateManageService;
+
+	/** 요청 주소 매핑 정보 (POST 전용 주소 판별용) */
+	@Autowired(required = false)
+	private List<RequestMappingHandlerMapping> handlerMappings;
 
 	/** EgovMessageSource */
 	@Resource(name = "egovMessageSource")
@@ -205,6 +217,7 @@ public class EgovMenuCreateManageController {
 		}
 		List<EgovMap> resultList = menuCreateManageService.selectMenuCreatSiteMapList(menuSiteMapVO);
 		model.addAttribute("list_menulist", resultList);
+		model.addAttribute("postOnlyUrlMap", selectPostOnlyUrlMap(resultList));
 		LoginVO user = (LoginVO) EgovUserDetailsHelper.getAuthenticatedUser();
 		menuSiteMapVO.setCreatPersonId(user == null ? "" : EgovStringUtil.isNullToString(user.getId()));
 		model.addAttribute("resultVO", menuSiteMapVO);
@@ -287,9 +300,63 @@ public class EgovMenuCreateManageController {
 
 		List<?> resultList = menuCreateManageService.selectSiteMapByUser(menuSiteMapVO);
 		model.addAttribute("list_menulist", resultList);
+		model.addAttribute("postOnlyUrlMap", selectPostOnlyUrlMap(resultList));
 
 		model.addAttribute("resultVO", menuSiteMapVO);
 		return "egovframework/com/sym/mnu/stm/EgovSiteMap";
+	}
+
+
+	/**
+	 * 메뉴 목록의 주소 가운데 POST 요청만 받는 주소를 찾는다.
+	 * 사이트맵에서 해당 메뉴를 POST 로 호출하도록 표시하는 데 쓴다.
+	 *
+	 * @param menuList 메뉴 목록
+	 * @return 메뉴 주소(chkUrl)별 POST 전용 여부 (POST 전용인 주소만 담는다)
+	 */
+	private Map<String, Boolean> selectPostOnlyUrlMap(List<?> menuList) {
+		Map<String, Boolean> result = new HashMap<String, Boolean>();
+		if (menuList == null || handlerMappings == null) {
+			return result;
+		}
+		Set<String> postOnly = new HashSet<String>();
+		Set<String> others = new HashSet<String>();
+		for (RequestMappingHandlerMapping handlerMapping : handlerMappings) {
+			for (RequestMappingInfo info : handlerMapping.getHandlerMethods().keySet()) {
+				Set<RequestMethod> methods = info.getMethodsCondition().getMethods();
+				boolean isPostOnly = methods.size() == 1 && methods.contains(RequestMethod.POST);
+				for (String pattern : info.getPatternValues()) {
+					if (isPostOnly) {
+						postOnly.add(pattern);
+					} else {
+						others.add(pattern);
+					}
+				}
+			}
+		}
+		postOnly.removeAll(others);
+		for (Object menu : menuList) {
+			if (!(menu instanceof Map)) {
+				continue;
+			}
+			Object chkUrl = ((Map<?, ?>) menu).get("chkUrl");
+			if (chkUrl == null) {
+				chkUrl = ((Map<?, ?>) menu).get("chkURL");
+			}
+			if (chkUrl == null) {
+				continue;
+			}
+			String url = chkUrl.toString();
+			String path = url;
+			int queryIndex = path.indexOf('?');
+			if (queryIndex >= 0) {
+				path = path.substring(0, queryIndex);
+			}
+			if (postOnly.contains(path.trim())) {
+				result.put(url, Boolean.TRUE);
+			}
+		}
+		return result;
 	}
 
 }

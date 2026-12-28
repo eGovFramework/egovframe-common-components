@@ -58,6 +58,9 @@ function cfXmlHttpStatus(sendType, url, commType, parameters) {
             	cfHttpException(request);                       // 예외 처리
         }
     }
+    if (sendType == "POST") {
+        request.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+    }
     request.send(parameters);                                   // 서버로 요청
 }
 
@@ -71,7 +74,10 @@ function cfHttpException(xmlHttp) {
 // 서버로 XML데이터 요청.
 function fcRequestData() {
 	// TODO context root 지정 필요
-    cfXmlHttpStatus("GET", noi_url, true, "");
+    // 조회 주소가 POST 전용이므로 화면의 CSRF 토큰과 함께 POST 로 요청한다.
+    var csrfInput = document.querySelector('input[type="hidden"][name*="csrf" i]');
+    var csrfParam = csrfInput ? encodeURIComponent(csrfInput.name) + "=" + encodeURIComponent(csrfInput.value) : "";
+    cfXmlHttpStatus("POST", noi_url, true, csrfParam);
 }
 
 // 메인 처리

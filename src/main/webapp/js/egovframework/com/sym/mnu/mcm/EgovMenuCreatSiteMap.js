@@ -153,7 +153,9 @@ function addTreeNode(parentNode, recursedNodes) {
 
             }else{
 				vHtmlCode +="<img src='"+imgpath+"menu_empty.gif' border='0' align='absbottom' alt='' >";
-				vHtmlCode +="<font size=2 class='.location'><a href=javascript:fCallUrl('" + escapeJsString(getContextPath + nodeValues[4]) + "');>― "+escapeHtml(nodeValues[2])+"</a></font><br> \n";
+				// POST 전용 주소(6번째 값이 P)는 fCallUrlPost 로 호출한다
+				var callFn = (nodeValues[5] == 'P') ? 'fCallUrlPost' : 'fCallUrl';
+				vHtmlCode +="<font size=2 class='.location'><a href=javascript:" + callFn + "('" + escapeJsString(getContextPath + nodeValues[4]) + "');>― "+escapeHtml(nodeValues[2])+"</a></font><br> \n";
             }
 			if (hasChildNode) {
 				vHtmlCode +="<div id='div" + nodeValues[0] + "'> \n";

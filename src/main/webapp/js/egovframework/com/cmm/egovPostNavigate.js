@@ -84,3 +84,14 @@ function fn_egov_postNavigateFromQuery(action, queryString, targetForm) {
 	}
 	fn_egov_postNavigate(action, params, targetForm);
 }
+
+/* 팝업 창을 연 뒤 CSRF 토큰과 함께 POST 로 화면을 불러온다(POST 전용 주소용). */
+function fn_egov_postPopup(url, name, features) {
+	var win = window.open('about:blank', name, features);
+	var form = document.createElement('form');
+	form.style.display = 'none';
+	form.target = name;
+	document.body.appendChild(form);
+	fn_egov_postNavigate(url, null, form);
+	return win;
+}

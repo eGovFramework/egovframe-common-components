@@ -116,6 +116,12 @@ public class EgovMberManageServiceImpl extends EgovAbstractServiceImpl implement
 	 */
 	@Override
 	public void updateMber(MberManageVO mberManageVO) throws Exception {
+		// 회원정보 수정으로는 아이디를 바꿀 수 없다. 아이디는 항상 기존 저장값으로 유지한다.
+		MberManageVO current = mberManageDAO.selectMber(mberManageVO.getUniqId());
+		if (current != null) {
+			mberManageVO.setMberId(current.getMberId());
+		}
+
 		//패스워드 암호화
 		String pass = EgovFileScrty.encryptPassword(mberManageVO.getPassword(), EgovStringUtil.isNullToString(mberManageVO.getMberId()));//KISA 보안약점 조치 (2018-10-29, 윤창원)
 		mberManageVO.setPassword(pass);
@@ -135,12 +141,15 @@ public class EgovMberManageServiceImpl extends EgovAbstractServiceImpl implement
 			if (id[0].equals("USR03")){
 		        //업무사용자(직원)삭제
 				emplyrManageDAO.deleteEmplyr(id[1]);
+				emplyrManageDAO.deleteAuthor(id[1]); // 권한 행도 함께 삭제
 			}else if(id[0].equals("USR01")){
 				//일반회원삭제
 				mberManageDAO.deleteMber(id[1]);
+				emplyrManageDAO.deleteAuthor(id[1]); // 권한 행도 함께 삭제
 			}else if(id[0].equals("USR02")){
 				//기업회원삭제
 				entrprsManageDAO.deleteEntrprsmber(id[1]);
+				emplyrManageDAO.deleteAuthor(id[1]); // 권한 행도 함께 삭제
 			}
 		}
 	}
