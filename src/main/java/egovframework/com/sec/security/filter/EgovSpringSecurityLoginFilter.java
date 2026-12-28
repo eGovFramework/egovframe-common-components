@@ -20,6 +20,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.context.support.WebApplicationContextUtils;
+import org.springframework.web.util.UrlPathHelper;
 
 import egovframework.com.cmm.EgovMessageSource;
 import egovframework.com.cmm.LoginVO;
@@ -58,6 +59,8 @@ import egovframework.com.utl.sim.service.EgovFileScrty;
  *  2017.07.21   장동한 		   로그인인증제한 작업
  *  2020.06.25   신용호 		   로그인 메시지 처리 수정
  *  2026.11.08   유지보수          실행환경 4.3.2 (javax.servlet, XML 네임스페이스 간소화 설정) 적용
+ *  2026.12.21   유지보수          KISA 보안취약점 조치(KVE-2026-3789) 보완 - 로그인 처리 URL 을 디코딩된 경로의 정확한 일치로 판별,
+ *                                 로그인 잠금 검사 예외 시 로그인 실패 처리
  *
  *  </pre>
  */
@@ -66,6 +69,9 @@ public class EgovSpringSecurityLoginFilter implements Filter {
 	private FilterConfig config;
 
 	private static final Logger LOGGER = LoggerFactory.getLogger(EgovSpringSecurityLoginFilter.class);
+
+	/** Spring MVC 와 같은 방식(URL 디코딩, ';' 경로 파라미터 제거, 컨텍스트 경로 제거)으로 요청 경로를 구한다 */
+	private static final UrlPathHelper LOGIN_PATH_HELPER = new UrlPathHelper();
 
 	public void destroy() {
 	}
@@ -92,11 +98,12 @@ public class EgovSpringSecurityLoginFilter implements Filter {
 		HttpSession session = httpRequest.getSession();
 		String isRemotelyAuthenticated = (String) session.getAttribute("isRemotelyAuthenticated");
 
-		String requestURL = httpRequest.getRequestURI();
+		// KISA 보안취약점 조치 - 로그인 처리는 POST 요청만 받는다(GET 요청은 로그인으로 처리하지 않는다).
+		boolean loginProcessRequest = "POST".equalsIgnoreCase(httpRequest.getMethod()) && isLoginProcessRequest(httpRequest, loginProcessURL);
 
 		//스프링 시큐리티 인증이 처리 되었는지 EgovUserDetailsHelper.getAuthenticatedUser() 메서드를 통해 확인한다.
 		//context-egovuserdetailshelper.xml 빈 설정에 egovUserDetailsSecurityService를 등록 해서 사용해야 정상적으로 동작한다.
-		if (EgovUserDetailsHelper.getAuthenticatedUser() == null || requestURL.contains(loginProcessURL)) {
+		if (EgovUserDetailsHelper.getAuthenticatedUser() == null || loginProcessRequest) {
 
 			if (isRemotelyAuthenticated != null && isRemotelyAuthenticated.equals("true")) {
 				try {
@@ -133,7 +140,7 @@ public class EgovSpringSecurityLoginFilter implements Filter {
 				}
 
 			} else if (isRemotelyAuthenticated == null) {
-				if (requestURL.contains(loginProcessURL)) {
+				if (loginProcessRequest) {
 
 					String password = httpRequest.getParameter("password");
 					String id = httpRequest.getParameter("id");
@@ -186,7 +193,11 @@ public class EgovSpringSecurityLoginFilter implements Filter {
 				                return;
 				            }
 				        } catch(IllegalArgumentException e) {
+				            // 잠금 검사를 하지 못하면 로그인을 계속하지 않는다 (KVE-2026-3789 보완 : fail-closed)
 				            LOGGER.error("[IllegalArgumentException] : "+ e.getMessage());
+				            httpRequest.setAttribute("loginMessage", egovMessageSource.getMessage("fail.common.login",request.getLocale()));
+				            httpRequest.getRequestDispatcher(loginURL).forward(httpRequest, httpResponse);
+				            return;
 				        } catch(Exception ex) {
 							LOGGER.error("Login Exception : {}", ex.getCause(), ex);
 							httpRequest.setAttribute("loginMessage", egovMessageSource.getMessage("fail.common.login",request.getLocale()));
@@ -245,6 +256,27 @@ public class EgovSpringSecurityLoginFilter implements Filter {
 		}
 
 		chain.doFilter(request, response);
+	}
+
+	/**
+	 * 로그인 처리 URL(loginProcessURL) 요청인지 판별한다.
+	 * KISA 보안취약점 조치(KVE-2026-3789) 보완 - 원본 주소 문자열(getRequestURI)의 부분 일치(contains)로 비교하면
+	 * /uat/uia/%61ctionLogin.do 처럼 인코딩한 주소가 이 필터를 건너뛰고(컨트롤러로 바로 전달), 다른 주소가 잘못 일치하기도 한다.
+	 * Spring MVC 가 컨트롤러를 찾을 때와 같은 방식으로 디코딩·정규화한 경로를 정확히 비교하고,
+	 * 컨테이너가 디코딩한 servletPath(+pathInfo)도 함께 확인한다. 끝의 '/' 하나는 Spring MVC 의 trailing slash 일치와 맞춘다.
+	 */
+	static boolean isLoginProcessRequest(HttpServletRequest request, String loginProcessURL) {
+		if (loginProcessURL == null || loginProcessURL.isEmpty()) {
+			return false;
+		}
+		String pathWithinApplication = LOGIN_PATH_HELPER.getPathWithinApplication(request);
+		String servletPath = request.getServletPath() == null ? "" : request.getServletPath();
+		String decodedPath = request.getPathInfo() == null ? servletPath : servletPath + request.getPathInfo();
+		return matchesLoginPath(pathWithinApplication, loginProcessURL) || matchesLoginPath(decodedPath, loginProcessURL);
+	}
+
+	private static boolean matchesLoginPath(String path, String loginProcessURL) {
+		return loginProcessURL.equals(path) || (loginProcessURL + "/").equals(path);
 	}
 
 	/**

@@ -388,7 +388,7 @@ public class EgovCnsltManageController {
 	 * @throws Exception
 	 */
 	@SuppressWarnings("deprecation")
-	@RequestMapping("/uss/olp/cns/CnsltPasswordConfirm.do")
+	@PostMapping("/uss/olp/cns/CnsltPasswordConfirm.do")
 	@RequireAdmin
 	public String selectPasswordConfirm(CnsltManageVO cnsltManageVO,
 			@ModelAttribute("searchVO") CnsltManageDefaultVO searchVO, Model model) throws Exception {

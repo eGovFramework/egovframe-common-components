@@ -25,6 +25,14 @@
 	- KISA 보안취약점 조치(KVE-2026-3649) : 권한 조회는 아이디(USER_ID)만으로 실행된다. 아이디가 회원 유형 간에 겹치면
 	  다른 계정의 권한이 합쳐지므로, 같은 아이디의 계정 중 하나(USER_SE 가 큰 순서: 업무사용자 USR > 일반회원 GNR > 기업회원 ENT,
 	  같은 유형이면 ESNTL_ID 가 작은 계정)만 로그인(jdbcUsersByUsernameQuery)과 권한 조회(jdbcAuthoritiesByUsernameQuery) 대상으로 한다.
+- KISA 보안취약점 조치(KVE-2026-3789) 보완 : 가입 승인 상태를 로그인 필터(EgovLoginService)에만 두지 않고 Spring Security 에서도 확인한다.
+  jdbcUsersByUsernameQuery 의 ENABLED 를 1 고정값 대신 회원 유형별 상태 컬럼이 'P'(승인) 인지로 계산한다
+  (일반회원 MBER_STTUS, 기업회원 ENTRPRS_MBER_STTUS, 업무사용자 EMPLYR_STTUS_CODE - EgovLoginUsr_SQL 의 로그인 조건과 같다).
+  승인 전·탈퇴 계정은 로그인 필터를 거치지 않는 경로가 생기더라도 인증되지 않는다(DisabledException).
+  로그인 잠금(LOCK_AT)은 Globals.login.Lock 설정에 따라 로그인 필터가 처리하므로 여기에 넣지 않는다.
+  KISA 보안취약점 조치(KVE-2026-3789) 보완 : ENABLED 계산에서 뷰의 상수 컬럼(USER_SE)을 문자 상수와 비교하지 않는다.
+  뷰를 만든 연결과 애플리케이션 연결의 정렬 규칙(collation)이 다르면 MySQL 이 Illegal mix of collations 오류를 내어 모든 로그인이 실패하기 때문이다.
+  대신 회원 유형별 테이블에서 ESNTL_ID 와 아이디가 모두 같은 행의 상태가 'P'(승인)인지 확인한다.
 -->
 
 	<security:http pattern="/css/**" security="none"/>
@@ -41,7 +49,12 @@
 		accessDeniedUrl="/sec/ram/accessDenied.do"
 
 		dataSource="egov.dataSource"
-		jdbcUsersByUsernameQuery="SELECT USER_ID, PASSWORD, 1 ENABLED, USER_NM, USER_ZIP,
+		jdbcUsersByUsernameQuery="SELECT USER_ID, PASSWORD,
+                                                              CASE WHEN EXISTS (SELECT 1 FROM COMTNGNRLMBER s WHERE s.ESNTL_ID = m.ESNTL_ID AND s.MBER_ID = m.USER_ID AND s.MBER_STTUS = 'P')
+                                                                     OR EXISTS (SELECT 1 FROM COMTNENTRPRSMBER s WHERE s.ESNTL_ID = m.ESNTL_ID AND s.ENTRPRS_MBER_ID = m.USER_ID AND s.ENTRPRS_MBER_STTUS = 'P')
+                                                                     OR EXISTS (SELECT 1 FROM COMTNEMPLYRINFO s WHERE s.ESNTL_ID = m.ESNTL_ID AND s.EMPLYR_ID = m.USER_ID AND s.EMPLYR_STTUS_CODE = 'P')
+                                                                   THEN 1 ELSE 0 END ENABLED,
+                                                              USER_NM, USER_ZIP,
                                                               USER_ADRES, USER_EMAIL, USER_SE, ORGNZT_ID, ESNTL_ID,
                                                               (select a.ORGNZT_NM from COMTNORGNZTINFO a where a.ORGNZT_ID = m.ORGNZT_ID) ORGNZT_NM
                                                        FROM COMVNUSERMASTER m WHERE CONCAT(USER_SE, USER_ID) = ?

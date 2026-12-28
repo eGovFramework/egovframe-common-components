@@ -180,7 +180,8 @@ function reqTimeAjax() {
 
 function logout() {
 	$("#sessionInfo").hide();
-	parent.frames["_content"].location.href = logoutUrl;
+	// actionLogout.do는 POST만 허용한다. GET(location.href)으로 보내면 405가 발생하므로 doLogout()으로 제출한다.
+	doLogout();
 }
 
 </script>

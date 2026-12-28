@@ -225,7 +225,7 @@ public class EgovUserAbsnceController {
 	 * @return String - 리턴 Url
 	 */
     @RequireAdmin
-    @RequestMapping("/uss/ion/uas/removeUserAbsnceList.do")
+    @PostMapping("/uss/ion/uas/removeUserAbsnceList.do")
 	public String deleteUserAbsnceList(@RequestParam("userIds") String userIds ,
 			                           @ModelAttribute("userAbsnceVO") UserAbsnceVO userAbsnceVO,
 			                           ModelMap model) throws Exception {

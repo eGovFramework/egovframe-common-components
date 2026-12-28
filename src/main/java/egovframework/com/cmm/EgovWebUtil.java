@@ -38,7 +38,8 @@ public class EgovWebUtil {
 	private static final Pattern SPACE_PATTERN = Pattern.compile("\\p{Space}");
 
 	/** IPv4 주소 형식 검증 패턴. 호출마다 재컴파일하지 않도록 static final 로 유지한다. */
-	private static final Pattern IP_PATTERN = Pattern.compile("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
+	// 2026.12.28 각 자리가 0~255 범위인지도 확인한다(앞자리 0 은 허용하지 않음).
+	private static final Pattern IP_PATTERN = Pattern.compile("(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}");
 
 	public static String clearXSSMinimum(String value) {
 		if (!StringUtils.hasText(value)) {

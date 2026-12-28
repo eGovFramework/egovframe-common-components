@@ -127,13 +127,13 @@ function onepassCancel() {
 				<!-- 2021.05.30, 정진오, 디지털원패스 연동해지 -->
 				<c:choose>
 					<c:when test="${not empty onepassUserkey && not empty onepassIntfToken}">
-						<form:input path="entrprsmberId" id="entrprsmberId" title="${title} ${inputTxt}" size="20" readonly="true" maxlength="20" style="width:70%"/>
+						<%-- KISA 보안취약점 조치(KVE-2026-3789) - 아이디는 수정할 수 없으므로 입력란 대신 텍스트로 표시한다 --%><c:out value="${entrprsManageVO.entrprsmberId}"/><form:hidden path="entrprsmberId" id="entrprsmberId" />
 						<form:errors path="entrprsmberId" cssClass="error" />
 						<form:hidden path="uniqId" />
 						<a class="btn02" href="#" onclick="onepassCancel();return false;">디지털원패스 연동해지</a>
 					</c:when>
 					<c:otherwise>
-						<form:input path="entrprsmberId" id="entrprsmberId" title="${title} ${inputTxt}" size="20" readonly="true" maxlength="20" />
+						<%-- KISA 보안취약점 조치(KVE-2026-3789) - 아이디는 수정할 수 없으므로 입력란 대신 텍스트로 표시한다 --%><c:out value="${entrprsManageVO.entrprsmberId}"/><form:hidden path="entrprsmberId" id="entrprsmberId" />
 						<form:errors path="entrprsmberId" cssClass="error" />
 						<form:hidden path="uniqId" />
 					</c:otherwise>

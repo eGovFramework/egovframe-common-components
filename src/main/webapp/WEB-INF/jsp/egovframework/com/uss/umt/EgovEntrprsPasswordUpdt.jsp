@@ -93,7 +93,7 @@ function fnUmtPasswordCancel(formId) {
 		<tr>
 			<th>${title}</th>
 			<td class="left">
-                    <input name="entrprsmberId" id="entrprsmberId" type="text" size="20" value="<c:out value='${entrprsPasswordManageVO.entrprsmberId}'/>"  maxlength="20" readonly>
+                    <%-- KISA 보안취약점 조치(KVE-2026-3789) - 아이디는 수정할 수 없으므로 입력란 대신 텍스트로 표시한다 --%><c:out value='${entrprsPasswordManageVO.entrprsmberId}'/><input type="hidden" name="entrprsmberId" id="entrprsmberId" value="<c:out value='${entrprsPasswordManageVO.entrprsmberId}'/>"/>
                     <input name="uniqId" id="uniqId" type="hidden" size="20" value="<c:out value='${entrprsPasswordManageVO.uniqId}'/>">
                     <input name="userTy" id="userTy" type="hidden" size="20" value="<c:out value='${entrprsPasswordManageVO.userTy}'/>">
 			</td>

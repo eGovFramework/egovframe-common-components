@@ -147,7 +147,7 @@ function fnIdCheck1(){
     var varParam = new Object();
     varParam.checkId = document.emplyrManageVO.emplyrId.value;
     var openParam = "dialogWidth:303px;dialogHeight:250px;scroll:no;status:no;center:yes;resizable:yes;";
-    retVal = window.showModalDialog(url, varParam, openParam);
+    fn_egov_postPopup(url, "egovIdDplctCnfirm", "width=303,height=250,scrollbars=no,status=no,resizable=yes");
     if(retVal) {
         document.emplyrManageVO.emplyrId.value = retVal;
     }
@@ -188,7 +188,7 @@ function fn_egov_inqire_cert() {
 	if (Top < 0) Top = 0;
 	if (Left < 0) Left = 0;
 	Future = "fullscreen=no,toolbar=no,location=no,directories=no,status=no,menubar=no,	scrollbars=no,resizable=no,left=" + Left + ",top=" + Top + ",width=" + popupwidth + ",height=" + popupheight;
-	PopUpWindow = window.open(url, title, Future)
+	PopUpWindow = fn_egov_postPopup(url, "egovGpkiRegist", Future);
 	PopUpWindow.focus();
 }
 
@@ -212,6 +212,7 @@ if (typeof(opener.fn_egov_dn_info_setting) == 'undefined') {
 <style>
 .modal-content {width: 400px;}
 </style>
+<script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/egovPostNavigate.js'/>"></script>
 </head>
 <body onload="fn_egov_init()">
 <form:form modelAttribute="emplyrManageVO" action="${pageContext.request.contextPath}/uss/umt/EgovEmplyrInsert.do" name="emplyrManageVO" method="post" onSubmit="fnInsert(document.forms[0]); return false;"> 

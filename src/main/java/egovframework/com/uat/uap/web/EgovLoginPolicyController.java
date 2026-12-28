@@ -166,13 +166,8 @@ public class EgovLoginPolicyController {
 			egovLoginPolicyService.insertLoginPolicy(loginPolicy);
 			model.addAttribute("message", egovMessageSource.getMessage("success.common.update"));
 
-			// 2026.08.25 Spring 6 이관 조치 - RedirectAttributes 로 명시 전달
-			redirectAttributes.addAttribute("emplyrId", loginPolicy.getEmplyrId());
-			redirectAttributes.addAttribute("searchCondition", loginPolicy.getSearchCondition());
-			redirectAttributes.addAttribute("searchKeyword", loginPolicy.getSearchKeyword());
-			redirectAttributes.addAttribute("pageIndex", loginPolicy.getPageIndex());
-
-			return "redirect:/uat/uap/getLoginPolicy.do";
+			// 상세 조회 주소가 POST 전용이므로 리다이렉트(GET) 대신 같은 POST 요청을 전달한다. 조회 조건은 요청 파라미터에 그대로 있다.
+			return "forward:/uat/uap/getLoginPolicy.do";
 		}
 	}
 

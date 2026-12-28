@@ -58,6 +58,13 @@ public class EgovSpringSecurityLogoutFilter implements Filter {
 
 		LOGGER.debug("EgovSpringSecurityLogoutFilter : {}", httpRequest.getRequestURI());
 
+		// KISA 보안취약점 조치 - 로그아웃은 POST 요청만 처리한다(GET 위조 요청 차단). CSRF 토큰은 앞선 보안 필터가 검사한다.
+		if (!"POST".equalsIgnoreCase(httpRequest.getMethod())) {
+			httpResponse.setHeader("Allow", "POST");
+			httpResponse.sendError(HttpServletResponse.SC_METHOD_NOT_ALLOWED);
+			return;
+		}
+
 		HttpSession session = httpRequest.getSession(false);
 		if (session != null) {
 			session.removeAttribute("loginVO");

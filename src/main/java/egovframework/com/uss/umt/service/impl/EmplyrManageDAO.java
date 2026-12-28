@@ -48,6 +48,14 @@ public class EmplyrManageDAO extends EgovComAbstractDAO{
         delete("emplyrManageDAO.deleteEmplyr_S", delId);
     }
 
+    /**
+     * 삭제된 회원(업무사용자·일반회원·기업회원)의 권한 행을 지운다.
+     * @param uniqId 삭제된 회원의 고유ID
+     */
+    public void deleteAuthor(String uniqId){
+        delete("emplyrManageDAO.deleteEmplyrAuthor_S", uniqId);
+    }
+
 
     /**
      * 사용자의 기본정보를 화면에서 입력하여 항목의 정합성을 체크하고 데이터베이스에 저장
