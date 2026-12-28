@@ -165,8 +165,7 @@
     <update id="updateMber_S">
         
             UPDATE COMTNGNRLMBER 
-            SET MBER_ID          = #{mberId},
-                MBER_NM          = #{mberNm},
+            SET MBER_NM          = #{mberNm},
                 PASSWORD_HINT    = #{passwordHint},
                 PASSWORD_CNSR    = #{passwordCnsr},
                 IHIDNUM          = #{ihidnum},

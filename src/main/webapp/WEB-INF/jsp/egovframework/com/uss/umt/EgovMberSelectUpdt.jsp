@@ -119,18 +119,18 @@ function onepassCancel() {
 		<!-- 일반회원아이디 -->
 		<c:set var="title"><spring:message code="comUssUmt.userManageRegist.id"/></c:set>
 		<tr>
-			<th><label for="mberId">${title}</label> <span class="pilsu">*</span></th>
+			<th>${title} <span class="pilsu">*</span></th>
 			<td class="left">
 				<!-- 2021.05.30, 정진오, 디지털원패스 연동해지 -->
 				<c:choose>
 					<c:when test="${not empty onepassUserkey && not empty onepassIntfToken}">
-						<form:input path="mberId" id="mberId" title="${title} ${inputTxt}" size="20" readonly="true" maxlength="20" style="width:70%"/>
+						<c:out value="${mberManageVO.mberId}"/><form:hidden path="mberId" id="mberId" />
 						<form:errors path="mberId" cssClass="error" />
 						<form:hidden path="uniqId" />
 						<a class="btn02" href="#" onclick="onepassCancel();return false;">디지털원패스 연동해지</a>
 					</c:when>
 					<c:otherwise>
-						<form:input path="mberId" id="mberId" title="${title} ${inputTxt}" size="20" readonly="true" maxlength="20" />
+						<c:out value="${mberManageVO.mberId}"/><form:hidden path="mberId" id="mberId" />
 						<form:errors path="mberId" cssClass="error" />
 						<form:hidden path="uniqId" />
 					</c:otherwise>

@@ -71,6 +71,40 @@ class EgovSpringSecurityLoginFilterTest {
 		assertNotNull(chain.getRequest());
 	}
 
+	/**
+	 * Spring Security 기본 로그인 주소(POST /login)는 로그인 잠금·가입 승인 검사를 거치지 않으므로 차단한다.
+	 * servletPath 를 비워 주소 비교(PathPatternRequestMatcher)만으로도 막히는지, 넣어서 컨테이너 경로로도 막히는지 함께 본다.
+	 */
+	@ParameterizedTest
+	@ValueSource(strings = { "/login", "/%6Cogin", "/login;jsessionid=1", "/logi%6E" })
+	void defaultLoginUrlIsBlocked(String uri) throws Exception {
+		for (String contextPath : new String[] { "", "/app" }) {
+			for (String servletPath : new String[] { "", "/login" }) {
+				setUp();
+				MockHttpServletRequest request = request("POST", contextPath, uri, servletPath);
+				request.addParameter("username", "GNRwebmaster");
+				request.addParameter("password", "password1!");
+
+				filter.doFilter(request, response, chain);
+
+				assertNull(chain.getRequest(), "차단되지 않음 : " + contextPath + uri + " (servletPath=" + servletPath + ")");
+				assertEquals(404, response.getStatus());
+			}
+		}
+	}
+
+	@Test
+	void requestsOtherThanDefaultLoginPostPassThrough() throws Exception {
+		filter.doFilter(request("GET", "", "/login", "/login"), response, chain);
+		assertNotNull(chain.getRequest());
+
+		for (String uri : new String[] { "/login.do", "/uss/ion/tir/login.do", "/loginX", "/x/login" }) {
+			chain = new MockFilterChain();
+			filter.doFilter(request("POST", "", uri, uri), response, chain);
+			assertNotNull(chain.getRequest(), "잘못 차단됨 : " + uri);
+		}
+	}
+
 	private static MockHttpServletRequest request(String method, String contextPath, String uri, String servletPath) {
 		MockHttpServletRequest request = new MockHttpServletRequest(method, contextPath + uri);
 		request.setContextPath(contextPath);

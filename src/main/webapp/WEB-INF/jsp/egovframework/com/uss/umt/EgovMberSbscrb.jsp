@@ -151,7 +151,7 @@ function fnIdCheck1(){
         
     alert(1);
     return false;
-    retVal = window.showModalDialog(url, varParam, openParam);
+    fn_egov_postPopup(url, "egovIdDplctCnfirm", "width=303,height=250,scrollbars=no,status=no,resizable=yes");
     if(retVal) {
     	document.mberManageVO.mberId.value = retVal;
     }
@@ -188,6 +188,7 @@ function fnInsert(form){
 <style>
 .modal-content {width: 400px;}
 </style>
+<script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/egovPostNavigate.js'/>"></script>
 </head>
 <body onload="fn_egov_init()">
 <form:form modelAttribute="mberManageVO" action="${pageContext.request.contextPath}/uss/umt/EgovMberSbscrb.do" name="mberManageVO"  method="post" onSubmit="fnInsert(document.forms[0]); return false;"> 

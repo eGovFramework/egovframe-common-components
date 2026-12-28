@@ -320,6 +320,9 @@ public class EgovEntrprsManageController {
 			entrprsManageVO.setEntrprsMberSttus(currentEntrprs.getEntrprsMberSttus());
 		}
 
+		// 회원정보 수정으로는 아이디를 바꿀 수 없다. 아이디는 항상 기존 저장값으로 고정한다.
+		entrprsManageVO.setEntrprsmberId(currentEntrprs.getEntrprsmberId());
+
 		if (bindingResult.hasErrors()) {
 			String resultMsgCode = bindingResult.getAllErrors().get(0).getCode();
 			model.addAttribute("resultMsg", resultMsgCode);
@@ -513,6 +516,14 @@ public class EgovEntrprsManageController {
 		EntrprsPasswordManageVO resultVO = new EntrprsPasswordManageVO();
 
 		String resultMsg = "";
+		// 전송된 아이디는 쓰지 않는다. 아이디는 항상 기존 저장값으로 고정한다.
+		EntrprsManageVO storedEntrprs = entrprsManageService.selectEntrprsmber(entrprsPasswordManageVO.getUniqId());
+		if (storedEntrprs == null) {
+			model.addAttribute("resultMsg", "fail.common.select");
+			return "egovframework/com/uss/umt/EgovEntrprsPasswordUpdt";
+		}
+		entrprsPasswordManageVO.setEntrprsmberId(storedEntrprs.getEntrprsmberId());
+
 		resultVO = entrprsManageService.selectPassword(entrprsPasswordManageVO);
 		String encryptPass = EgovFileScrty.encryptPassword(entrprsPasswordManageVO.getOldPassword(),
 				entrprsPasswordManageVO.getEntrprsmberId());

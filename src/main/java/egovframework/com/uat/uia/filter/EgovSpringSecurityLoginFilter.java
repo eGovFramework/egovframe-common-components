@@ -37,6 +37,14 @@ public class EgovSpringSecurityLoginFilter extends OncePerRequestFilter {
 	private static final String ACTION_LOGIN_PATH = "/uat/uia/actionLogin.do";
 	private static final RequestMatcher ACTION_LOGIN_MATCHER = PathPatternRequestMatcher.withDefaults().matcher(ACTION_LOGIN_PATH);
 
+	/**
+	 * 실행환경(egovframe-rte-fdl-security)이 요청 주소를 지정하지 않은
+	 * UsernamePasswordAuthenticationFilter 를 따로 등록하므로 Spring Security 기본 주소인 POST /login 도 인증을 처리한다.
+	 * 그 경로는 이 필터의 로그인 잠금·가입 승인 검사를 거치지 않으므로 Spring Security 에 닿기 전에 막는다.
+	 */
+	private static final String DEFAULT_LOGIN_PATH = "/login";
+	private static final RequestMatcher DEFAULT_LOGIN_MATCHER = PathPatternRequestMatcher.withDefaults().matcher(DEFAULT_LOGIN_PATH);
+
 	@Resource(name = "loginService")
 	private EgovLoginService loginService;
 
@@ -52,6 +60,12 @@ public class EgovSpringSecurityLoginFilter extends OncePerRequestFilter {
 
 		if (!"security".equals(EgovProperties.getProperty("Globals.Auth").trim())) {
 			filterChain.doFilter(request, response);
+			return;
+		}
+
+		if (isDefaultLoginUri(request)) {
+			LOGGER.warn("Blocked POST {} from {}", DEFAULT_LOGIN_PATH, resolveClientIp(request));
+			response.sendError(HttpServletResponse.SC_NOT_FOUND);
 			return;
 		}
 
@@ -217,6 +231,15 @@ public class EgovSpringSecurityLoginFilter extends OncePerRequestFilter {
 	private static boolean isActionLoginUri(HttpServletRequest request) {
 		return "POST".equalsIgnoreCase(request.getMethod())
 				&& (ACTION_LOGIN_MATCHER.matches(request) || ACTION_LOGIN_PATH.equals(getDecodedPath(request)));
+	}
+
+	/**
+	 * Spring Security 기본 로그인 처리 주소(POST /login) 요청인지 확인한다.
+	 * 기본 UsernamePasswordAuthenticationFilter 와 같은 방식으로 비교하고, 컨테이너가 디코딩한 경로도 함께 확인한다.
+	 */
+	private static boolean isDefaultLoginUri(HttpServletRequest request) {
+		return "POST".equalsIgnoreCase(request.getMethod())
+				&& (DEFAULT_LOGIN_MATCHER.matches(request) || DEFAULT_LOGIN_PATH.equals(getDecodedPath(request)));
 	}
 
 	private static String getDecodedPath(HttpServletRequest request) {
