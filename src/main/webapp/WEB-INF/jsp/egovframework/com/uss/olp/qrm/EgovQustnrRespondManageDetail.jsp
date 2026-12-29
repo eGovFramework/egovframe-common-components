@@ -5,8 +5,9 @@
 
       수정일         수정자                   수정내용
     -------    --------    ---------------------------
-     2008.03.09    장동한          최초 생성
-     2017.07.19    김예영          표준프레임워크 v3.7 개선
+     2008.03.09    장동한		최초 생성
+     2017.07.19    김예영		표준프레임워크 v3.7 개선
+     2024.10.29    권태성		수정 페이지 신규 경로로 변경
 
     author   : 공통서비스 개발팀 장동한
     since    : 2009.03.09
@@ -43,10 +44,8 @@ function fn_egov_list_QustnrRespondManage(){
  * 저장처리화면
  ******************************************************** */
 function fn_egov_modify_QustnrRespondManage(){
-	var vFrom = document.QustnrRespondManageForm;
-	vFrom.cmd.value = '';
-	//document.getElementById("cmd").value='';
-	vFrom.action = "<c:url value='/uss/olp/qrm/EgovQustnrRespondManageModify.do' />";;
+	var vFrom = document.formUpdt;
+	vFrom.action = "<c:url value='/uss/olp/qrm/EgovQustnrRespondManageModifyView.do' />";;
 	vFrom.submit();
 
 }
@@ -54,27 +53,25 @@ function fn_egov_modify_QustnrRespondManage(){
  * 삭제처리
  ******************************************************** */
 function fn_egov_delete_QustnrRespondManage(){
-	var vFrom = document.QustnrRespondManageForm;
-	//var vFrom = document.getElementById("QustnrRespondManageForm");
+	var vFrom = document.formDelete;
 	if(confirm("<spring:message code='common.delete.msg' />")){ //삭제 하시겠습니까?
-		vFrom.cmd.value = 'del';
-		//document.getElementsByName("cmd").value="<c:out value='del'/>";
+		vFrom.cmd.value = "del";
 		vFrom.action = "<c:url value='/uss/olp/qrm/EgovQustnrRespondManageDetail.do' />";
 		vFrom.submit();
 	}else{
 		vFrom.cmd.value = '';
-		//document.getElementsByName("cmd").value='';
 	}
 }
 </script>
 </head>
-<body onLoad="fn_egov_init_QustnrRespondManage();">
+<body>
 
 <!-- javascript warning tag  -->
 <noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript>
 
 <div class="wTableFrm">
-<form name="QustnrRespondManageForm" id="QustnrRespondManageForm" action="<c:url value='/uss/olp/qrm/EgovQustnrRespondManageModify.do'/>" method="post">
+<form name="QustnrRespondManageForm" id="QustnrRespondManageForm" action="${pageContext.request.contextPath}/uss/olp/qrm/EgovQustnrRespondManageModifyView.do" method="post">
+	<c:if test="${not empty _csrf}"><input type="hidden" name="<c:out value='${_csrf.parameterName}'/>" value="<c:out value='${_csrf.token}'/>"/></c:if>
 	<!-- 타이틀 -->
 	<h2>${pageTitle} <spring:message code="title.detail" /></h2>
 
@@ -93,7 +90,7 @@ function fn_egov_delete_QustnrRespondManage(){
 		<tr>
 			<th>${title}<span class="pilsu">*</span></th>
 			<td class="left">
-  				<c:out value="${fn:replace(resultList[0].qestnrSj , crlf , '<br/>')}" escapeXml="false" />
+  				<span style="white-space:pre-line"><c:out value="${resultList[0].qestnrSj}"/></span>
 			</td>
 		</tr>
 		<!-- 성별 -->
@@ -103,7 +100,7 @@ function fn_egov_delete_QustnrRespondManage(){
 			<td class="left">
 				<c:forEach items="${comCode014}" var="comCodeList" varStatus="status">
 				<c:if test="${comCodeList.code eq resultList[0].sexdstnCode}">
-				<c:out value="${fn:replace(comCodeList.codeNm , crlf , '<br/>')}" escapeXml="false" />
+				<span style="white-space:pre-line"><c:out value="${comCodeList.codeNm}"/></span>
 				</c:if>
 				</c:forEach>
 			</td>
@@ -115,7 +112,7 @@ function fn_egov_delete_QustnrRespondManage(){
 			<td class="left">
   				<c:forEach items="${comCode034}" var="comCodeList" varStatus="status">
 				<c:if test="${comCodeList.code eq resultList[0].occpTyCode}">
-				<c:out value="${fn:replace(comCodeList.codeNm , crlf , '<br/>')}" escapeXml="false" />
+				<span style="white-space:pre-line"><c:out value="${comCodeList.codeNm}"/></span>
 				</c:if>
 				</c:forEach>
 			</td>
@@ -125,7 +122,7 @@ function fn_egov_delete_QustnrRespondManage(){
 		<tr>
 			<th>${title}<span class="pilsu">*</span></th>
 			<td class="left">
-  				<c:out value="${fn:replace(resultList[0].respondNm , crlf , '<br/>')}" escapeXml="false" />
+  				<span style="white-space:pre-line"><c:out value="${resultList[0].respondNm}"/></span>
 			</td>
 		</tr>
 		
@@ -139,18 +136,21 @@ function fn_egov_delete_QustnrRespondManage(){
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<!-- 수정 버튼 -->
-		<form name="formUpdt" action="<c:url value='/uss/olp/qrm/EgovQustnrRespondManageModify.do'/>" method="post" onsubmit="fn_egov_modify_QustnrRespondManage(document.forms[0]); return false;" style="float:left;">
+		<form name="formUpdt" action="${pageContext.request.contextPath}/uss/olp/qrm/EgovQustnrRespondManageModifyView.do" method="post" onsubmit="fn_egov_modify_QustnrRespondManage(document.forms[0]); return false;" style="float:left;">
+			<c:if test="${not empty _csrf}"><input type="hidden" name="<c:out value='${_csrf.parameterName}'/>" value="<c:out value='${_csrf.token}'/>"/></c:if>
 			<input type="submit" class="s_submit" value="<spring:message code='button.update' />" title="<spring:message code='title.update' /> <spring:message code='input.button' />" />
 			<input name="qestnrRespondId" type="hidden" value="${resultList[0].qestnrRespondId}">
 		</form>
 		<!-- 삭제 버튼 -->
-		<form name="formDelete" action="<c:url value='/uss/olp/qrm/EgovQustnrRespondManageDetail.do'/>" method="post" style="float:left; margin:0 0 0 3px;">
+		<form name="formDelete" action="${pageContext.request.contextPath}/uss/olp/qrm/EgovQustnrRespondManageDetail.do" method="post" style="float:left; margin:0 0 0 3px;">
+			<c:if test="${not empty _csrf}"><input type="hidden" name="<c:out value='${_csrf.parameterName}'/>" value="<c:out value='${_csrf.token}'/>"/></c:if>
 			<input type="submit" class="s_submit" value="<spring:message code='button.delete' />" onclick="fn_egov_delete_QustnrRespondManage(document.forms[0]); return false;">
 			<input name="qestnrRespondId" type="hidden" value="${resultList[0].qestnrRespondId}">
 			<input name="cmd" type="hidden" value="<c:out value='del'/>">
 		</form>
 		<!-- 목록 버튼 -->
-		<form name="formList" action="<c:url value='/uss/olp/qrm/EgovQustnrRespondManageList.do'/>" method="post" style="float:left; margin:0 0 0 3px;">
+		<form name="formList" action="${pageContext.request.contextPath}/uss/olp/qrm/EgovQustnrRespondManageList.do" method="post" style="float:left; margin:0 0 0 3px;">
+			<c:if test="${not empty _csrf}"><input type="hidden" name="<c:out value='${_csrf.parameterName}'/>" value="<c:out value='${_csrf.token}'/>"/></c:if>
 		  <input type="submit" class="s_submit" value="<spring:message code='button.list' />" onclick="fn_egov_list_QustnrRespondManage(document.forms[0]); return false;">
 		</form>		
 	</div>

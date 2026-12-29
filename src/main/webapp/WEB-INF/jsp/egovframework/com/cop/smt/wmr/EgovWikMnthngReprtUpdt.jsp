@@ -23,8 +23,8 @@
 <%@ taglib uri="http://java.sun.com/jsp/jstl/functions" prefix="fn" %>
 <%@ taglib prefix="spring" uri="http://www.springframework.org/tags"%>
 <%@ taglib prefix="form" uri="http://www.springframework.org/tags/form" %>
-<%@ taglib prefix="validator" uri="http://www.springmodules.org/tags/commons-validator" %>
 <%@ taglib prefix="egovc" uri="/WEB-INF/tlds/egovc.tld" %>
+<%@ taglib prefix="validator" uri="http://www.springmodules.org/tags/commons-validator" %>
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -33,7 +33,6 @@
 <link href="<c:url value="/css/egovframework/com/com.css"/>" rel="stylesheet" type="text/css">
 <link href="<c:url value="/css/egovframework/com/button.css"/>" rel="stylesheet" type="text/css">
 <link href="<c:url value="/css/egovframework/com/cmm/jqueryui.css"/>" rel="stylesheet" type="text/css">
-<%-- <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/fms/EgovMultiFile.js'/>" ></script> --%>
 <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/fms/EgovMultiFiles.js'/>" ></script>
 <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/utl/EgovCmmUtl.js' />"></script>
 <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/showModalDialog.js' />"></script>
@@ -157,7 +156,7 @@
 </head>
 <body onLoad="fn_egov_init_date();">
 <noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript><!-- 자바스크립트를 지원하지 않는 브라우저에서는 일부 기능을 사용하실 수 없습니다. -->
-<form:form modelAttribute="wikMnthngReprtVO" name="wikMnthngReprtVO" method="post" action="${pageContext.request.contextPath}/cop/smt/wmr/updateWikMnthngReprt.do' />" enctype="multipart/form-data">
+<form:form modelAttribute="wikMnthngReprtVO" name="wikMnthngReprtVO" method="post" action="${pageContext.request.contextPath}/cop/smt/wmr/updateWikMnthngReprt.do" enctype="multipart/form-data">
 <div class="wTableFrm">
 	<!-- 타이틀 -->
 	<h2><spring:message code="copSmtWmr.wikMnthngReprtUpdt.wikMnthngReprtUpdt"/></h2><!-- 주간/월간보고 수정 -->
@@ -198,7 +197,7 @@
 		<tr>
 			<th><spring:message code="copSmtWmr.wikMnthngReprtUpdt.wrterNm"/> <span class="pilsu">*</span></th><!-- 작성자 -->
 			<td class="left">
-				<c:out value="${wikMnthngReprtVO.wrterNm}" escapeXml="false" />
+				<c:out value="${wikMnthngReprtVO.wrterNm}"/>
 				<input type="hidden" name="wrterId" id="wrterId" value="${wikMnthngReprtVO.wrterId}"/>
 				<input type="hidden" name="wrterNm" id="wrterNm" value="${wikMnthngReprtVO.wrterNm}"/>
 				<input type="hidden" name="wrterClsfNm" id="wrterClsfNm" value="${wikMnthngReprtVO.wrterClsfNm}"/>
@@ -208,7 +207,7 @@
 			<th><spring:message code="copSmtWmr.wikMnthngReprtUpdt.reportrNm"/> <span class="pilsu">*</span></th><!-- 보고대상자 -->
 			<td class="left">
 				<form:input path="reportrNm" readonly="true" maxlength="10" title="보고대상명" cssStyle="width:98px"/>
-				<a href="<c:url value='/cop/smt/wmr/selectReportrListPopup.do' />" target="_blank"  title="새 창으로 이동"  onclick="fn_egov_reportr_WikMnthngReprt('보고대상자', 'reportrId', '', 'reportrNm', '');return false;">
+				<a href="javascript:void(0);"  onclick="fn_egov_reportr_WikMnthngReprt('보고대상자', 'reportrId', '', 'reportrNm', '');return false;">
 					<img src="<c:url value='/images/egovframework/com/cmm/btn/btn_search.gif' />" alt="보고대상자 검색" title="보고대상자 검색" />
 				</a>
 			
@@ -253,7 +252,7 @@
 			<th><spring:message code="copSmtWmr.wikMnthngReprtUpdt.atchFile"/></th><!-- 첨부파일 목록 -->
 			<td class="left">
 			    <c:import charEncoding="utf-8" url="/cmm/fms/selectFileInfsForUpdate.do" >
-					<c:param name="param_atchFileId" value="${egovc:encryptId(wikMnthngReprtVO.atchFileId)}" />
+					<c:param name="param_atchFileId" value="${egovc:encrypt(wikMnthngReprtVO.atchFileId)}" />
 				</c:import>&nbsp;
 			</td>
 		</tr>
@@ -276,7 +275,7 @@
 		<tr>
 			<th><spring:message code="copSmtWmr.wikMnthngReprtUpdt.reprtSttus"/></th><!-- 보고서 상태 -->
 			<td class="left">
-			    <c:out value="${wikMnthngReprtVO.reprtSttus}" escapeXml="false" />&nbsp;
+			    <c:out value="${wikMnthngReprtVO.reprtSttus}"/>&nbsp;
 			</td>
 		</tr>
 	</table>
@@ -284,7 +283,7 @@
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input class="s_submit" type="submit" value='<spring:message code="button.save" />' onclick="fn_egov_update_wikmnthngreprt(); return false;" /><!-- 저장 -->
-		<span class="btn_s"><a href="<c:url value='/cop/smt/wmr/selectWikMnthngReprtList.do'/>?searchWrd=<c:out value='${wikMnthngReprtVO.searchWrd}'/>&amp;searchCnd=<c:out value='${wikMnthngReprtVO.searchCnd}'/>&amp;pageIndex=<c:out value='${wikMnthngReprtVO.pageIndex}'/>&amp;searchSttus=<c:out value='${wikMnthngReprtVO.searchSttus}'/>&amp;searchDe=<c:out value='${wikMnthngReprtVO.searchDe}'/>&amp;searchBgnDe=<c:out value='${wikMnthngReprtVO.searchBgnDe}'/>&amp;searchEndDe=<c:out value='${wikMnthngReprtVO.searchEndDe}'/>" onclick="fn_egov_list_wikmnthngreprt(); return false;"><spring:message code="button.list" /></a></span><!-- 목록 -->
+		<span class="btn_s"><a href="javascript:void(0);" onclick="fn_egov_list_wikmnthngreprt(); return false;"><spring:message code="button.list" /></a></span><!-- 목록 -->
 	</div>
 	<div style="clear:both;"></div>
 </div>

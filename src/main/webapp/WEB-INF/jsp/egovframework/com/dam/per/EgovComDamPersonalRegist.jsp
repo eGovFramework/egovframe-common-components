@@ -7,16 +7,17 @@
   * @ 수정일              수정자          수정내용
   * @ ----------  --------  ---------------------------
   * @ 2010.08.12  박종선          최초 생성
-  *   2011.08.12    정진오		"지식유형명" 항목 필수 항목 표시 image가 보이도록 수정함
-  *   2011.10.07    이기하		조직명 선택 후 화면 재로딩되는 오류 주석처리
+  *   2011.08.12  정진오		  "지식유형명" 항목 필수 항목 표시 image가 보이도록 수정함
+  *   2011.10.07  이기하		  조직명 선택 후 화면 재로딩되는 오류 주석처리
   *   2018.09.11  신용호          공통컴포넌트 3.8 개선
+  *   2024.10.29  권태성		  목록으로 돌아올 때 검색 조건이 유지되도록 수정(#5)
   *
   *  @author 공통서비스팀
   *  @since 2010.05.01
   *  @version 1.0
   *  @see
   *
-  *  Copyright (C) 2009 by MOPAS  All right reserved.
+  *  Copyright (C) 2009 by MOPAS  All rights reserved.
   */
 %>
 
@@ -36,14 +37,12 @@
 <title><spring:message code="comDamPer.comDamPersonalRegist.title"/></title><!-- 개인지식 등록 -->
 <link href="<c:url value='/css/egovframework/com/com.css' />" rel="stylesheet" type="text/css">
 <link href="<c:url value='/css/egovframework/com/button.css' />" rel="stylesheet" type="text/css">
-<%-- <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/fms/EgovMultiFile.js'/>" ></script> --%>
 <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/fms/EgovMultiFiles.js'/>" ></script>
 <link type="text/css" rel="stylesheet" href="<c:url value='/css/egovframework/com/cmm/jqueryui.css' />">
 <script src="<c:url value='/js/egovframework/com/cmm/jquery.js' />"></script>
 <script src="<c:url value='/js/egovframework/com/cmm/jqueryui.js' />"></script>
 <script type="text/javascript" src="<c:url value="/validator.do"/>"></script>
 <validator:javascript formName="knoPersonal" staticJavascript="false" xhtml="true" cdata="false"/>
-
 <script type="text/javaScript" language="javascript">
 <!--
 function initCalendar(){
@@ -92,8 +91,10 @@ function fn_egov_initl_knoPersonal(){
 /* ********************************************************
  * 목록 으로 가기
  ******************************************************** */
-function fn_egov_list_KnoPersonal(){
-	location.href = "<c:url value='/dam/per/EgovComDamPersonalList.do'/>";
+ function fnList(){
+	    var varForm         = document.knoPersonal;
+	    varForm.action      = "<c:url value='/dam/per/EgovComDamPersonalList.do'/>";
+	    varForm.submit();
 }
 /* ********************************************************
  * 저장처리화면
@@ -103,7 +104,6 @@ function fn_egov_regist_KnoPersonal(form){
 		if(!validateKnoPersonal(form)){
 			return;
 		}else{
-			form.cmd.value = "Regist";
 			form.action = "<c:url value='/dam/per/EgovComDamPersonalRegist.do'/>";
 			form.submit();
 		}
@@ -113,8 +113,8 @@ function fn_egov_regist_KnoPersonal(form){
  * 지식유형 가져오기
  ******************************************************** */
 function fn_egov_get_CodeId(form){
- 	form.cmd.value = "";
- 	form.submit();
+	form.action = "<c:url value='/dam/per/EgovComDamPersonalRegistView.do'/>";
+	form.submit();
 }
 -->
 </script>
@@ -123,6 +123,10 @@ function fn_egov_get_CodeId(form){
 <body onLoad="fn_egov_initl_knoPersonal();">
 
 <form:form modelAttribute="knoPersonal" name="knoPersonal" method="post" enctype="multipart/form-data">
+	<input type="hidden" id="searchCondition" name="searchCondition" value="${knoPersonal.searchCondition}" />
+	<input type="hidden" id="searchKeyword" name="searchKeyword" value="${knoPersonal.searchKeyword}" />
+	<input type="hidden" id="pageIndex" name="pageIndex" value="${knoPersonal.pageIndex}" />
+
 
 <div class="wTableFrm">
 	<!-- 타이틀 -->
@@ -143,6 +147,7 @@ function fn_egov_get_CodeId(form){
 			<option value="<c:out value="${item.orgnztId}"/>"<c:if test="${item.orgnztId == knoPersonal.orgnztId}"> selected="selected"</c:if>><c:out value="${item.orgnztNm}"/></option>
 			</c:forEach>
 			</select>
+			<div><form:errors path="orgnztId"/></div>
 		</td>
 	</tr>
 	<tr>
@@ -154,6 +159,7 @@ function fn_egov_get_CodeId(form){
 			<option value="<c:out value="${item.knoTypeCd}"/>"<c:if test="${item.knoTypeCd == knoPersonal.knoTypeCd}"> selected="selected"</c:if>><c:out value="${item.knoTypeNm}"/></option>
 			</c:forEach>
 			</select>
+			<div><form:errors path="knoTypeCd"/></div>
 		</td>
 	</tr>
 	<tr>
@@ -176,6 +182,7 @@ function fn_egov_get_CodeId(form){
 		    <input type="hidden" name="cal_url" value="<c:url value='/sym/cal/EgovNormalCalPopup.do'/>" />
    			<input id="colYmd" name="colYmd" type="hidden" value=""/>
 			<input id="vcolYmd" name="vcolYmd" type="text" title="<spring:message code="comDamPer.comDamPersonalRegist.colYmd"/>" value="" maxlength="10" readonly="readonly" style="width:70px"/><!-- 수집일자 -->
+			<div><form:errors path="colYmd"/></div>
 		</td>
 	</tr>
 	<tr>
@@ -198,14 +205,12 @@ function fn_egov_get_CodeId(form){
 <!-- 하단 버튼 -->
 <div class="btn">
 	<input class="s_submit" type="submit" value="<spring:message code="button.save" />" onclick="fn_egov_regist_KnoPersonal(document.knoPersonal); return false;" /><!-- 저장 -->
-	<input class="s_submit" type="submit" value='<spring:message code="button.list" />' onclick="fn_egov_list_KnoPersonal(); return false;" /><!-- 목록 -->
+	<input class="s_submit" type="submit" value='<spring:message code="button.list" />' onclick="fnList(); return false;" /><!-- 목록 -->
 </div>
 <div style="clear:both;"></div>
 </div>
 
 <input type="hidden" name="posblAtchFileNumber" id="posblAtchFileNumber" value="3" />
-<!-- <input name="cmd" type="hidden" value="<c:out value='save'/>"> -->
-<input name="cmd" type="hidden" value="<c:out value='Regist'/>">
 
 </form:form>
 

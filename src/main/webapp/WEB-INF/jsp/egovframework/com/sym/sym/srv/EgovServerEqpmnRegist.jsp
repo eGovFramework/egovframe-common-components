@@ -14,7 +14,7 @@
  *  @version 1.0
  *  @see
  *
- *  Copyright (C) 2009 by MOPAS  All right reserved.
+ *  Copyright (C) 2009 by MOPAS  All rights reserved.
  */
 --%>
 
@@ -157,7 +157,7 @@ function isEmail(str) {
 	<!-- 타이틀 -->
 	<h2><spring:message code="comSymSymSrv.serverEqpmnRegist.pageTop.title"/></h2><!-- 서버H/W 등록 -->
 
-    <form name="serverEqpmn" id="serverEqpmn" method="post" action="${pageContext.request.contextPath}/sym/sym/srv/addServerEqpmn.do">
+    <form:form modelAttribute="serverEqpmn" name="serverEqpmn" id="serverEqpmn" method="post">
 
 	<!-- 등록폼 -->
 	<table class="wTable">
@@ -236,14 +236,14 @@ function isEmail(str) {
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input class="s_submit" type="submit" value='<spring:message code="button.save" />' onclick="fncServerEqpmnInsert(); return false;" /><!-- 저장 -->
-		<span class="btn_s"><a href="<c:url value='/sym/sym/srv/selectServerEqpmnList.do'/>?pageIndex=<c:out value='${serverEqpmnVO.pageIndex}'/>&amp;strServerEqpmnNm=<c:out value="${serverEqpmnVO.strServerEqpmnNm}"/>" onclick="fncSelectServerEqpmnList(); return false;"><spring:message code="button.list" /></a></span><!-- 목록 -->
+		<span class="btn_s"><a href="javascript:void(0);" onclick="fncSelectServerEqpmnList(); return false;"><spring:message code="button.list" /></a></span><!-- 목록 -->
 	</div>
 	<div style="clear:both;"></div>
 
     <!-- 검색조건 유지 -->
     <input type="hidden" name="strServerEqpmnNm" value="<c:out value='${serverEqpmnVO.strServerEqpmnNm}'/>" />
     <input type="hidden" name="pageIndex" value="<c:out value='${serverEqpmnVO.pageIndex}'/>" >
-	</form>
+	</form:form>
 
 </div>
 

@@ -6,15 +6,17 @@
   * @
   * @ 수정일              수정자             수정내용
   * @ ----------  --------    ---------------------------
-  * @ 2010.08.12  박종선             최초 생성
-  *   2018.09.11  신용호             공통컴포넌트 3.8 개선
+  * @ 2010.08.12  박종선            최초 생성
+  *   2018.09.11  신용호            공통컴포넌트 3.8 개선
+  *   2024.10.29  권태성		 	목록으로 돌아올 때 검색 조건이 유지되도록 수정(#3)
+  *   2024.10.29  권태성		 	press(event) 추가
   *
   *  @author 공통서비스팀 
   *  @since 2010.05.01
   *  @version 1.0
   *  @see
   *  
-  *  Copyright (C) 2009 by MOPAS  All right reserved.
+  *  Copyright (C) 2009 by MOPAS  All rights reserved.
   */
 %>
 
@@ -23,6 +25,8 @@
 <%@ taglib prefix="ui" uri="http://egovframework.gov/ctl/ui"%>
 <%@ taglib uri="http://java.sun.com/jsp/jstl/functions" prefix="fn" %>
 <%@ taglib prefix="spring" uri="http://www.springframework.org/tags"%>
+
+<%@ taglib prefix="form" uri="http://www.springframework.org/tags/form" %>
 <!DOCTYPE html>
 <html lang="ko">
 	<head>
@@ -59,8 +63,23 @@
 		 * 등록 처리 함수 
 		 ******************************************************** */
 		function fnRegist(){
-			location.href = "<c:url value='/dam/per/EgovComDamPersonalRegist.do' />";
+			document.listForm.action = "<c:url value='/dam/per/EgovComDamPersonalRegistView.do' />";
+            document.listForm.submit();
 		}
+        /* ********************************************************
+         * 상세화면 이동 함수 
+         ******************************************************** */
+        function fnDetail(knoId) {
+            document.listForm.action = "<c:url value='/dam/per/EgovComDamPersonal.do'/>";
+            document.listForm.knoId.value = knoId;
+            document.listForm.submit();
+        }
+        
+        function press(event) {
+            if (event.keyCode == 13) {
+                fnSearch();
+            }
+        }
 		-->
 		</script>
 	</head>
@@ -73,7 +92,7 @@
 		<div class="board">
 			<h1><spring:message code="comDamPer.comDamPersonalList.pageTop.title"/></h1><!-- 개인지식관리 목록 -->
 		
-			<form name="listForm" action="<c:url value='/dam/per/EgovComDamPersonalList.do'/>" method="post">
+			<form:form name="listForm" modelAttribute="searchVO" action="${pageContext.request.contextPath}/dam/per/EgovComDamPersonalList.do" method="post">
 		
 			<div class="search_box" title="<spring:message code="common.searchCondition.msg" />"><!-- 이 레이아웃은 하단 정보를 대한 검색 정보로 구성되어 있습니다. -->
 				<ul>
@@ -83,10 +102,10 @@
 						<option value='1' <c:if test="${searchVO.searchCondition == '1'}">selected="selected"</c:if>><spring:message code="comDamPer.comDamPersonalList.knoTypeNm"/></option><!-- 지식유형명 -->
 						<option value='2' <c:if test="${searchVO.searchCondition == '2'}">selected="selected"</c:if>><spring:message code="comDamPer.comDamPersonalList.knoNm"/></option><!-- 지식명 -->
 						</select>
-						<input class="s_input2 vat" name="searchKeyword" type="text" value="${searchVO.searchKeyword}" maxlength="35" size="35" onkeypress="press();" title="<spring:message code="title.searchCondition"/>" /><!-- 검색어 입력 -->
+						<input class="s_input2 vat" name="searchKeyword" type="text" value="${searchVO.searchKeyword}" maxlength="35" size="35" onkeypress="press(event);" title="<spring:message code="title.searchCondition"/>" /><!-- 검색어 입력 -->
 						
 						<input class="s_btn" type="submit" value='<spring:message code="button.inquire" />' title='<spring:message code="button.inquire" />' onclick="fnSearch(); return false;" /><!-- 조회 -->
-						<span class="btn_b"><a href="<c:url value='/dam/per/EgovComDamPersonalRegistView.do'/>" onclick="" title='<spring:message code="button.create" />'><spring:message code="button.create" /></a></span><!-- 등록 -->
+						<span class="btn_b"><a href="#" onclick="fnRegist(); return false;" title='<spring:message code="button.create" />'><spring:message code="button.create" /></a></span><!-- 등록 -->
 					</li>
 				</ul>
 			</div>
@@ -120,7 +139,7 @@
 							<td>${resultInfo.orgnztNm}</td>
 							<td>${resultInfo.knoTypeNm}</td>								
 							<td>
-								<a href="<c:url value='/dam/per/EgovComDamPersonal.do'/>?pageIndex=${searchVO.pageIndex}&amp;knoId=${resultInfo.knoId}"><c:out value="${resultInfo.knoNm}"/></a>								
+								<a href="#" onclick="fnDetail('${resultInfo.knoId}'); return false;"><c:out value="${resultInfo.knoNm}"/></a>
 							</td>
 							<td>${resultInfo.userNm}</td>
 							<td>${resultInfo.colYmd}</td>
@@ -149,9 +168,9 @@
 				</ul>
 			</div>
 
-			<input type="hidden" name="knoId">	
+			<input type="hidden" id="knoId" name="knoId">
 			<input name="pageIndex" type="hidden" value="<c:out value='${searchVO.pageIndex}'/>">
-			</form>
+			</form:form>
 
 		</div>
 		

@@ -2,43 +2,69 @@
 <beans xmlns="http://www.springframework.org/schema/beans" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
 	xmlns:security="http://www.springframework.org/schema/security"
 	xmlns:egov-security="http://maven.egovframe.go.kr/schema/egov-security"
-	xsi:schemaLocation="http://www.springframework.org/schema/beans http://www.springframework.org/schema/beans/spring-beans-4.0.xsd
-        http://www.springframework.org/schema/security http://www.springframework.org/schema/security/spring-security.xsd
+	xsi:schemaLocation="http://www.springframework.org/schema/beans http://www.springframework.org/schema/beans/spring-beans.xsd
+		http://www.springframework.org/schema/security http://www.springframework.org/schema/security/spring-security.xsd
 		http://maven.egovframe.go.kr/schema/egov-security http://maven.egovframe.go.kr/schema/egov-security/egov-security-4.2.0.xsd">
 
 <!--
-수정일               수정자			수정내용
-==========   ============	=================================================
-2011.09.07   서준식                   일반, 업무사용자의 경우 조직아이디가 없어 로그인이 안되던 문제 수정(SQL 수정)
-2011.09.25   서준식                   usersByUsernameQuery 쿼리의 조직 아이디 비교 부분  오류 수정 > alias 추가
-2014.06.13   Vincent Han    표준프레임워크 3.0 적용 (간소화 설정 사용)
-2017.07.10   장동한                   실행행환경 v3.7 적용[보안기능 추가(sniff, xFrameOptions, xssProtection csrf)]
-2018.10.26   신용호                   실행행환경 v3.8 적용
-2020.08.28   정진오                   표준프레임워크 v3.10 개선
-2023.12.20   정진오                   표준프레임워크 v4.2 개선(SpEL(use-expressions) 설정 추가)
+	Spring Security 간소화 설정 (실행환경 4.3.2 XML 네임스페이스 방식)
+
+	- 5.1.0 의 egovProps/conf/egov-security-config.properties 값을 그대로 옮겼다.
+	- 정적 자원(/css, /html, /images, /js, /resource, JSP 직접 호출)은 security="none" 으로 제외한다.
+	  그 밖의 permitAll 성격 URL(/index.do, /EgovContent.do, /uat/uia/actionLogin.do 등)은
+	  4.3.x 방식대로 DB 롤 테이블(COMTNROLEINFO ROLE_TY='url' / 'regex')에 정의되지 않으면 익명 접근이 허용된다.
+	- hash : 5.1.0 의 "egov-sha256"(사용자 ID salt SHA-256, Base64) 은 4.3.2 xsd 열거값(sha-256, plaintext, sha, md5, bcrypt)에 없다.
+	  4.3.2 의 "sha-256" 은 Spring MessageDigestPasswordEncoder 형식이라 DB 의 ID salt 해시와 맞지 않으므로 사용하지 않는다.
+	  대신 EgovSpringSecurityLoginFilter 가 EgovLoginService 로 DB 인증을 마친 뒤, 5.1.0 egov-sha256 과 같은 알고리즘
+	  (EgovFileScrty.encryptPassword : SHA-256(사용자ID + 비밀번호), Base64) 으로 계산한 해시를 Spring Security 비밀번호로 넘기고,
+	  jdbcUsersByUsernameQuery 는 5.1.0 과 동일하게 저장된 PASSWORD(해시)를 조회하여 hash="plaintext" 로 비교한다.
+	  (DB 초기 데이터의 비밀번호 해시는 그대로 유효하다. 4.3.x 공통컴포넌트의 ESNTL_ID AS PASSWORD 방식은 ESNTL_ID 가
+	  추측 가능한 값이라 사용하지 않는다. 또한 /egov_security_login 은 필터 내부 요청만 인증 요청으로 처리하도록 제한한다.)
+	- loginUrl : 4.3.x 의미로 로그인 화면 URL. 로그인 처리(/uat/uia/actionLogin.do)는 EgovSpringSecurityLoginFilter 가,
+	  로그아웃(/uat/uia/actionLogout.do)은 EgovSpringSecurityLogoutFilter 가 담당한다(EgovWebApplicationInitializer).
+	- KISA 보안취약점 조치(KVE-2026-3649) : 권한 조회는 아이디(USER_ID)만으로 실행된다. 아이디가 회원 유형 간에 겹치면
+	  다른 계정의 권한이 합쳐지므로, 같은 아이디의 계정 중 하나(USER_SE 가 큰 순서: 업무사용자 USR > 일반회원 GNR > 기업회원 ENT,
+	  같은 유형이면 ESNTL_ID 가 작은 계정)만 로그인(jdbcUsersByUsernameQuery)과 권한 조회(jdbcAuthoritiesByUsernameQuery) 대상으로 한다.
+- KISA 보안취약점 조치(KVE-2026-3789) 보완 : 가입 승인 상태를 로그인 필터(EgovLoginService)에만 두지 않고 Spring Security 에서도 확인한다.
+  jdbcUsersByUsernameQuery 의 ENABLED 를 1 고정값 대신 회원 유형별 상태 컬럼이 'P'(승인) 인지로 계산한다
+  (일반회원 MBER_STTUS, 기업회원 ENTRPRS_MBER_STTUS, 업무사용자 EMPLYR_STTUS_CODE - EgovLoginUsr_SQL 의 로그인 조건과 같다).
+  승인 전·탈퇴 계정은 로그인 필터를 거치지 않는 경로가 생기더라도 인증되지 않는다(DisabledException).
+  로그인 잠금(LOCK_AT)은 Globals.login.Lock 설정에 따라 로그인 필터가 처리하므로 여기에 넣지 않는다.
+  KISA 보안취약점 조치(KVE-2026-3789) 보완 : ENABLED 계산에서 뷰의 상수 컬럼(USER_SE)을 문자 상수와 비교하지 않는다.
+  뷰를 만든 연결과 애플리케이션 연결의 정렬 규칙(collation)이 다르면 MySQL 이 Illegal mix of collations 오류를 내어 모든 로그인이 실패하기 때문이다.
+  대신 회원 유형별 테이블에서 ESNTL_ID 와 아이디가 모두 같은 행의 상태가 'P'(승인)인지 확인한다.
 -->
 
 	<security:http pattern="/css/**" security="none"/>
 	<security:http pattern="/html/**" security="none"/>
-    <security:http pattern="/images/**" security="none"/>
- 	<security:http pattern="/js/**" security="none"/>
- 	<security:http pattern="/resource/**" security="none"/>
- 	<security:http pattern="\A/WEB-INF/jsp/.*\Z" request-matcher="regex" security="none"/>
+	<security:http pattern="/images/**" security="none"/>
+	<security:http pattern="/js/**" security="none"/>
+	<security:http pattern="/resource/**" security="none"/>
+	<security:http pattern="\A/WEB-INF/jsp/.*\Z" request-matcher="regex" security="none"/>
 
-    <egov-security:config id="securityConfig"
+	<egov-security:config id="securityConfig"
 		loginUrl="/uat/uia/egovLoginUsr.do"
-		logoutSuccessUrl="/EgovContent.do"
+		logoutSuccessUrl="/uat/uia/egovLoginUsr.do"
 		loginFailureUrl="/uat/uia/egovLoginUsr.do?login_error=1"
 		accessDeniedUrl="/sec/ram/accessDenied.do"
 
 		dataSource="egov.dataSource"
-		jdbcUsersByUsernameQuery="SELECT USER_ID, ESNTL_ID AS PASSWORD, 1 ENABLED, USER_NM, USER_ZIP,
+		jdbcUsersByUsernameQuery="SELECT USER_ID, PASSWORD,
+                                                              CASE WHEN EXISTS (SELECT 1 FROM COMTNGNRLMBER s WHERE s.ESNTL_ID = m.ESNTL_ID AND s.MBER_ID = m.USER_ID AND s.MBER_STTUS = 'P')
+                                                                     OR EXISTS (SELECT 1 FROM COMTNENTRPRSMBER s WHERE s.ESNTL_ID = m.ESNTL_ID AND s.ENTRPRS_MBER_ID = m.USER_ID AND s.ENTRPRS_MBER_STTUS = 'P')
+                                                                     OR EXISTS (SELECT 1 FROM COMTNEMPLYRINFO s WHERE s.ESNTL_ID = m.ESNTL_ID AND s.EMPLYR_ID = m.USER_ID AND s.EMPLYR_STTUS_CODE = 'P')
+                                                                   THEN 1 ELSE 0 END ENABLED,
+                                                              USER_NM, USER_ZIP,
                                                               USER_ADRES, USER_EMAIL, USER_SE, ORGNZT_ID, ESNTL_ID,
                                                               (select a.ORGNZT_NM from COMTNORGNZTINFO a where a.ORGNZT_ID = m.ORGNZT_ID) ORGNZT_NM
-                                                       FROM COMVNUSERMASTER m WHERE CONCAT(USER_SE, USER_ID) = ?"
+                                                       FROM COMVNUSERMASTER m WHERE CONCAT(USER_SE, USER_ID) = ?
+                                                             AND NOT EXISTS (SELECT 1 FROM COMVNUSERMASTER o WHERE o.USER_ID = m.USER_ID AND o.ESNTL_ID &lt;&gt; m.ESNTL_ID
+                                                                 AND (o.USER_SE &gt; m.USER_SE OR (o.USER_SE = m.USER_SE AND o.ESNTL_ID &lt; m.ESNTL_ID)))"
 		jdbcAuthoritiesByUsernameQuery="SELECT A.SCRTY_DTRMN_TRGET_ID USER_ID, A.AUTHOR_CODE AUTHORITY
                                                              FROM COMTNEMPLYRSCRTYESTBS A, COMVNUSERMASTER B
-                                                             WHERE A.SCRTY_DTRMN_TRGET_ID = B.ESNTL_ID AND B.USER_ID = ?"
+                                                             WHERE A.SCRTY_DTRMN_TRGET_ID = B.ESNTL_ID AND B.USER_ID = ?
+                                                             AND NOT EXISTS (SELECT 1 FROM COMVNUSERMASTER O WHERE O.USER_ID = B.USER_ID AND O.ESNTL_ID &lt;&gt; B.ESNTL_ID
+                                                                 AND (O.USER_SE &gt; B.USER_SE OR (O.USER_SE = B.USER_SE AND O.ESNTL_ID &lt; B.ESNTL_ID)))"
 		jdbcMapClass="egovframework.com.sec.security.common.EgovSessionMapping"
 
 		requestMatcherType="regex"
@@ -53,10 +79,10 @@
 		alwaysUseDefaultTargetUrl="true"
 
 		sniff="true"
-		xframeOptions="SAMEORIGIN" 
-		xssProtection="true" 
+		xframeOptions="SAMEORIGIN"
+		xssProtection="true"
 		cacheControl="false"
-		csrf="false"
+		csrf="true"
 		csrfAccessDeniedUrl="/egovCSRFAccessDenied.do"
 	/>
 
@@ -65,7 +91,7 @@
 			SELECT a.CHLDRN_ROLE as child, a.PARNTS_ROLE parent
 			FROM COMTNROLES_HIERARCHY a LEFT JOIN COMTNROLES_HIERARCHY b on (a.CHLDRN_ROLE = b.PARNTS_ROLE)"
 		sqlRolesAndUrl="
-			SELECT a.ROLE_PTTRN url, b.AUTHOR_CODE authority
+			SELECT a.ROLE_PTTRN as url, b.AUTHOR_CODE authority
 			FROM COMTNROLEINFO a, COMTNAUTHORROLERELATE b
 			WHERE a.ROLE_CODE = b.ROLE_CODE
 				AND a.ROLE_TY = 'url'  ORDER BY a.ROLE_SORT"
@@ -80,17 +106,17 @@
 			WHERE a.ROLE_CODE = b.ROLE_CODE
 			AND a.ROLE_TY = 'pointcut'  ORDER BY a.ROLE_SORT"
 		sqlRegexMatchedRequestMapping="
-			SELECT a.ROLE_PTTRN uri, b.AUTHOR_CODE authority
+			SELECT a.ROLE_PTTRN as uri, b.AUTHOR_CODE authority
 			FROM COMTNROLEINFO a, COMTNAUTHORROLERELATE b
 			WHERE a.ROLE_CODE = b.ROLE_CODE
-			AND a.ROLE_TY = 'regex'  
+			AND a.ROLE_TY = 'regex'
 			ORDER BY a.ROLE_SORT"
 	/>
 
 	<egov-security:initializer id="initializer" supportMethod="true" supportPointcut="false" />
 
-    <!-- URL에 세미콜론(semicolon)허용 여부(기본값/false) -->
-	<!-- 
+	<!-- URL에 세미콜론(semicolon)허용 여부(기본값/false) -->
+	<!--
 	<bean id="egovStrictHttpFirewall" class="org.springframework.security.web.firewall.StrictHttpFirewall">
 		<property name="allowSemicolon" value="true"/>
 	</bean>

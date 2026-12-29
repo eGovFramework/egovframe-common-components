@@ -2,6 +2,7 @@ package egovframework.com.sym.ccm.adc.service;
 
 import java.io.Serializable;
 
+
 /**
  * 행정코드 모델 클래스
  * @author 공통서비스 개발팀 이중호
@@ -14,7 +15,8 @@ import java.io.Serializable;
  *
  *   수정일      수정자           수정내용
  *  -------    --------    ---------------------------
- *   2009.04.01  이중호          최초 생성
+ *   2009.04.01  이중호			최초 생성
+ *   2024.10.29  권태성			필수값 BindingResult 검증을 위한 @EgovNullCheck 추가
  *
  * </pre>
  */
@@ -231,6 +233,5 @@ public class AdministCode implements Serializable {
 	public void setLastUpdusrId(String lastUpdusrId) {
 		this.lastUpdusrId = lastUpdusrId;
 	}
-
 
 }

@@ -53,7 +53,7 @@ public class Blog implements Serializable {
     /** 템플릿 아이디 */
     private String tmplatId = "";
     
-    /** 템플릿 아이디 */
+    /** 사용 여부 */
     private String useAt = "";
 
     /** 사용자 아이디 */

@@ -4,6 +4,7 @@ import java.io.Serializable;
 
 import egovframework.com.cmm.ComDefaultVO;
 
+
 /**
  * 송수신모니터링관리에 대한 model 클래스
  *

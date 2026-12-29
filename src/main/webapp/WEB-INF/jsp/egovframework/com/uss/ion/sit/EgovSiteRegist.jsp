@@ -35,31 +35,22 @@
 <validator:javascript formName="siteVO" staticJavascript="false" xhtml="true" cdata="false"/>
 <script type="text/javascript">
 /* ********************************************************
- * 초기화
- ******************************************************** */
-function fn_egov_init(){
-
-	// 첫 입력란에 포커스
-	document.getElementById("siteVO").siteNm.focus();
-
-}
-/* ********************************************************
  * 저장처리화면
  ******************************************************** */
 function fn_egov_regist_site(form){
 	//input item Client-Side validate
 	if (!validateSiteVO(form)) {	
 		return false;
-	} else {
-		if(confirm("<spring:message code="common.regist.msg" />")){	
-			form.submit();	
-		}
+	}
+
+	if(confirm("<spring:message code="common.regist.msg" />")){	
+		form.submit();	
 	} 
 }
 </script>
 
 </head>
-<body onLoad="fn_egov_init();">
+<body>
 
 <!-- javascript warning tag  -->
 <noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript>

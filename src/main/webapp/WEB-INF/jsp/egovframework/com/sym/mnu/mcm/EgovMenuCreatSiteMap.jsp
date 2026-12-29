@@ -61,13 +61,10 @@ function selectMenuCreatSiteMap() {
  ******************************************************** */
 function CreatSiteMap() {
 	fHtmlCreat_Head();
-	console.log("vHtmlCode = "+vHtmlCode);
 	usrID = document.menuCreatManageSiteMapForm.creatPersonId.value;
 	authorCode = document.menuCreatManageSiteMapForm.authorCode.value;
 	document.menuCreatManageSiteMapForm.valueHtml.value    = vHtmlCode;
 	document.menuCreatManageSiteMapForm.bndeFileNm.value   = authorCode+"_SiteMap.jsp";
-	//document.menuCreatManageSiteMapForm.tmp_rootPath.value = vRootPath;
-	//document.menuCreatManageSiteMapForm.bndeFilePath.value = vSiteMapPath;
 	document.menuCreatManageSiteMapForm.mapCreatId.value   = authorCode;
 	document.menuCreatManageSiteMapForm.action = "<c:url value='/sym/mnu/mcm/EgovMenuCreatSiteMapInsert.do'/>";
     document.menuCreatManageSiteMapForm.submit();
@@ -76,6 +73,25 @@ function CreatSiteMap() {
 /* ********************************************************
 * 메뉴 호출 함수
 ******************************************************** */
+/* POST 전용 주소용 메뉴 호출 함수 : CSRF 토큰과 함께 POST 로 이동한다 */
+function fCallUrlPost(url) {
+	var form = document.createElement('form');
+	form.method = 'post';
+	form.action = url;
+	form.style.display = 'none';
+	window.open('about:blank', 'dokdo', 'width=800,height=600,menubar=no,toolbar=no,location=no,resizable=no,status=no,scrollbars=no,top=300,left=700');
+	form.target = 'dokdo';
+	<c:if test="${not empty _csrf}">
+	var token = document.createElement('input');
+	token.type = 'hidden';
+	token.name = '${_csrf.parameterName}';
+	token.value = '${_csrf.token}';
+	form.appendChild(token);
+	</c:if>
+	document.body.appendChild(form);
+	form.submit();
+}
+
 function fCallUrl(url) {
 	window.open(url,'dokdo','width=800,height=600,menubar=no,toolbar=no,location=no,resizable=no,status=no,scrollbars=no,top=300,left=700');
 }
@@ -89,6 +105,7 @@ function fCallUrl(url) {
 <noscript class="noScriptTitle"><spring:message code="comSymMnuMpm.MenuCreatSiteMap.title" /></noscript>
 
 <form name="menuCreatManageSiteMapForm" action ="<c:url value='/sym/mnu/mcm/EgovMenuCreatSiteMapSelect.do' />" method="post">
+<c:if test="${not empty _csrf}"><input type="hidden" name="${_csrf.parameterName}" value="${_csrf.token}"/></c:if>
 <div style="visibility:hidden;display:none;"><input name="iptSubmit" type="submit" value="<spring:message code="comSymMnuMpm.MenuCreatSiteMap.send" />" title="<spring:message code="comSymMnuMpm.MenuCreatSiteMap.send" />"></div><!-- 전송 -->
 <input name="valueHtml"      type="hidden" />
 <input name="creatPersonId"  type="hidden" value ="<c:out value='${resultVO.creatPersonId}'/>" />
@@ -113,7 +130,8 @@ function fCallUrl(url) {
 	</div>
 	
 	<c:forEach var="result1" items="${list_menulist}" varStatus="status" >
-	<input type="hidden" name="tmp_menuNmVal" value="${result1.menuNo}|${result1.upperMenuId}|${result1.menuNm}|${result1.menuOrdr}|${result1.chkUrl}|">
+	<%-- 2026.07.30 보안 조치 - 속성값 이스케이프(HTML 속성 breakout 저장형 XSS 차단) --%>
+	<input type="hidden" name="tmp_menuNmVal" value="<c:out value='${result1.menuNo}'/>|<c:out value='${result1.upperMenuId}'/>|<c:out value='${result1.menuNm}'/>|<c:out value='${result1.menuOrdr}'/>|<c:out value='${result1.chkUrl}'/>|${postOnlyUrlMap[result1.chkUrl] ? 'P' : ''}|">
 	</c:forEach>
 	
 	<div class="tree" style="width:480px;" id="treeSiteMap">

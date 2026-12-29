@@ -1,6 +1,7 @@
 package egovframework.com.dam.spe.req.service;
 
 
+
 /**
  * 지식정보제공/지식정보요청 Model and VO Class 구현
  * @author 공통서비스 장동한

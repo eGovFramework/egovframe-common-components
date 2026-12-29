@@ -2,6 +2,7 @@ package egovframework.com.uss.ion.evt.service;
 
 import egovframework.com.cmm.ComDefaultVO;
 
+
 /**
  * 개요
  * - 행사참석자에 대한 model 클래스를 정의한다.

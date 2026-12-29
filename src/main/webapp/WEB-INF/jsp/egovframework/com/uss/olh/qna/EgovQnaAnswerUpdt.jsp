@@ -173,6 +173,7 @@ function fn_egov_inqire_list() {
 
 
 <input name="qaId" type="hidden" value="<c:out value='${qnaVO.qaId}'/>">
+<input name="mode" type="hidden" value="answer">
 </form:form>
 
 </body>

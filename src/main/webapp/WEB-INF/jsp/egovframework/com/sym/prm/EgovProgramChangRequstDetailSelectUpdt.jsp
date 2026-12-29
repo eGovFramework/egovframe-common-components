@@ -107,7 +107,7 @@ function selectList(){
 			<td class="left">
 			    <c:out value="${progrmManageDtlVO.rqesterNo}"/>
 				<form:hidden path="rqesterNo" />
-				<form:errors path="rqesterNo" />
+				<div><form:errors path="rqesterNo" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
@@ -115,7 +115,7 @@ function selectList(){
 			<td class="left">
 			    <c:out value="${progrmManageDtlVO.progrmFileNm}"/>
 				<form:hidden path="progrmFileNm" />
-				<form:errors path="progrmFileNm" />
+				<div><form:errors path="progrmFileNm" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
@@ -123,7 +123,7 @@ function selectList(){
 			<td class="left">
 			    <c:out value="${progrmManageDtlVO.rqesterPersonId}"/>
 				<form:hidden path="rqesterPersonId" />
-				<form:errors path="rqesterPersonId" />
+				<div><form:errors path="rqesterPersonId" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
@@ -131,21 +131,21 @@ function selectList(){
 			<td class="left">
 			    <c:out value="${progrmManageDtlVO.rqesterDe}"/>
 				<form:hidden path="rqesterDe" />
-				<form:errors path="rqesterDe" />
+				<div><form:errors path="rqesterDe" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
 			<th><spring:message code="comSymPrm.programChangRequstDetailSelectUpdt.rqesterSj"/> <span class="pilsu">*</span></th><!-- 요청제목 -->
 			<td class="left">
-			    <form:input path="rqesterSj" size="60"  maxlength="60"  title="${vrqesterSj}"/>
-				<form:errors path="rqesterSj" />
+			    <form:input path="rqesterSj" size="60"  maxlength="50"  title="${vrqesterSj}"/>
+			    <div><form:errors path="rqesterSj" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
 			<th><spring:message code="comSymPrm.programChangRequstDetailSelectUpdt.changerqesterCn"/> </th><!-- 변경요청내용 -->
 			<td class="left">
 			    <form:textarea path="changerqesterCn" rows="4" cols="75"  title="${vchangerqesterCn}"/><!-- 변경요청내용 -->
-      			<form:errors path="changerqesterCn"/>
+			    <div><form:errors path="changerqesterCn" cssClass="error" /></div>
 			</td>
 		</tr>
 	</table>
@@ -161,7 +161,7 @@ function selectList(){
 			<td class="left">
 			    <c:out value="${progrmManageDtlVO.processDe}"/>
 		      	<form:hidden path="processDe" />
-				<form:errors path="processDe" />
+		      	<div><form:errors path="processDe" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
@@ -169,7 +169,7 @@ function selectList(){
 			<td class="left">
 			    <c:out value="${progrmManageDtlVO.opetrId}"/>
 		      	<form:hidden path="opetrId" />
-				<form:errors path="opetrId" />
+		      	<div><form:errors path="opetrId" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
@@ -181,14 +181,14 @@ function selectList(){
 		      <c:if test="${progrmManageDtlVO.processSttus == 'R'}"><spring:message code="comSymPrm.programChangeRequst.processSttusR"/></c:if><!-- 반려 -->
 		      <c:if test="${progrmManageDtlVO.processSttus == 'C'}"><spring:message code="comSymPrm.programChangeRequst.processSttusC"/></c:if><!-- 처리완료 -->
 		      	<form:hidden path="processSttus" />
-				<form:errors path="processSttus" />
+		      	<div><form:errors path="processSttus" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
 			<th><spring:message code="comSymPrm.programChangRequstDetailSelectUpdt.rqesterProcessCn"/></th><!-- 변경처리내용 -->
 			<td class="left">
 			    <textarea id="rqesterProcessCn" name="rqesterProcessCn" rows="4" readonly cols="75" title="${vrqesterProcessCn}">${progrmManageDtlVO.rqesterProcessCn }</textarea><!-- 변경처리내용 -->
-      			<form:errors path="rqesterProcessCn"/>
+			    <div><form:errors path="rqesterProcessCn" cssClass="error" /></div>
 			</td>
 		</tr>
 	</table>
@@ -196,7 +196,7 @@ function selectList(){
 
 	<!-- 하단 버튼 -->
 	<div class="btn">
-		<span class="btn_s"><a href="<c:url value='/sym/prm/EgovProgramChangeRequstSelect.do'/>" onclick="selectList(); return false;"><spring:message code="button.list"/></a></span><!-- 목록 -->
+		<span class="btn_s"><a href="javascript:void(0);" onclick="selectList(); return false;"><spring:message code="button.list"/></a></span><!-- 목록 -->
 		<input class="s_submit" type="submit" value='<spring:message code="button.update" />' onclick="updateProgrmChangeRequst(document.forms[0]); return false;" /><!-- 수정 -->
 		<span class="btn_s"><a href="#LINK" onclick="deleteProgrmChangeRequst(document.forms[0]); return false;"><spring:message code="button.delete"/></a></span><!-- 삭제 -->
 	</div>

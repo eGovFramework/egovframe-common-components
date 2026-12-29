@@ -5,6 +5,7 @@ import java.io.Serializable;
 import org.apache.commons.lang3.builder.ToStringBuilder;
 
 
+
 /**
  * @Class Name  : SysHistory.java
  * @Description : 시스템 처리 이력관리를 위한 데이터 처리 모델
@@ -61,13 +62,13 @@ public class SysHistory implements Serializable {
 	 */
 	private String atchFileId = "";
 	/**
-	 * @return the creatDt
+	 * @return the histId
 	 */
 	public String getHistId() {
 		return histId;
 	}
 	/**
-	 * @param creatDt the creatDt to set
+	 * @param histId the histId to set
 	 */
 	public void setHistId(String histId) {
 		this.histId = histId;

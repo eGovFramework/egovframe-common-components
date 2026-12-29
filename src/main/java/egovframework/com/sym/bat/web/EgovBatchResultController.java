@@ -1,24 +1,28 @@
 package egovframework.com.sym.bat.web;
 
-import java.util.List;
+import egovframework.com.cmm.LoginVO;
 
-import egovframework.com.cmm.EgovMessageSource;
-import egovframework.com.cmm.annotation.IncludedInfo;
-import egovframework.com.cmm.util.EgovUserDetailsHelper;
-import egovframework.com.sym.bat.service.BatchResult;
-import egovframework.com.sym.bat.service.EgovBatchResultService;
+import java.util.List;
 
 import org.egovframe.rte.fdl.property.EgovPropertyService;
 import org.egovframe.rte.ptl.mvc.tags.ui.pagination.PaginationInfo;
-
-import javax.annotation.Resource;
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.ModelMap;
 import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.servlet.mvc.support.RedirectAttributes;
+
+import egovframework.com.cmm.EgovMessageSource;
+import egovframework.com.cmm.annotation.IncludedInfo;
+import egovframework.com.cmm.annotation.RequireAdmin;
+import egovframework.com.cmm.util.EgovAuthorizationHelper;
+import egovframework.com.cmm.util.EgovUserDetailsHelper;
+import egovframework.com.sym.bat.service.BatchResult;
+import egovframework.com.sym.bat.service.EgovBatchResultService;
+import javax.annotation.Resource;
 
 /**
  * 배치결과관리에 대한 controller 클래스
@@ -49,7 +53,7 @@ public class EgovBatchResultController {
 	@Resource(name = "propertiesService")
 	private EgovPropertyService propertyService;
 
-	/*  메세지 서비스 */
+	/*  메시지 서비스 */
 	@Resource(name = "egovMessageSource")
 	private EgovMessageSource egovMessageSource;
 
@@ -62,15 +66,18 @@ public class EgovBatchResultController {
 	 *
 	 * @param batchResult 삭제대상 배치결과model
 	 * @param model		ModelMap
+	 * @param redirectAttributes	RedirectAttributes
 	 * @exception Exception Exception
 	 */
-	@RequestMapping("/sym/bat/deleteBatchResult.do")
-	public String deleteBatchResult(BatchResult batchResult, ModelMap model) throws Exception {
+	@PostMapping("/sym/bat/deleteBatchResult.do")
+	@RequireAdmin
+	public String deleteBatchResult(BatchResult batchResult, ModelMap model, RedirectAttributes redirectAttributes) throws Exception {
 		Boolean isAuthenticated = EgovUserDetailsHelper.isAuthenticated();
 		if (!isAuthenticated) {
-			model.addAttribute("message", egovMessageSource.getMessage("fail.common.login"));
+			redirectAttributes.addAttribute("message", egovMessageSource.getMessage("fail.common.login"));
 			return "redirect:/uat/uia/egovLoginUsr.do";
 		}
+
 
 		egovBatchResultService.deleteBatchResult(batchResult);
 
@@ -86,7 +93,11 @@ public class EgovBatchResultController {
 	 * @exception Exception Exception
 	 */
 	@RequestMapping("/sym/bat/getBatchResult.do")
+	@RequireAdmin
 	public String selectBatchResult(@ModelAttribute("searchVO") BatchResult batchResult, ModelMap model) throws Exception {
+		// 2026.07.13 KISA 보안취약점 조치
+		LoginVO _loginVO = EgovAuthorizationHelper.assertLoginUser();
+
 		LOGGER.debug(" 조회조건 : {}", batchResult);
 		BatchResult result = egovBatchResultService.selectBatchResult(batchResult);
 		model.addAttribute("resultInfo", result);
@@ -105,6 +116,7 @@ public class EgovBatchResultController {
 	 */
 	@IncludedInfo(name = "배치결과관리", listUrl = "/sym/bat/getBatchResultList.do", order = 1130, gid = 60)
 	@RequestMapping("/sym/bat/getBatchResultList.do")
+	@RequireAdmin
 	public String selectBatchResultList(@ModelAttribute("searchVO") BatchResult searchVO, ModelMap model) throws Exception {
 		searchVO.setPageUnit(propertyService.getInt("pageUnit"));
 		searchVO.setPageSize(propertyService.getInt("pageSize"));
@@ -129,5 +141,6 @@ public class EgovBatchResultController {
 
 		return "egovframework/com/sym/bat/EgovBatchResultList";
 	}
+
 
 }

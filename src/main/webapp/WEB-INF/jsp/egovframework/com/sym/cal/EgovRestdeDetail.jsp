@@ -7,8 +7,10 @@
   * @
   * @  수정일             수정자                   수정내용
   * @ -------    --------    ---------------------------
-  * @ 2009.04.01   이중호              최초 생성
-  *   2011.08.12   서준식              CSS 경로 수정
+  * @ 2009.04.01   이중호		최초 생성
+  *   2011.08.12   서준식		CSS 경로 수정
+  *   2024.10.29   권태성		수정 페이지 신규 경로로 변경, 수정 페이지 Method 명시
+  *
   *  @author 공통서비스팀
   *  @since 2009.04.01
   *  @version 1.0
@@ -25,6 +27,7 @@
 <c:set var="pageTitle"><spring:message code="sym.cal.detail.title"/></c:set>
 <html lang="ko">
 <head>
+<script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/egovPostNavigate.js' />"></script>
 <meta http-equiv="content-type" content="text/html; charset=utf-8">
 <title>${pageTitle}</title>
 <link href="<c:url value='/css/egovframework/com/com.css' />" rel="stylesheet" type="text/css">
@@ -41,9 +44,10 @@ function fn_egov_list_Restde(){
  * 수정화면으로  바로가기
  ******************************************************** */
 function fn_egov_modify_Restde(){
-	var varForm				 = document.all["Form"];
-	varForm.action           = "<c:url value='/sym/cal/EgovRestdeModify.do'/>";
-	varForm.restdeNo.value   = "${result.restdeNo}";
+	var varForm = document.all["Form"];
+	varForm.action = "<c:url value='/sym/cal/EgovRestdeModifyView.do'/>";
+	varForm.restdeNo.value = "${result.restdeNo}";
+	varForm.method = "post";
 	varForm.submit();
 }
 /* ********************************************************
@@ -110,6 +114,7 @@ function fn_egov_delete_Restde(){
 
 
 <form name="Form" method="post" action="">
+	<c:if test="${not empty _csrf}"><input type="hidden" name="${_csrf.parameterName}" value="${_csrf.token}"/></c:if>
 	<input type=hidden name="restdeNo">
 	<input type="submit" id="invisible" class="invisible">
 </form>

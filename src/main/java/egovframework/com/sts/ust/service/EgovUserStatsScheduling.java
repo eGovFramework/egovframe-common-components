@@ -1,10 +1,9 @@
 package egovframework.com.sts.ust.service;
 
 import org.egovframe.rte.fdl.cmmn.EgovAbstractServiceImpl;
+import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
-
-import org.springframework.stereotype.Service;
 
 /**
  * 사용자 통계 집계를 위한 스케줄링 클래스

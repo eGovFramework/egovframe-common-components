@@ -16,7 +16,7 @@
   *  @since 2009.03.10
   *  @version 1.0
   *  @see
-  *  ?vStartP=<c:out value="${result.menuNo}"/> <c:out value="${result.chkURL}"/>
+  *  ?vStartP=<c:out value="${result.menuNo}"/> <c:out value="${result.chkUrl}"/>
   */
 
 %>

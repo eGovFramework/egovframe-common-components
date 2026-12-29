@@ -1,5 +1,6 @@
 package egovframework.com.dam.per.service;
 
+
 /**
  * 개요
  * - 개인지식에 대한 model 클래스를 정의한다.

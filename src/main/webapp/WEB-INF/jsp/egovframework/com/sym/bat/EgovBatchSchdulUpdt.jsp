@@ -30,12 +30,12 @@
 <link href="<c:url value="/css/egovframework/com/com.css"/>" rel="stylesheet" type="text/css">
 <link href="<c:url value="/css/egovframework/com/button.css"/>" rel="stylesheet" type="text/css">
 <script type="text/javascript" src="<c:url value="/validator.do"/>"></script>
+<validator:javascript formName="batchSchdul" staticJavascript="false" xhtml="true" cdata="false"/>
 <link type="text/css" rel="stylesheet" href="<c:url value='/css/egovframework/com/cmm/jqueryui.css' />">
 <script src="<c:url value='/js/egovframework/com/cmm/jquery.js' />"></script>
 <script src="<c:url value='/js/egovframework/com/cmm/jqueryui.js' />"></script>
 <script type="text/javascript" src="<c:url value='/js/egovframework/com/sym/cal/EgovCalPopup.js' />"></script>
 <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/utl/EgovCmmUtl.js' />"></script>
-<validator:javascript formName="batchSchdul" staticJavascript="false" xhtml="true" cdata="false"/>
 <script type="text/javaScript" language="javascript">
 
 function initCalendar(){
@@ -311,7 +311,7 @@ function fn_egov_clearExecutSchdulValue(bYyyyMMdd, bMonth, bDay, bDfk, bHHmmss) 
 <%-- noscript 태그 --%>
 <noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript><!-- 자바스크립트를 지원하지 않는 브라우저에서는 일부 기능을 사용하실 수 없습니다. -->
 
-<form:form modelAttribute="batchSchdul" id="batchSchdul" action="/sym/bat/updateBatchSchdul.do" method="post">
+<form:form modelAttribute="batchSchdul" id="batchSchdul" action="${pageContext.request.contextPath}/sym/bat/updateBatchSchdul.do" method="post">
 
     <!-- 검색조건 유지 -->
     <input type="hidden" name="searchCondition" value="<c:out value='${searchVO.searchCondition}'/>"/>
@@ -347,7 +347,7 @@ function fn_egov_clearExecutSchdulValue(bYyyyMMdd, bMonth, bDay, bDfk, bHHmmss) 
 			</td>
 		</tr>
 		<tr>
-			<th><spring:message code="comSymBat.batchSchdulUpdt.batchOpertNm"/> <span class="pilsu">*</span></th><!-- 배치작업명 -->
+			<th><spring:message code="comSymBat.batchSchdulUpdt.batchOpertNm"/></th><!-- 배치작업명 -->
 			<td class="left">
 				<form:input path="batchOpertNm" size="60" maxlength="60" readonly="true"  cssClass="readOnlyClass"/>
             	<form:errors path="batchOpertNm" cssClass="error" />
@@ -412,7 +412,7 @@ function fn_egov_clearExecutSchdulValue(bYyyyMMdd, bMonth, bDay, bDfk, bHHmmss) 
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input class="s_submit" type="submit" value='<spring:message code="button.save" />' onclick="fn_egov_save(); return false;" />
-		<span class="btn_s"><a href="<c:url value='/sym/bat/getBatchSchdulList.do'></c:url>" onclick="fn_egov_list(); return false;"><spring:message code="button.list" /></a></span>
+		<span class="btn_s"><a href="javascript:void(0);" onclick="fn_egov_list(); return false;"><spring:message code="button.list" /></a></span>
 	</div>
 	<div style="clear:both;"></div>
 </div>

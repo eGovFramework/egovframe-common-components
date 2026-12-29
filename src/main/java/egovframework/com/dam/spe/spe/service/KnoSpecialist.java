@@ -1,5 +1,6 @@
 package egovframework.com.dam.spe.spe.service;
 
+
 /**
  * 개요
  * - 지식전문가에 대한 model 클래스를 정의한다.

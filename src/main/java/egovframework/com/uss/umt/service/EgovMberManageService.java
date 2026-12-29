@@ -77,18 +77,18 @@ public interface EgovMberManageService {
 
 	/**
 	 * 일반회원암호수정
-	 * @param mberManageVO 일반회원수정정보(비밀번호)
+	 * @param mberPasswordManageVO 일반회원 비밀번호 수정정보
 	 * @throws Exception
 	 */
-	public void updatePassword(MberManageVO mberManageVO) throws Exception;
+	public void updatePassword(MberPasswordManageVO mberPasswordManageVO) throws Exception;
 
 	/**
 	 * 일반회원이 비밀번호를 기억하지 못할 때 비밀번호를 찾을 수 있도록 함
-	 * @param passVO 일반회원암호 조회조건정보
-	 * @return mberManageVO 일반회원암호정보
+	 * @param mberPasswordManageVO 일반회원 암호 조회조건정보
+	 * @return mberPasswordManageVO 일반회원 암호정보
 	 * @throws Exception
 	 */
-	public MberManageVO selectPassword(MberManageVO passVO) throws Exception;
+	public MberPasswordManageVO selectPassword(MberPasswordManageVO mberPasswordManageVO) throws Exception;
 
 	/**
 	 * 로그인인증제한 해제 
@@ -98,4 +98,10 @@ public interface EgovMberManageService {
 	 */
 	public void updateLockIncorrect(MberManageVO mberManageVO) throws Exception;
 
+	/**
+	 * KISA 보안취약점 조치(KVE-2026-3649) - 아이디가 일반회원·기업회원·업무사용자 중 어디에서든 쓰이고 있는지 확인한다.
+	 * @param userId 확인할 아이디
+	 * @return 사용 중이거나 비어 있으면 true
+	 */
+	public boolean isUserIdInUse(String userId);
 }

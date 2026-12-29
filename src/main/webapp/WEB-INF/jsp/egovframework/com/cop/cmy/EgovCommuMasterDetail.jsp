@@ -46,7 +46,8 @@
 <!-- javascript warning tag  -->
 <noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript>
 
-<form name="CommuMasterForm" action="<c:url value='/cop/cmy/updateCommuMasterView.do'/>" method="post">
+<form name="CommuMasterForm" action="${pageContext.request.contextPath}/cop/cmy/updateCommuMasterView.do" method="post">
+<c:if test="${not empty _csrf}"><input type="hidden" name="${_csrf.parameterName}" value="${_csrf.token}"/></c:if>
 <div class="wTableFrm">
 	<!-- 타이틀 -->
 	<h2>${pageTitle} <spring:message code="title.detail" /></h2><!-- 커뮤니티 마스터 상세조회 -->
@@ -75,13 +76,13 @@
 			<th><spring:message code="table.regdate" /></th>
 			<td class="left"><c:out value="${result.frstRegisterPnttm}"/></td>
 			<th><spring:message code="comCopCmy.commuMasterVO.detail.useAt" /></th>
-			<td class="left"><c:out value="${result.useAt}"/></td>
+			<td class="left"><c:out value="${result.useAt}"/><c:if test="${closedByAdmin}"> <spring:message code="comCopCmy.commuMasterVO.list.closedByAdmin" /></c:if></td>
 		</tr>
 		<!-- 커뮤니티 소개내용 -->
 		<tr>
 			<th class="vtop"><spring:message code="comCopCmy.commuMasterVO.detail.cmmntyIntrcn" /></th>
 			<td colspan="5" class="cnt">
-				<c:out value="${fn:replace(result.cmmntyIntrcn , crlf , '<br/>')}" escapeXml="false" />
+				<span style="white-space:pre-line"><c:out value="${result.cmmntyIntrcn}"/></span>
 			</td>
 		</tr>
 		
@@ -99,7 +100,8 @@
 	</table>
 	<!-- 하단 버튼 -->
 	<div class="btn">
-		<input type="submit" class="s_submit" value="<spring:message code="button.update" />" title="<spring:message code="title.update" /> <spring:message code="input.button" />" /><!-- 수정 -->
+		<%-- 개설자(관리자가 중지한 커뮤니티 제외)와 관리자에게만 보여 준다 --%>
+		<c:if test="${canEdit}"><input type="submit" class="s_submit" value="<spring:message code="button.update" />" title="<spring:message code="title.update" /> <spring:message code="input.button" />" /></c:if><!-- 수정 -->
 		<span class="btn_s"><a href="<c:url value='/cop/cmy/selectCommuMasterList.do' />"  title="<spring:message code="title.list" /> <spring:message code="input.button" />"><spring:message code="button.list" /></a></span><!-- 목록 -->
 	</div><div style="clear:both;"></div>
 	

@@ -34,7 +34,8 @@
                  (select info.ORGNZT_NM from COMTNORGNZTINFO info where  info.ORGNZT_ID = C.ORGNZT_ID )  AS orgnztNm
          FROM    (select @RNUM:=0) R, COMTNCTSNNMANAGE A, COMVNUSERMASTER C
          WHERE    1=1 
-         AND      A.USER_ID = C.ESNTL_ID  
+         AND      A.USER_ID = C.ESNTL_ID
+		 AND      (#{adminAt,jdbcType=VARCHAR} = 'Y' OR A.USER_ID = #{scopeUniqId,jdbcType=VARCHAR})  
                <if test="searchKeyword != null and searchKeyword != ''">AND
           A.CTSNN_CODE = #{searchKeyword} 
                </if>
@@ -59,7 +60,8 @@
             SELECT  COUNT(*) totcnt
             FROM    COMTNCTSNNMANAGE A, COMVNUSERMASTER C
             WHERE    1=1 
-            AND      A.USER_ID = C.ESNTL_ID  
+            AND      A.USER_ID = C.ESNTL_ID
+		 AND      (#{adminAt,jdbcType=VARCHAR} = 'Y' OR A.USER_ID = #{scopeUniqId,jdbcType=VARCHAR})  
                <if test="searchKeyword != null and searchKeyword != ''">AND
           A.CTSNN_CODE = #{searchKeyword} 
                </if>
@@ -92,6 +94,7 @@
                   ctn.SANCTN_DT           AS sanctnDt        ,  
                   ctn.RETURN_RESN         AS returnResn      ,  
                   ctn.INFRML_SANCTN_ID    AS infrmlSanctnId  ,
+                  ctn.FRST_REGISTER_ID    AS frstRegisterId  ,
                   mst.USER_NM             AS usNm            ,
                  (select org.ORGNZT_NM from COMTNORGNZTINFO org where  org.ORGNZT_ID = mst.ORGNZT_ID)       AS orgnztNm    ,
                  (select mst1.USER_NM from COMVNUSERMASTER mst1 where  mst1.ESNTL_ID = SANCTNER_ID)          AS sanctnerNm  ,
@@ -106,7 +109,7 @@
         
     </select>
 
-    <insert id="insertCtsnnManage" parameterType="egovframework.com.uss.ion.ctn.service.CtsnnManage">
+    <insert id="insertCtsnnManage" parameterType="egovframework.com.uss.ion.ctn.service.CtsnnManageVO">
         
 
             INSERT INTO COMTNCTSNNMANAGE
@@ -143,7 +146,7 @@
         
     </insert>     
 
-    <update id="updateCtsnnManage" parameterType="egovframework.com.uss.ion.ctn.service.CtsnnManage">
+    <update id="updateCtsnnManage" parameterType="egovframework.com.uss.ion.ctn.service.CtsnnManageVO">
         
 
             UPDATE  COMTNCTSNNMANAGE
@@ -162,7 +165,7 @@
         
     </update>    
     
-    <delete id="deleteCtsnnManage" parameterType="egovframework.com.uss.ion.ctn.service.CtsnnManage">
+    <delete id="deleteCtsnnManage" parameterType="egovframework.com.uss.ion.ctn.service.CtsnnManageVO">
         
 
             DELETE  FROM COMTNCTSNNMANAGE
@@ -237,7 +240,7 @@
                </if> 
     </select>
 
-    <update id="updtCtsnnManageConfm" parameterType="egovframework.com.uss.ion.ctn.service.CtsnnManage">
+    <update id="updtCtsnnManageConfm" parameterType="egovframework.com.uss.ion.ctn.service.CtsnnManageVO">
         
             UPDATE COMTNCTSNNMANAGE
                SET CONFM_AT           = #{confmAt}     ,   

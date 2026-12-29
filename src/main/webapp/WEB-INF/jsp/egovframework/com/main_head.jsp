@@ -30,16 +30,16 @@ var getContextPath = "${pageContext.request.contextPath}";
 		document.selectOne.action = "<c:url value='/uat/uia/actionLogout.do'/>";
 		document.selectOne.target = "_top";
 		document.selectOne.submit();
-		//top.document.location.href = "<c:url value='/j_spring_security_logout'/>";
 	}
 </script>
 </head>
 <body leftmargin="0" topmargin="0" marginwidth="0" marginheight= "0">
 <link rel="stylesheet" type="text/css" href="<c:url value='/css/egovframework/com/common.css' />" />
 <link rel="stylesheet" href="<c:url value='/css/egovframework/com/com.css' />" type="text/css" />
-<form name="selectOne">
+<form name="selectOne" method="post">
 <input name="vStartP" type="hidden" />
 <input name="chkURL" type="hidden" />
+<c:if test="${not empty _csrf}"><input type="hidden" name="${_csrf.parameterName}" value="${_csrf.token}"/></c:if>
 </form>
 
     <div id="gnb">
@@ -56,7 +56,7 @@ var getContextPath = "${pageContext.request.contextPath}";
 			<li><a href="<c:url value='/sym/mnu/mpm/EgovMainMenuHome.do' />" target="_top">HOME</a></li>
 			<c:forEach var="result" items="${list_headmenu}" varStatus="status">
 			   <li class="gap"> l </li>
-			   <li><a href="javascript:fn_main_headPageMove('<c:out value="${result.menuNo}"/>','<c:out value="${result.chkURL}"/>')"><c:out value="${result.menuNm}"/></a></li>
+			   <li><a href="javascript:fn_main_headPageMove('<c:out value="${result.menuNo}"/>','<c:out value="${result.chkUrl}"/>')"><c:out value="${result.menuNm}"/></a></li>
 			</c:forEach>
         </ul>
     </div>

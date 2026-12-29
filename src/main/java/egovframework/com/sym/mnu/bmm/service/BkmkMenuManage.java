@@ -2,6 +2,7 @@ package egovframework.com.sym.mnu.bmm.service;
 
 import java.io.Serializable;
 
+
 /**
  * 바로가기메뉴관리를 위한 모델 클래스
  * @author 공통컴포넌트개발팀 윤성록

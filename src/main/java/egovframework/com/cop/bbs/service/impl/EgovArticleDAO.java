@@ -40,6 +40,10 @@ public class EgovArticleDAO extends EgovComAbstractDAO {
 		insert("BBSArticle.insertArticle", board);
 	}
 
+	public void updateGuestPassword(Board board) {
+		update("BBSArticle.updateGuestPassword", board);
+	}
+
 	public void updateArticle(Board board) {
 		update("BBSArticle.updateArticle", board);
 	}
@@ -94,6 +98,21 @@ public class EgovArticleDAO extends EgovComAbstractDAO {
 	
 	public int selectLoginUser(BoardVO boardVO) {
 		return (Integer)selectOne("BBSArticle.selectLoginUser", boardVO);
+	}
+
+	/** 사용이 중지된 블로그에 속한 게시판이면 1, 아니면 0 */
+	public int selectClosedBlogBoardCnt(String bbsId) {
+		return (Integer)selectOne("BBSArticle.selectClosedBlogBoardCnt", bbsId);
+	}
+
+	/** 사용이 중지된 블로그이면 1, 아니면 0 */
+	public int selectClosedBlogCnt(String blogId) {
+		return (Integer)selectOne("BBSArticle.selectClosedBlogCnt", blogId);
+	}
+
+	/** 사용이 중지된 커뮤니티에 속한 게시판이면 1, 아니면 0 */
+	public int selectClosedCommuBoardCnt(String bbsId) {
+		return (Integer)selectOne("BBSArticle.selectClosedCommuBoardCnt", bbsId);
 	}
 	
 

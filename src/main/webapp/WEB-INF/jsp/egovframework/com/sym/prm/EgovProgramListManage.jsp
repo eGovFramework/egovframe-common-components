@@ -4,6 +4,7 @@
 <%@ taglib prefix="ui" uri="http://egovframework.gov/ctl/ui"%>
 <%@ taglib uri="http://java.sun.com/jsp/jstl/functions" prefix="fn" %>
 <%@ taglib prefix="spring" uri="http://www.springframework.org/tags"%>
+<%@ taglib prefix="form" uri="http://www.springframework.org/tags/form" %>
 <%
  /**
   * @Class Name : EgovProgramListManage.jsp
@@ -12,9 +13,10 @@
   * @
   * @  수정일             수정자             수정내용
   * @ ----------   --------   ---------------------------
-  * @ 2009.03.10   이용               최초 생성
-  *   2018.09.03   신용호            공통컴포넌트 3.8 개선
-  *   2019.12.11   신용호            KISA 보안약점 조치 (크로스사이트 스크립트)
+  * @ 2009.03.10   이용			최초 생성
+  *   2018.09.03   신용호		공통컴포넌트 3.8 개선
+  *   2019.12.11   신용호		KISA 보안약점 조치 (크로스사이트 스크립트)
+  *   2024.10.29   권태성		등록 페이지 신규 경로로 변경
   *
   *  @author 공통서비스 개발팀 이용
   *  @since 2009.03.10
@@ -101,7 +103,6 @@ function fDeleteProgrmManageList() {
  * 페이징 처리 함수
  ******************************************************** */
 function linkPage(pageNo){
-//	document.menuManageForm.searchKeyword.value =
 	document.progrmManageForm.pageIndex.value = pageNo;
 	document.progrmManageForm.action = "<c:url value='/sym/prm/EgovProgramListManageSelect.do'/>";
    	document.progrmManageForm.submit();
@@ -119,14 +120,14 @@ function selectProgramListManage() {
  * 입력 화면 호출 함수
  ******************************************************** */
 function insertProgramListManage() {
-   	document.progrmManageForm.action = "<c:url value='/sym/prm/EgovProgramListRegist.do'/>";
+   	document.progrmManageForm.action = "<c:url value='/sym/prm/EgovProgramListRegistView.do'/>";
    	document.progrmManageForm.submit();
 }
 /* ********************************************************
  * 상세조회처리 함수
  ******************************************************** */
 function selectUpdtProgramListDetail(progrmFileNm) {
-	document.progrmManageForm.tmp_progrmNm.value = progrmFileNm;
+	document.progrmManageForm.progrmFileNm.value = progrmFileNm;
    	document.progrmManageForm.action = "<c:url value='/sym/prm/EgovProgramListDetailSelect.do'/>";
    	document.progrmManageForm.submit();
 }
@@ -147,7 +148,7 @@ function selectUpdtProgramListDetail(progrmFileNm) {
 
 <div class="board">
 	<h1><spring:message code="comSymPrm.programListManage.pageTop.title" /></h1><!-- 프로그램목록관리 -->
-	<form name="progrmManageForm" action ="<c:url value='/sym/prm/EgovProgramListManageSelect.do' />" method="post">
+	<form:form name="progrmManageForm" modelAttribute="searchVO" action ="<c:url value='/sym/prm/EgovProgramListManageSelect.do' />" method="post">
 	<input name="pageIndex" type="hidden" value="<c:out value='${searchVO.pageIndex}'/>"/>
 	<input name="checkedProgrmFileNmForDel" type="hidden" />
 	<div class="search_box" title="<spring:message code="common.searchCondition.msg" />">
@@ -157,7 +158,7 @@ function selectUpdtProgramListDetail(progrmFileNm) {
 				<input id="F1" class="s_input2 vat" name="searchKeyword" type="text" value="<c:out value='${searchVO.searchKeyword}'/>" size="60" maxlength="60" onkeypress="press();" title="<spring:message code="title.searchCondition" />" /><!-- 검색조건 -->
 				
 				<input class="s_btn" type="submit" value='<spring:message code="button.inquire" />' title='<spring:message code="button.inquire" />' onclick="selectProgramListManage(); return false;" /><!-- 조회 -->
-				<span class="btn_b"><a href="<c:url value='/sym/prm/EgovProgramListRegist.do'/>" onclick="insertProgramListManage(); return false;" title='<spring:message code="button.create" />'><spring:message code="button.create" /></a></span><!-- 등록 -->
+				<span class="btn_b"><a href="javascript:void(0);" onclick="insertProgramListManage(); return false;" title='<spring:message code="button.create" />'><spring:message code="button.create" /></a></span><!-- 등록 -->
 				<span class="btn_b"><a href="#LINK" onclick="fDeleteProgrmManageList(); return false;" title='<spring:message code="button.delete" />'><spring:message code="button.delete" /></a></span><!-- 삭제 -->
 			</li>
 		</ul>
@@ -198,7 +199,7 @@ function selectUpdtProgramListDetail(progrmFileNm) {
 			       <input name="checkProgrmFileNm" type="hidden" value="<c:out value='${result.progrmFileNm}'/>"/>
 			    </td>
 			    <td>
-		            <span class="link"><a href="<c:url value='/sym/prm/EgovProgramListDetailSelect.do'/>?tmp_progrmNm=<c:out value="${result.progrmFileNm}"/>"  onclick="selectUpdtProgramListDetail('<c:out value="${result.progrmFileNm}"/>'); return false;">
+		            <span class="link"><a href="javascript:void(0);"  onclick="selectUpdtProgramListDetail('<c:out value="${result.progrmFileNm}"/>'); return false;">
 		
 		            <c:if test="${fn:length(result.progrmFileNm)> 22}">
 				    	<c:out value="${fn:substring(result.progrmFileNm,0, 22)}"/>...
@@ -240,8 +241,8 @@ function selectUpdtProgramListDetail(progrmFileNm) {
 	</div>
 	
 	<input type="hidden" name="cmd">
-	<input type="hidden" name="tmp_progrmNm">
-	</form>
+	<input type="hidden" name="progrmFileNm">
+	</form:form>
 
 </div>
 

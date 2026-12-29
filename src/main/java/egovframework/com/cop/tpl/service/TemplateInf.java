@@ -4,6 +4,7 @@ import java.io.Serializable;
 
 import org.apache.commons.lang3.builder.ToStringBuilder;
 
+
 /**
  * 템플릿 정보를 관리하기 위한 모델 클래스
  * @author 공통서비스개발팀 이삼섭

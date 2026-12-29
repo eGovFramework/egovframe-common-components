@@ -14,7 +14,7 @@
   *  @version 1.0
   *  @see
   *  
-  *  Copyright (C) 2009 by MOPAS  All right reserved.
+  *  Copyright (C) 2009 by MOPAS  All rights reserved.
   */
 %>
 
@@ -37,7 +37,6 @@
 		<script src="<c:url value='/js/egovframework/com/cmm/jqueryui.js' />"></script>
 		<script type="text/javascript" src="<c:url value="/validator.do"/>"></script>
 		<validator:javascript formName="mapTeam" staticJavascript="false" xhtml="true" cdata="false"/>
-		
 		<script type="text/javaScript" language="javascript">
 		<!--
 		function initCalendar(){
@@ -81,9 +80,10 @@
 		 ******************************************************** */
 		 function fn_egov_regist_MapTeam(form){
 			if(confirm("<spring:message code="common.save.msg" />")){
-				if(!validateMapTeam(form)){ 			
+				if(!validateMapTeam(form)){
 					return;
 				}else{
+					form.action = "<c:url value='/dam/map/tea/EgovComDamMapTeamRegist.do'/>";
 					form.submit();
 				}
 			}
@@ -132,6 +132,7 @@
 			<td class="left">
 				<input id="clYmd" name="clYmd" type="hidden" value=""/>
 				<input id="vclYmd" name="vclYmd" type="text" title="<spring:message code='comDamMapTea.comDamMapTeamRegist.clYmd'/>" value="" maxlength="10" readonly="readonly" style="width:70px"/><!-- 분류일자 -->
+				<form:errors path="clYmd"/>
 			</td>
 		</tr>
 	</table>
@@ -144,7 +145,6 @@
 	<div style="clear:both;"></div>
 	</div>
 
-	<input name="cmd" type="hidden" value="<c:out value='save'/>">
 	</form:form>
 		
 	</body>

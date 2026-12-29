@@ -2,6 +2,7 @@ package egovframework.com.sym.bat.service;
 
 import java.io.Serializable;
 
+
 import egovframework.com.cmm.ComDefaultVO;
 
 /**

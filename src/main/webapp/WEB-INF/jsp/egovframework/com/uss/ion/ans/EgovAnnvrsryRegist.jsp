@@ -15,7 +15,7 @@
  *  @version 1.0
  *  @see
  *  
- *  Copyright (C) 2009 by MOPAS  All right reserved.
+ *  Copyright (C) 2009 by MOPAS  All rights reserved.
  */
 %>
 
@@ -118,11 +118,11 @@ function fncInsertAnnvrsry() {
 		<tr>
 			<th><spring:message code="comUssIonAns.common.annvrsryTemp1"/> <span class="pilsu">*</span></th><!-- 신청자 -->
 			<td class="left">
-			    <input name="userName" id="annvrsryTemp1" type="text" value="<c:out value='${annvrsryManageVO.annvrsryTemp1}'/>" size="30" class="readOnlyClass" title="<spring:message code="comUssIonAns.common.userName"/>" readonly="readonly" style="width:128px" /><!-- 신청자명 -->
+			    <input name="annvrsryTemp1" id="annvrsryTemp1" type="text" value="<c:out value='${annvrsryManageVO.annvrsryTemp1}'/>" size="30" class="readOnlyClass" title="<spring:message code="comUssIonAns.common.userName"/>" readonly="readonly" style="width:128px" /><!-- 신청자명 -->
 			</td>
 			<th><spring:message code="comUssIonAns.common.annvrsryTemp2"/> <span class="pilsu">*</span></th><!-- 소속 -->
 			<td class="left">
-			    <input name="userPsitn" id="annvrsryTemp2" type="text" value="<c:out value='${annvrsryManageVO.annvrsryTemp2}'/>" size="30" class="readOnlyClass" title="<spring:message code="comUssIonAns.common.annvrsryTemp2"/>" readonly="readonly" style="width:128px" /><!-- 소속 -->
+			    <input name="annvrsryTemp2" id="annvrsryTemp2" type="text" value="<c:out value='${annvrsryManageVO.annvrsryTemp2}'/>" size="30" class="readOnlyClass" title="<spring:message code="comUssIonAns.common.annvrsryTemp2"/>" readonly="readonly" style="width:128px" /><!-- 소속 -->
 			</td>
 		</tr>
 		<tr>
@@ -142,8 +142,10 @@ function fncInsertAnnvrsry() {
 				<form:input  path="annvrsryDe" maxlength="10" readonly="true"  title="기념일" cssStyle="width:70px" />
 				<spring:message code="comUssIonAns.common.cldrSe1"/> : <form:radiobutton path="cldrSe"  value="1" title="${cldrSe1}"/>&nbsp;<!-- 양력 -->
 				<spring:message code="comUssIonAns.common.cldrSe2"/> : <form:radiobutton path="cldrSe"  value="2" title="${cldrSe2}"/><!-- 음력 -->
-				<br/><form:errors path="cldrSe" />
+				<br/>
+				<div><form:errors path="cldrSe" cssClass="error" /></div>
 				&nbsp;&nbsp;<spring:message code="comUssIonAns.common.reptitSeEvery"/> : <input type="checkbox" name="reptitSe" id="reptitSe" title="<spring:message code="comUssIonAns.common.reptitSe"/>" value="1" style="vertical-align:-2px" /><!-- 매년반복 : --> <!-- 반복여부 -->
+				<div><form:errors path="annvrsryDe" cssClass="error"/></div>
 			</td>
 		</tr>
 		<tr>
@@ -152,7 +154,8 @@ function fncInsertAnnvrsry() {
 			    <label for="annvrsryNm">
 			    <c:set var="annvrsryNm"><spring:message code="comUssIonAns.common.annvrsryNm"/></c:set>
 				<form:input  path="annvrsryNm" size="80" maxlength="255" title="${annvrsryNm}"/>
-				<form:errors path="annvrsryNm"/></label>
+				</label>
+				<div><form:errors path="annvrsryNm" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
@@ -161,7 +164,8 @@ function fncInsertAnnvrsry() {
 			    <label for="memo">
 			    <c:set var="memo"><spring:message code="comUssIonAns.common.memo"/></c:set>
 				<form:textarea path="memo" rows="4" cols="70" cssClass="txaClass" title="${memo}"/>
-				<form:errors path="memo"/></label>
+				</label>
+				<div><form:errors path="memo" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
@@ -181,16 +185,17 @@ function fncInsertAnnvrsry() {
 			    <c:set var="alarm"><spring:message code="comUssIonAns.common.alarm"/></c:set><!-- 알림 -->
 		     	ON :  <form:radiobutton path="annvrsrySetup"  value="Y" title="${alarm}ON"/>&nbsp;&nbsp;
 		     	OFF : <form:radiobutton path="annvrsrySetup"  value="N" title="${alarm}OFF"/>
-		     	<br/><form:errors path="annvrsrySetup" /></label>
+		     	<br/></label>
+		     	<div><form:errors path="annvrsrySetup" cssClass="error" /></div>
 			</td>
 		</tr>
 	</table>
 
 	<!-- 하단 버튼 -->
 	<div class="btn">
-		<span class="btn_s"><a href="<c:url value='/uss/ion/ans/insertViewAnnvrsry.do'/>?searchCondition=1" onclick="fncAnnvrsryClear(); return false;"><spring:message code="comUssIonAns.common.init"/></a></span><!-- 초기화 -->
+		<span class="btn_s"><a href="javascript:void(0);" onclick="fncAnnvrsryClear(); return false;"><spring:message code="comUssIonAns.common.init"/></a></span><!-- 초기화 -->
 		<input class="s_submit" type="submit" value='<spring:message code="button.save" />' onclick="fncInsertAnnvrsry(); return false;" />
-		<span class="btn_s"><a href="<c:url value='/uss/ion/ans/selectAnnvrsryManageList.do'/>?searchCondition=1" onclick="fncSelectAnnvrsryManageList(); return false;"><spring:message code="button.list" /></a></span>
+		<span class="btn_s"><a href="javascript:void(0);" onclick="fncSelectAnnvrsryManageList(); return false;"><spring:message code="button.list" /></a></span>
 	</div>
 	<div style="clear:both;"></div>
 </div>

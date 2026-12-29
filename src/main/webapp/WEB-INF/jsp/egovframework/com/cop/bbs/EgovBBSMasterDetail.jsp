@@ -46,7 +46,8 @@
 <!-- javascript warning tag  -->
 <noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript>
 
-<form name="BBSMasterForm" action="<c:url value='/cop/bbs/updateBBSMasterView.do'/>" method="post">
+<form name="BBSMasterForm" action="${pageContext.request.contextPath}/cop/bbs/updateBBSMasterView.do" method="post">
+<c:if test="${not empty _csrf}"><input type="hidden" name="${_csrf.parameterName}" value="${_csrf.token}"/></c:if>
 <div class="wTableFrm">
 	<!-- 타이틀 -->
 	<h2>${pageTitle} <spring:message code="title.detail" /></h2><!-- 게시판 상세조회 -->
@@ -92,7 +93,7 @@
 		<tr>
 			<th><spring:message code="comCopBbs.boardMasterVO.detail.bbsIntrcn" /></th>
 			<td colspan="5" class="cnt">
-				<c:out value="${fn:replace(result.bbsIntrcn , crlf , '<br/>')}" escapeXml="false" />
+				<span style="white-space:pre-line"><c:out value="${result.bbsIntrcn}"/></span>
 			</td>
 		</tr>
 		
@@ -100,7 +101,8 @@
 			<tr>
 				<th><spring:message code="comCopBbs.boardMasterVO.detail.bbsAdres" /></th>
 				<td colspan="5" class="cnt">
-				<a href="<c:url value='/cop/bbs/selectArticleList.do?bbsId=${result.bbsId}' />">/cop/bbs/selectArticleList.do?bbsId=${result.bbsId }</a>	
+				<%-- 전체 목록에서 들어왔다는 표시(listAll)를 이어 넘겨, 거부 안내 화면의 [이전 페이지]로 돌아와도 [목록]이 전체 목록으로 가게 한다 --%>
+				<a href="<c:url value='/cop/bbs/selectArticleList.do?bbsId=${result.bbsId}' /><c:if test='${param.listAll == "Y"}'>&amp;listAll=Y</c:if>">/cop/bbs/selectArticleList.do?bbsId=${result.bbsId }</a>	
 				</td>
 			</tr>
 		</c:if>
@@ -117,7 +119,7 @@
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input type="submit" class="s_submit" value="<spring:message code="button.update" />" title="<spring:message code="title.update" /> <spring:message code="input.button" />" /><!-- 수정 -->
-		<span class="btn_s"><a href="<c:url value='/cop/bbs/selectBBSMasterInfs.do' /><c:if test='${result.cmmntyId != null}'>?cmmntyId=${result.cmmntyId}</c:if>"  title="<spring:message code="title.list" /> <spring:message code="input.button" />"><spring:message code="button.list" /></a></span><!-- 목록 -->
+		<span class="btn_s"><a href="<c:choose><c:when test='${param.listAll == "Y"}'><c:url value='/cop/bbs/selectBBSMasterInfs.do'/></c:when><c:when test='${not empty result.blogId}'><c:url value='/cop/bbs/selectBlogListManager.do'><c:param name='blogId' value='${result.blogId}'/></c:url></c:when><c:when test='${not empty result.cmmntyId}'><c:url value='/cop/bbs/selectBBSMasterInfs.do'><c:param name='cmmntyId' value='${result.cmmntyId}'/></c:url></c:when><c:otherwise><c:url value='/cop/bbs/selectBBSMasterInfs.do'/></c:otherwise></c:choose>"  title="<spring:message code="title.list" /> <spring:message code="input.button" />"><spring:message code="button.list" /></a></span><!-- 목록 -->
 	</div><div style="clear:both;"></div>
 	
 </div>
@@ -125,6 +127,8 @@
 <input name="cmmntyId" type="hidden" value="<c:out value="${result.cmmntyId}" />">
 <input name="bbsId" type="hidden" value="<c:out value="${result.bbsId}" />">
 <input name="cmd" type="hidden" value="">
+<%-- 게시판관리 메뉴의 전체 목록에서 들어왔으면 [목록]·저장·삭제 뒤에도 전체 목록으로 돌아간다 --%>
+<input name="listAll" type="hidden" value="<c:out value='${param.listAll == "Y" ? "Y" : ""}'/>">
 </form>
 
 </body>

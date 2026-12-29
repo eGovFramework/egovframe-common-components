@@ -2,6 +2,7 @@ package egovframework.com.cop.smt.djm.service;
 
 import java.io.Serializable;
 
+
 /**
  * 개요
  * - 부서업무에 대한 model 클래스를 정의한다.

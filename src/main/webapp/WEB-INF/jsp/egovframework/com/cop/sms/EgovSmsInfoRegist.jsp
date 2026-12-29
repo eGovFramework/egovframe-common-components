@@ -21,7 +21,7 @@
  *  @version 1.0 
  *  @see
  *  
- *  Copyright (C) 2009 by MOPAS  All right reserved.
+ *  Copyright (C) 2009 by MOPAS  All rights reserved.
  */
 %>
 <!DOCTYPE html>
@@ -33,7 +33,6 @@
 <link href="<c:url value="/css/egovframework/com/button.css"/>" rel="stylesheet" type="text/css">
 <script type="text/javascript" src="<c:url value="/validator.do"/>"></script>
 <validator:javascript formName="sms" staticJavascript="false" xhtml="true" cdata="false"/>
-
 <c:choose>
 <c:when test="${not empty msg}">
 <script type="text/javascript">
@@ -51,15 +50,16 @@ function loading() {
 </c:otherwise>
 </c:choose>
 
-<script type="text/javascript">	
+<script type="text/javascript">
 	function fn_egov_regist_sms() {
 		if (!validateSms(document.sms)){
 			return;
 		}
 
 		var checked = false;
-		for (var i = 0; i < document.sms.recptnTelno.length; i++) {
-			if (document.sms.recptnTelno[i].value != '') {
+		for (var i = 0; i < 5; i++) {
+			var telno = document.getElementById('recptnTelno' + i).value;
+			if (telno != null && telno.trim() != '') {
 				checked = true;
 				break;
 			}
@@ -67,15 +67,15 @@ function loading() {
 
 		if (!checked) {
 			alert('<spring:message code="cop.sms.recptnTelno.msg" />');
-			document.sms.recptnTelno[0].focus();
+			document.getElementById('recptnTelno0').focus();
 			return;
 		}
-		
+
 		if (confirm('<spring:message code="common.regist.msg" />')) {
 			form = document.sms;
 			form.action = "<c:url value='/cop/sms/insertSms.do'/>";
-			
-			form.submit();					
+
+			form.submit();
 		}
 	}
 	
@@ -91,7 +91,7 @@ function loading() {
 
 <noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript><!-- 자바스크립트를 지원하지 않는 브라우저에서는 일부 기능을 사용하실 수 없습니다. -->
 
-<form:form modelAttribute="sms" name="sms" method="post" action="${pageContext.request.contextPath}/cop/sms/insertSms.do' />">
+<form:form modelAttribute="sms" name="sms" method="post" action="${pageContext.request.contextPath}/cop/sms/insertSms.do">
 
 <input name="pageIndex" type="hidden" value="<c:out value='${searchVO.pageIndex}'/>">
 
@@ -122,10 +122,11 @@ function loading() {
 		<tr>
 			<th><spring:message code="cop.sms.recptnTelno" /> <span class="pilsu">*</span></th>
 			<td class="left">
-			    1 : <form:input id="recptnTelno" path="recptnTelno" maxlength="14" cssStyle="width:100px; margin-bottom:2px"/><br>
-	   	  		<c:forEach begin="2" end="5" step="1" var="index">
-	   	  		<c:out value='${index}'/> : <form:input id="recptnTelno${index-1}" path="recptnTelno" maxlength="14" cssStyle="width:100px; margin-bottom:2px" /><br>
-	   	  		</c:forEach>
+			    1 : <form:input id="recptnTelno0" path="recptnTelno" maxlength="14" cssStyle="width:100px; margin-bottom:2px"/><br>
+			    2 : <form:input id="recptnTelno1" path="recptnTelno" maxlength="14" cssStyle="width:100px; margin-bottom:2px"/><br>
+			    3 : <form:input id="recptnTelno2" path="recptnTelno" maxlength="14" cssStyle="width:100px; margin-bottom:2px"/><br>
+			    4 : <form:input id="recptnTelno3" path="recptnTelno" maxlength="14" cssStyle="width:100px; margin-bottom:2px"/><br>
+			    5 : <form:input id="recptnTelno4" path="recptnTelno" maxlength="14" cssStyle="width:100px; margin-bottom:2px"/><br>
 	   	  		<br /><form:errors path="recptnTelno" />
 			</td>
 		</tr>
@@ -134,7 +135,7 @@ function loading() {
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input class="s_submit" type="submit" value='<spring:message code="cop.sms.send" />' onclick="fn_egov_regist_sms(); return false;" />
-		<span class="btn_s"><a href="<c:url value='/cop/sms/selectSmsList.do'/>?pageIndex=<c:out value='${searchVO.pageIndex}'/>" onclick="fn_egov_select_sms(); return false;"><spring:message code="button.list" /></a></span>
+		<span class="btn_s"><a href="javascript:void(0);" onclick="fn_egov_select_sms(); return false;"><spring:message code="button.list" /></a></span>
 	</div>
 	<div style="clear:both;"></div>
 </div>

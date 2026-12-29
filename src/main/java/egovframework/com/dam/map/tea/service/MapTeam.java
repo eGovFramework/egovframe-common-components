@@ -1,5 +1,6 @@
 package egovframework.com.dam.map.tea.service;
 
+
 /**
  * 개요
  * - 지식맵(조직별)에 대한 model 클래스를 정의한다.
@@ -17,7 +18,7 @@ public class MapTeam {
 	 */
 	private String orgnztId;
 	/**
-	 * 조직분류
+	 * 조직명
 	 */
 	private String orgnztNm;
 	/**

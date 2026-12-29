@@ -2,11 +2,11 @@ package egovframework.com.cop.smt.sam.service.impl;
 
 import java.util.List;
 
-import egovframework.com.cmm.ComDefaultVO;
-import egovframework.com.cmm.service.impl.EgovComAbstractDAO;
-
 import org.egovframe.rte.psl.dataaccess.util.EgovMap;
 import org.springframework.stereotype.Repository;
+
+import egovframework.com.cmm.ComOwnerScopeVO;
+import egovframework.com.cmm.service.impl.EgovComAbstractDAO;
 /**
  * 전체일정을 처리하는 Dao Class 구현
  * @author 공통서비스 장동한
@@ -31,9 +31,8 @@ public class AllSchdulManageDao extends EgovComAbstractDAO {
 	 * 전체일정 목록을 조회한다. 
 	 * @param searchVO - 조회할 정보가 담긴 VO
 	 * @return List
-	 * @throws Exception
 	 */
-	public List<EgovMap> selectAllSchdulManageeList(ComDefaultVO searchVO) throws Exception{
+	public List<EgovMap> selectAllSchdulManageeList(ComOwnerScopeVO searchVO) {
 		return selectList("AllSchdulManage.selectIndvdlSchdulManage", searchVO);
 	}
 	
@@ -42,9 +41,8 @@ public class AllSchdulManageDao extends EgovComAbstractDAO {
 	 * 전체일정를(을) 목록 전체 건수를(을) 조회한다.
 	 * @param searchVO - 조회할 정보가 담긴 VO
 	 * @return int
-	 * @throws Exception
 	 */
-	public int selectAllSchdulManageListCnt(ComDefaultVO searchVO) throws Exception{
+	public int selectAllSchdulManageListCnt(ComOwnerScopeVO searchVO) {
 		return (Integer)selectOne("AllSchdulManage.selectIndvdlSchdulManageCnt", searchVO);
 	}
 }

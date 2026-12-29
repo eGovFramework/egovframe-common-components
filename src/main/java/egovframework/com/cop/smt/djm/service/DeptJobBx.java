@@ -2,6 +2,8 @@ package egovframework.com.cop.smt.djm.service;
 
 import java.io.Serializable;
 
+
+
 /**
  * 개요
  * - 부서업무함에 대한 model 클래스를 정의한다.
@@ -32,7 +34,7 @@ public class DeptJobBx implements Serializable{
 	/** 부서명 */
 	private String deptNm;
 	/** 표시순서 */
-	private int indictOrdr;
+	private Integer indictOrdr;
 	/** 최초등록자 ID */
 	private String frstRegisterId = "";
 	/** 최초등록시점 */
@@ -68,10 +70,10 @@ public class DeptJobBx implements Serializable{
 	public void setDeptNm(String deptNm) {
 		this.deptNm = deptNm;
 	}
-	public int getIndictOrdr() {
+	public Integer getIndictOrdr() {
 		return indictOrdr;
 	}
-	public void setIndictOrdr(int indictOrdr) {
+	public void setIndictOrdr(Integer indictOrdr) {
 		this.indictOrdr = indictOrdr;
 	}
 	public String getFrstRegisterId() {

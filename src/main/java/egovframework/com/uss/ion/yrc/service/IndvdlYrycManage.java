@@ -1,5 +1,6 @@
 package egovframework.com.uss.ion.yrc.service;
 
+
 import egovframework.com.cmm.ComDefaultVO;
 
 /**
@@ -35,17 +36,18 @@ public class IndvdlYrycManage extends ComDefaultVO {
 	/**
 	*  발생연차개수
 	*/
-	private double occrncYrycCo;
+	private Double occrncYrycCo;
 
 	/**
 	*  사용연차개수
 	*/
-	private double useYrycCo;
+	private Double useYrycCo;
 
 	/**
 	*  잔여연차개수
 	*/
-	private double remndrYrycCo;
+	private Double remndrYrycCo;
+
 
 	/**
 	*  최초등록자ID
@@ -104,7 +106,7 @@ public class IndvdlYrycManage extends ComDefaultVO {
 	}
 
 	/**
-	 * @param mberId the mberNm to set
+	 * @param mberNm the mberNm to set
 	 */
 	public void setMberNm(String mberNm) {
 		this.mberNm = mberNm;
@@ -169,42 +171,42 @@ public class IndvdlYrycManage extends ComDefaultVO {
 	/**
 	 * @return the occrncYrycCo
 	 */
-	public double getOccrncYrycCo() {
+	public Double getOccrncYrycCo() {
 		return occrncYrycCo;
 	}
 
 	/**
 	 * @param occrncYrycCo the occrncYrycCo to set
 	 */
-	public void setOccrncYrycCo(double occrncYrycCo) {
+	public void setOccrncYrycCo(Double occrncYrycCo) {
 		this.occrncYrycCo = occrncYrycCo;
 	}
 
 	/**
 	 * @return the useYrycCo
 	 */
-	public double getUseYrycCo() {
+	public Double getUseYrycCo() {
 		return useYrycCo;
 	}
 
 	/**
 	 * @param useYrycCo the useYrycCo to set
 	 */
-	public void setUseYrycCo(double useYrycCo) {
+	public void setUseYrycCo(Double useYrycCo) {
 		this.useYrycCo = useYrycCo;
 	}
 
 	/**
 	 * @return the remndrYrycCo
 	 */
-	public double getRemndrYrycCo() {
+	public Double getRemndrYrycCo() {
 		return remndrYrycCo;
 	}
 
 	/**
 	 * @param remndrYrycCo the remndrYrycCo to set
 	 */
-	public void setRemndrYrycCo(double remndrYrycCo) {
+	public void setRemndrYrycCo(Double remndrYrycCo) {
 		this.remndrYrycCo = remndrYrycCo;
 	}
 

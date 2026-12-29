@@ -1,5 +1,6 @@
 package egovframework.com.cop.ems.service;
 
+
 /**
  * 발송메일 모델 클래스
  * @author 공통서비스 개발팀 박지욱

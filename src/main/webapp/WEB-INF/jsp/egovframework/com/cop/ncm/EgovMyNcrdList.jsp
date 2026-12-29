@@ -3,6 +3,7 @@
 <%@ taglib prefix="ui" uri="http://egovframework.gov/ctl/ui"%>
 <%@ taglib uri="http://java.sun.com/jsp/jstl/functions" prefix="fn" %>
 <%@ taglib prefix="spring" uri="http://www.springframework.org/tags"%>
+<%@ taglib prefix="form" uri="http://www.springframework.org/tags/form" %>
 <%
  /**
   * @Class Name : EgovMyNcrdList.jsp
@@ -11,8 +12,9 @@
   * @
   * @  수정일      수정자            수정내용
   * @ -------        --------    ---------------------------
-  * @ 2009.03.30   이삼섭          최초 생성
-  * @ 2018.09.13   최두영          다국어처리
+  * @ 2009.03.30   이삼섭			최초 생성
+  * @ 2018.09.13   최두영			다국어처리
+  * @ 2024.10.29   권태성			pageIndex 파라미터 추가
   *
   *  @author 공통서비스 개발팀 이삼섭
   *  @since 2009.03.30
@@ -54,7 +56,8 @@
 </script>
 </head>
 <body>
-<form name="frm" method="post" action="<c:url value='/cop/ncm/selectMyNcrdUseInf.do'/>">
+<form:form name="frm" modelAttribute="searchVO" method="post" action="${pageContext.request.contextPath}/cop/ncm/selectMyNcrdUseInf.do">
+<input type="hidden" name="pageIndex" value="${searchVO.pageIndex}" />
 <input type="hidden" name="ncrdId" />
 
 <div class="board">
@@ -100,7 +103,7 @@
 				<td>
 					<c:choose>
 			    		<c:when test="${result.frstRegisterId == uniqId}">
-							<a href="<c:url value='/cop/ncm/selectNcrdInf.do?ncrdId='/><c:out value='${result.ncrdId}'/>">
+							<a href="<c:url value='/cop/ncm/selectNcrdInf.do?ncrdId='/><c:out value='${result.ncrdId}'/>" onclick="fn_egov_update_ncrdInf('<c:out value='${result.ncrdId}'/>'); return false;">
 							<c:out value="${result.ncrdNm}"/></a>
 			    		</c:when>
 			    		<c:otherwise>
@@ -131,6 +134,6 @@
 
 </div>
 
-</form>
+</form:form>
 </body>
 </html>

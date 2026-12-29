@@ -7,7 +7,8 @@
   * @
   * @  수정일             수정자                   수정내용
   * @ -------    --------    ---------------------------
-  * @ 2009.04.01   이중호              최초 생성
+  * @ 2009.04.01   이중호			최초 생성
+  * @ 2024.10.29   권태성			수정 페이지 신규 경로로 변경
   *
   *  @author 공통서비스팀
   *  @since 2009.04.01
@@ -47,7 +48,7 @@ function fnList(){
  ******************************************************** */
 function fnModify(){
 	var varForm				       = document.getElementById("Form");
-	varForm.action                 = "<c:url value='/sym/ccm/adc/EgovCcmAdministCodeModify.do'/>";
+	varForm.action                 = "<c:url value='/sym/ccm/adc/EgovCcmAdministCodeModifyView.do'/>";
 	varForm.administZoneSe.value   = "${result.administZoneSe}";
 	varForm.administZoneCode.value = "${result.administZoneCode}";
 	varForm.submit();
@@ -97,13 +98,13 @@ function fnDelete(){
 			</td>
 		</tr>
 		<tr>
-			<th><spring:message code="comSymCcmAdc.ccmAdministCode.administName" /> <span class="pilsu">*</span></th> <!-- 행정구역명 -->
+			<th><spring:message code="comSymCcmAdc.ccmAdministCode.administName" /></th> <!-- 행정구역명 -->
 			<td class="left">
 			    ${result.administZoneNm}
 			</td>
 		</tr>
 		<tr>
-			<th><spring:message code="comSymCcmAdc.ccmAdministCode.createDate" /> <span class="pilsu">*</span></th> <!-- 생성일자 -->
+			<th><spring:message code="comSymCcmAdc.ccmAdministCode.createDate" /></th> <!-- 생성일자 -->
 			<td class="left">
 			    <c:out value='${fn:substring(result.creatDe, 0,4)}'/>-<c:out value='${fn:substring(result.creatDe, 4,6)}'/>-<c:out value='${fn:substring(result.creatDe, 6,8)}'/>
 			</td>
@@ -142,7 +143,8 @@ function fnDelete(){
 
 
 
-<form name="Form" id="Form" method="post" action="<c:url value='/sym/ccm/adc/EgovCcmAdministCodeModify.do'/>">
+<form name="Form" id="Form" method="post" action="${pageContext.request.contextPath}/sym/ccm/adc/EgovCcmAdministCodeModify.do">
+	<c:if test="${not empty _csrf}"><input type="hidden" name="${_csrf.parameterName}" value="${_csrf.token}"/></c:if>
 	<input type=hidden name="administZoneSe">
 	<input type=hidden name="administZoneCode">
 	<input type="submit" id="invisible" class="invisible"/>

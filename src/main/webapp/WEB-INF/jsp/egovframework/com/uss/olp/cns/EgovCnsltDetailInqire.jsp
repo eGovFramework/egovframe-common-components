@@ -8,6 +8,7 @@
   * @ -------    --------    ---------------------------
   * @ 2009.02.01   박정규              최초 생성
   *   2016.06.18   장동한              표준프레임워크 v3.6 개선
+  *   2024.10.29   권태성              목록 버튼 onclick 이벤트 수정
   *
   *  @author 공통서비스팀
   *  @since 2009.02.01
@@ -36,10 +37,10 @@
 /* ********************************************************
  * 목록 으로 가기
  ******************************************************** */
-function fn_egov_inqire_cnsltlist() {
+function fn_egov_search_list() {
 
-	document.CnsltManageForm.action = "<c:url value='/uss/olp/cns/CnsltListInqire.do'/>";
-	document.CnsltManageForm.submit();
+	document.formList.action = "<c:url value='/uss/olp/cns/CnsltListInqire.do'/>";
+	document.formList.submit();
 
 }
 
@@ -201,7 +202,7 @@ function fn_egov_passwordConfirm(){
 			<th>${title} <span class="pilsu">*</span></th>
 			<td class="nopd">
 				<textarea name="cnsltCn" cols="300" rows="15" style="height:100px;" readonly title="${title}"><c:out value="${result.cnsltCn}"/></textarea>
- 				<%--c:out value="${fn:replace(result.cnsltCn , crlf , '<br/>')}" escapeXml="false" --%>
+ 				<%--c:out value="${fn:replace(result.cnsltCn , crlf , '<br/>')}" --%>
 			</td>
 		</tr>
 		<!-- 파일첨부 -->
@@ -274,21 +275,24 @@ function fn_egov_passwordConfirm(){
 	<!-- 하단 버튼 -->
 	<div class="btn">
 	
-		<form name="CnsltManageForm" action="<c:url value='/uss/olp/cns/CnsltPasswordConfirm.do'/>" method="post" onsubmit="fn_egov_updt_cnsltdtls('<c:out value="${result.cnsltId}"/>'); return false;" style="float:left;">
+		<form name="CnsltManageForm" action="${pageContext.request.contextPath}/uss/olp/cns/CnsltPasswordConfirm.do" method="post" onsubmit="fn_egov_updt_cnsltdtls('<c:out value="${result.cnsltId}"/>'); return false;" style="float:left;">
+		<c:if test="${not empty _csrf}"><input type="hidden" name="${_csrf.parameterName}" value="${_csrf.token}"/></c:if>
 		<input type="submit" class="s_submit" value="<spring:message code="button.update" />" title="<spring:message code="title.update" /> <spring:message code="input.button" />" />
 		<input name="cnsltId" type="hidden" value="">
 		<input name="writngPassword" 	type="hidden" value="">
 		<input name="passwordConfirmAt" type="hidden" value="">
 		</form>
 		
-		<form name="formDelete" action="<c:url value='/uss/olp/cns/CnsltDtlsDelete.do'/>" method="post" style="float:left; margin:0 0 0 3px;">
+		<form name="formDelete" method="post" style="float:left; margin:0 0 0 3px;">
+			<c:if test="${not empty _csrf}"><input type="hidden" name="${_csrf.parameterName}" value="${_csrf.token}"/></c:if>
 			<input type="submit" class="s_submit" value="<spring:message code="button.delete" />" onclick="fn_egov_delete_cnsltdtls('<c:out value="${result.cnsltId}"/>'); return false;">
 			<input name="cnsltId" type="hidden" value="${result.cnsltId}">
 			<input name="cmd" type="hidden" value="<c:out value='del'/>"/>
 		</form>
 
-		<form name="formList" action="<c:url value='/uss/olp/cns/CnsltListInqire.do'/>" method="post" style="float:left; margin:0 0 0 3px;">
-		  <input type="submit" class="s_submit" value="<spring:message code="button.list" />" onclick="fn_egov_search_OnlinePollManage(); return false;">
+		<form name="formList" method="post" style="float:left; margin:0 0 0 3px;">
+		  <c:if test="${not empty _csrf}"><input type="hidden" name="${_csrf.parameterName}" value="${_csrf.token}"/></c:if>
+		  <input type="submit" class="s_submit" value="<spring:message code="button.list" />" onclick="fn_egov_search_list(); return false;">
 		</form>
 		
 	</div><div style="clear:both;"></div>

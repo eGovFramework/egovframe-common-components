@@ -15,7 +15,7 @@
 	</resultMap>
 	
 	<!-- 발송메일 내역조회 -->
-	<select id="selectSndngMailList_D" parameterType="comDefaultVO" resultMap="sndngMail">
+	<select id="selectSndngMailList_D" parameterType="egovframework.com.cop.ems.service.SndngMailSearchVO" resultMap="sndngMail">
 		
 		SELECT dtls.mssageId
 		     , dtls.sndngResultCode
@@ -38,6 +38,11 @@
 				     , atch_file_id AS atchFileId
 				  FROM COMTHEMAILDSPTCHMANAGE
 				 WHERE 1=1
+
+				<!-- 2026.12.10 KISA 보안취약점 조치 - 관리자가 아니면 본인이 보낸 메일만 조회한다 -->
+				<if test="!adminSearch">AND
+					sndr = #{dsptchPerson,jdbcType=VARCHAR}
+				</if>
 				
 				<if test="searchCondition == 1">AND
 					sj LIKE CONCAT('%', #{searchKeyword}, '%')
@@ -55,11 +60,16 @@
 	</select>
 
 	<!-- 발송메일 내역 총건수 조회 -->
-	<select id="selectSndngMailListTotCnt_S" parameterType="comDefaultVO" resultType="int">
+	<select id="selectSndngMailListTotCnt_S" parameterType="egovframework.com.cop.ems.service.SndngMailSearchVO" resultType="int">
 		
 		SELECT COUNT(*) AS totcnt
 		  FROM COMTHEMAILDSPTCHMANAGE
 		 WHERE 1=1
+
+				<!-- 2026.12.10 KISA 보안취약점 조치 - 관리자가 아니면 본인이 보낸 메일만 조회한다 -->
+				<if test="!adminSearch">AND
+					sndr = #{dsptchPerson,jdbcType=VARCHAR}
+				</if>
 		
 		<if test="searchCondition == 1">AND
 			sj LIKE CONCAT('%', #{searchKeyword}, '%')

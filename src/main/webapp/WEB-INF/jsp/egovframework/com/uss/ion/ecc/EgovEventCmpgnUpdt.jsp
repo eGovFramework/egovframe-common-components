@@ -30,9 +30,9 @@
 <link type="text/css" rel="stylesheet" href="<c:url value='/css/egovframework/com/com.css' />">
 <link type="text/css" rel="stylesheet" href="<c:url value='/css/egovframework/com/cmm/jqueryui.css' />">
 <script type="text/javascript" src="<c:url value="/validator.do"/>"></script>
+<validator:javascript formName="eventCmpgnVO" staticJavascript="false"	xhtml="true" cdata="false" />
 <script src="<c:url value='/js/egovframework/com/cmm/jquery.js' />"></script>
 <script src="<c:url value='/js/egovframework/com/cmm/jqueryui.js' />"></script>
-<validator:javascript formName="eventCmpgnVO" staticJavascript="false"	xhtml="true" cdata="false" />
 <script type="text/javascript">
 
 $(function() {
@@ -83,42 +83,33 @@ $(function() {
 });
 
 /* ********************************************************
- * 초기화
- ******************************************************** */
-function fn_egov_init() {
-	// 첫 입력란에 포커스..
-	document.getElementById("eventCmpgnVO").eventCn.focus();
-}
-/* ********************************************************
  * 저장처리화면
  ******************************************************** */
 function fn_egov_updt_event(form) {
-	
 	if (!validateEventCmpgnVO(form)) {
 		return false;
-	} else {
-		if (confirm("<spring:message code="common.update.msg" />")) {
-			form.submit();
-		}
+	}
+	if (confirm("<spring:message code="common.update.msg" />")) {
+		form.submit();
 	}
 }
 /* ********************************************************
  * 목록 으로 가기
  ******************************************************** */
 function fn_egov_inqire_eventlist() {
-	eventCmpgnVO.action = "<c:url value='/uss/ion/ecc/selectEventCmpgnList.do'/>";
-	eventCmpgnVO.submit();
+	var form = document.getElementById("eventCmpgnVO") || document.forms["eventCmpgnVO"] || document.forms[0];
+	form.action = "<c:url value='/uss/ion/ecc/selectEventCmpgnList.do'/>";
+	form.submit();
 }
-
 </script>
 </head>
-<body onLoad="fn_egov_init(); ">
+<body>
 
 <!-- javascript warning tag  -->
 <noscript class="noScriptTitle">	<spring:message code="common.noScriptTitle.msg" />	</noscript>
 
 <!-- 상단타이틀 -->
-<form:form modelAttribute="eventCmpgnVO" action="${pageContext.request.contextPath}/uss/ion/ecc/updateEventCmpgn.do" method="post" onSubmit="fn_egov_updt_event(document.forms[0]); return false;" >
+<form:form id="eventCmpgnVO" modelAttribute="eventCmpgnVO" action="${pageContext.request.contextPath}/uss/ion/ecc/updateEventCmpgn.do" method="post" onSubmit="fn_egov_updt_event(document.forms[0]); return false;" >
 	<div class="wTableFrm">
 	<h2>${pageTitle} <spring:message code="title.update" /></h2>
 
@@ -161,7 +152,7 @@ function fn_egov_inqire_eventlist() {
 		<tr>
 			<th><label for="eventSvcBeginDe">${title} <span class="pilsu">*</span></label></th>
 			<td class="left" colspan="3">
-				<form:input path="eventSvcBeginDe" title="${title} ${inputTxt}" size="70" maxlength="70" style="width:70px;"/>
+				<form:input path="eventSvcBeginDe" title="${title} ${inputTxt}" maxlength="10" readonly="true" style="width:70px;"/>
 				<div><form:errors path="eventSvcBeginDe" cssClass="error" /></div>       
 			</td>
 		</tr>
@@ -171,8 +162,9 @@ function fn_egov_inqire_eventlist() {
 		<tr>
 			<th><label for="eventSvcEndDe">${title} <span class="pilsu">*</span></label></th>
 			<td class="left" colspan="3">
-				<form:input path="eventSvcEndDe" title="${title} ${inputTxt}" size="70" maxlength="70" style="width:70px;"/>
-				<div><form:errors path="eventSvcEndDe" cssClass="error" /></div>       
+				<form:input path="eventSvcEndDe" title="${title} ${inputTxt}" maxlength="10" readonly="true" style="width:70px;"/>
+				<div><form:errors path="eventSvcEndDe" cssClass="error" /></div>
+				<div></div>
 			</td>
 		</tr>
 		
@@ -225,7 +217,7 @@ function fn_egov_inqire_eventlist() {
 		<tr>
 			<th><label for="eventConfmDe">${title} <span class="pilsu">*</span></label></th>
 			<td class="left" colspan="3">
-				<form:input path="eventConfmDe" title="${title} ${inputTxt}" size="70" maxlength="70" style="width:70px;"/>
+				<form:input path="eventConfmDe" title="${title} ${inputTxt}" maxlength="10" readonly="true" style="width:70px;"/>
 				<div><form:errors path="eventConfmDe" cssClass="error" /></div>       
 			</td>
 		</tr>
@@ -241,7 +233,7 @@ function fn_egov_inqire_eventlist() {
 
 	</div>
 
-	<input name="pageIndex" type="hidden" value="<c:out value='${searchVO.pageIndex}'/>" />
+	<input name="pageIndex" type="hidden" value="<c:out value='${eventCmpgnVO.pageIndex}'/>" />
 	<input name="eventId" type="hidden" value="${eventCmpgnVO.eventId}">
 </form:form>
 

@@ -1,5 +1,6 @@
 package egovframework.com.sym.mnu.mpm.service;
 
+
 /**
  * 메뉴관리, 메뉴 생성을 위한 모델 클래스를 정의한다.
  * @author 공통서비스 개발팀 이 용

@@ -27,21 +27,18 @@
 <title>${pageTitle} <spring:message code="title.create" /></title>
 <meta http-equiv="content-type" content="text/html; charset=utf-8">
 <link type="text/css" rel="stylesheet" href="<c:url value='/css/egovframework/com/com.css' />">
-<%-- <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/fms/EgovMultiFile.js'/>" ></script> --%>
 <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/fms/EgovMultiFiles.js'/>" ></script>
+<script type="text/javascript" src="<c:url value='/validator.do'/>"></script>
+<validator:javascript formName="qustnrManageVO" staticJavascript="false" xhtml="true" cdata="false"/>
 <link type="text/css" rel="stylesheet" href="<c:url value='/css/egovframework/com/cmm/jqueryui.css' />">
 <script src="<c:url value='/js/egovframework/com/cmm/jquery.js' />"></script>
 <script src="<c:url value='/js/egovframework/com/cmm/jqueryui.js' />"></script>
-<script type="text/javascript" src="<c:url value='/validator.do'/>"></script>
-<validator:javascript formName="qustnrManageVO" staticJavascript="false" xhtml="true" cdata="false"/>
 <script type="text/javaScript" language="javascript">
 /* ********************************************************
  * 초기화
  ******************************************************** */
 function fn_egov_init_QustnrManage(){
 
-	//document.getElementById("qestnrBeginDe").value = "2008-01-01";
-	//document.getElementById("qestnrEndDe").value = "2008-01-30";
 	
 	$("#qestnrBeginDe").datepicker(  
 	        {dateFormat:'yy-mm-dd'

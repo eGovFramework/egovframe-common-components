@@ -1,20 +1,21 @@
 package egovframework.com.cop.com.web;
 
+import java.util.List;
 import java.util.Map;
-
-import egovframework.com.cop.com.service.EgovUserInfManageService;
-import egovframework.com.cop.com.service.UserInfVO;
 
 import org.egovframe.rte.fdl.property.EgovPropertyService;
 import org.egovframe.rte.ptl.mvc.tags.ui.pagination.PaginationInfo;
-
-import javax.annotation.Resource;
-
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.ModelMap;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+
+import egovframework.com.cmm.LoginVO;
+import egovframework.com.cmm.util.EgovAuthorizationHelper;
+import egovframework.com.cop.com.service.EgovUserInfManageService;
+import egovframework.com.cop.com.service.UserInfVO;
+import javax.annotation.Resource;
 
 /**
  * 협업기능에서 활용하는 사용자 정보 조회용 컨트롤러 클래스
@@ -49,17 +50,25 @@ public class EgovCopUserInfController {
 	 * @param sessionVO
 	 * @param model
 	 * @return
-	 * @throws Exception
 	 */
 	@RequestMapping("/cop/com/selectUserList.do")
-	public String selectUserList(@ModelAttribute("searchVO") UserInfVO userVO, @RequestParam Map<String, Object> commandMap, ModelMap model) throws Exception {
+	public String selectUserList(@ModelAttribute("searchVO") UserInfVO userVO, @RequestParam Map<String, Object> commandMap, ModelMap model) {
+		// KISA 보안취약점 조치(KVE-2026-3619) - 로그인 확인, 조회 범위는 요청 값이 아닌 로그인 정보로 정한다.
+		// 관리자(ROLE_ADMIN)는 전체, 그 외는 본인과 같은 부서 사용자만 조회하고 주소·우편번호·이메일은 내려주지 않는다.
+		LoginVO loginVO = EgovAuthorizationHelper.assertLoginUser();
+		boolean admin = EgovAuthorizationHelper.isAdmin();
+		String orgnztId = loginVO.getOrgnztId();
+		userVO.setAdminAt(admin ? "Y" : "N");
+		userVO.setScopeUniqId(loginVO.getUniqId());
+		userVO.setScopeOrgnztId(orgnztId == null || orgnztId.trim().isEmpty() ? null : orgnztId);
+
 		String popFlag = (String) commandMap.get("PopFlag");
 		String returnUrl = "egovframework/com/cop/com/EgovUserList";
-		
+
 		if ("Y".equals(popFlag)) {
 			returnUrl = "egovframework/com/cop/com/EgovUserListPop";
 		}
-		
+
 		userVO.setPageUnit(propertyService.getInt("pageUnit"));
 		userVO.setPageSize(propertyService.getInt("pageSize"));
 
@@ -75,6 +84,16 @@ public class EgovCopUserInfController {
 
 		Map<String, Object> map = userInfService.selectUserList(userVO);
 		int totCnt = Integer.parseInt((String) map.get("resultCnt"));
+
+		if (!admin && map.get("resultList") instanceof List) {
+			for (Object row : (List<?>) map.get("resultList")) {
+				if (row instanceof UserInfVO) {
+					((UserInfVO) row).setUserZip("");
+					((UserInfVO) row).setUserAdres("");
+					((UserInfVO) row).setUserEmail("");
+				}
+			}
+		}
 
 		paginationInfo.setTotalRecordCount(totCnt);
 

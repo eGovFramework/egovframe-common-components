@@ -1,5 +1,6 @@
 package egovframework.com.dam.app.service;
 
+
 /**
  * 개요
  * - 지식정보평가에 대한 model 클래스를 정의한다.

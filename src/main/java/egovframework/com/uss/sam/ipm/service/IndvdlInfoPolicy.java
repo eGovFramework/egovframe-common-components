@@ -2,6 +2,7 @@ package egovframework.com.uss.sam.ipm.service;
 
 import java.io.Serializable;
 
+
 /**
  * 개인정보보호정책 VO Class 구현
  * 

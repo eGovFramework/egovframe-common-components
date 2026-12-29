@@ -15,7 +15,7 @@
  *  @version 1.0
  *  @see
  *  
- *  Copyright (C) 2014 by MOPAS  All right reserved.
+ *  Copyright (C) 2014 by MOPAS  All rights reserved.
  */
 %>
 
@@ -36,6 +36,8 @@
     <script type="text/javascript" src="<c:url value="/validator.do"/>"></script>
     <validator:javascript formName="indvdlYrycManage" staticJavascript="false" xhtml="true" cdata="false"/>
     <script type="text/javaScript" language="javascript">
+        var diffValueMessage = "<spring:message code='comUssIonYrc.indvdlYrycRegist.diffValue' />";
+        
         function fnIndvdYrycMangeList() {
         	location.href = "<c:url value='/uss/ion/yrc/EgovIndvdlYrycManageList.do'/>";
         }
@@ -43,20 +45,12 @@
         function fnRegistIndvdYrycMange() {
         	var varForm = document.getElementById("indvdlYrycManage");
 
-        	var occrncYrycCo = varForm.occrncYrycCo.value;
-            var useYrycCo = varForm.useYrycCo.value;
-            var diffValue = occrncYrycCo - useYrycCo;
-        	if(diffValue < 0) {
-        		alert("<spring:message code="comUssIonYrc.indvdlYrycRegist.diffValue" />"); //잔여연차가 음수일 수 없습니다.
-        		return;
-        	}
+        	if(!validateIndvdlYrycManage(varForm, diffValueMessage)){       
+                	return;
+            	}
 
-        	if(!validateIndvdlYrycManage(varForm)){       
-                return;
-            }else{
-            	varForm.action = "<c:url value='/uss/ion/yrc/EgovIndvdlYrycRegist.do'/>";
-            	varForm.submit();
-            }
+        	varForm.action = "<c:url value='/uss/ion/yrc/EgovIndvdlYrycRegist.do'/>";
+           	varForm.submit();
         }
         
         function fnDeleteIndvdYrycMange() {

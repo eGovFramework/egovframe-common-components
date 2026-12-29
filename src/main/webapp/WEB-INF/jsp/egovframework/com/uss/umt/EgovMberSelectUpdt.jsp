@@ -26,6 +26,7 @@
 <%@ taglib prefix="fmt" uri="http://java.sun.com/jsp/jstl/fmt" %>
 <%@ taglib prefix="spring" uri="http://www.springframework.org/tags" %>
 <%@ taglib prefix="form" uri="http://www.springframework.org/tags/form" %>
+<%@ taglib prefix="egovc" uri="/WEB-INF/tlds/egovc.tld" %>
 <%@ taglib prefix="validator" uri="http://www.springmodules.org/tags/commons-validator" %>
 <c:set var="pageTitle"><spring:message code="comUssUmt.userManage.title"/></c:set>
 <!DOCTYPE html>
@@ -56,7 +57,6 @@ function fnPasswordMove(){
 function fnLockIncorrect(){
 	if(confirm("<spring:message code="comUssUmt.common.lockAtConfirm" />")){
 	    document.mberManageVO.action = "<c:url value='/uss/umt/EgovMberLockIncorrect.do'/>";
-	    document.mberManageVO.selectedId.value=document.mberManageVO.uniqId.value;
 	    document.mberManageVO.submit();
 	}
 }
@@ -72,16 +72,7 @@ function fnUpdate(form){
 	}
 }
 
-// 2021.05.30, 정진오, 디지털원패스 연동해지
-function onepassCancel() {
-	if (confirm("디지털원패스 연동해지를 진행하시겠습니까?")) { 
-		document.onepassForm.action = "<c:url value='/uat/uia/onepass/onepassCancel.do'/>";
-		document.onepassForm.submit();
-		return true;
-	} else {
-		return false;
-	}
-}
+<c:if test="${!empty resultMsg}">alert("<spring:message code="${resultMsg}" text="${resultMsg}" javaScriptEscape="true" />");</c:if>
 </script>
 </head>
 <body>
@@ -102,7 +93,7 @@ function onepassCancel() {
 <input type="hidden" name="userTyForPassword" value="<c:out value='${mberManageVO.userTy}'/>" />
 <!-- for validation -->
 <input type="hidden" name="password" id="password" value="ex~Test#$12"/>
-<input type="hidden" name="selectedId" id="selectedId" value=""/>
+<input type="hidden" name="selectedId" id="selectedId" value="<c:out value='${egovc:encryptId(mberManageVO.uniqId)}'/>"/>
 
 <div class="wTableFrm">
 	<h2>${pageTitle} <spring:message code="title.update" /></h2>
@@ -120,22 +111,11 @@ function onepassCancel() {
 		<!-- 일반회원아이디 -->
 		<c:set var="title"><spring:message code="comUssUmt.userManageRegist.id"/></c:set>
 		<tr>
-			<th><label for="mberId">${title}</label> <span class="pilsu">*</span></th>
+			<th>${title} <span class="pilsu">*</span></th>
 			<td class="left">
-				<!-- 2021.05.30, 정진오, 디지털원패스 연동해지 -->
-				<c:choose>
-					<c:when test="${not empty onepassUserkey && not empty onepassIntfToken}">
-						<form:input path="mberId" id="mberId" title="${title} ${inputTxt}" size="20" readonly="true" maxlength="20" style="width:70%"/>
-						<form:errors path="mberId" cssClass="error" />
-						<form:hidden path="uniqId" />
-						<a class="btn02" href="#" onclick="onepassCancel();return false;">디지털원패스 연동해지</a>
-					</c:when>
-					<c:otherwise>
-						<form:input path="mberId" id="mberId" title="${title} ${inputTxt}" size="20" readonly="true" maxlength="20" />
-						<form:errors path="mberId" cssClass="error" />
-						<form:hidden path="uniqId" />
-					</c:otherwise>
-				</c:choose>
+				<%-- KISA 보안취약점 조치(KVE-2026-3789) - 아이디는 수정할 수 없으므로 입력란 대신 텍스트로 표시한다 --%><c:out value="${mberManageVO.mberId}"/><form:hidden path="mberId" id="mberId" />
+				<form:errors path="mberId" cssClass="error" />
+				<form:hidden path="uniqId" />
 			</td>
 		</tr>
 		<!-- 일반회원이름 -->
@@ -143,7 +123,8 @@ function onepassCancel() {
 		<tr>
 			<th><label for="mberNm">${title}</label> <span class="pilsu">*</span></th>
 			<td class="left">
-				<form:input path="mberNm" title="${title} ${inputTxt}" size="50" maxlength="60" />
+				<!-- 등록/가입 화면 및 백엔드 제한(50자)과 일치시킴 (기존 60은 실제 저장 가능 길이와 불일치) -->
+				<form:input path="mberNm" title="${title} ${inputTxt}" size="50" maxlength="50" />
 				<div><form:errors path="mberNm" cssClass="error" /></div> 
 			</td>
 		</tr>
@@ -184,9 +165,9 @@ function onepassCancel() {
 		<tr>
 			<th><label for="areaNo">${title}</label> <span class="pilsu">*</span></th>
 			<td class="left">
-                    <form:input path="areaNo" id="areaNo" title="전화번호" cssClass="txaIpUmt" size="5" maxlength="5" style="width:40px;"/>
-                    - <form:input path="middleTelno" id="middleTelno" cssClass="txaIpUmt" size="5" maxlength="5" style="width:40px;"/>
-                    - <form:input path="endTelno" id="endTelno" cssClass="txaIpUmt" size="5" maxlength="5" style="width:40px;"/>
+                    <form:input path="areaNo" id="areaNo" title="전화번호" cssClass="txaIpUmt" size="5" maxlength="4" style="width:40px;"/>
+                    - <form:input path="middleTelno" id="middleTelno" cssClass="txaIpUmt" size="5" maxlength="4" style="width:40px;"/>
+                    - <form:input path="endTelno" id="endTelno" cssClass="txaIpUmt" size="5" maxlength="4" style="width:40px;"/>
                     <div><form:errors path="areaNo" cssClass="error" /></div>
                     <div><form:errors path="middleTelno" cssClass="error" /></div>
                     <div><form:errors path="endTelno" cssClass="error" /></div>
@@ -288,21 +269,15 @@ function onepassCancel() {
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input type="submit" class="s_submit" value="<spring:message code="button.save" />" title="<spring:message code="button.save" /> <spring:message code="input.button" />" />
-		<button class="btn_s2" onClick="fnDeleteMber('<c:out value='${mberManageVO.userTy}'/>:<c:out value='${mberManageVO.uniqId}'/>'); return false;" title="<spring:message code="button.delete" /> <spring:message code="input.button" />"><spring:message code="button.delete" /></button>
+		<c:if test="${isAdmin}"><button class="btn_s2" onClick="fnDeleteMber('<c:out value='${mberManageVO.userTy}'/>:<c:out value='${mberManageVO.uniqId}'/>'); return false;" title="<spring:message code="button.delete" /> <spring:message code="input.button" />"><spring:message code="button.delete" /></button></c:if>
 		<span class="btn_s"><a href="<c:url value='/uss/umt/EgovMberManage.do' />"  title="<spring:message code="button.list" /> <spring:message code="input.button" />"><spring:message code="button.list" /></a></span>
 		<button class="btn_s2" onClick="fnPasswordMove(); return false;" title="<spring:message code="comUssUmt.userManageModifyBtn.passwordChange" /> <spring:message code="input.button" />"><spring:message code="comUssUmt.userManageModifyBtn.passwordChange" /></button>
-		<button class="btn_s2" onClick="fnLockIncorrect(); return false;" title="<spring:message code="comUssUmt.common.lockAtBtn" /> <spring:message code="input.button" />"><spring:message code="comUssUmt.common.lockAtBtn" /></button>
+		<c:if test="${isAdmin}"><button class="btn_s2" onClick="fnLockIncorrect(); return false;" title="<spring:message code="comUssUmt.common.lockAtBtn" /> <spring:message code="input.button" />"><spring:message code="comUssUmt.common.lockAtBtn" /></button></c:if>
 		<button class="btn_s2" onClick="document.mberManageVO.reset(); return false;" title="<spring:message code="button.reset" /> <spring:message code="input.button" />"><spring:message code="button.reset" /></button>
 	</div><div style="clear:both;"></div>
 </div>
 </form:form>
 <!-- content end -->
-
-<!-- 2021.05.30, 정진오, 디지털원패스 연동해지 -->
-<form id="onepassForm" name="onepassForm" method="post">
-<input type="hidden" name="userKey" id="userKey" value="<c:out value='${onepassUserkey}'/>"/>
-<input type="hidden" name="intfToken" id="intfToken" value="<c:out value='${onepassIntfToken}'/>"/>
-</form>
 
 </body>
 </html>

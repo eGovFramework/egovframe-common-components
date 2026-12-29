@@ -2,6 +2,7 @@ package egovframework.com.cop.smt.mtm.service;
 
 import java.io.Serializable;
 
+
 /**
  * 개요
  * - 메모할일에 대한 model 클래스를 정의한다.

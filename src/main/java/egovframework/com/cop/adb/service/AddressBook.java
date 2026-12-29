@@ -1,6 +1,7 @@
 package egovframework.com.cop.adb.service;
 
 import java.io.Serializable;
+
 /**
  * 주소록 관리를 위한 모델 클래스
  * @author 공통컴포넌트개발팀 윤성록

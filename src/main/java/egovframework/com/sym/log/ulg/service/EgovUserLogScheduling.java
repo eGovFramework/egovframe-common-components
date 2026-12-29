@@ -1,14 +1,13 @@
 package egovframework.com.sym.log.ulg.service;
 
 import org.egovframe.rte.fdl.cmmn.EgovAbstractServiceImpl;
+import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
 
-import org.springframework.stereotype.Service;
-
 /**
  * @Class Name : EgovUserLogScheduling.java
- * @Description : 사용로그 요약을 위한 스케쥴링 클래스
+ * @Description : 사용로그 요약을 위한 스케줄링 클래스
  * @Modification Information
  *
  *    수정일         수정자        수정내용

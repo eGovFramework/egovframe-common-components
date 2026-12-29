@@ -1,5 +1,6 @@
 package egovframework.com.uss.olp.qrm.service;
 
+import egovframework.com.cmm.ComOwnerScopeVO;
 import java.util.List;
 
 import org.egovframe.rte.psl.dataaccess.util.EgovMap;
@@ -29,7 +30,7 @@ public interface EgovQustnrRespondManageService {
 	 * @return List
 	 * @throws Exception
 	 */
-	public List<EgovMap> selectQustnrRespondManageList(ComDefaultVO searchVO) throws Exception;
+	public List<EgovMap> selectQustnrRespondManageList(ComOwnerScopeVO searchVO) throws Exception;
 
     /**
 	 * 응답자정보를(을) 상세조회 한다.
@@ -45,7 +46,7 @@ public interface EgovQustnrRespondManageService {
 	 * @return int
 	 * @throws Exception
 	 */
-	public int selectQustnrRespondManageListCnt(ComDefaultVO searchVO) throws Exception;
+	public int selectQustnrRespondManageListCnt(ComOwnerScopeVO searchVO) throws Exception;
 
     /**
 	 * 응답자정보를(을) 등록한다.

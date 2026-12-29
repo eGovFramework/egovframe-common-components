@@ -36,11 +36,10 @@
 <script src="<c:url value='/js/egovframework/com/cmm/jquery.js' />"></script>
 <script src="<c:url value='/js/egovframework/com/cmm/jqueryui.js' />"></script>
 <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/showModalDialog.js'/>" ></script>
-<%-- <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/fms/EgovMultiFile.js'/>" ></script> --%>
 <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/fms/EgovMultiFiles.js'/>" ></script>
+<script type="text/javascript" src="<c:url value='/html/egovframework/com/cmm/utl/ckeditor/ckeditor.js?t=B37D54V'/>" ></script>
 <script type="text/javascript" src="<c:url value="/validator.do"/>"></script>
 <validator:javascript formName="indvdlSchdulManageVO" staticJavascript="false" xhtml="true" cdata="false"/>
-
 <script type="text/javaScript" language="javascript">
 
 
@@ -48,6 +47,11 @@
  * 초기화
  ******************************************************** */
 function fn_egov_init_IndvdlSchdulManage(){
+
+	var ckeditor_config = {
+		filebrowserImageUploadUrl: '${ckImageUploadUrl}?${_csrf.parameterName}=${_csrf.token}'
+	};
+	CKEDITOR.replace('schdulCn', ckeditor_config);
 
 	$("#schdulBgndeYYYMMDD").datepicker( 
 	        {dateFormat:'yy-mm-dd'
@@ -114,7 +118,7 @@ function fn_egov_list_IndvdlSchdulManage(){
  * 저장처리화면
  ******************************************************** */
 function fn_egov_save_IndvdlSchdulManage(form){
-	//form.submit();return;
+	CKEDITOR.instances.schdulCn.updateElement();
 	if(confirm("<spring:message code="common.save.msg" />")){
 		if(!validateIndvdlSchdulManageVO(form)){
 			return;
@@ -128,29 +132,6 @@ function fn_egov_save_IndvdlSchdulManage(form){
 			form.submit();
 		}
 	}
-}
-
-/* ********************************************************
-* 주관 부서 팝업창열기
-******************************************************** */
-function fn_egov_schdulDept_DeptSchdulManage(){
-
-	var arrParam = new Array(1);
-	arrParam[0] = self;
-	arrParam[1] = "typeDeptSchdule";
-
-	window.showModalDialog("<c:url value='/uss/olp/mgt/EgovMeetingManageLisAuthorGroupPopup.do' />", arrParam ,"dialogWidth=800px;dialogHeight=500px;resizable=yes;center=yes");
-}
-
-/* ********************************************************
-* 아이디  팝업창열기
-******************************************************** */
-function fn_egov_schdulCharger_DeptSchdulManagee(){
-	var arrParam = new Array(1);
-	arrParam[0] = window;
-	arrParam[1] = "typeDeptSchdule";
-
- 	window.showModalDialog("<c:url value='/uss/olp/mgt/EgovMeetingManageLisEmpLyrPopup.do' />", arrParam,"dialogWidth=800px;dialogHeight=500px;resizable=yes;center=yes");
 }
 
 /* ********************************************************
@@ -269,7 +250,7 @@ String.prototype.replaceAll = function(src, repl){
 		<!-- 반복구분 -->
 		<c:set var="title"><spring:message code="comCopSmtSim.regist.reptitSeCode"/></c:set>
 		<tr>
-			<th><label for="infoProvdAgreCn">${title}</label> <span class="pilsu">*</span></th>
+			<th><label for="infoProvdAgreCn">${title}</label> </th>
 			<td class="nopd">
 				<div style="float:left;"><form:radiobutton path="reptitSeCode" value="1"/><spring:message code="comCopSmtSdm.regist.schdulSe1"/> </div> <!-- 당일 -->
 				<div style="float:left; margin:0 0 0 10px"><form:radiobutton path="reptitSeCode" value="2"/><spring:message code="comCopSmtSdm.regist.schdulSe2"/> </div><!-- 반복 --> 

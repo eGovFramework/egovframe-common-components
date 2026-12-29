@@ -129,7 +129,7 @@
 			</td>
 		</tr>
 		<tr>
-			<th><spring:message code="comCopTpl.template.useYN" /> <span class="pilsu">*</span></th>
+			<th><spring:message code="comCopTpl.template.useYN" /> </th>
 			<td class="left">
 			    Y : <input type="radio" name="useAt" value="Y" <c:if test="${TemplateInfVO.useAt == 'Y'}"> checked="checked"</c:if> >&nbsp;
 	     		N : <input type="radio" name="useAt" value="N" <c:if test="${TemplateInfVO.useAt == 'N'}"> checked="checked"</c:if>>

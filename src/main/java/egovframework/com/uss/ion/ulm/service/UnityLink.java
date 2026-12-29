@@ -1,6 +1,6 @@
 package egovframework.com.uss.ion.ulm.service;
 
-import java.io.Serializable;
+import egovframework.com.cmm.ComDefaultVO;
 
 /**
  * 통합링크관리 VO Class 구현
@@ -16,9 +16,9 @@ import java.io.Serializable;
  *
  * </pre>
  */
-public class UnityLink implements Serializable {
+public class UnityLink extends ComDefaultVO {
 
-	private static final long serialVersionUID = 1607776015478505197L;
+	private static final long serialVersionUID = 1L;
 
 	/** 통합링크 아이디 */
     private String unityLinkId;

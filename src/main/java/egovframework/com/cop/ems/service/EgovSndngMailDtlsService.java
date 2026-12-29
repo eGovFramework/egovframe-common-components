@@ -2,7 +2,6 @@ package egovframework.com.cop.ems.service;
 
 import java.util.List;
 
-import egovframework.com.cmm.ComDefaultVO;
 
 /**
  * 발송메일 내역을 조회하는 비즈니스 인터페이스 클래스
@@ -24,24 +23,21 @@ public interface EgovSndngMailDtlsService {
 
 	/**
 	 * 발송메일 목록을 조회한다.
-	 * @param vo ComDefaultVO
+	 * @param vo SndngMailSearchVO 조회 조건과 조회 범위(보낸 사람 본인 또는 관리자)
 	 * @return List
-	 * @exception Exception
 	 */
-	List<SndngMailVO> selectSndngMailList(ComDefaultVO vo) throws Exception;
+	List<SndngMailVO> selectSndngMailList(SndngMailSearchVO vo);
 
 	/**
 	 * 발송메일 총건수를 조회한다.
-	 * @param vo ComDefaultVO
+	 * @param vo SndngMailSearchVO 조회 조건과 조회 범위(보낸 사람 본인 또는 관리자)
 	 * @return int
-	 * @exception
 	 */
-	int selectSndngMailListTotCnt(ComDefaultVO vo) throws Exception;
+	int selectSndngMailListTotCnt(SndngMailSearchVO vo);
 
 	/**
 	 * 발송메일을 삭제한다.
 	 * @param vo SndngMailVO
-	 * @exception
 	 */
-	void deleteSndngMailList(SndngMailVO vo) throws Exception;
+	void deleteSndngMailList(SndngMailVO vo);
 }

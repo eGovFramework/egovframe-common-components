@@ -83,7 +83,7 @@ function fn_egov_inqire_code() {
 		<tr>
 			<th><label for="clCode">${title} <span class="pilsu">*</span></label></th>
 			<td class="left">
-			    <form:input path="clCode" title="${title} ${inputTxt}" size="70" maxlength="70" readonly="true" />
+			    <form:input path="clCode" title="${title} ${inputTxt}" size="70" maxlength="3" readonly="true" />
    				<div><form:errors path="clCode" cssClass="error" /></div>     
 			</td>
 		</tr>
@@ -92,7 +92,7 @@ function fn_egov_inqire_code() {
 		<tr>
 			<th><label for="clCodeNm">${title} <span class="pilsu">*</span></label></th>
 			<td class="left">
-			    <form:input path="clCodeNm" title="${title} ${inputTxt}" size="70" maxlength="70" />
+			    <form:input path="clCodeNm" title="${title} ${inputTxt}" size="70" maxlength="60" />
    				<div><form:errors path="clCodeNm" cssClass="error" /></div>     
 			</td>
 		</tr>
@@ -103,7 +103,7 @@ function fn_egov_inqire_code() {
 			<th><label for="clCodeDc">${title } <span class="pilsu">*</span></label></th>
 			<td class="nopd">
 				<form:textarea path="clCodeDc" title="${title} ${inputTxt}" cols="300" rows="20" />   
-				<div><form:errors path="clCodeDc" cssClass="error" /></div>  
+				<form:errors path="clCodeDc" cssClass="error" />
 			</td>
 		</tr>
 		
@@ -116,7 +116,7 @@ function fn_egov_inqire_code() {
 	  		   		<form:option value="Y"  label=" ${inputYes}"/>
 					<form:option value="N" label=" ${inputNo}"/>
 				</form:select>
-				<div><form:errors path="useAt" cssClass="error" /></div>       
+				<form:errors path="useAt" cssClass="error" />
 			</td>
 		</tr>
 		
@@ -126,7 +126,9 @@ function fn_egov_inqire_code() {
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input type="submit" class="s_submit" value="<spring:message code="button.update" />" title="<spring:message code="button.update" /> <spring:message code="input.button" />" />
-		<a href="<c:url value='/sym/ccm/ccc/SelectCcmCmmnClCodeList.do' />" class="btn_s" title="<spring:message code="button.list" /> <spring:message code="input.button" />"><spring:message code="button.list" /></a>
+		<span class="btn_s">
+		<a href="<c:url value='/sym/ccm/ccc/SelectCcmCmmnClCodeList.do' />" title="<spring:message code="button.list" /> <spring:message code="input.button" />"><spring:message code="button.list" /></a>
+		</span>
 	</div><div style="clear:both;"></div>
 	
 </div>

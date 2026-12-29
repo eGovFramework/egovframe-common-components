@@ -4,32 +4,35 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import javax.annotation.Resource;
-
+import org.egovframe.rte.fdl.idgnr.EgovIdGnrService;
+import org.egovframe.rte.fdl.property.EgovPropertyService;
+import org.egovframe.rte.ptl.mvc.tags.ui.pagination.PaginationInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.ModelMap;
 import org.springframework.validation.BindingResult;
 import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.servlet.mvc.support.RedirectAttributes;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springmodules.validation.commons.DefaultBeanValidator;
 
 import egovframework.com.cmm.ComDefaultCodeVO;
 import egovframework.com.cmm.EgovMessageSource;
 import egovframework.com.cmm.LoginVO;
 import egovframework.com.cmm.annotation.IncludedInfo;
+import egovframework.com.cmm.annotation.RequireAdmin;
 import egovframework.com.cmm.service.CmmnDetailCode;
 import egovframework.com.cmm.service.EgovCmmUseService;
+import egovframework.com.cmm.util.EgovAuthorizationHelper;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.sym.bat.service.BatchSchdul;
 import egovframework.com.sym.bat.service.BatchScheduler;
 import egovframework.com.sym.bat.service.EgovBatchSchdulService;
 import egovframework.com.utl.fcc.service.EgovStringUtil;
-import org.egovframe.rte.fdl.idgnr.EgovIdGnrService;
-import org.egovframe.rte.fdl.property.EgovPropertyService;
-import org.egovframe.rte.ptl.mvc.tags.ui.pagination.PaginationInfo;
+import javax.annotation.Resource;
 
 /**
  * 배치스케줄관리에 대한 controller 클래스
@@ -52,6 +55,10 @@ import org.egovframe.rte.ptl.mvc.tags.ui.pagination.PaginationInfo;
 @Controller
 public class EgovBatchSchdulController {
 
+	/** Validation 관련 */
+	@Autowired
+	private DefaultBeanValidator beanValidator;
+
 	/** egovBatchSchdulService */
 	@Resource(name = "egovBatchSchdulService")
 	private EgovBatchSchdulService egovBatchSchdulService;
@@ -60,13 +67,9 @@ public class EgovBatchSchdulController {
 	@Resource(name = "propertiesService")
 	private EgovPropertyService propertyService;
 
-	/* 메세지 서비스 */
+	/* 메시지 서비스 */
 	@Resource(name = "egovMessageSource")
 	private EgovMessageSource egovMessageSource;
-
-	/* common  validator */
-	@Autowired
-	private DefaultBeanValidator beanValidator;
 
 	/** ID Generation */
 	@Resource(name = "egovBatchSchdulIdGnrService")
@@ -89,15 +92,18 @@ public class EgovBatchSchdulController {
 	 *
 	 * @param batchSchdul 삭제대상 배치스케줄model
 	 * @param model		ModelMap
+	 * @param redirectAttributes	RedirectAttributes
 	 * @exception Exception Exception
 	 */
-	@RequestMapping("/sym/bat/deleteBatchSchdul.do")
-	public String deleteBatchSchdul(BatchSchdul batchSchdul, ModelMap model) throws Exception {
+	@PostMapping("/sym/bat/deleteBatchSchdul.do")
+	@RequireAdmin
+	public String deleteBatchSchdul(BatchSchdul batchSchdul, ModelMap model, RedirectAttributes redirectAttributes) throws Exception {
 		Boolean isAuthenticated = EgovUserDetailsHelper.isAuthenticated();
 		if (!isAuthenticated) {
-			model.addAttribute("message", egovMessageSource.getMessage("fail.common.login"));
+			redirectAttributes.addAttribute("message", egovMessageSource.getMessage("fail.common.login"));
 			return "redirect:/uat/uia/egovLoginUsr.do";
 		}
+
 
 		// 배치스케줄러에 스케줄정보반영
 		batchScheduler.deleteBatchSchdul(batchSchdul);
@@ -114,23 +120,28 @@ public class EgovBatchSchdulController {
 	 * @param batchSchdul 등록대상 배치스케줄model
 	 * @param bindingResult	BindingResult
 	 * @param model			ModelMap
+	 * @param redirectAttributes	RedirectAttributes
 	 * @exception Exception Exception
 	 */
-	@RequestMapping("/sym/bat/addBatchSchdul.do")
-	public String insertBatchSchdul(BatchSchdul batchSchdul, BindingResult bindingResult, ModelMap model) throws Exception {
+	@PostMapping("/sym/bat/addBatchSchdul.do")
+	@RequireAdmin
+	public String insertBatchSchdul(@ModelAttribute("searchVO") BatchSchdul searchVO,
+			@ModelAttribute("batchSchdul") BatchSchdul batchSchdul, BindingResult bindingResult,
+			ModelMap model, RedirectAttributes redirectAttributes) throws Exception {
+		beanValidator.validate(batchSchdul, bindingResult);
+		
 		LOGGER.debug(" 인서트 대상정보 : {}", batchSchdul);
 
 		// 0. Spring Security 사용자권한 처리
 		Boolean isAuthenticated = EgovUserDetailsHelper.isAuthenticated();
 		if (!isAuthenticated) {
-			model.addAttribute("message", egovMessageSource.getMessage("fail.common.login"));
+			redirectAttributes.addAttribute("message", egovMessageSource.getMessage("fail.common.login"));
 			return "redirect:/uat/uia/egovLoginUsr.do";
 		}
 
 		//로그인 객체 선언
 		LoginVO loginVO = (LoginVO) EgovUserDetailsHelper.getAuthenticatedUser();
 
-		beanValidator.validate(batchSchdul, bindingResult);
 		if (bindingResult.hasErrors()) {
 			referenceData(model);
 			return "egovframework/com/sym/bat/EgovBatchSchdulRegist";
@@ -161,9 +172,10 @@ public class EgovBatchSchdulController {
 	 * @exception Exception Exception
 	 */
 	@RequestMapping("/sym/bat/getBatchSchdul.do")
+	@RequireAdmin
 	public String selectBatchSchdul(@ModelAttribute("searchVO") BatchSchdul batchSchdul, ModelMap model) throws Exception {
 		LOGGER.debug(" 조회조건 : {}", batchSchdul);
-		BatchSchdul result = egovBatchSchdulService.selectBatchSchdul(batchSchdul);
+		BatchSchdul result = EgovAuthorizationHelper.requireTarget(egovBatchSchdulService.selectBatchSchdul(batchSchdul));
 		model.addAttribute("resultInfo", result);
 		LOGGER.debug(" 결과값 : {}", result);
 
@@ -178,7 +190,8 @@ public class EgovBatchSchdulController {
 	 * @param model		ModelMap
 	 * @exception Exception Exception
 	 */
-	@RequestMapping("/sym/bat/getBatchSchdulForRegist.do")
+	@PostMapping("/sym/bat/getBatchSchdulForRegist.do")
+	@RequireAdmin
 	public String selectBatchSchdulForRegist(@ModelAttribute("searchVO") BatchSchdul batchSchdul, ModelMap model) throws Exception {
 		referenceData(model);
 
@@ -195,12 +208,13 @@ public class EgovBatchSchdulController {
 	 * @param model		ModelMap
 	 * @exception Exception Exception
 	 */
-	@RequestMapping("/sym/bat/getBatchSchdulForUpdate.do")
+	@PostMapping("/sym/bat/getBatchSchdulForUpdate.do")
+	@RequireAdmin
 	public String selectBatchSchdulForUpdate(@ModelAttribute("searchVO") BatchSchdul batchSchdul, ModelMap model) throws Exception {
 		referenceData(model);
 
 		LOGGER.debug(" 조회조건 : {}", batchSchdul);
-		BatchSchdul result = egovBatchSchdulService.selectBatchSchdul(batchSchdul);
+		BatchSchdul result = EgovAuthorizationHelper.requireTarget(egovBatchSchdulService.selectBatchSchdul(batchSchdul));
 		model.addAttribute("batchSchdul", result);
 		LOGGER.debug(" 결과값 : {}", result);
 
@@ -224,7 +238,7 @@ public class EgovBatchSchdulController {
 		model.addAttribute("executSchdulDfkSeList", executSchdulDfkSeList);
 
 		// 실행스케줄 시, 분, 초 값 설정.
-		Map<String, String> executSchdulHourList = new LinkedHashMap<String, String>();
+		Map<String, String> executSchdulHourList = new LinkedHashMap<>();
 		for (int i = 0; i < 24; i++) {
 			if (i < 10) {
 				executSchdulHourList.put("0" + Integer.toString(i), "0" + Integer.toString(i));
@@ -233,7 +247,7 @@ public class EgovBatchSchdulController {
 			}
 		}
 		model.addAttribute("executSchdulHourList", executSchdulHourList);
-		Map<String, String> executSchdulMntList = new LinkedHashMap<String, String>();
+		Map<String, String> executSchdulMntList = new LinkedHashMap<>();
 		for (int i = 0; i < 60; i++) {
 			if (i < 10) {
 				executSchdulMntList.put("0" + Integer.toString(i), "0" + Integer.toString(i));
@@ -242,7 +256,7 @@ public class EgovBatchSchdulController {
 			}
 		}
 		model.addAttribute("executSchdulMntList", executSchdulMntList);
-		Map<String, String> executSchdulSecndList = new LinkedHashMap<String, String>();
+		Map<String, String> executSchdulSecndList = new LinkedHashMap<>();
 		for (int i = 0; i < 60; i++) {
 			if (i < 10) {
 				executSchdulSecndList.put("0" + Integer.toString(i), "0" + Integer.toString(i));
@@ -263,6 +277,7 @@ public class EgovBatchSchdulController {
 	 */
 	@IncludedInfo(name = "스케줄처리", listUrl = "/sym/bat/getBatchSchdulList.do", order = 1140, gid = 60)
 	@RequestMapping("/sym/bat/getBatchSchdulList.do")
+	@RequireAdmin
 	public String selectBatchSchdulList(@ModelAttribute("searchVO") BatchSchdul searchVO, ModelMap model) throws Exception {
 		searchVO.setPageUnit(propertyService.getInt("pageUnit"));
 		searchVO.setPageSize(propertyService.getInt("pageSize"));
@@ -295,23 +310,28 @@ public class EgovBatchSchdulController {
 	 * @param batchSchdul 수정대상 배치스케줄model
 	 * @param bindingResult		BindingResult
 	 * @param model				ModelMap
+	 * @param redirectAttributes RedirectAttributes
 	 * @exception Exception Exception
 	 */
-	@RequestMapping("/sym/bat/updateBatchSchdul.do")
-	public String updateBatchSchdul(BatchSchdul batchSchdul, BindingResult bindingResult, ModelMap model) throws Exception {
+	@PostMapping("/sym/bat/updateBatchSchdul.do")
+	@RequireAdmin
+	public String updateBatchSchdul(@ModelAttribute("searchVO") BatchSchdul searchVO,
+			@ModelAttribute("batchSchdul") BatchSchdul batchSchdul, BindingResult bindingResult,
+			ModelMap model, RedirectAttributes redirectAttributes) throws Exception {
+		beanValidator.validate(batchSchdul, bindingResult);
+		
 		// 0. Spring Security 사용자권한 처리
 		Boolean isAuthenticated = EgovUserDetailsHelper.isAuthenticated();
 		if (!isAuthenticated) {
-			model.addAttribute("message", egovMessageSource.getMessage("fail.common.login"));
+			redirectAttributes.addAttribute("message", egovMessageSource.getMessage("fail.common.login"));
 			return "redirect:/uat/uia/egovLoginUsr.do";
 		}
 		//로그인 객체 선언
 		LoginVO loginVO = (LoginVO) EgovUserDetailsHelper.getAuthenticatedUser();
 
-		beanValidator.validate(batchSchdul, bindingResult);
+
 		if (bindingResult.hasErrors()) {
 			referenceData(model);
-			model.addAttribute("batchSchdul", batchSchdul);
 			return "egovframework/com/sym/bat/EgovBatchSchdulUpdt";
 		}
 

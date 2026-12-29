@@ -4,17 +4,18 @@
   * @Description : EgovComDamMapMaterialList 화면
   * @Modification Information
   * @
-  * @ 수정일              수정자          수정내용
+  * @ 수정일      수정자          수정내용
   * @ ----------  --------  ---------------------------
-  * @ 2010.08.12  박종선          최초 생성
-  *   2018.09.11  신용호          공통컴포넌트 3.8 개선
+  * @ 2010.08.12  박종선 		최초 생성
+  *   2018.09.11  신용호		공통컴포넌트 3.8 개선
+  *   2024.10.29  권태성		press(event) 추가
   *
   *  @author 공통서비스팀 
   *  @since 2010.05.01
   *  @version 1.0
   *  @see
   *  
-  *  Copyright (C) 2009 by MOPAS  All right reserved.
+  *  Copyright (C) 2009 by MOPAS  All rights reserved.
   */
 %>
 
@@ -23,9 +24,12 @@
 <%@ taglib prefix="ui" uri="http://egovframework.gov/ctl/ui"%>
 <%@ taglib uri="http://java.sun.com/jsp/jstl/functions" prefix="fn" %>
 <%@ taglib prefix="spring" uri="http://www.springframework.org/tags"%>
+
+<%@ taglib prefix="form" uri="http://www.springframework.org/tags/form" %>
 <!DOCTYPE html>
 <html lang="ko">
 	<head>
+<script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/egovPostNavigate.js' />"></script>
 		<meta http-equiv="content-type" content="text/html; charset=utf-8">
 		<title><spring:message code="comDamMapMat.comDamMapMaterialList.title"/></title><!-- 지식맵(유형별)관리 목록 -->
 		<link href="<c:url value="/css/egovframework/com/com.css"/>" rel="stylesheet" type="text/css">
@@ -59,8 +63,23 @@
 		 * 등록 처리 함수 
 		 ******************************************************** */
 		function fnRegist(){
-			location.href = "<c:url value='/dam/map/mat/EgovComDamMapMaterialRegist.do'/>";
+			fn_egov_postNavigate("<c:url value='/dam/map/mat/EgovComDamMapMaterialRegistView.do' />");
 		}
+		/* ********************************************************
+		 * 상세화면 처리 함수
+		 ******************************************************** */
+		function fn_egov_detail_MapMaterial(knoTypeCd){
+			var form = document.listForm;
+			form.knoTypeCd.value = knoTypeCd;
+			form.action = "<c:url value='/dam/map/mat/EgovComDamMapMaterial.do'/>";
+			form.submit();
+		}
+		
+		function press(event) {
+            if (event.keyCode == 13) {
+                fnSearch();
+            }
+        }
 		-->
 		</script>
 	</head>
@@ -71,7 +90,7 @@
 	<!-- 자바스크립트 경고 태그  -->
 	<noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript><!-- 자바스크립트를 지원하지 않는 브라우저에서는 일부 기능을 사용하실 수 없습니다. -->
 	
-	<form name="listForm" action="<c:url value='/dam/map/mat/EgovComDamMapMaterialList.do'/>" method="post">
+	<form:form name="listForm" modelAttribute="searchVO" action="${pageContext.request.contextPath}/dam/map/mat/EgovComDamMapMaterialList.do" method="post">
 	<input type="hidden" name="orgnztId">
 	
 	<div class="board">
@@ -85,10 +104,10 @@
 					<option value='1' <c:if test="${searchVO.searchCondition == '1'}">selected="selected"</c:if>><spring:message code="comDamMapMat.comDamMapMaterialList.orgnztNm"/></option><!-- 조직명 -->
 					<option value='2' <c:if test="${searchVO.searchCondition == '2'}">selected="selected"</c:if>><spring:message code="comDamMapMat.comDamMapMaterialList.knoTypeNm"/></option><!-- 지식유형명 -->
 					</select>
-					<input class="s_input2 vat" name="searchKeyword" type="text" value='${searchVO.searchKeyword}' size="35" maxlength="35" onkeypress="press();" title="<spring:message code="title.search"/>" /><!-- 검색어 입력 -->
+					<input class="s_input2 vat" name="searchKeyword" type="text" value='${searchVO.searchKeyword}' size="35" maxlength="35" onkeypress="press(event);" title="<spring:message code="title.search"/>" /><!-- 검색어 입력 -->
 					
 					<input class="s_btn" type="submit" value='<spring:message code="button.inquire" />' title='<spring:message code="button.inquire" />' onclick="fnSearch(); return false;" /><!-- 조회 -->
-					<span class="btn_b"><a href="<c:url value='/dam/map/mat/EgovComDamMapMaterialRegist.do'/>" onclick="" title='<spring:message code="button.create" />'><spring:message code="button.create" /></a></span><!-- 등록 -->
+					<span class="btn_b"><a href="<c:url value='/dam/map/mat/EgovComDamMapMaterialRegistView.do'/>" onclick="fnRegist(); return false;" title='<spring:message code="button.create" />'><spring:message code="button.create" /></a></span><!-- 등록 -->
 				</li>
 			</ul>
 		</div>
@@ -117,7 +136,7 @@
 						<td><c:out value="${(searchVO.pageIndex - 1) * searchVO.pageSize + status.count}"/></td>
 						<td>${resultInfo.orgnztNm}</td>
 						<td>
-						<a href="<c:url value='/dam/map/mat/EgovComDamMapMaterial.do'/>?pageIndex=${searchVO.pageIndex}&amp;knoTypeCd=${resultInfo.knoTypeCd}"><c:out value="${resultInfo.knoTypeNm}"/></a>								
+						<a href="javascript:void(0);" onclick="fn_egov_detail_MapMaterial('<c:out value="${resultInfo.knoTypeCd}"/>'); return false;"><c:out value="${resultInfo.knoTypeNm}"/></a>								
 						</td>
 						<td>${resultInfo.knoUrl}</td>
 						<td>${resultInfo.clYmd}</td>
@@ -146,7 +165,7 @@
 	<input type="hidden" name="knoTypeCd">	
 	<input name="pageIndex" type="hidden" value="<c:out value='${searchVO.pageIndex}'/>">
 	
-	</form>
+	</form:form>
 	</body>
 </html>
 

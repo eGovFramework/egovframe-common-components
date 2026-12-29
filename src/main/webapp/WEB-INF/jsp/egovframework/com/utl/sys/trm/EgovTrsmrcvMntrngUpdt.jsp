@@ -65,7 +65,7 @@ function fn_egov_save(){
 <noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript>
 <div class="wTableFrm">					
 <!-- 상단타이틀 -->
-<form:form modelAttribute="trsmrcvMntrng" id="trsmrcvMntrng" action="<c:url value='/utl/sys/trm/updateTrsmrcvMntrng.do'/>" method="post">
+<form:form modelAttribute="trsmrcvMntrng" id="trsmrcvMntrng" action="${pageContext.request.contextPath}/utl/sys/trm/updateTrsmrcvMntrng.do" method="post">
 
     <!-- 검색조건 유지 -->
     <input type="hidden" name="searchCondition" value="<c:out value='${searchVO.searchCondition}'/>"/>
@@ -73,6 +73,13 @@ function fn_egov_save(){
     <input type="hidden" name="pageIndex" value="<c:out value='${searchVO.pageIndex}' default='1' />"/>
     
     <input type="hidden" name="cntcId" value="<c:out value='${trsmrcvMntrng.cntcId}'/>"/>
+    <input type="hidden" name="cntcNm" value="<c:out value='${trsmrcvMntrng.cntcNm}'/>"/>
+    <input type="hidden" name="provdInsttNm" value="<c:out value='${trsmrcvMntrng.provdInsttNm}'/>"/>
+    <input type="hidden" name="provdSysNm" value="<c:out value='${trsmrcvMntrng.provdSysNm}'/>"/>
+    <input type="hidden" name="provdSvcNm" value="<c:out value='${trsmrcvMntrng.provdSvcNm}'/>"/>
+    <input type="hidden" name="requstInsttNm" value="<c:out value='${trsmrcvMntrng.requstInsttNm}'/>"/>
+    <input type="hidden" name="requstSysNm" value="<c:out value='${trsmrcvMntrng.requstSysNm}'/>"/>
+    
     <input type="hidden" name="mntrngSttus" value="<c:out value='${trsmrcvMntrng.mntrngSttus}'/>"/>
     <!-- 상단 타이틀  영역 -->
 	<h2>&nbsp;${pageTitle}</h2>
@@ -82,45 +89,45 @@ function fn_egov_save(){
   <tr> 
     <th width="20%" height="23" class="required_text" nowrap ><spring:message code="comUtlSysTrm.trsmrcvMntrng.interOperationID" /></th><!-- 연계ID -->
     <td width="80%" nowrap class="left">
-        <c:out value="${trsmrcvMntrng.cntcId}" escapeXml="false" /> 
+        <span style="white-space:pre-line"><c:out value="${trsmrcvMntrng.cntcId}"/></span> 
     </td>
   </tr>
   
   <tr> 
     <th height="23" class="required_text" ><spring:message code="comUtlSysTrm.trsmrcvMntrng.interOperationName" /></th><!-- 연계명 -->
     <td class="left">
-        <c:out value="${trsmrcvMntrng.cntcNm}" escapeXml="false" /> 
+        <span style="white-space:pre-line"><c:out value="${trsmrcvMntrng.cntcNm}"/></span> 
     </td>
   </tr> 
   
   <tr> 
     <th height="23" class="required_text" ><spring:message code="comUtlSysTrm.trsmrcvMntrng.provider" /></th><!-- 제공기관 -->
     <td class="left">
-        <c:out value="${trsmrcvMntrng.provdInsttNm}" escapeXml="false" /> 
+        <c:out value="${trsmrcvMntrng.provdInsttNm}"/> 
     </td>
   </tr> 
   <tr> 
     <th height="23" class="required_text" ><spring:message code="comUtlSysTrm.trsmrcvMntrng.provideSystem" /></th><!-- 제공시스템 -->
     <td class="left">
-        <c:out value="${trsmrcvMntrng.provdSysNm}" escapeXml="false" /> 
+        <c:out value="${trsmrcvMntrng.provdSysNm}"/> 
     </td>
   </tr> 
   <tr> 
     <th height="23" class="required_text" ><spring:message code="comUtlSysTrm.trsmrcvMntrng.service" /></th><!-- 제공서비스 -->
     <td class="left">
-        <c:out value="${trsmrcvMntrng.provdSvcNm}" escapeXml="false" /> 
+        <span style="white-space:pre-line"><c:out value="${trsmrcvMntrng.provdSvcNm}"/></span> 
     </td>
   </tr> 
   <tr> 
     <th height="23" class="required_text" ><spring:message code="comUtlSysTrm.trsmrcvMntrng.requester" /></th><!-- 요청기관 -->
     <td class="left">
-        <c:out value="${trsmrcvMntrng.requstInsttNm}" escapeXml="false" /> 
+        <c:out value="${trsmrcvMntrng.requstInsttNm}"/> 
     </td>
   </tr> 
   <tr> 
     <th height="23" class="required_text" ><spring:message code="comUtlSysTrm.trsmrcvMntrng.requestSystem" /></th><!-- 요청시스템 -->
     <td class="left">
-        <c:out value="${trsmrcvMntrng.requstSysNm}" escapeXml="false" /> 
+        <c:out value="${trsmrcvMntrng.requstSysNm}"/> 
     </td>
   </tr> 
   

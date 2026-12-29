@@ -40,6 +40,9 @@ public class Sms implements Serializable {
     /** 유일 아이디 */
     private String uniqId = "";
 
+    /** 관리자 여부(Y/N) - 목록 조회 범위. 요청값이 아니라 컨트롤러가 로그인 정보로 채운다. */
+    private String adminAt = "N";
+
     /** 최초등록자 아이디 */
     private String frstRegisterId = "";
 
@@ -230,8 +233,9 @@ public class Sms implements Serializable {
     // 2011.10.07 private 배열-유형 필드에 공용 데이터 할당되지 않도록 함
 	public void setRecptnTelno(String[] recptnTelno) {
 		this.recptnTelno = new String[recptnTelno.length];
-		for (int i = 0; i < recptnTelno.length; ++i)
+		for (int i = 0; i < recptnTelno.length; ++i) {
 			this.recptnTelno[i] = recptnTelno[i];
+		}
 	}
 
     /**
@@ -239,5 +243,20 @@ public class Sms implements Serializable {
      */
     public String toString() {
 	return ToStringBuilder.reflectionToString(this);
+    }
+    /**
+     * adminAt attribute를 리턴한다.
+     * @return the adminAt
+     */
+    public String getAdminAt() {
+        return adminAt;
+    }
+
+    /**
+     * adminAt attribute 값을 설정한다.
+     * @param adminAt the adminAt to set
+     */
+    public void setAdminAt(String adminAt) {
+        this.adminAt = adminAt;
     }
 }

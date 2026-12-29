@@ -2,9 +2,8 @@ package egovframework.com.cop.ems.service;
 
 import java.io.Serializable;
 
-import org.apache.commons.mail.DefaultAuthenticator;
-import org.apache.commons.mail.EmailAttachment;
 import org.apache.commons.mail.EmailException;
+import org.apache.commons.mail.EmailAttachment;
 import org.apache.commons.mail.MultiPartEmail;
 
 /**
@@ -94,7 +93,9 @@ public class EgovMultiPartEmail implements Serializable {
 		email.setStartTLSEnabled(true);
 		// 2022.11.11 시큐어코딩 처리
 		email.setSSLCheckServerIdentity(true);
-		email.setAuthenticator(new DefaultAuthenticator(this.id, this.password));
+		//email.setAuthenticator(new DefaultAuthenticator(this.id, this.password));
+		email.setAuthentication(this.id, this.password);
+		// commons-email 1.5 (4.2 기반) 는 밀리초 정수를 받는다
 		email.setSocketConnectionTimeout(60000);
 		email.setSocketTimeout(60000);
 		email.setFrom(this.emailAddress, this.senderName);
@@ -115,7 +116,9 @@ public class EgovMultiPartEmail implements Serializable {
 		email.setStartTLSEnabled(true);
 		// 2022.11.11 시큐어코딩 처리
 		email.setSSLCheckServerIdentity(true);
-		email.setAuthenticator(new DefaultAuthenticator(this.id, this.password));
+		//email.setAuthenticator(new DefaultAuthenticator(this.id, this.password));
+		email.setAuthentication(this.id, this.password);
+		// commons-email 1.5 (4.2 기반) 는 밀리초 정수를 받는다
 		email.setSocketConnectionTimeout(60000);
 		email.setSocketTimeout(60000);
 		email.setFrom(this.emailAddress, this.senderName);

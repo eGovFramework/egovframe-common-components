@@ -4,8 +4,8 @@ import java.io.IOException;
 import java.util.Iterator;
 import java.util.List;
 
-import javax.annotation.Resource;
-
+import org.apache.commons.lang.StringUtils;
+import org.egovframe.rte.fdl.cmmn.EgovAbstractServiceImpl;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.mail.MailSender;
@@ -14,9 +14,7 @@ import org.springframework.stereotype.Service;
 
 import egovframework.com.utl.fcc.service.EgovDateUtil;
 import egovframework.com.utl.fcc.service.EgovStringUtil;
-
-import org.apache.commons.lang.StringUtils;
-import org.egovframe.rte.fdl.cmmn.EgovAbstractServiceImpl;
+import javax.annotation.Resource;
 
 /**
  * 개요
@@ -24,7 +22,7 @@ import org.egovframe.rte.fdl.cmmn.EgovAbstractServiceImpl;
  * @author 박종선
  * @version 1.0
  * @created 08-9-2010 오후 3:54:45
- * 
+ *
  * <pre>
  * << 개정이력(Modification Information) >>
  *
@@ -84,7 +82,7 @@ public class EgovProcessMonScheduling extends EgovAbstractServiceImpl {
 		while (iter.hasNext()) {
 
 			nrmltAt = true;
-			target = (ProcessMon) iter.next();
+			target = iter.next();
 			LOGGER.debug("Data : {}", target);
 
 			// 서비스 체크 수행.
@@ -103,7 +101,7 @@ public class EgovProcessMonScheduling extends EgovAbstractServiceImpl {
 				nrmltAt = false;
 			}
 
-			if (procsSttus == "02") {
+			if ("02".equals(procsSttus)) {
 				nrmltAt = false;
 			}
 
@@ -115,7 +113,7 @@ public class EgovProcessMonScheduling extends EgovAbstractServiceImpl {
 
 			// DB에 결과값 저장
 			target.setProcsSttus(procsSttus);
-			if (procsSttus == "02") {
+			if ("02".equals(procsSttus)) {
 				target.setLogInfo("실행 중인 작업 중 지정된 조건에 일치하는 작업이 없습니다.");
 			}
 

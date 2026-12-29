@@ -19,7 +19,7 @@
   *  @version 1.0
   *  @see
   *
-  *  Copyright (C) 2009 by MOPAS  All right reserved.
+  *  Copyright (C) 2009 by MOPAS  All rights reserved.
   */
 
   /* Image Path 설정 */
@@ -38,6 +38,7 @@
 </style>
 <script type="text/javascript">
 var imgpath = "<c:url value='/images/egovframework/com/cmm/utl/'/>";
+var getContextPath = "${pageContext.request.contextPath}";
 </script>
 <script language="javascript1.2"  type="text/javaScript" src="<c:url value='/js/egovframework/com/sym/mnu/mcm/EgovMenuCreatSiteMap.js' />" /></script>
 <script language="javascript1.2"  type="text/javaScript">
@@ -47,6 +48,25 @@ var imgpath = "<c:url value='/images/egovframework/com/cmm/utl/'/>";
 /* ********************************************************
  * 메뉴 호출 함수
  ******************************************************** */
+/* POST 전용 주소용 메뉴 호출 함수 : CSRF 토큰과 함께 POST 로 이동한다 */
+function fCallUrlPost(url) {
+	var form = document.createElement('form');
+	form.method = 'post';
+	form.action = url;
+	form.style.display = 'none';
+	window.open('about:blank', 'dokdo', 'width=800,height=600,menubar=no,toolbar=no,location=no,resizable=no,status=no,scrollbars=no,top=300,left=700');
+	form.target = 'dokdo';
+	<c:if test="${not empty _csrf}">
+	var token = document.createElement('input');
+	token.type = 'hidden';
+	token.name = '${_csrf.parameterName}';
+	token.value = '${_csrf.token}';
+	form.appendChild(token);
+	</c:if>
+	document.body.appendChild(form);
+	form.submit();
+}
+
 function fCallUrl(url) {
 
 	window.open(url,'dokdo','width=800,height=600,menubar=no,toolbar=no,location=no,resizable=no,status=no,scrollbars=no,top=300,left=700');
@@ -100,6 +120,7 @@ function fMenuCreatSiteMap() {
 </head>
 <body>
 <form name="menuCreatManageForm" action ="<c:url value='/sym/mnu/mcm/EgovMenuCreatSelect.do' />" method="post">
+<c:if test="${not empty _csrf}"><input type="hidden" name="${_csrf.parameterName}" value="${_csrf.token}"/></c:if>
 <div style="visibility:hidden;display:none;"><input name="iptSubmit" type="submit" value="전송" title="전송"></div>
 <input name="checkedMenuNoForInsert" type="hidden" />
 <input name="checkedAuthorForInsert"  type="hidden" />
@@ -112,7 +133,7 @@ function fMenuCreatSiteMap() {
   <tr>
     <td height="10">
         <c:forEach var="result1" items="${list_menulist}" varStatus="status" >
-            <input type="hidden" name="tmp_menuNmVal" value="${result1.menuNo}|${result1.upperMenuId}|${result1.menuNm}|${result1.menuOrdr}|${result1.chkURL}|">
+            <input type="hidden" name="tmp_menuNmVal" value="<c:out value='${result1.menuNo}'/>|<c:out value='${result1.upperMenuId}'/>|<c:out value='${result1.menuNm}'/>|<c:out value='${result1.menuOrdr}'/>|<c:out value='${result1.chkUrl}'/>|${postOnlyUrlMap[result1.chkUrl] ? 'P' : ''}|">
         </c:forEach>
     </td>
   </tr>
@@ -122,38 +143,22 @@ function fMenuCreatSiteMap() {
   <tr>
     <td width='20'>&nbsp;</td>
     <td>
-    <div class="tree" style="width:700px;">
-        <script language="javascript" type="text/javaScript">
-            var chk_Object = true;
-            var chk_browse = "";
-            if (eval(document.menuCreatManageForm.authorCode)=="[object]") chk_browse = "IE";
-            if (eval(document.menuCreatManageForm.authorCode)=="[object NodeList]") chk_browse = "Fox";
-            if (eval(document.menuCreatManageForm.authorCode)=="[object Collection]") chk_browse = "safai";
-
+    <div class="tree" style="width:700px;" id="treeSiteMapView"></div>
+    <script language="javascript" type="text/javaScript">
+        (function() {
+            var baseObj = document.getElementById("treeSiteMapView");
+            var menuVals = document.getElementsByName("tmp_menuNmVal");
             var Tree = new Array;
-            if(chk_browse=="IE"&&eval(document.menuCreatManageForm.tmp_menuNmVal)!="[object]"){
-               alert("메뉴 목록 데이타가 존재하지 않습니다.");
-               chk_Object = false;
-            }
-            if(chk_browse=="Fox"&&eval(document.menuCreatManageForm.tmp_menuNmVal)!="[object NodeList]"){
-               alert("메뉴 목록 데이타가 존재하지 않습니다.");
-               chk_Object = false;
-            }
-            if(chk_browse=="safai"&&eval(document.menuCreatManageForm.tmp_menuNmVal)!="[object Collection]"){
-                   alert("메뉴 목록 데이타가 존재하지 않습니다.");
-                   chk_Object = false;
-            }
-            if( chk_Object ){
-                for (var j = 0; j < document.menuCreatManageForm.tmp_menuNmVal.length; j++) {
-                    Tree[j] = document.menuCreatManageForm.tmp_menuNmVal[j].value;
+            if (menuVals.length > 0) {
+                for (var j = 0; j < menuVals.length; j++) {
+                    Tree[j] = menuVals[j].value;
                 }
-                createTree(Tree);
-            }else{
+                createTree(baseObj, Tree);
+            } else {
                 alert("메뉴가 존재하지 않습니다. 메뉴 등록 후 사용하세요.");
-                window.close();
             }
-        </script>
-    </div>
+        })();
+    </script>
     </td>
     <td>
 

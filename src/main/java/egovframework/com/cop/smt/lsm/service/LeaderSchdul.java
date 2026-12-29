@@ -2,6 +2,7 @@ package egovframework.com.cop.smt.lsm.service;
 
 import java.io.Serializable;
 
+
 /**
  * 개요
  * - 간부일정에 대한 model 클래스를 정의한다.

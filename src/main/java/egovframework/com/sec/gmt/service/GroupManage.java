@@ -2,6 +2,7 @@ package egovframework.com.sec.gmt.service;
 
 import egovframework.com.cmm.ComDefaultVO;
 
+
 /**
  * 그룹관리에 대한 model 클래스를 정의한다.
  * @author 공통서비스 개발팀 이문준

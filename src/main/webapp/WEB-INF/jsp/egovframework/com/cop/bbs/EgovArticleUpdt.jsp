@@ -9,6 +9,7 @@
 	 * @ -------    --------    ---------------------------
 	 * @ 2009.02.01   박정규              최초 생성
 	 *   2016.06.13   김연호              표준프레임워크 v3.6 개선
+	 *   2024.10.29	LeeBaekHaeng	게시판 검색조건 유지
 	 *  @author 공통서비스팀 
 	 *  @since 2009.02.01
 	 *  @version 1.0
@@ -21,9 +22,8 @@
 <%@ taglib prefix="fn" uri="http://java.sun.com/jsp/jstl/functions"%>
 <%@ taglib prefix="spring" uri="http://www.springframework.org/tags"%>
 <%@ taglib prefix="form" uri="http://www.springframework.org/tags/form"%>
-<%@ taglib prefix="validator" uri="http://www.springmodules.org/tags/commons-validator"%>
-<%@ taglib prefix="ckeditor" uri="http://ckeditor.com" %>
 <%@ taglib prefix="egovc" uri="/WEB-INF/tlds/egovc.tld" %>
+<%@ taglib prefix="validator" uri="http://www.springmodules.org/tags/commons-validator"%>
 <c:set var="pageTitle">
 	<spring:message code="comCopBbs.articleVO.title" />
 </c:set>
@@ -34,14 +34,13 @@
 <meta http-equiv="content-type" content="text/html; charset=utf-8">
 <link type="text/css" rel="stylesheet" href="<c:url value='/css/egovframework/com/com.css' />">
 <link type="text/css" rel="stylesheet" href="<c:url value='/css/egovframework/com/cmm/jqueryui.css' />">
-<%-- <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/fms/EgovMultiFile.js'/>" ></script> --%>
 <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/fms/EgovMultiFiles.js'/>" ></script>
 <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/utl/EgovCmmUtl.js'/>" ></script>
 <script type="text/javascript" src="<c:url value='/html/egovframework/com/cmm/utl/ckeditor/ckeditor.js?t=B37D54V'/>" ></script>
 <script type="text/javascript" src="<c:url value="/validator.do"/>"></script>
+<validator:javascript formName="articleVO" staticJavascript="false"	xhtml="true" cdata="false" />
 <script src="<c:url value='/js/egovframework/com/cmm/jquery.js' />"></script>
 <script src="<c:url value='/js/egovframework/com/cmm/jqueryui.js' />"></script>
-<validator:javascript formName="articleVO" staticJavascript="false"	xhtml="true" cdata="false" />
 <script type="text/javascript">
 $(function() {
 	$("#ntceBgnde").datepicker(   
@@ -82,7 +81,7 @@ $(function() {
 function fn_egov_init() {
 	
 	var ckeditor_config = {
-			filebrowserImageUploadUrl: '${pageContext.request.contextPath}/utl/wed/insertImageCk.do', // 파일 업로드를 처리 할 경로 설정.
+			filebrowserImageUploadUrl: '${ckImageUploadUrl}?${_csrf.parameterName}=${_csrf.token}', // ck.properties ck.image.url
 		};
 
 	CKEDITOR.replace('nttCn',ckeditor_config);
@@ -265,12 +264,14 @@ function fn_egov_inqire_articlelist() {
 			<!-- 하단 버튼 -->
 			<div class="btn">
 				<input type="submit" class="s_submit" value="<spring:message code="button.update" />" title="<spring:message code="button.update" /> <spring:message code="input.button" />" /><!-- 수정 -->
-				<span class="btn_s"><a href="<c:url value='/cop/bbs/selectArticleList.do' />?bbsId=${boardMasterVO.bbsId}"  title="<spring:message code="button.list" /> <spring:message code="input.button" />"><spring:message code="button.list" /></a></span><!-- 목록 -->
+				<span class="btn_s"><a href="<c:url value='/cop/bbs/selectArticleList.do' />?bbsId=${boardMasterVO.bbsId}&searchCnd=${searchVO.searchCnd}&searchWrd=${searchVO.searchWrd}&pageIndex=${searchVO.pageIndex}"  title="<spring:message code="button.list" /> <spring:message code="input.button" />"><spring:message code="button.list" /></a></span><!-- 목록 -->
 			</div>
 			<div style="clear: both;"></div>
 
 		</div>
 
+		<input name="searchCnd" type="hidden" value="<c:out value='${searchVO.searchCnd}'/>" />
+		<input name="searchWrd" type="hidden" value="<c:out value='${searchVO.searchWrd}'/>" />
 		<input name="pageIndex" type="hidden" value="<c:out value='${searchVO.pageIndex}'/>" />
 		<input type="hidden" name="bbsTyCode" value="<c:out value='${boardMasterVO.bbsTyCode}'/>" />
 		<input type="hidden" name="replyPosblAt"	value="<c:out value='${boardMasterVO.replyPosblAt}'/>" />
@@ -289,7 +290,10 @@ if(maxFileNum==null || maxFileNum==""){
 	maxFileNum = 3;
 }
 var multi_selector = new MultiSelector( document.getElementById( 'egovComFileList' ), maxFileNum );
-multi_selector.addElement( document.getElementById( 'egovComFileUploader' ) );
+// 첨부 불가 게시판은 파일 입력란이 없다
+if (document.getElementById( 'egovComFileUploader' )) {
+	multi_selector.addElement( document.getElementById( 'egovComFileUploader' ) );
+}
 </script> 
 <!-- 첨부파일 업로드 가능화일 설정 End.-->
 </body>

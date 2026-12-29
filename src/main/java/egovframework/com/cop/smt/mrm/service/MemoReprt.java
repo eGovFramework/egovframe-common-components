@@ -2,6 +2,7 @@ package egovframework.com.cop.smt.mrm.service;
 
 import java.io.Serializable;
 
+
 /**
  * 개요
  * - 메모보고에 대한 model 클래스를 정의한다.

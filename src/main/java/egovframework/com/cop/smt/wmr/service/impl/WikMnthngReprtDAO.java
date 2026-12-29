@@ -1,14 +1,14 @@
 package egovframework.com.cop.smt.wmr.service.impl;
 import java.util.List;
 
+import org.springframework.stereotype.Repository;
+
 import egovframework.com.cmm.service.impl.EgovComAbstractDAO;
 import egovframework.com.cop.smt.wmr.service.ReportrVO;
 import egovframework.com.cop.smt.wmr.service.WikMnthngReprt;
 import egovframework.com.cop.smt.wmr.service.WikMnthngReprtVO;
 import egovframework.com.utl.fcc.service.EgovDateUtil;
 import egovframework.com.utl.fcc.service.EgovStringUtil;
-
-import org.springframework.stereotype.Repository;
 
 /**
  * 개요
@@ -26,6 +26,7 @@ import org.springframework.stereotype.Repository;
  *   수정일      수정자           수정내용
  *  -------    --------    ---------------------------
  *   2010.7.19	장철호          최초 생성
+ *   2026.6.15	이백행          [2026년 컨트리뷰션] 불필요한 예외 제거
  *
  * </pre>
  */
@@ -39,7 +40,7 @@ public class WikMnthngReprtDAO extends EgovComAbstractDAO {
 	 * 
 	 * @param reportrVO
 	 */	
-	public List<ReportrVO> selectReportrList(ReportrVO reportrVO) throws Exception{
+	public List<ReportrVO> selectReportrList(ReportrVO reportrVO) {
 		return selectList("WikMnthngReprtDAO.selectReportrList", reportrVO);
 	}
 	
@@ -50,7 +51,7 @@ public class WikMnthngReprtDAO extends EgovComAbstractDAO {
 	 * 
 	 * @param reportrVO
 	 */
-	public int selectReportrListCnt(ReportrVO reportrVO) throws Exception{
+	public int selectReportrListCnt(ReportrVO reportrVO) {
 		return (Integer)selectOne("WikMnthngReprtDAO.selectReportrListCnt", reportrVO);
 	}
 	
@@ -61,8 +62,15 @@ public class WikMnthngReprtDAO extends EgovComAbstractDAO {
 	 * 
 	 * @param DeptVO
 	 */
-	public String selectWrterClsfNm(String wrterId) throws Exception{
+	public String selectWrterClsfNm(String wrterId) {
 		return (String)selectOne("WikMnthngReprtDAO.selectWrterClsfNm", wrterId);
+	}
+
+	/**
+	 * 보고대상자로 고를 수 있는 사람(관리자 권한을 가진 업무사용자)의 이름을 불러온다. 아니면 null.
+	 */
+	public String selectReportrNm(String reportrId) {
+		return (String)selectOne("WikMnthngReprtDAO.selectReportrNm", reportrId);
 	}
 	
 	/**
@@ -72,7 +80,7 @@ public class WikMnthngReprtDAO extends EgovComAbstractDAO {
 	 * 
 	 * @param wikMnthngReprtVO
 	 */
-	public List<WikMnthngReprtVO> selectWikMnthngReprtList(WikMnthngReprtVO wikMnthngReprtVO) throws Exception{
+	public List<WikMnthngReprtVO> selectWikMnthngReprtList(WikMnthngReprtVO wikMnthngReprtVO) {
 		//날짜관련
 		wikMnthngReprtVO.setSearchBgnDe(wikMnthngReprtVO.getSearchBgnDe().replaceAll("-", ""));
 		wikMnthngReprtVO.setSearchEndDe(wikMnthngReprtVO.getSearchEndDe().replaceAll("-", ""));
@@ -95,8 +103,11 @@ public class WikMnthngReprtDAO extends EgovComAbstractDAO {
 	 * 
 	 * @param wikMnthngReprtVO
 	 */
-	public WikMnthngReprtVO selectWikMnthngReprt(WikMnthngReprtVO wikMnthngReprtVO) throws Exception{
+	public WikMnthngReprtVO selectWikMnthngReprt(WikMnthngReprtVO wikMnthngReprtVO) {
 		WikMnthngReprtVO resultVO = (WikMnthngReprtVO)selectOne("WikMnthngReprtDAO.selectWikMnthngReprt", wikMnthngReprtVO);
+		if (resultVO == null) {
+			return null;
+		}
 		resultVO.setReprtDe(EgovDateUtil.convertDate(resultVO.getReprtDe(), "0000", "yyyy-MM-dd"));
 		resultVO.setReprtBgnDe(EgovDateUtil.convertDate(resultVO.getReprtBgnDe(), "0000", "yyyy-MM-dd"));
 		resultVO.setReprtEndDe(EgovDateUtil.convertDate(resultVO.getReprtEndDe(), "0000", "yyyy-MM-dd"));
@@ -109,7 +120,7 @@ public class WikMnthngReprtDAO extends EgovComAbstractDAO {
 	 * 
 	 * @param wikMnthngReprt
 	 */
-	public void updateWikMnthngReprt(WikMnthngReprt wikMnthngReprt) throws Exception{
+	public void updateWikMnthngReprt(WikMnthngReprt wikMnthngReprt) {
 		//날짜관련
 		//KISA 보안약점 조치 (2018-10-29, 윤창원)
 		wikMnthngReprt.setReprtDe(EgovStringUtil.isNullToString(wikMnthngReprt.getReprtDe()).replaceAll("-", ""));
@@ -124,7 +135,7 @@ public class WikMnthngReprtDAO extends EgovComAbstractDAO {
 	 * 
 	 * @param wikMnthngReprt
 	 */
-	public void insertWikMnthngReprt(WikMnthngReprt wikMnthngReprt) throws Exception{
+	public void insertWikMnthngReprt(WikMnthngReprt wikMnthngReprt) {
 		//날짜관련
 		//KISA 보안약점 조치 (2018-10-29, 윤창원)
 		wikMnthngReprt.setReprtDe(EgovStringUtil.isNullToString(wikMnthngReprt.getReprtDe()).replaceAll("-", ""));
@@ -139,7 +150,7 @@ public class WikMnthngReprtDAO extends EgovComAbstractDAO {
 	 * 
 	 * @param wikMnthngReprt
 	 */
-	public void deleteWikMnthngReprt(WikMnthngReprt wikMnthngReprt) throws Exception{
+	public void deleteWikMnthngReprt(WikMnthngReprt wikMnthngReprt) {
 		delete("WikMnthngReprtDAO.deleteWikMnthngReprt", wikMnthngReprt);
 	}
 
@@ -149,7 +160,7 @@ public class WikMnthngReprtDAO extends EgovComAbstractDAO {
 	 * 
 	 * @param wikMnthngReprt
 	 */
-	public void confirmWikMnthngReprt(WikMnthngReprt wikMnthngReprt) throws Exception{
+	public void confirmWikMnthngReprt(WikMnthngReprt wikMnthngReprt) {
 		update("WikMnthngReprtDAO.confirmWikMnthngReprt", wikMnthngReprt);
 	}
 
@@ -160,7 +171,7 @@ public class WikMnthngReprtDAO extends EgovComAbstractDAO {
 	 * 
 	 * @param wikMnthngReprtVO
 	 */
-	public int selectWikMnthngReprtListCnt(WikMnthngReprtVO wikMnthngReprtVO) throws Exception{
+	public int selectWikMnthngReprtListCnt(WikMnthngReprtVO wikMnthngReprtVO) {
 		//날짜관련
 		//KISA 보안약점 조치 (2018-10-29, 윤창원)
 		wikMnthngReprtVO.setSearchBgnDe(EgovStringUtil.isNullToString(wikMnthngReprtVO.getSearchBgnDe()).replaceAll("-", ""));

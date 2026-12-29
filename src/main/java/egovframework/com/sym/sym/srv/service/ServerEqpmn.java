@@ -1,5 +1,6 @@
 package egovframework.com.sym.sym.srv.service;
 
+
 import egovframework.com.cmm.ComDefaultVO;
 
 /**
@@ -58,7 +59,7 @@ public class ServerEqpmn extends ComDefaultVO {
 	private String etcInfo;
     /**
 	 * 등록일자
-	 */    
+	 */
     private String regstYmd;    
     /**
 	 * 최초등록시점

@@ -7,8 +7,9 @@
   * @
   * @  수정일              수정자            수정내용
   * @ ----------   --------   ---------------------------
-  * @ 2009.03.10   이용               최초 생성
-  *   2018.09.03   신용호            공통컴포넌트 3.8 개선
+  * @ 2009.03.10   이용			최초 생성
+  *   2018.09.03   신용호		공통컴포넌트 3.8 개선
+  *   2024.10.29   권태성		수정 페이지 신규 경로로 변경
   *
   *  @author 공통서비스 개발팀 이용
   *  @since 2009.03.10
@@ -48,7 +49,7 @@ function updateProgramListManage(form) {
 		if(!validateProgrmManageVO(form)){
 			return;
 		}else{
-            form.action="<c:url value='/sym/prm/EgovProgramListDetailSelectUpdt.do' />";
+            form.action="${pageContext.request.contextPath}/sym/prm/EgovProgramListDetailSelectUpdt.do";
 			form.submit();
 		}
 	}
@@ -59,7 +60,7 @@ function updateProgramListManage(form) {
  ******************************************************** */
 function deleteProgramListManage(form) {
 	if(confirm("<spring:message code="common.delete.msg" />")){
-        form.action="<c:url value='/sym/prm/EgovProgramListManageDelete.do' />";
+        form.action="${pageContext.request.contextPath}/sym/prm/EgovProgramListManageDelete.do";
 		form.submit();
 	}
 }
@@ -86,7 +87,7 @@ function selectList(){
 <c:set var="vurl"><spring:message code="comSymPrm.programListDetailSelectUpdt.url"/></c:set>
 
 <noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript>
-<form:form modelAttribute="progrmManageVO" method="post">
+<form:form modelAttribute="progrmManageVO" method="post" action="${pageContext.request.contextPath}/sym/prm/EgovProgramListDetailSelectUpdt.do">
     <!-- 검색조건 유지 -->
     <input type="hidden" name="searchCondition" value="<c:out value='${searchVO.searchCondition}'/>"/>
     <input type="hidden" name="searchKeyword" value="<c:out value='${searchVO.searchKeyword}'/>"/>
@@ -105,36 +106,36 @@ function selectList(){
 		<tr>
 			<th><spring:message code="comSymPrm.programListDetailSelectUpdt.progrmFileNm"/> <span class="pilsu">*</span></th><!-- 프로그램파일명 -->
 			<td class="left">
-			    <form:input  path="progrmFileNm" size="50"  maxlength="50" title="${vprogrmFileNm}"/><!-- 프로그램파일명 -->
-      			<form:errors path="progrmFileNm"/>
+			    <form:input  path="progrmFileNm" size="50"  maxlength="50" title="${vprogrmFileNm}" readonly="true"/><!-- 프로그램파일명 -->
+			    <div><form:errors path="progrmFileNm" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
 			<th><spring:message code="comSymPrm.programListDetailSelectUpdt.progrmStrePath"/> <span class="pilsu">*</span></th><!-- 저장경로 -->
 			<td class="left">
 			    <form:input  path="progrmStrePath" size="50"  maxlength="50" title="${vprogrmStrePath}"/><!-- 저장경로 -->
-      			<form:errors path="progrmStrePath"/>
+			    <div><form:errors path="progrmStrePath" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
 			<th><spring:message code="comSymPrm.programListDetailSelectUpdt.progrmKoreanNm"/> <span class="pilsu">*</span></th><!-- 한글명 -->
 			<td class="left">
-			    <form:input path="progrmKoreanNm" size="60"  maxlength="60"  title="${vprogrmKoreanNm}"/><!-- 한글명 -->
-      			<form:errors path="progrmKoreanNm" />
+			    <form:input path="progrmKoreanNm" size="60"  maxlength="50"  title="${vprogrmKoreanNm}"/><!-- 한글명 -->
+      			<div><form:errors path="progrmKoreanNm" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
 			<th><spring:message code="comSymPrm.programListDetailSelectUpdt.url"/> <span class="pilsu">*</span></th>
 			<td class="left">
 			    <form:input path="URL" size="60"  maxlength="60" title="${vurl}" />
-      			<form:errors path="URL" />
+      			<div><form:errors path="URL" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
 			<th><spring:message code="comSymPrm.programListDetailSelectUpdt.progrmDc"/> <span class="pilsu">*</span></th><!-- 프로그램설명 -->
 			<td class="left">
 			    <form:textarea path="progrmDc" rows="14" cols="75" title="${vprogrmDc}"/><!-- 프로그램설명 -->
-      			<form:errors path="progrmDc"/>
+      			<div><form:errors path="progrmDc" cssClass="error" /></div>
 			</td>
 		</tr>
 	</table>
@@ -143,7 +144,7 @@ function selectList(){
 	<div class="btn">
 		<span class="btn_s"><a onclick="selectList(); return false;"><spring:message code="button.list"/></a></span><!-- 목록 -->
 		<input class="s_submit" type="submit" value='<spring:message code="button.update" />' onclick="updateProgramListManage(document.forms[0]); return false;" /><!-- 수정 -->
-		<span class="btn_s"><a href="<c:url value='/sym/prm/EgovProgramListManageDelete.do'/>?progrmFileNm=<c:out value="${progrmManageVO.progrmFileNm  }"/>" onclick="deleteProgramListManage(document.forms[0]); return false;"><spring:message code="button.delete" /></a></span><!-- 삭제 -->
+		<span class="btn_s"><a href="javascript:void(0);" onclick="deleteProgramListManage(document.forms[0]); return false;"><spring:message code="button.delete" /></a></span><!-- 삭제 -->
 	</div>
 	<div style="clear:both;"></div>
 </div>

@@ -15,7 +15,7 @@
   *  @version 1.0
   *  @see
   *
-  *  Copyright (C) 2009 by MOPAS  All right reserved.
+  *  Copyright (C) 2009 by MOPAS  All rights reserved.
   */
 %>
 
@@ -38,7 +38,6 @@
 		<script src="<c:url value='/js/egovframework/com/cmm/jqueryui.js' />"></script>
 		<script type="text/javascript" src="<c:url value="/validator.do"/>"></script>
 		<validator:javascript formName="mapTeam" staticJavascript="false" xhtml="true" cdata="false"/>
-
 		<script type="text/javaScript" language="javascript">
 		<!--
 		function initCalendar(){
@@ -80,11 +79,6 @@
 
 			var ls_clYmd = mapTeam.clYmd.value;
 
-			/*if (mapTeam.clYmd.value !="")	{
-				ls_clYmd = ls_clYmd.replace(/-/gi,"");
-				mapTeam.clYmd.value = ls_clYmd;
-			}*/
-
 			if(confirm("<spring:message code="common.save.msg" />")){
 				if(!validateMapTeam(form)){
 					return;
@@ -93,6 +87,7 @@
 						ls_clYmd = ls_clYmd.replace(/-/gi,"");
 						mapTeam.clYmd.value = ls_clYmd;
 					}
+					form.action = "<c:url value='/dam/map/tea/EgovComDamMapTeamModify.do'/>";
 					form.submit();
 				}
 			}
@@ -106,7 +101,6 @@
 	
 	<form:form modelAttribute="mapTeam" name="mapTeam" method="post">
 		<form:hidden path="orgnztId"/>
-		<input name="cmd" type="hidden" value="Modify">
 		
 		<div class="wTableFrm">
 			<!-- 타이틀 -->

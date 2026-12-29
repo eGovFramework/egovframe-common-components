@@ -31,20 +31,33 @@
 <meta http-equiv="content-type" content="text/html; charset=utf-8">
 <link type="text/css" rel="stylesheet" href="<c:url value='/css/egovframework/com/com.css' />">
 <script type="text/javascript" src="<c:url value="/validator.do"/>"></script>
-<validator:javascript formName="passwordChgVO" staticJavascript="false" xhtml="true" cdata="false"/>
+<validator:javascript formName="entrprsPasswordManageVO" staticJavascript="false" xhtml="true" cdata="false"/>
 <script type="text/javaScript" language="javascript" defer="defer">
 
 function fnListPage(){
-    document.passwordChgVO.action = "<c:url value='/uss/umt/EgovEntrprsMberManage.do'/>";
-    document.passwordChgVO.submit();
+    document.entrprsManageVO.action = "<c:url value='/uss/umt/EgovEntrprsManage.do'/>";
+    document.entrprsManageVO.submit();
 }
 function fnUpdate(form){
-    if(validatePasswordChgVO(form)){
-    	if(form.newPassword.value != form.newPassword2.value){
+    if(validateEntrprsPasswordManageVO(form)){
+    	if(form.password.value != form.password2.value){
             alert("<spring:message code="fail.user.passwordUpdate2" />");
             return;
         }
     	form.submit();
+    }
+}
+function fnUmtPasswordCancel(formId) {
+    var f = document.getElementById(formId);
+    if (!f) {
+        return;
+    }
+    var names = ['oldPassword', 'password', 'password2'];
+    for (var i = 0; i < names.length; i++) {
+        var el = f.elements[names[i]];
+        if (el) {
+            el.value = '';
+        }
     }
 }
 <c:if test="${!empty resultMsg}">alert("<spring:message code="${resultMsg}" />");</c:if>
@@ -52,8 +65,8 @@ function fnUpdate(form){
 </head>
 <body>
         <!-- content start -->
-        <form name="passwordChgVO" method="post"  action="<c:url value="${'/uss/umt/EgovEntrprsPasswordUpdt.do'}"/>" onsubmit="fnUpdate(document.forms[0]); return false;">
-              <!-- onsubmit="javascript:return FormValidation(document.passwordChgVO);" >  -->
+        <form:form id="umtEntrprsPasswordForm" modelAttribute="entrprsPasswordManageVO" method="post" autocomplete="off" action="${pageContext.request.contextPath}/uss/umt/EgovEntrprsPasswordUpdt.do" onsubmit="fnUpdate(document.forms[0]); return false;">
+              <!-- onsubmit="javascript:return FormValidation(document.entrprsManageVO);" >  -->
         <!-- 상세정보 사용자 삭제시 prameter 전달용 input -->
         <input name="checkedIdForDel" type="hidden" />
         <!-- 검색조건 유지 -->
@@ -82,9 +95,9 @@ function fnUpdate(form){
 		<tr>
 			<th>${title}</th>
 			<td class="left">
-                    <input name="entrprsmberId" id="entrprsmberId" type="text" size="20" value="<c:out value='${entrprsManageVO.entrprsmberId}'/>"  maxlength="20" readonly>
-                    <input name="uniqId" id="uniqId" type="hidden" size="20" value="<c:out value='${entrprsManageVO.uniqId}'/>">
-                    <input name="userTy" id="userTy" type="hidden" size="20" value="<c:out value='${entrprsManageVO.userTy}'/>">
+                    <%-- KISA 보안취약점 조치(KVE-2026-3789) - 아이디는 수정할 수 없으므로 입력란 대신 텍스트로 표시한다 --%><c:out value='${entrprsPasswordManageVO.entrprsmberId}'/><input type="hidden" name="entrprsmberId" id="entrprsmberId" value="<c:out value='${entrprsPasswordManageVO.entrprsmberId}'/>"/>
+                    <input name="uniqId" id="uniqId" type="hidden" size="20" value="<c:out value='${entrprsPasswordManageVO.uniqId}'/>">
+                    <input name="userTy" id="userTy" type="hidden" size="20" value="<c:out value='${entrprsPasswordManageVO.userTy}'/>">
 			</td>
 		</tr>
 		
@@ -93,7 +106,8 @@ function fnUpdate(form){
 		<tr>
 			<th>${title}<span class="pilsu">*</span></th>
 			<td class="left">
-				<input name="oldPassword" id="oldPassword" type="password" size="20" value=""  maxlength="100" >
+				<form:input path="oldPassword" id="oldPassword" type="password" autocomplete="off" size="20" maxlength="100" style="width:70%"/>
+				<div><form:errors path="oldPassword" cssClass="error" /></div>
 			</td>
 		</tr>
 		<!-- 비밀번호 -->
@@ -102,7 +116,8 @@ function fnUpdate(form){
 			<th>${title}<span class="pilsu">*</span></th>
 			<td class="left">
 				<div>
-				    <input name="newPassword" id="newPassword" type="password" size="20" value=""  maxlength="100" >
+					<form:input path="password" id="password" type="password" autocomplete="new-password" size="20" maxlength="100" style="width:70%"/>
+				    <div><form:errors path="password" cssClass="error" /></div>
 				</div>
 				<div>
 					<div><spring:message code="info.password.rule.password1" /></div> 
@@ -116,18 +131,20 @@ function fnUpdate(form){
 		<tr>
 			<th>${title}<span class="pilsu">*</span></th>
 			<td class="left">
-			    <input name="newPassword2" id="newPassword2" type="password" size="20" value=""  maxlength="100" >
+				<form:input path="password2" id="password2" type="password" autocomplete="new-password" size="20" maxlength="100" style="width:70%"/>
+			    <div><form:errors path="password2" cssClass="error" /></div>
 			</td>
 		</tr>
 	</tbody>
 	</table>
+		</form:form>
 
 	<!-- 하단 버튼 -->
 	<div class="btn">
 	<input type="submit" class="s_submit" value="<spring:message code="button.update" />" title="<spring:message code="button.update" /> <spring:message code="input.button" />" />
 
-	<span class="btn_s"><a href="<c:url value='/uss/umt/EgovEntrprsMberManage.do' />"  title="<spring:message code="button.list" /> <spring:message code="input.button" />"><spring:message code="button.list" /></a></span>
-	<button class="btn_s2" onClick="document.passwordChgVO.reset();return false;" title="<spring:message code="button.reset" /> <spring:message code="input.button" />"><spring:message code="button.reset" /></button>
+	<span class="btn_s"><a href="<c:url value='/uss/umt/EgovEntrprsManage.do' />"  title="<spring:message code="button.list" /> <spring:message code="input.button" />"><spring:message code="button.list" /></a></span>
+	<button type="button" class="btn_s2" onClick="fnUmtPasswordCancel('umtEntrprsPasswordForm'); return false;" title="<spring:message code="button.reset" /> <spring:message code="input.button" />"><spring:message code="button.reset" /></button>
 	</div><div style="clear:both;"></div>
 	
 </div>

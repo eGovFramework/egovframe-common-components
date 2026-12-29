@@ -14,7 +14,7 @@
  *  @version 1.0
  *  @see
  *
- *  Copyright (C) 2009 by MOPAS  All right reserved.
+ *  Copyright (C) 2009 by MOPAS  All rights reserved.
  */
 --%>
 
@@ -134,7 +134,7 @@ function fncSelectTroblProcessList() {
 	<!-- 타이틀 -->
 	<h2><spring:message code="comSymTbmTbp.troblProcessRegist.pageTop.title"/></h2><!-- 장애처리결과 등록 -->
 
-	<form name="troblProcess" id="troblProcess" method="post" action="${pageContext.request.contextPath}/sym/tbm/tbp/addTroblProcess.do">
+	<form:form modelAttribute="troblProcess" name="troblProcess" id="troblProcess" method="post" action="${pageContext.request.contextPath}/sym/tbm/tbp/addTroblProcess.do">
 	<!-- 등록폼 -->
 	<table class="wTable">
 		<colgroup>
@@ -192,7 +192,7 @@ function fncSelectTroblProcessList() {
 		<tr>
 			<th><spring:message code="comSymTbmTbp.troblProcessRegist.troblProcessResult"/> <span class="pilsu">*</span></th><!-- 처리결과 -->
 			<td class="left">
-			    <label for="troblProcessResult"><textarea name="troblProcessResult" rows="5" cols="80" title="처리결과"><c:out value='${troblProcess.troblProcessResult}'/></textarea></label><!-- 처리결과 -->
+			    <label for="troblProcessResult"><textarea name="troblProcessResult" rows="5" cols="80" title="처리결과"><c:out value='${troblProcess.troblProcessResult}'/></textarea>&nbsp;<form:errors path="troblProcessResult" /></label><!-- 처리결과 -->
 			</td>
 		</tr>
 		<tr>
@@ -223,7 +223,7 @@ function fncSelectTroblProcessList() {
 		<tr>
 			<th><spring:message code="comSymTbmTbp.troblProcessRegist.troblOpetrNm"/> <span class="pilsu">*</span></th><!-- 처리자 -->
 			<td class="left">
-			    <label for="troblOpetrNm"><input name="troblOpetrNm" id="troblOpetrNm" type="text" value="<c:out value='${troblProcess.troblOpetrNm}'/>" maxLength="30" size="30" /></label>
+			    <label for="troblOpetrNm"><input name="troblOpetrNm" id="troblOpetrNm" type="text" value="<c:out value='${troblProcess.troblOpetrNm}'/>" maxLength="30" size="30" />&nbsp;<form:errors path="troblOpetrNm" /></label>
 			</td>
 		</tr>
 	</table>
@@ -233,9 +233,9 @@ function fncSelectTroblProcessList() {
 		<input class="s_submit" type="submit" value='<spring:message code="button.create" />' onclick="fncTroblProcessInsert(); return false;" /><!-- 등록 -->
 		
 		<c:if test="${troblProcess.processSttus == 'C'}">
-		<span class="btn_s"><a href="<c:url value='/sym/tbm/tbp/removeTroblProcess.do'/>?troblId=<c:out value='${troblProcess.troblId}'/>" onclick="fncTroblProcessDelete('${troblProcess.troblId}'); return false;"><spring:message code="button.delete" /></a></span><!-- 삭제 -->
+		<span class="btn_s"><a href="javascript:void(0);" onclick="fncTroblProcessDelete('${troblProcess.troblId}'); return false;"><spring:message code="button.delete" /></a></span><!-- 삭제 -->
 		</c:if>
-		<span class="btn_s"><a href="<c:url value='/sym/tbm/tbp/selectTroblProcessList.do'/>?pageIndex=<c:out value='${troblProcessVO.pageIndex}'/>&amp;strTroblNm=<c:out value="${troblProcessVO.strTroblNm}"/>" onclick="fncSelectTroblProcessList(); return false;"><spring:message code="button.list" /></a></span><!-- 목록 -->
+		<span class="btn_s"><a href="javascript:void(0);" onclick="fncSelectTroblProcessList(); return false;"><spring:message code="button.list" /></a></span><!-- 목록 -->
 	</div>
 	<div style="clear:both;"></div>
 	
@@ -243,7 +243,7 @@ function fncSelectTroblProcessList() {
     <!-- 검색조건 유지 -->
     <input type="hidden" name="strTroblNm" value="<c:out value='${troblProcessVO.strTroblNm}'/>" />
     <input type="hidden" name="pageIndex" value="<c:out value='${troblProcessVO.pageIndex}'/>" />
-	</form>
+	</form:form>
 	
 </div>
 

@@ -8,6 +8,7 @@
   * @ -------       --------    ---------------------------
   * @ 2009.03.01    Lee.m.j       최초 생성
   *   2016.06.13    장동한          표준프레임워크 v3.6 개선
+  * @ 2024.10.29	LeeBaekHaeng	검색조건 유지
   *
   *  @author 실행환경 개발팀 홍길동
   *  @since 2009.02.01
@@ -110,12 +111,13 @@ function fncSelectAuthorList(pageNo){
 
 function fncSelectAuthor(author) {
     document.listForm.authorCode.value = author;
-    document.listForm.action = "<c:url value='/sec/ram/EgovAuthor.do'/>";
+    document.listForm.action = '<c:url value="/sec/ram/EgovAuthor.do" />';
     document.listForm.submit();
 }
 
 function fncAddAuthorInsert() {
-    location.replace("<c:url value='/sec/ram/EgovAuthorInsertView.do'/>");
+    document.listForm.action = '<c:url value="/sec/ram/EgovAuthorInsertView.do" />';
+    document.listForm.submit();
 }
 
 function fncAuthorDeleteList() {
@@ -154,12 +156,18 @@ function press() {
     }
 }
 
+function fn_egov_onload() {
+	var message = '<c:out value="${param.message}" />';
+	if (!!message) {
+		alert(message);
+	}
+}
 </script>
 </head>
-<body>
+<body onload="fn_egov_onload();">
 <!-- javascript warning tag  -->
 <noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript>
-<form:form name="listForm" action="${pageContext.request.contextPath}/sec/ram/EgovAuthorList.do" method="post">
+<form:form name="listForm" action="${pageContext.request.contextPath}/sec/ram/EgovAuthorList.do" method="post" modelAttribute="searchVO">
 <div class="board">
 	<h1>${pageTitle} <spring:message code="title.list" /></h1><!-- 권한관리 목록 -->
 	<!-- 검색영역 -->
@@ -170,8 +178,9 @@ function press() {
 			<li style="border: 0px solid #d2d2d2;">
 				<input class="s_input" name="searchKeyword" type="text"  size="35" title="<spring:message code="title.search" /> <spring:message code="input.input" />" value='<c:out value="${authorManageVO.searchKeyword}"/>'  maxlength="155" >
 				<input type="submit" class="s_btn" value="<spring:message code="button.inquire" />" title="<spring:message code="title.inquire" /> <spring:message code="input.button" />" />
+				<span class="btn_b"><a href="<c:url value="/sec/ram/EgovAuthorList.do" />" title="<spring:message code="button.list" /> <spring:message code="input.button" />"><spring:message code="button.list" /></a></span>
 				<input type="button" class="s_btn" onClick="fncAuthorDeleteList()" value="<spring:message code="title.delete" />" title="<spring:message code="title.delete" /> <spring:message code="input.button" />" />
-				<span class="btn_b"><a href="<c:url value='/sec/ram/EgovAuthorInsertView.do'/>" onClick="javascript:fncAddAuthorInsert();"  title="<spring:message code="button.create" /> <spring:message code="input.button" />"><spring:message code="button.create" /></a></span>
+				<span class="btn_b"><a href="javascript:void(0);" onclick="fncAddAuthorInsert(); return false;" title="<spring:message code="button.create" /> <spring:message code="input.button" />"><spring:message code="button.create" /></a></span>
 			</li>
 		</ul>
 	</div>
@@ -206,11 +215,11 @@ function press() {
 	<c:forEach var="author" items="${authorList}" varStatus="status">
 	<tr>
 		<td><input type="checkbox" name="delYn" class="check2" title="선택"><input type="hidden" name="checkId" value="<c:out value="${author.authorCode}"/>" /></td>
-		<td><a href="#LINK" onclick="javascript:fncSelectAuthor('<c:out value="${author.authorCode}"/>')"><c:out value="${author.authorCode}"/></a></td>
+		<td><a href="javascript:void(0);" onclick="fncSelectAuthor('<c:out value="${author.authorCode}" />'); return false;"><c:out value="${author.authorCode}"/></a></td>
 		<td><c:out value="${author.authorNm}"/></td>
 		<td><c:out value="${author.authorDc}"/></td>
 		<td><c:out value="${fn:substring(author.authorCreatDe,0,10)}"/></td>
-		<td><a href="<c:url value='/sec/ram/EgovAuthorRoleList.do'/>?searchKeyword=<c:out value="${author.authorCode}"/>" onclick="javascript:fncSelectAuthorRole('<c:out value="${author.authorCode}"/>')"><img src="<c:url value='/images/egovframework/com/cmm/btn/btn_search.gif'/>" width="15" height="15" align="middle" alt="롤 정보"></a></td>
+		<td><a href="javascript:void(0);" onclick="javascript:fncSelectAuthorRole('<c:out value="${author.authorCode}"/>'); return false;"><img src="<c:url value='/images/egovframework/com/cmm/btn/btn_search.gif'/>" width="15" height="15" align="middle" alt="롤 정보"></a></td>
 	</tr>
 	</c:forEach>
 	</tbody>

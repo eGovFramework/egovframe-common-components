@@ -26,6 +26,7 @@
 <%@ taglib prefix="spring" uri="http://www.springframework.org/tags" %>
 <%@ taglib prefix="form" uri="http://www.springframework.org/tags/form" %>
 <%@ taglib prefix="validator" uri="http://www.springmodules.org/tags/commons-validator" %>
+
 <c:set var="pageTitle"><spring:message code="comCopBbs.boardMasterVO.title"/></c:set>
 <!DOCTYPE html>
 <html>
@@ -199,7 +200,7 @@ function fn_egov_regist_bbsTyCode_validation(){
 		<!-- 첨부가능파일숫자 -->
 		<c:set var="title"><spring:message code="comCopBbs.boardMasterVO.regist.atchPosblFileNumber"/> </c:set>
 		<tr>
-			<th><label for="atchPosblFileNumber">${title } <span class="pilsu">*</span></label></th>
+			<th><label for="atchPosblFileNumber">${title } </label></th>
 			<td class="left">
 				<form:select path="atchPosblFileNumber" title="${title} ${inputTxt }" cssClass="txt">
 					<form:option value="0" selected="selected">없음</form:option>
@@ -250,7 +251,7 @@ function fn_egov_regist_bbsTyCode_validation(){
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input type="submit" class="s_submit" value="<spring:message code="button.create" />" title="<spring:message code="button.create" /> <spring:message code="input.button" />" /><!-- 등록 -->
-		<span class="btn_s"><a href="<c:url value='/cop/bbs/selectBBSMasterInfs.do' />"  title="<spring:message code="button.list" />  <spring:message code="input.button" />"><spring:message code="button.list" /></a></span><!-- 목록 -->
+		<span class="btn_s"><a href="<c:choose><c:when test='${not empty searchVO.blogId}'><c:url value='/cop/bbs/selectBlogListManager.do'><c:param name='blogId' value='${searchVO.blogId}'/></c:url></c:when><c:when test='${not empty searchVO.cmmntyId}'><c:url value='/cop/bbs/selectBBSMasterInfs.do'><c:param name='cmmntyId' value='${searchVO.cmmntyId}'/></c:url></c:when><c:otherwise><c:url value='/cop/bbs/selectBBSMasterInfs.do'/></c:otherwise></c:choose>"  title="<spring:message code="button.list" />  <spring:message code="input.button" />"><spring:message code="button.list" /></a></span><!-- 목록 -->
 	</div><div style="clear:both;"></div>
 	
 </div>

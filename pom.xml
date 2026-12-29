@@ -19,6 +19,8 @@
     <properties>
         <spring.maven.artifact.version>5.3.27</spring.maven.artifact.version>
         <org.egovframe.rte.version>4.2.0</org.egovframe.rte.version>
+        <!-- 테스트 기본 생략 (실행: -DskipTests=false 또는 -Ptest) -->
+        <skipTests>true</skipTests>
     </properties>
 
     <repositories>
@@ -129,6 +131,23 @@
 			<groupId>org.egovframe.rte</groupId>
 			<artifactId>org.egovframe.rte.fdl.access</artifactId>
 			<version>${org.egovframe.rte.version}</version>
+		</dependency>
+		<!-- @EgovNullCheck 등 검증 어노테이션 (spring-webflux 는 사용하지 않으므로 제외) -->
+		<dependency>
+			<groupId>org.egovframe.rte</groupId>
+			<artifactId>org.egovframe.rte.ptl.reactive</artifactId>
+			<version>${org.egovframe.rte.version}</version>
+			<exclusions>
+				<exclusion>
+					<groupId>org.springframework</groupId>
+					<artifactId>spring-webflux</artifactId>
+				</exclusion>
+				<!-- slf4j-api 2.x 가 들어오면 실행환경 4.2.0 의 log4j-slf4j-impl(1.7 바인딩)이 무시되어 로그가 나오지 않는다 -->
+				<exclusion>
+					<groupId>org.slf4j</groupId>
+					<artifactId>slf4j-api</artifactId>
+				</exclusion>
+			</exclusions>
 		</dependency>
         <!-- 실행환경 라이브러리 끝 -->
 
@@ -466,14 +485,48 @@
 			<groupId>com.googlecode.json-simple</groupId>
 			<artifactId>json-simple</artifactId>
 			<version>1.1.1</version>
+			<exclusions>
+				<!-- json-simple 1.1.1 POM 이 junit 4 를 compile 범위로 선언 → WAR 에 포함되지 않도록 제외 (테스트는 JUnit 5) -->
+				<exclusion>
+					<groupId>junit</groupId>
+					<artifactId>junit</artifactId>
+				</exclusion>
+			</exclusions>
 		</dependency>
 
         <!-- 공통컴포넌트 끝 -->
 
 		<dependency>
-			<groupId>junit</groupId>
-			<artifactId>junit</artifactId>
-			<version>4.13.2</version>
+			<groupId>org.junit.jupiter</groupId>
+			<artifactId>junit-jupiter-api</artifactId>
+			<version>5.11.0</version>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.junit.jupiter</groupId>
+			<artifactId>junit-jupiter-engine</artifactId>
+			<version>5.11.0</version>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.junit.jupiter</groupId>
+			<artifactId>junit-jupiter-params</artifactId>
+			<version>5.11.0</version>
+			<scope>test</scope>
+		</dependency>
+		<!-- MockMvc 결과 검증용 -->
+		<dependency>
+			<groupId>org.hamcrest</groupId>
+			<artifactId>hamcrest</artifactId>
+			<version>2.2</version>
+			<scope>test</scope>
+		</dependency>
+		<!-- HSQLDB 2.7.x 기본 JAR 은 Java 11 용 → jdk8 classifier -->
+		<dependency>
+			<groupId>org.hsqldb</groupId>
+			<artifactId>hsqldb</artifactId>
+			<version>2.7.3</version>
+			<classifier>jdk8</classifier>
 			<scope>test</scope>
 		</dependency>
 		<dependency>
@@ -546,13 +599,6 @@
             <version>1.4.0</version>
         </dependency>
 
-		<!-- 디지털원패스 라이브러리 시작 -->
-		<dependency>
-			<groupId>project</groupId>
-			<artifactId>onepass</artifactId>
-			<version>2.0.0</version>
-		</dependency>
-		<!-- 디지털원패스 라이브러리 끝 -->
 		
 		<dependency>
 		    <groupId>org.apache.commons</groupId>
@@ -564,6 +610,18 @@
 		    <groupId>javax.faces</groupId>
 		    <artifactId>javax.faces-api</artifactId>
 		    <version>2.3</version>
+		</dependency>
+		<!-- WebSocket 메신저 핸드셰이크 검사 -->
+		<dependency>
+			<groupId>org.springframework</groupId>
+			<artifactId>spring-websocket</artifactId>
+			<version>${spring.maven.artifact.version}</version>
+		</dependency>
+		<!-- 웹에디터 본문 XSS 방지 -->
+		<dependency>
+			<groupId>org.jsoup</groupId>
+			<artifactId>jsoup</artifactId>
+			<version>1.18.3</version>
 		</dependency>
 
     </dependencies>
@@ -584,7 +642,9 @@
 							<type>embedded</type>
 						</container>
 						<configuration>
-							<property name="cargo.servlet.port" value="8080"/>
+							<properties>
+								<cargo.servlet.port>8080</cargo.servlet.port>
+							</properties>
 						</configuration>
 					</configuration>
 				</plugin>
@@ -636,6 +696,12 @@
                     <artifactId>emma-maven-plugin</artifactId>
                     <version>1.0-alpha-3</version>
                 </plugin>
+                <!-- 암호화 키 초기화 도구 실행용(init-crypto-key.sh / init-crypto-key.bat) -->
+                <plugin>
+                    <groupId>org.codehaus.mojo</groupId>
+                    <artifactId>exec-maven-plugin</artifactId>
+                    <version>3.5.0</version>
+                </plugin>
                 <!-- PMD manven plugin -->
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
@@ -651,7 +717,7 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.1.2</version>
                 <configuration>
-                    <skipTests>true</skipTests>
+                    <skipTests>${skipTests}</skipTests>
                     <forkMode>once</forkMode>
                     <reportFormat>xml</reportFormat>
                     <excludes>
@@ -691,6 +757,16 @@
             </plugin>
         </plugins>
     </build>
+    <profiles>
+        <!-- 테스트 실행 (-Ptest 는 -DskipTests=false 와 같다). DAO/보안 통합 테스트는 globals.properties 의
+             Globals.mysql.* 로컬 MySQL(script/ddl, script/dml 적용)이 필요하다 -->
+        <profile>
+            <id>test</id>
+            <properties>
+                <skipTests>false</skipTests>
+            </properties>
+        </profile>
+    </profiles>
 
     <reporting>
         <outputDirectory>${basedir}/target/site</outputDirectory>

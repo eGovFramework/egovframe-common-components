@@ -2,6 +2,7 @@ package egovframework.com.uss.olp.opm.service;
 
 import java.io.Serializable;
 
+
 /**
  * 온라인POLL관리 VO Class 구현
  * @author 공통서비스 장동한

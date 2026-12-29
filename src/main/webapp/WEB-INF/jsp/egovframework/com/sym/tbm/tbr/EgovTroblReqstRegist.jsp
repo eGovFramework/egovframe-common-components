@@ -6,15 +6,16 @@
  * @
  * @ 수정일                수정자             수정내용
  * @ ----------   --------    ---------------------------
- * @ 2010.07.01   lee.m.j     최초 생성
- *   2018.09.07   신용호             공통컴포넌트 3.8 개선
+ * @ 2010.07.01   lee.m.j		최초 생성
+ *   2018.09.07   신용호		공통컴포넌트 3.8 개선
+ *   2024.10.29   권태성		validateTroblReqst 함수 추가
  *
  *  @author lee.m.j
  *  @since 2010.07.01
  *  @version 1.0
  *  @see
  *
- *  Copyright (C) 2009 by MOPAS  All right reserved.
+ *  Copyright (C) 2009 by MOPAS  All rights reserved.
  */
 --%>
 
@@ -147,7 +148,7 @@ function fncCheckValiDay() {
 	<!-- 타이틀 -->
 	<h2><spring:message code="comSymTbmTbr.troblReqstRegist.pageTop.title"/></h2><!-- 장애신청 등록 -->
 
-	<form name="troblReqst" id="troblReqst" method="post" action="${pageContext.request.contextPath}/sym/tbm/tbr/addTroblReqst.do">
+	<form:form modelAttribute="troblReqst" name="troblReqst" id="troblReqst" method="post" action="${pageContext.request.contextPath}/sym/tbm/tbr/addTroblReqst.do">
 	<!-- 등록폼 -->
 	<table class="wTable">
 		<colgroup>
@@ -157,7 +158,7 @@ function fncCheckValiDay() {
 		<tr>
 			<th><spring:message code="comSymTbmTbr.troblReqstRegist.troblNm"/> <span class="pilsu">*</span></th><!-- 장애명 -->
 			<td class="left">
-			    <label for="troblNm"><input name="troblNm" id="troblNm" type="text" maxLength="30" style="width:300px" />&nbsp;<form:errors path="troblNm" /></label>
+			    <label for="troblNm"><input name="troblNm" id="troblNm" type="text" maxLength="30" style="width:300px" value="<c:out value='${troblReqst.troblNm}'/>" />&nbsp;<form:errors path="troblNm" /></label>
 			</td>
 		</tr>
 		<tr>
@@ -166,23 +167,25 @@ function fncCheckValiDay() {
 			    <label for="troblKnd">
 					<select name="troblKnd" title="<spring:message code="comSymTbmTbr.troblReqstRegist.troblKnd"/>"><!-- 장애종류 -->
 						<c:forEach var="cmmCodeDetail" items="${cmmCodeDetailList}" varStatus="status">
-						<option value="<c:out value="${cmmCodeDetail.code}"/>"><c:out value="${cmmCodeDetail.codeNm}"/></option>
+							<option value="<c:out value="${cmmCodeDetail.code}"/>" <c:if test="${cmmCodeDetail.code == troblReqst.troblKnd}">selected</c:if> >
+								<c:out value="${cmmCodeDetail.codeNm}"/>
+							</option>
 						</c:forEach>
-					</select>
+					</select>&nbsp;<form:errors path="troblKnd" />
 				</label>
 			</td>
 		</tr>
 		<tr>
 			<th><spring:message code="comSymTbmTbr.troblReqstRegist.troblDc"/> <span class="pilsu">*</span></th><!-- 장애설명 -->
 			<td class="left">
-			    <label for="troblDc"><textarea name="troblDc" rows="5" cols="80" title="<spring:message code="comSymTbmTbr.troblReqstRegist.troblDc"/>"></textarea>&nbsp;<form:errors path="troblDc" /></label><!-- 장애설명 -->
+			    <label for="troblDc"><textarea name="troblDc" rows="5" cols="80" title="<spring:message code="comSymTbmTbr.troblReqstRegist.troblDc"/>"><c:out value='${troblReqst.troblDc}'/></textarea>&nbsp;<form:errors path="troblDc" /></label><!-- 장애설명 -->
 			</td>
 		</tr>
 		<tr>
 			<th><spring:message code="comSymTbmTbr.troblReqstRegist.troblOccrrncTime"/> <span class="pilsu">*</span></th><!-- 장애발생시간 -->
 			<td class="left">
 			    <input type="hidden" name="cal_url" id="cal_url" value="<c:url value='/sym/cal/EgovNormalCalPopup.do'/>" >
-	            <label for="troblOccrrncD"><input type="text" name="troblOccrrncD" id="troblOccrrncD" maxlength="10" title="<spring:message code="comSymTbmTbr.troblReqstRegist.troblOccrrncTime"/>" style="width:70px" /></label><!-- 장애발생시간 -->
+	            <label for="troblOccrrncD"><input type="text" name="troblOccrrncD" id="troblOccrrncD" maxlength="10" title="<spring:message code="comSymTbmTbr.troblReqstRegist.troblOccrrncTime"/>" style="width:70px" value="<c:out value='${troblReqst.troblOccrrncTime}'/>" /></label><!-- 장애발생시간 -->
 	            <input type="hidden" name="troblOccrrncDate" value=""/>
 	            <label for="troblOccrrncH"><select name="troblOccrrncH" id="troblOccrrncH">
 	              <c:forEach var="i" begin="0" end="23" step="1" varStatus="status">
@@ -200,12 +203,13 @@ function fncCheckValiDay() {
 	              </c:forEach>
 	            </select><spring:message code="comSymTbmTbr.troblReqstRegist.second"/><!-- 초 --></label>
 	            <input type="hidden" name="troblOccrrncTime" value=""/>
+	            <form:errors path="troblOccrrncTime" />
 			</td>
 		</tr>
 		<tr>
 			<th><spring:message code="comSymTbmTbr.troblReqstRegist.troblRqesterNm"/> <span class="pilsu">*</span></th><!-- 장애등록자 -->
 			<td class="left">
-			    <label for="troblRqesterNm"><input name="troblRqesterNm" id="troblRqesterNm" type="text" maxLength="30" style="width:200px" />&nbsp;<form:errors path="troblRqesterNm" /></label>
+			    <label for="troblRqesterNm"><input name="troblRqesterNm" id="troblRqesterNm" type="text" maxLength="30" style="width:200px" value="<c:out value='${troblReqst.troblRqesterNm}'/>" />&nbsp;<form:errors path="troblRqesterNm" /></label>
 			</td>
 		</tr>
 	</table>
@@ -213,7 +217,7 @@ function fncCheckValiDay() {
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input class="s_submit" type="submit" value='<spring:message code="button.save" />' onclick="fncTroblReqstInsert(); return false;" /><!-- 저장 -->
-		<span class="btn_s"><a href="<c:url value='/sym/tbm/tbr/selectTroblReqstList.do'/>?pageIndex=<c:out value='${troblReqstVO.pageIndex}'/>&amp;strTroblNm=<c:out value="${troblReqstVO.strTroblNm}"/>" onclick="fncSelectTroblReqstList(); return false;"><spring:message code="button.list" /></a></span><!-- 목록 -->
+		<span class="btn_s"><a href="javascript:void(0);" onclick="fncSelectTroblReqstList(); return false;"><spring:message code="button.list" /></a></span><!-- 목록 -->
 	</div>
 	<div style="clear:both;"></div>
 	
@@ -221,7 +225,7 @@ function fncCheckValiDay() {
     <input type="hidden" name="strTroblNm" value="<c:out value='${troblReqstVO.strTroblNm}'/>" />
     <input type="hidden" name="pageIndex" value="<c:out value='${troblReqstVO.pageIndex}'/>" >
     <input type="hidden" name="valiDay" />
-	</form>
+	</form:form>
 	
 </div>
 

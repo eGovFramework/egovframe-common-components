@@ -1,18 +1,17 @@
 package egovframework.com.uss.olp.qrm.service.impl;
 
+import egovframework.com.cmm.ComOwnerScopeVO;
 import java.util.List;
-
-import egovframework.com.cmm.ComDefaultVO;
-import egovframework.com.uss.olp.qrm.service.EgovQustnrRespondManageService;
-import egovframework.com.uss.olp.qrm.service.QustnrRespondManageVO;
 
 import org.egovframe.rte.fdl.cmmn.EgovAbstractServiceImpl;
 import org.egovframe.rte.fdl.idgnr.EgovIdGnrService;
 import org.egovframe.rte.psl.dataaccess.util.EgovMap;
-
-import javax.annotation.Resource;
-
 import org.springframework.stereotype.Service;
+
+import egovframework.com.cmm.ComDefaultVO;
+import egovframework.com.uss.olp.qrm.service.EgovQustnrRespondManageService;
+import egovframework.com.uss.olp.qrm.service.QustnrRespondManageVO;
+import javax.annotation.Resource;
 /**
  * 설문응답자관리 ServiceImpl Class 구현
  * @author 공통서비스 장동한
@@ -48,7 +47,7 @@ public class EgovQustnrRespondManageServiceImpl extends EgovAbstractServiceImpl 
 	 * @throws Exception
 	 */
 	@Override
-	public List<EgovMap> selectQustnrRespondManageList(ComDefaultVO searchVO) throws Exception{
+	public List<EgovMap> selectQustnrRespondManageList(ComOwnerScopeVO searchVO) throws Exception{
 		return dao.selectQustnrRespondManageList(searchVO);
 	}
 
@@ -70,7 +69,7 @@ public class EgovQustnrRespondManageServiceImpl extends EgovAbstractServiceImpl 
 	 * @throws Exception
 	 */
 	@Override
-	public int selectQustnrRespondManageListCnt(ComDefaultVO searchVO) throws Exception{
+	public int selectQustnrRespondManageListCnt(ComOwnerScopeVO searchVO) throws Exception{
 		return dao.selectQustnrRespondManageListCnt(searchVO);
 	}
 

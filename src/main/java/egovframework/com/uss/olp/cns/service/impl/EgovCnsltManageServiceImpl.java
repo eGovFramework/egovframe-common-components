@@ -2,17 +2,15 @@ package egovframework.com.uss.olp.cns.service.impl;
 
 import java.util.List;
 
-import egovframework.com.uss.olp.cns.service.CnsltManageDefaultVO;
-import egovframework.com.uss.olp.cns.service.CnsltManageVO;
-import egovframework.com.uss.olp.cns.service.EgovCnsltManageService;
-
 import org.egovframe.rte.fdl.cmmn.EgovAbstractServiceImpl;
 import org.egovframe.rte.fdl.idgnr.EgovIdGnrService;
 import org.egovframe.rte.psl.dataaccess.util.EgovMap;
-
-import javax.annotation.Resource;
-
 import org.springframework.stereotype.Service;
+
+import egovframework.com.uss.olp.cns.service.CnsltManageDefaultVO;
+import egovframework.com.uss.olp.cns.service.CnsltManageVO;
+import egovframework.com.uss.olp.cns.service.EgovCnsltManageService;
+import javax.annotation.Resource;
 
 
 /**
@@ -53,8 +51,9 @@ public class EgovCnsltManageServiceImpl extends EgovAbstractServiceImpl implemen
     @Override
 	public CnsltManageVO selectCnsltListDetail(CnsltManageVO vo) throws Exception {
         CnsltManageVO resultVO = cnsltManageDAO.selectCnsltListDetail(vo);
-        if (resultVO == null)
-            throw processException("info.nodata.msg");
+        if (resultVO == null) {
+			throw processException("info.nodata.msg");
+		}
         return resultVO;
     }
 
@@ -76,7 +75,7 @@ public class EgovCnsltManageServiceImpl extends EgovAbstractServiceImpl implemen
 	 */
     @Override
 	public List<EgovMap> selectCnsltList(CnsltManageDefaultVO searchVO) throws Exception {
-        return cnsltManageDAO.selectCnsltList(searchVO);
+        return keepListColumns(cnsltManageDAO.selectCnsltList(searchVO));
     }
 
     /**
@@ -143,8 +142,9 @@ public class EgovCnsltManageServiceImpl extends EgovAbstractServiceImpl implemen
     @Override
 	public CnsltManageVO selectCnsltAnswerListDetail(CnsltManageVO vo) throws Exception {
         CnsltManageVO resultVO = cnsltManageDAO.selectCnsltAnswerListDetail(vo);
-        if (resultVO == null)
-            throw processException("info.nodata.msg");
+        if (resultVO == null) {
+			throw processException("info.nodata.msg");
+		}
         return resultVO;
     }
 
@@ -156,7 +156,7 @@ public class EgovCnsltManageServiceImpl extends EgovAbstractServiceImpl implemen
 	 */
     @Override
 	public List<EgovMap> selectCnsltAnswerList(CnsltManageDefaultVO searchVO) throws Exception {
-        return cnsltManageDAO.selectCnsltAnswerList(searchVO);
+        return keepListColumns(cnsltManageDAO.selectCnsltAnswerList(searchVO));
     }
 
     /**
@@ -179,4 +179,23 @@ public class EgovCnsltManageServiceImpl extends EgovAbstractServiceImpl implemen
     	cnsltManageDAO.updateCnsltDtlsAnswer(vo);
     }
 
+
+	/** 목록 화면이 쓰는 값 */
+	private static final java.util.Set<String> LIST_COLUMNS = new java.util.HashSet<>(java.util.Arrays.asList(
+			"cnsltId", "cnsltSj", "inqireCo", "qnaProcessSttusCodeNm", "writngDe", "wrterNm"));
+
+	/**
+	 * KISA 보안취약점 조치(유사 기능 추가 조치) - 목록 SQL 은 상담내용·작성 비밀번호·연락처·이메일까지 조회한다.
+	 * 목록 화면이 쓰는 값만 남기고 나머지는 응답 모델에 싣지 않는다.
+	 */
+	private static List<EgovMap> keepListColumns(List<EgovMap> rows) {
+		if (rows != null) {
+			for (EgovMap row : rows) {
+				if (row != null) {
+					row.keySet().retainAll(LIST_COLUMNS);
+				}
+			}
+		}
+		return rows;
+	}
 }

@@ -6,14 +6,15 @@
  * @
  * @  수정일                    수정자                수정내용
  * @ ---------     --------    ---------------------------
- * @ 2010.07.01    lee.m.j     최초 생성
+ * @ 2010.07.0		lee.m.j     최초 생성
+ * @ 2024.10.29		권태성		validateTroblReqst 함수 추가
  *
  *  @author lee.m.j
  *  @since 2010.07.01
  *  @version 1.0
  *  @see
  *
- *  Copyright (C) 2009 by MOPAS  All right reserved.
+ *  Copyright (C) 2009 by MOPAS  All rights reserved.
  */
 --%>
 
@@ -36,7 +37,6 @@
 <link type="text/css" rel="stylesheet" href="<c:url value='/css/egovframework/com/cmm/jqueryui.css' />">
 <script src="<c:url value='/js/egovframework/com/cmm/jquery.js' />"></script>
 <script src="<c:url value='/js/egovframework/com/cmm/jqueryui.js' />"></script>
-
 <script type="text/javaScript" language="javascript" defer="defer">
 <!--
 function initCalendar(){
@@ -185,7 +185,7 @@ function fncCheckValiDay() {
 	<!-- 타이틀 -->
 	<h2><spring:message code="comSymTbmTbr.troblReqstUpdt.pageTop.title"/></h2><!-- 장애신청 수정 -->
 
-    <form name="troblReqst" id="troblReqst" method="post" action="${pageContext.request.contextPath}/sym/tbm/tbr/updtTroblReqst.do">
+    <form:form modelAttribute="troblReqst" name="troblReqst" id="troblReqst" method="post" action="${pageContext.request.contextPath}/sym/tbm/tbr/updtTroblReqst.do">
 
 	<!-- 등록폼 -->
 	<table class="wTable">
@@ -210,7 +210,9 @@ function fncCheckValiDay() {
 			<td class="left">
 			    <select name="troblKnd" title="<spring:message code="comSymTbmTbr.troblReqstUpdt.troblKnd"/>">
 				<c:forEach var="cmmCodeDetail" items="${cmmCodeDetailList}" varStatus="status">
-				<option value="<c:out value="${cmmCodeDetail.code}"/>" <c:if test="${cmmCodeDetail.code == troblReqst.troblKnd}">selected</c:if>><c:out value="${cmmCodeDetail.codeNm}"/></option>
+					<option value="<c:out value="${cmmCodeDetail.code}"/>" <c:if test="${cmmCodeDetail.code == troblReqst.troblKnd}">selected</c:if>>
+						<c:out value="${cmmCodeDetail.codeNm}"/>
+					</option>
 				</c:forEach>
 				</select>
 			</td>
@@ -242,7 +244,8 @@ function fncCheckValiDay() {
 				<option value="<c:if test="${i < 10}">0</c:if><c:out value="${i}"/>" <c:if test="${i == troblOccrrncStmp}">selected</c:if>><c:if test="${i < 10}">0</c:if><c:out value="${i}"/></option>
 			      </c:forEach>
 			    </select><spring:message code="comSymTbmTbr.troblReqstUpdt.second"/><!-- 초 -->
-			    <input type="hidden" name="troblOccrrncTime" />&nbsp;<form:errors path="troblOccrrncTime" />
+			    <input type="hidden" name="troblOccrrncTime" />
+			    <form:errors path="troblOccrrncTime" />
 			</td>
 		</tr>
 		<tr>
@@ -256,7 +259,7 @@ function fncCheckValiDay() {
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input class="s_submit" type="submit" value='<spring:message code="button.save" />' onclick="fncTroblReqstUpdate(); return false;" /><!-- 저장 -->
-		<span class="btn_s"><a href="<c:url value='/sym/tbm/selectTroblReqstList.do'/>?pageIndex=<c:out value='${troblReqstVO.pageIndex}'/>&amp;strTroblNm=<c:out value="${troblReqstVO.strTroblNm}"/>" onclick="fncSelectTroblReqstList(); return false;"><spring:message code="button.list" /></a></span><!-- 목록 -->
+		<span class="btn_s"><a href="javascript:void(0);" onclick="fncSelectTroblReqstList(); return false;"><spring:message code="button.list" /></a></span><!-- 목록 -->
 	</div>
 	<div style="clear:both;"></div>
 
@@ -265,7 +268,7 @@ function fncCheckValiDay() {
     <input type="hidden" name="strTroblNm" value="<c:out value='${troblReqstVO.strTroblNm}'/>" />
     <input type="hidden" name="pageIndex" value="<c:out value='${troblReqstVO.pageIndex}'/>" >
     <input type="hidden" name="valiDay" />
-	</form>
+	</form:form>
 
 </div>
 

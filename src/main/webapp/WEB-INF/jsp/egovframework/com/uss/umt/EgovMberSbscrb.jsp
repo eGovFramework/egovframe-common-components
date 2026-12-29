@@ -31,11 +31,19 @@
 <title>${pageTitle} <spring:message code="title.create" /></title>
 <meta http-equiv="content-type" content="text/html; charset=utf-8">
 <link type="text/css" rel="stylesheet" href="<c:url value='/css/egovframework/com/com.css' />">
+<script type="text/javascript" src="<c:url value='/js/egovframework/com/sym/ccm/zip/EgovZipPopup.js' />" ></script>
 <script type="text/javascript" src="<c:url value="/validator.do"/>"></script>
 <validator:javascript formName="mberManageVO" staticJavascript="false" xhtml="true" cdata="false"/>
-<script type="text/javascript" src="<c:url value='/js/egovframework/com/sym/ccm/zip/EgovZipPopup.js' />" ></script>
 <script src="<c:url value='/js/egovframework/com/cmm/jquery.js' />"></script>
 <script type="text/javaScript" language="javascript" defer="defer">
+var csrfHeaderName = "${_csrf.headerName}";
+var csrfToken = "${_csrf.token}";
+function egovCsrfBeforeSend(xhr) {
+	if (csrfHeaderName && csrfToken) {
+		xhr.setRequestHeader(csrfHeaderName, csrfToken);
+	}
+}
+
 /*********************************************************
  * 초기화
  ******************************************************** */
@@ -84,6 +92,7 @@ function fn_modal_setting(){
  ******************************************************** */
 function fn_id_check(){	
 	$.ajax({
+		beforeSend: egovCsrfBeforeSend,
 		type:"POST",
 		url:"<c:url value='/uss/umt/EgovIdDplctCnfirmAjax.do' />",
 		data:{
@@ -111,6 +120,7 @@ function fn_id_check(){
  ******************************************************** */
 function fn_id_checkOk(){
 	$.ajax({
+		beforeSend: egovCsrfBeforeSend,
 		type:"POST",
 		url:"<c:url value='/uss/umt/EgovIdDplctCnfirmAjax.do' />",
 		data:{
@@ -143,7 +153,7 @@ function fnIdCheck1(){
         
     alert(1);
     return false;
-    retVal = window.showModalDialog(url, varParam, openParam);
+    fn_egov_postPopup(url, "egovIdDplctCnfirm", "width=303,height=250,scrollbars=no,status=no,resizable=yes");
     if(retVal) {
     	document.mberManageVO.mberId.value = retVal;
     }
@@ -180,6 +190,7 @@ function fnInsert(form){
 <style>
 .modal-content {width: 400px;}
 </style>
+<script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/egovPostNavigate.js'/>"></script>
 </head>
 <body onload="fn_egov_init()">
 <form:form modelAttribute="mberManageVO" action="${pageContext.request.contextPath}/uss/umt/EgovMberSbscrb.do" name="mberManageVO"  method="post" onSubmit="fnInsert(document.forms[0]); return false;"> 

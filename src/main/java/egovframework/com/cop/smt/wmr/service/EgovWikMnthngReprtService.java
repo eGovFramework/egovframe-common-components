@@ -31,7 +31,7 @@ public interface EgovWikMnthngReprtService {
 	 * 
 	 * @param reportrVO
 	 */
-	public Map<String, Object> selectReportrList(ReportrVO reportrVO) throws Exception;
+	public Map<String, Object> selectReportrList(ReportrVO reportrVO);
 	
 	/**
 	 * 사용자 직위명 정보를 조회한다.
@@ -40,7 +40,13 @@ public interface EgovWikMnthngReprtService {
 	 * 
 	 * @param String
 	 */
-	public String selectWrterClsfNm(String wrterId) throws Exception;
+	public String selectWrterClsfNm(String wrterId);
+
+	/**
+	 * 보고대상자로 고를 수 있는 사람(관리자 권한을 가진 업무사용자)이면 이름을, 아니면 null 을 돌려준다.
+	 * @param reportrId 보고대상자 고유 ID
+	 */
+	public String selectReportrNm(String reportrId);
 	
 	/**
 	 * 주간월간보고 목록을 조회한다.
@@ -49,7 +55,7 @@ public interface EgovWikMnthngReprtService {
 	 * 
 	 * @param wikMnthngReprtVO
 	 */
-	public Map<String, Object> selectWikMnthngReprtList(WikMnthngReprtVO wikMnthngReprtVO) throws Exception;
+	public Map<String, Object> selectWikMnthngReprtList(WikMnthngReprtVO wikMnthngReprtVO);
 
 	/**
 	 * 주간월간보고 정보를 조회한다.
@@ -58,7 +64,7 @@ public interface EgovWikMnthngReprtService {
 	 * 
 	 * @param wikMnthngReprtVO
 	 */
-	public WikMnthngReprtVO selectWikMnthngReprt(WikMnthngReprtVO wikMnthngReprtVO) throws Exception;
+	public WikMnthngReprtVO selectWikMnthngReprt(WikMnthngReprtVO wikMnthngReprtVO);
 
 	/**
 	 * 주간월간보고 정보를 수정한다.
@@ -66,7 +72,7 @@ public interface EgovWikMnthngReprtService {
 	 * 
 	 * @param wikMnthngReprt
 	 */
-	public void updateWikMnthngReprt(WikMnthngReprt wikMnthngReprt) throws Exception;
+	public void updateWikMnthngReprt(WikMnthngReprt wikMnthngReprt);
 
 	/**
 	 * 주간월간보고 정보를 등록한다.
@@ -74,7 +80,7 @@ public interface EgovWikMnthngReprtService {
 	 * 
 	 * @param wikMnthngReprt
 	 */
-	public void insertWikMnthngReprt(WikMnthngReprt wikMnthngReprt) throws Exception;
+	public void insertWikMnthngReprt(WikMnthngReprt wikMnthngReprt);
 
 	/**
 	 * 주간월간보고 정보를 승인한다.
@@ -82,7 +88,7 @@ public interface EgovWikMnthngReprtService {
 	 * 
 	 * @param wikMnthngReprt
 	 */
-	public void confirmWikMnthngReprt(WikMnthngReprt wikMnthngReprt) throws Exception;
+	public void confirmWikMnthngReprt(WikMnthngReprt wikMnthngReprt);
 
 	/**
 	 * 주간월간보고 정보를 삭제한다.
@@ -90,6 +96,6 @@ public interface EgovWikMnthngReprtService {
 	 * 
 	 * @param wikMnthngReprt
 	 */
-	public void deleteWikMnthngReprt(WikMnthngReprt wikMnthngReprt) throws Exception;
+	public void deleteWikMnthngReprt(WikMnthngReprt wikMnthngReprt);
 
 }

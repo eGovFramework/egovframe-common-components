@@ -14,7 +14,7 @@
  *  @version 1.0
  *  @see
  *
- *  Copyright (C) 2009 by MOPAS  All right reserved.
+ *  Copyright (C) 2009 by MOPAS  All rights reserved.
  */
 %>
 <%@ page language="java" contentType="text/html; charset=UTF-8" %>
@@ -32,7 +32,6 @@
 <title>${pageTitle} <spring:message code="title.create" /></title><!-- 부서관리 등록 -->
 <meta http-equiv="content-type" content="text/html; charset=utf-8">
 <link type="text/css" rel="stylesheet" href="<c:url value='/css/egovframework/com/com.css' />">
-<%-- <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/fms/EgovMultiFile.js'/>" ></script> --%>
 <script type="text/javascript" src="<c:url value='/js/egovframework/com/cmm/fms/EgovMultiFiles.js'/>" ></script>
 <script type="text/javascript" src="<c:url value="/validator.do"/>"></script>
 <validator:javascript formName="deptManage" staticJavascript="false" xhtml="true" cdata="false"/>
@@ -49,7 +48,7 @@ function fncDeptManageUpdate() {
     varFrom.action = "<c:url value='/uss/umt/dpt/updtDeptManage.do'/>";
 
     if(confirm("<spring:message code="common.save.msg" />")){
-        if(!validateBanner(varFrom)){
+        if(!validateDeptManage(varFrom)){
             return;
         }else{
             varFrom.submit();
@@ -72,7 +71,7 @@ function fncDeptManageDelete() {
 
 <!-- javascript warning tag  -->
 <noscript class="noScriptTitle"><spring:message code="common.noScriptTitle.msg" /></noscript>
-<form:form modelAttribute="deptManage" method="post" action="${pageContext.request.contextPath}/uss/umt/dpt/updtDeptManage.do' />" onSubmit="fncDeptManageUpdate(); return false;" enctype="multipart/form-data">
+<form:form modelAttribute="deptManage" method="post" action="${pageContext.request.contextPath}/uss/umt/dpt/updtDeptManage.do" onSubmit="fncDeptManageUpdate(); return false;" enctype="multipart/form-data">
 <div class="wTableFrm">
 	<!-- 타이틀 -->
 	<h2>${pageTitle} <spring:message code="title.create" /></h2>

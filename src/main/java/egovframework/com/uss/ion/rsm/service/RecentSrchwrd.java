@@ -1,6 +1,5 @@
 package egovframework.com.uss.ion.rsm.service;
 
-import java.io.Serializable;
 
 import egovframework.com.cmm.ComDefaultVO;
 
@@ -18,9 +17,9 @@ import egovframework.com.cmm.ComDefaultVO;
  *
  * </pre>
  */
-public class RecentSrchwrd extends ComDefaultVO implements Serializable {
+public class RecentSrchwrd extends ComDefaultVO {
 
-	private static final long serialVersionUID = 4031295690314547576L;
+	private static final long serialVersionUID = 1L;
 
 	/** 최근검색어관리ID */
     private String srchwrdManageId;

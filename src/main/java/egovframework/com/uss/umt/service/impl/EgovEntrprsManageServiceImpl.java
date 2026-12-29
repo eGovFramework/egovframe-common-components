@@ -2,22 +2,22 @@ package egovframework.com.uss.umt.service.impl;
 
 import java.util.List;
 
+import org.egovframe.rte.fdl.cmmn.EgovAbstractServiceImpl;
+import org.egovframe.rte.fdl.idgnr.EgovIdGnrService;
+import org.springframework.stereotype.Service;
+
 import egovframework.com.uss.umt.service.EgovEntrprsManageService;
+import egovframework.com.uss.umt.service.EgovUserIdDuplicateException;
 import egovframework.com.uss.umt.service.EntrprsManageVO;
+import egovframework.com.uss.umt.service.EntrprsPasswordManageVO;
 import egovframework.com.uss.umt.service.StplatVO;
 import egovframework.com.uss.umt.service.UserDefaultVO;
 import egovframework.com.utl.fcc.service.EgovStringUtil;
 import egovframework.com.utl.sim.service.EgovFileScrty;
-
-import org.egovframe.rte.fdl.cmmn.EgovAbstractServiceImpl;
-import org.egovframe.rte.fdl.idgnr.EgovIdGnrService;
-
 import javax.annotation.Resource;
 
-import org.springframework.stereotype.Service;
-
 /**
- * 기업회원관리에 관한 비지니스클래스를 정의한다.
+ * 기업회원관리에 관한 비즈니스클래스를 정의한다.
  * @author 공통서비스 개발팀 조재영
  * @since 2009.04.10
  * @version 1.0
@@ -37,9 +37,9 @@ import org.springframework.stereotype.Service;
 @Service("entrprsManageService")
 public class EgovEntrprsManageServiceImpl extends EgovAbstractServiceImpl implements EgovEntrprsManageService {
 
-	/** userManageDAO */
-    @Resource(name="userManageDAO")
-    private UserManageDAO userManageDAO;
+	/** emplyrManageDAO */
+    @Resource(name="emplyrManageDAO")
+    private EmplyrManageDAO emplyrManageDAO;
 
     /** mberManageDAO */
     @Resource(name="mberManageDAO")
@@ -61,6 +61,11 @@ public class EgovEntrprsManageServiceImpl extends EgovAbstractServiceImpl implem
 	 */
     @Override
 	public String insertEntrprsmber(EntrprsManageVO entrprsManageVO) throws Exception  {
+    	// KISA 보안취약점 조치(KVE-2026-3649) - 화면의 중복확인과 별개로, 등록 직전에 세 유형 전체에서 아이디 중복을 확인한다.
+    	if (isUserIdInUse(entrprsManageVO.getEntrprsmberId())) {
+    		throw new EgovUserIdDuplicateException("이미 사용 중인 아이디입니다.");
+    	}
+
         //고유아이디 셋팅
     	String uniqId = idgenService.getNextStringId();
         entrprsManageVO.setUniqId(uniqId);
@@ -91,6 +96,12 @@ public class EgovEntrprsManageServiceImpl extends EgovAbstractServiceImpl implem
 	 */
     @Override
 	public void updateEntrprsmber(EntrprsManageVO entrprsManageVO) throws Exception {
+		// KISA 보안취약점 조치(KVE-2026-3789) - 회원정보 수정으로는 아이디를 바꿀 수 없다. 아이디는 항상 기존 저장값으로 유지한다.
+		EntrprsManageVO current = entrprsManageDAO.selectEntrprsmber(entrprsManageVO.getUniqId());
+		if (current != null) {
+			entrprsManageVO.setEntrprsmberId(current.getEntrprsmberId());
+		}
+
     	//패스워드 암호화
 		String pass = EgovFileScrty.encryptPassword(entrprsManageVO.getEntrprsMberPassword(), EgovStringUtil.isNullToString(entrprsManageVO.getEntrprsmberId()));//KISA 보안약점 조치 (2018-10-29, 윤창원)
 		entrprsManageVO.setEntrprsMberPassword(pass);
@@ -106,18 +117,21 @@ public class EgovEntrprsManageServiceImpl extends EgovAbstractServiceImpl implem
 	public void deleteEntrprsmber(String checkedIdForDel)  {
         //log.debug("jjyser_delete-->"+checkedIdForDel);
         String [] delId = checkedIdForDel.split(",");
-        for (int i=0; i<delId.length ; i++){
-            String [] id = delId[i].split(":");
+        for (String element : delId) {
+            String [] id = element.split(":");
             //log.debug("id[0]:"+id[0]);
             if (id[0].equals("USR03")){
                 //업무사용자(직원)삭제
-                userManageDAO.deleteUser(id[1]);
+            	emplyrManageDAO.deleteEmplyr(id[1]);
+            	emplyrManageDAO.deleteAuthor(id[1]); // 권한 행도 함께 삭제
             }else if(id[0].equals("USR01")){
                 //일반회원삭제
                 mberManageDAO.deleteMber(id[1]);
+                emplyrManageDAO.deleteAuthor(id[1]); // 권한 행도 함께 삭제
             }else if(id[0].equals("USR02")){
                 //기업회원삭제
                 entrprsManageDAO.deleteEntrprsmber(id[1]);
+                emplyrManageDAO.deleteAuthor(id[1]); // 권한 행도 함께 삭제
             }
         }
     }
@@ -140,7 +154,10 @@ public class EgovEntrprsManageServiceImpl extends EgovAbstractServiceImpl implem
 	 * @throws Exception
 	 */
 	@Override
-	public void updatePassword(EntrprsManageVO passVO) {
+	public void updatePassword(EntrprsPasswordManageVO passVO) throws Exception {
+		String newPassword = EgovFileScrty.encryptPassword(passVO.getPassword(), passVO.getEntrprsmberId());
+		passVO.setPassword(newPassword);
+		passVO.setEntrprsMberPassword(newPassword);
 		entrprsManageDAO.updatePassword(passVO);
 	}
 
@@ -151,9 +168,9 @@ public class EgovEntrprsManageServiceImpl extends EgovAbstractServiceImpl implem
 	 * @throws Exception
 	 */
 	@Override
-	public EntrprsManageVO selectPassword(EntrprsManageVO passVO) {
-		EntrprsManageVO entrprsManageVO = entrprsManageDAO.selectPassword(passVO);
-		return entrprsManageVO;
+	public EntrprsPasswordManageVO selectPassword(EntrprsPasswordManageVO passVO) {
+		EntrprsPasswordManageVO entrprsPasswordManageVO = entrprsManageDAO.selectPassword(passVO);
+		return entrprsPasswordManageVO;
 	}
 
 	/**
@@ -177,9 +194,9 @@ public class EgovEntrprsManageServiceImpl extends EgovAbstractServiceImpl implem
 	public int selectEntrprsMberListTotCnt(UserDefaultVO userSearchVO) {
     	return entrprsManageDAO.selectEntrprsMberListTotCnt(userSearchVO);
     }
-    
+
     /**
-     * 로그인인증제한 해제 
+     * 로그인인증제한 해제
      * @param entrprsManageVO 기업회원정보
      * @return void
      * @throws Exception
@@ -189,5 +206,15 @@ public class EgovEntrprsManageServiceImpl extends EgovAbstractServiceImpl implem
     	entrprsManageDAO.updateLockIncorrect(entrprsManageVO);
     }
 
-
+	/**
+	 * KISA 보안취약점 조치(KVE-2026-3649) - 아이디가 일반회원·기업회원·업무사용자 중 어디에서든 쓰이고 있는지 확인한다.
+	 * 비어 있는 아이디는 등록할 수 없으므로 사용 중으로 본다.
+	 */
+	@Override
+	public boolean isUserIdInUse(String userId) {
+		if (userId == null || userId.trim().isEmpty()) {
+			return true;
+		}
+		return emplyrManageDAO.checkIdDplct(userId.trim()) > 0;
+	}
 }

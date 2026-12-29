@@ -15,7 +15,7 @@
  *  @version 1.0
  *  @see
  *  
- *  Copyright (C) 2009 by MOPAS  All right reserved.
+ *  Copyright (C) 2009 by MOPAS  All rights reserved.
  */
 %>
 
@@ -54,12 +54,10 @@ function fncInsertEventRceptManage() {
 	        if(!validateEventAtdrn(varFrom)){           
 	            return;
 	        }else{
-	             varFrom.submit();
+				varFrom.submit();
 	        }; 
 	  };
 }
-
-<c:if test="${!empty errMessage}">alert("${errMessage}");</c:if>
 -->
 </script>
 </head>
@@ -174,12 +172,11 @@ function fncInsertEventRceptManage() {
 	
 	<!-- 결재권자 지정 Include -->
 	<c:import url="/WEB-INF/jsp/egovframework/com/uss/ion/ism/EgovInfrmlSanctnRegist.jsp" charEncoding="utf-8"/>
-	<!-- //결재권자 지정 Include -->
 
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input class="s_submit" type="submit" value='<spring:message code="button.create" />' onclick="fncInsertEventRceptManage(); return false;" />
-		<span class="btn_s"><a href="<c:url value='/uss/ion/evt/selectEventRceptList.do'/>?searchCondition=1" onclick="fncEventRceptManageList(); return false;"><spring:message code="button.list" /></a></span>
+		<span class="btn_s"><a href="javascript:void(0);" onclick="fncEventRceptManageList(); return false;"><spring:message code="button.list" /></a></span>
 	</div>
 	<div style="clear:both;"></div>
 </div>

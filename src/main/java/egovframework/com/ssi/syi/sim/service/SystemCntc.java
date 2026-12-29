@@ -2,6 +2,7 @@ package egovframework.com.ssi.syi.sim.service;
 
 import java.io.Serializable;
 
+
 /**
  * 시스템연계 모델 클래스
  * @author 공통서비스 개발팀 이중호
@@ -16,7 +17,7 @@ import java.io.Serializable;
  *  -------    --------    ---------------------------
  *   2009.04.01  이중호          최초 생성
  *
- * Copyright (C) 2009 by MOPAS  All right reserved.
+ * Copyright (C) 2009 by MOPAS  All rights reserved.
  * </pre>
  */
 public class SystemCntc implements Serializable {

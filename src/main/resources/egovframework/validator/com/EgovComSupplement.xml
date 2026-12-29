@@ -1,0 +1,1390 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE form-validation PUBLIC 
+    "-//Apache Software Foundation//DTD Commons Validator Rules Configuration 1.1//EN" 
+    "http://jakarta.apache.org/commons/dtds/validator_1_1.dtd">
+
+<!--
+  DefaultBeanValidator 는 검증 대상 객체의 클래스명(첫 글자 소문자)으로 폼을 찾는다.
+  아래 클래스는 비교 기준(egovframe-common-components 4.2.x) validator XML 에 같은 이름의 폼이 없어
+  서버 검증이 건너뛰어지므로, 4.3 방식(@Valid) 제거 전 VO 에 선언돼 있던 규칙을 그대로 옮겨 폼으로 추가했다.
+  비교 기준에서 가져온 나머지 validator XML 은 수정하지 않았다.
+-->
+<form-validation>
+
+    <formset>
+
+		<!-- AddressBookVO (EgovAddressBookController.java) / 화면 검증 폼: adbk -->
+		<form name="addressBookVO">
+			<field property="adbkNm" depends="required, maxlength">
+				<arg0 key="comCopAdb.regist.adbkNm" />
+				<arg1 key="50" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>50</var-value>
+				</var>
+			</field>
+			<field property="othbcScope" depends="required">
+				<arg0 key="comCopAdb.regist.othbcScope" />
+			</field>
+		</form>
+
+		<!-- BannerVO (EgovBannerController.java) / 화면 검증 폼: banner -->
+		<form name="bannerVO">
+			<field property="bannerNm" depends="required, maxlength">
+				<arg0 key="ussIonBnr.bannerRegist.bannerNm" resource="true"/>
+				<arg1 key="30" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>30</var-value>
+				</var>
+			</field>
+			<field property="linkUrl" depends="required">
+				<arg0 key="ussIonBnr.bannerRegist.linkUrl" resource="true"/>
+			</field>
+			<field property="bannerImage" depends="required">
+				<arg0 key="배너이미지" resource="false"/>
+			</field>
+			<field property="sortOrdr" depends="required, maxlength, mask">
+				<arg0 key="ussIonBnr.bannerRegist.sortOrdr" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- BkmkMenuManage (EgovBkmkMenuManageController.java) -->
+		<form name="bkmkMenuManage">
+			<field property="menuNm" depends="required, maxlength">
+				<arg0 key="menuNm" resource="false"/>
+				<arg1 key="60" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>60</var-value>
+				</var>
+			</field>
+			<field property="progrmStrePath" depends="required">
+				<arg0 key="progrmStrePath" resource="false"/>
+			</field>
+		</form>
+
+		<!-- Blog (EgovBBSMasterController.java) / 화면 검증 폼: blogMasterVO -->
+		<form name="blog">
+			<field property="blogIntrcn" depends="required, maxlength">
+				<arg0 key="comCopBlog.blogMasterVO.regist.blogIntrcn" />
+				<arg1 key="2000" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>2000</var-value>
+				</var>
+			</field>
+			<field property="blogNm" depends="required, maxlength">
+				<arg0 key="comCopBlog.blogMasterVO.regist.blogNm" />
+				<arg1 key="120" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>120</var-value>
+				</var>
+			</field>
+			<field property="useAt" depends="required">
+				<arg0 key="comCopBlog.blogMasterVO.regist.useAt" />
+			</field>
+		</form>
+
+		<!-- BndtCeckManageVO (EgovBndtManageController.java) / 화면 검증 폼: bndtCeckManage -->
+		<form name="bndtCeckManageVO">
+			<field property="bndtCeckSe" depends="required, maxlength">
+				<arg0 key="comUssIonBnt.bndtCeckManage.validate.bndtCeckSe" resource="true"/>
+				<arg1 key="10" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>10</var-value>
+				</var>
+			</field>
+			<field property="bndtCeckCd" depends="required, maxlength">
+				<arg0 key="comUssIonBnt.bndtCeckManage.validate.bndtCeckCd" resource="true"/>
+				<arg1 key="10" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>10</var-value>
+				</var>
+			</field>
+			<field property="bndtCeckCdNm" depends="required, maxlength">
+				<arg0 key="comUssIonBnt.bndtCeckManage.validate.bndtCeckCdNm" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+			<field property="useAt" depends="required">
+				<arg0 key="comUssIonBnt.bndtCeckManage.validate.useAt" resource="true"/>
+			</field>
+		</form>
+
+		<!-- BndtManageVO (EgovBndtManageController.java) / 화면 검증 폼: bndtManage -->
+		<form name="bndtManageVO">
+			<field property="bndtId" depends="required, maxlength">
+				<arg0 key="comUssIonBnt.bndtManage.validate.bndtId" resource="true"/>
+				<arg1 key="20" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>20</var-value>
+				</var>
+			</field>
+			<field property="bndtDe" depends="required">
+				<arg0 key="comUssIonBnt.bndtManage.validate.bndtDe" resource="true"/>
+			</field>
+			<field property="remark" depends="maxlength">
+				<arg0 key="comUssIonBnt.bndtManage.validate.remark" resource="true"/>
+				<arg1 key="2500" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>2500</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- Board (EgovArticleController.java) / 화면 검증 폼: articleVO -->
+		<form name="board">
+			<field property="nttCn" depends="required">
+				<arg0 key="comCopBbs.articleVO.regist.nttCn" />
+			</field>
+			<field property="nttSj" depends="required, maxlength">
+				<arg0 key="comCopBbs.articleVO.regist.nttSj" />
+				<arg1 key="1200" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>1200</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- BoardMaster (EgovBBSMasterController.java) / 화면 검증 폼: boardMasterVO -->
+		<form name="boardMaster">
+			<field property="bbsIntrcn" depends="required, maxlength">
+				<arg0 key="comCopBbs.boardMasterVO.regist.bbsIntrcn" />
+				<arg1 key="2000" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>2000</var-value>
+				</var>
+			</field>
+			<field property="bbsNm" depends="required, maxlength">
+				<arg0 key="comCopBbs.boardMasterVO.regist.bbsNm" />
+				<arg1 key="120" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>120</var-value>
+				</var>
+			</field>
+			<field property="bbsTyCode" depends="required">
+				<arg0 key="comCopBbs.boardMasterVO.regist.bbsTyCode" />
+			</field>
+			<field property="fileAtchPosblAt" depends="required">
+				<arg0 key="comCopBbs.boardMasterVO.regist.fileAtchPosblAt" />
+			</field>
+			<field property="replyPosblAt" depends="required">
+				<arg0 key="comCopBbs.boardMasterVO.regist.replyPosblAt" />
+			</field>
+			<field property="useAt" depends="required">
+				<arg0 key="comCopBbs.boardMasterVO.regist.useAt" />
+			</field>
+		</form>
+
+		<!-- BoardVO (EgovArticleController.java) / 화면 검증 폼: articleVO -->
+		<form name="boardVO">
+			<field property="nttCn" depends="required">
+				<arg0 key="comCopBbs.articleVO.regist.nttCn" />
+			</field>
+			<field property="nttSj" depends="required, maxlength">
+				<arg0 key="comCopBbs.articleVO.regist.nttSj" />
+				<arg1 key="1200" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>1200</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- Comment (EgovArticleCommentController.java) / 화면 검증 폼: articleCommentVO -->
+		<form name="comment">
+			<field property="commentCn" depends="required, maxlength">
+				<arg0 key="comCopCmt.articleCommentVO.commentCn" />
+				<arg1 key="200" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>200</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- Community (EgovCommuMasterController.java) / 화면 검증 폼: commuMasterVO -->
+		<form name="community">
+			<field property="cmmntyIntrcn" depends="required, maxlength">
+				<arg0 key="comCopCmy.commuMasterVO.regist.cmmntyIntrcn" />
+				<arg1 key="1200" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>1200</var-value>
+				</var>
+			</field>
+			<field property="cmmntyNm" depends="required, maxlength">
+				<arg0 key="comCopCmy.commuMasterVO.regist.cmmntyNm" />
+				<arg1 key="120" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>120</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- CtsnnManageVO (EgovCtsnnManageController.java) / 화면 검증 폼: ctsnnManage -->
+		<form name="ctsnnManageVO">
+			<field property="usid" depends="required">
+				<arg0 key="신청자ID" resource="false"/>
+			</field>
+			<field property="ctsnnCd" depends="required">
+				<arg0 key="comUssIonCtn.ctsnnManage.validate.ctsnnCd" resource="true"/>
+			</field>
+			<field property="ctsnnNm" depends="required, maxlength">
+				<arg0 key="comUssIonCtn.ctsnnManage.validate.ctsnnNm" resource="true"/>
+				<arg1 key="255" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>255</var-value>
+				</var>
+			</field>
+			<field property="trgterNm" depends="required, maxlength">
+				<arg0 key="comUssIonCtn.ctsnnManage.validate.trgterNm" resource="true"/>
+				<arg1 key="20" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>20</var-value>
+				</var>
+			</field>
+			<field property="brth" depends="required, maxlength">
+				<arg0 key="comUssIonCtn.ctsnnManage.validate.brth" resource="true"/>
+				<arg1 key="10" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>10</var-value>
+				</var>
+			</field>
+			<field property="occrrDe" depends="required, maxlength">
+				<arg0 key="comUssIonCtn.ctsnnManage.validate.occrrDe" resource="true"/>
+				<arg1 key="10" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>10</var-value>
+				</var>
+			</field>
+			<field property="relate" depends="required">
+				<arg0 key="comUssIonCtn.ctsnnManage.validate.relate" resource="true"/>
+			</field>
+			<field property="sanctnerId" depends="required">
+				<arg0 key="승인권자" resource="false"/>
+			</field>
+		</form>
+
+		<!-- EmplyrManageInsertVO (EgovEmplyrManageController.java) / 화면 검증 폼: userManageVO -->
+		<form name="emplyrManageInsertVO">
+			<field property="areaNo" depends="required, maxlength, mask">
+				<arg0 key="집지역번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="emailAdres" depends="required, maxlength, email">
+				<arg0 key="이메일주소" resource="true"/>
+				<arg1 key="50" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>50</var-value>
+				</var>
+			</field>
+			<field property="emplyrId" depends="required, maxlength">
+				<arg0 key="사용자아이디" resource="true"/>
+				<arg1 key="20" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>20</var-value>
+				</var>
+			</field>
+			<field property="emplyrNm" depends="required, maxlength">
+				<arg0 key="사용자이름" resource="true"/>
+				<arg1 key="50" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>50</var-value>
+				</var>
+			</field>
+			<field property="emplyrSttusCode" depends="required">
+				<arg0 key="사용자상태코드" resource="true"/>
+			</field>
+			<field property="fxnum" depends="maxlength">
+				<arg0 key="팩스번호" resource="true"/>
+				<arg1 key="15" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>15</var-value>
+				</var>
+			</field>
+			<field property="groupId" depends="required">
+				<arg0 key="그룹아이디" resource="true"/>
+			</field>
+			<field property="homeadres" depends="required, maxlength">
+				<arg0 key="주소" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+			<field property="homeendTelno" depends="required, maxlength, mask">
+				<arg0 key="집마지막전화번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="homemiddleTelno" depends="required, maxlength, mask">
+				<arg0 key="집중간전화번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="moblphonNo" depends="maxlength">
+				<arg0 key="핸드폰번호" resource="true"/>
+				<arg1 key="15" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>15</var-value>
+				</var>
+			</field>
+			<field property="offmTelno" depends="maxlength">
+				<arg0 key="사무실전화번호" resource="true"/>
+				<arg1 key="15" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>15</var-value>
+				</var>
+			</field>
+			<field property="password" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호" resource="true"/>
+			</field>
+			<field property="passwordCnsr" depends="required, maxlength">
+				<arg0 key="비밀번호정답" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+			<field property="passwordHint" depends="required">
+				<arg0 key="비밀번호힌트" resource="true"/>
+			</field>
+			<field property="zip" depends="required">
+				<arg0 key="우편번호" resource="true"/>
+			</field>
+			<field property="subDn" depends="maxlength">
+				<arg0 key="사용자DN" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+			<field property="password2" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호확인" resource="false"/>
+			</field>
+		</form>
+
+		<!-- EmplyrManageVO (EgovEmplyrManageController.java) / 화면 검증 폼: userManageVO -->
+		<form name="emplyrManageVO">
+			<field property="areaNo" depends="required, maxlength, mask">
+				<arg0 key="집지역번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="emailAdres" depends="required, maxlength, email">
+				<arg0 key="이메일주소" resource="true"/>
+				<arg1 key="50" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>50</var-value>
+				</var>
+			</field>
+			<field property="emplyrId" depends="required, maxlength">
+				<arg0 key="사용자아이디" resource="true"/>
+				<arg1 key="20" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>20</var-value>
+				</var>
+			</field>
+			<field property="emplyrNm" depends="required, maxlength">
+				<arg0 key="사용자이름" resource="true"/>
+				<arg1 key="50" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>50</var-value>
+				</var>
+			</field>
+			<field property="emplyrSttusCode" depends="required">
+				<arg0 key="사용자상태코드" resource="true"/>
+			</field>
+			<field property="fxnum" depends="maxlength">
+				<arg0 key="팩스번호" resource="true"/>
+				<arg1 key="15" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>15</var-value>
+				</var>
+			</field>
+			<field property="groupId" depends="required">
+				<arg0 key="그룹아이디" resource="true"/>
+			</field>
+			<field property="homeadres" depends="required, maxlength">
+				<arg0 key="주소" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+			<field property="homeendTelno" depends="required, maxlength, mask">
+				<arg0 key="집마지막전화번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="homemiddleTelno" depends="required, maxlength, mask">
+				<arg0 key="집중간전화번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="moblphonNo" depends="maxlength">
+				<arg0 key="핸드폰번호" resource="true"/>
+				<arg1 key="15" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>15</var-value>
+				</var>
+			</field>
+			<field property="offmTelno" depends="maxlength">
+				<arg0 key="사무실전화번호" resource="true"/>
+				<arg1 key="15" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>15</var-value>
+				</var>
+			</field>
+			<field property="password" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호" resource="true"/>
+			</field>
+			<field property="passwordCnsr" depends="required, maxlength">
+				<arg0 key="비밀번호정답" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+			<field property="passwordHint" depends="required">
+				<arg0 key="비밀번호힌트" resource="true"/>
+			</field>
+			<field property="zip" depends="required">
+				<arg0 key="우편번호" resource="true"/>
+			</field>
+			<field property="subDn" depends="maxlength">
+				<arg0 key="사용자DN" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- EmplyrPasswordManageVO (EgovEmplyrManageController.java) / 화면 검증 폼: passwordChgVO -->
+		<form name="emplyrPasswordManageVO">
+			<field property="oldPassword" depends="required">
+				<arg0 key="이전비밀번호" resource="true"/>
+			</field>
+			<field property="password" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호" resource="false"/>
+			</field>
+			<field property="password2" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호확인" resource="false"/>
+			</field>
+		</form>
+
+		<!-- EntrprsManageInsertVO (EgovEntrprsManageController.java) / 화면 검증 폼: entrprsManageVO -->
+		<form name="entrprsManageInsertVO">
+			<field property="adres" depends="required, maxlength">
+				<arg0 key="주소" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+			<field property="applcntNm" depends="required">
+				<arg0 key="신청자이름" resource="true"/>
+			</field>
+			<field property="bizrno" depends="required">
+				<arg0 key="사업자등록번호" resource="true"/>
+			</field>
+			<field property="cmpnyNm" depends="required, maxlength">
+				<arg0 key="회사명" resource="true"/>
+				<arg1 key="50" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>50</var-value>
+				</var>
+			</field>
+			<field property="entrprsmberId" depends="required, maxlength">
+				<arg0 key="기업회원아이디" resource="true"/>
+				<arg1 key="20" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>20</var-value>
+				</var>
+			</field>
+			<field property="password" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호" resource="true"/>
+			</field>
+			<field property="passwordCnsr" depends="required, maxlength">
+				<arg0 key="비밀번호정답" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+			<field property="passwordHint" depends="required">
+				<arg0 key="비밀번호힌트" resource="true"/>
+			</field>
+			<field property="entrprsMberSttus" depends="required">
+				<arg0 key="사용자상태코드" resource="true"/>
+			</field>
+			<field property="areaNo" depends="required, maxlength, mask">
+				<arg0 key="회사지역번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="entrprsEndTelno" depends="required, maxlength, mask">
+				<arg0 key="회사마지막전화번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="entrprsMiddleTelno" depends="required, maxlength, mask">
+				<arg0 key="회사중간전화번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="zip" depends="required">
+				<arg0 key="우편번호" resource="true"/>
+			</field>
+			<field property="applcntEmailAdres" depends="required, maxlength, email">
+				<arg0 key="신청자이메일주소" resource="true"/>
+				<arg1 key="50" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>50</var-value>
+				</var>
+			</field>
+			<field property="password2" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호확인" resource="false"/>
+			</field>
+		</form>
+
+		<!-- EntrprsPasswordManageVO (EgovEntrprsManageController.java) / 화면 검증 폼: passwordChgVO -->
+		<form name="entrprsPasswordManageVO">
+			<field property="oldPassword" depends="required">
+				<arg0 key="이전비밀번호" resource="true"/>
+			</field>
+			<field property="password" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호" resource="false"/>
+			</field>
+			<field property="password2" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호확인" resource="false"/>
+			</field>
+		</form>
+
+		<!-- IntnetSvcGuidanceVO (EgovIntnetSvcGuidanceController.java) / 화면 검증 폼: intnetSvcGuidance -->
+		<form name="intnetSvcGuidanceVO">
+			<field property="intnetSvcNm" depends="required, maxlength">
+				<arg0 key="uss.ion.isg.intnetSvcGuidanceRegist.intnetSvcGuidanceNm" resource="true"/>
+				<arg1 key="20" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>20</var-value>
+				</var>
+			</field>
+			<field property="intnetSvcDc" depends="required, maxlength">
+				<arg0 key="uss.ion.isg.intnetSvcGuidanceRegist.intnetSvcGuidanceDc" resource="true"/>
+				<arg1 key="200" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>200</var-value>
+				</var>
+			</field>
+			<field property="frstRegisterPnttm" depends="required">
+				<arg0 key="frstRegisterPnttm" resource="false"/>
+			</field>
+		</form>
+
+		<!-- KnoPersonalVO (EgovKnoPersonalController.java) / 화면 검증 폼: knoPersonal -->
+		<form name="knoPersonalVO">
+			<field property="orgnztId" depends="required, maxlength">
+				<arg0 key="comDamPer.knoPersonal.validate.orgnztId"/>
+				<arg1 key="20" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>20</var-value>
+				</var>
+			</field>
+			<field property="knoTypeCd" depends="required, maxlength">
+				<arg0 key="comDamPer.knoPersonal.validate.knoTypeCd"/>
+				<arg1 key="3" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>3</var-value>
+				</var>
+			</field>
+			<field property="knoNm" depends="required, maxlength">
+				<arg0 key="comDamPer.knoPersonal.validate.knoNm"/>
+				<arg1 key="60" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>60</var-value>
+				</var>
+			</field>
+			<field property="knoCn" depends="required, maxlength">
+				<arg0 key="comDamPer.knoPersonal.validate.knoCn"/>
+				<arg1 key="2500" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>2500</var-value>
+				</var>
+			</field>
+			<field property="colYmd" depends="required, maxlength">
+				<arg0 key="comDamPer.knoPersonal.validate.colYmd"/>
+				<arg1 key="10" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>10</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- LoginRequestVO (EgovLoginController.java) -->
+		<form name="loginRequestVO">
+			<field property="id" depends="required">
+				<arg0 key="아이디" resource="false"/>
+			</field>
+			<field property="password" depends="required">
+				<arg0 key="비밀번호" resource="false"/>
+			</field>
+		</form>
+
+		<!-- LoginScrinImageVO (EgovLoginScrinImageController.java) / 화면 검증 폼: loginScrinImage -->
+		<form name="loginScrinImageVO">
+			<field property="imageNm" depends="required, maxlength">
+				<arg0 key="ussIonLsi.loginScrinImageRegist.mainImageNm" resource="true"/>
+				<arg1 key="10" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>10</var-value>
+				</var>
+			</field>
+			<field property="image" depends="required">
+				<arg0 key="이미지" resource="false"/>
+			</field>
+		</form>
+
+		<!-- MainImageVO (EgovMainImageController.java) / 화면 검증 폼: mainImage -->
+		<form name="mainImageVO">
+			<field property="imageNm" depends="required, maxlength">
+				<arg0 key="uss.ion.msi.mainImageRegist.mainImageNm" resource="true"/>
+				<arg1 key="10" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>10</var-value>
+				</var>
+			</field>
+			<field property="image" depends="required">
+				<arg0 key="이미지" resource="false"/>
+			</field>
+		</form>
+
+		<!-- MapMaterialVO (EgovMapMaterialController.java) / 화면 검증 폼: mapMaterial -->
+		<form name="mapMaterialVO">
+			<field property="knoTypeCd" depends="required, maxlength">
+				<arg0 key="comDamMapMat.mapMaterial.validate.knoTypeCd"/>
+				<arg1 key="3" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>3</var-value>
+				</var>
+			</field>
+			<field property="orgnztId" depends="required, maxlength">
+				<arg0 key="comDamMapMat.mapMaterial.validate.orgnztId"/>
+				<arg1 key="20" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>20</var-value>
+				</var>
+			</field>
+			<field property="knoTypeNm" depends="required, maxlength">
+				<arg0 key="comDamMapMat.mapMaterial.validate.knoTypeNm"/>
+				<arg1 key="60" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>60</var-value>
+				</var>
+			</field>
+			<field property="clYmd" depends="required">
+				<arg0 key="comDamMapMat.mapMaterial.validate.clYmd"/>
+			</field>
+			<field property="knoUrl" depends="required, maxlength">
+				<arg0 key="comDamMapMat.mapMaterial.validate.knoUrl"/>
+				<arg1 key="255" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>255</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- MberManageInsertVO (EgovMberManageController.java) / 화면 검증 폼: mberManageVO -->
+		<form name="mberManageInsertVO">
+			<field property="adres" depends="required, maxlength">
+				<arg0 key="주소" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+			<field property="endTelno" depends="required, maxlength, mask">
+				<arg0 key="집마지막전화번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="mberFxnum" depends="maxlength">
+				<arg0 key="팩스번호" resource="true"/>
+				<arg1 key="15" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>15</var-value>
+				</var>
+			</field>
+			<field property="mberId" depends="required, maxlength">
+				<arg0 key="일반회원아이디" resource="true"/>
+				<arg1 key="20" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>20</var-value>
+				</var>
+			</field>
+			<field property="mberNm" depends="required, maxlength">
+				<arg0 key="일반회원이름" resource="true"/>
+				<arg1 key="50" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>50</var-value>
+				</var>
+			</field>
+			<field property="mberSttus" depends="required">
+				<arg0 key="일반회원상태코드" resource="true"/>
+			</field>
+			<field property="areaNo" depends="required, maxlength, mask">
+				<arg0 key="집지역번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="middleTelno" depends="required, maxlength, mask">
+				<arg0 key="집중간전화번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="moblphonNo" depends="required, maxlength">
+				<arg0 key="핸드폰번호" resource="true"/>
+				<arg1 key="15" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>15</var-value>
+				</var>
+			</field>
+			<field property="password" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호" resource="true"/>
+			</field>
+			<field property="passwordCnsr" depends="required, maxlength">
+				<arg0 key="비밀번호정답" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+			<field property="passwordHint" depends="required">
+				<arg0 key="비밀번호힌트" resource="true"/>
+			</field>
+			<field property="zip" depends="required, maxlength">
+				<arg0 key="우편번호" resource="true"/>
+				<arg1 key="6" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>6</var-value>
+				</var>
+			</field>
+			<field property="mberEmailAdres" depends="required, maxlength, email">
+				<arg0 key="이메일주소" resource="true"/>
+				<arg1 key="50" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>50</var-value>
+				</var>
+			</field>
+			<field property="password2" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호확인" resource="false"/>
+			</field>
+		</form>
+
+		<!-- MberPasswordManageVO (EgovMberManageController.java) / 화면 검증 폼: passwordChgVO -->
+		<form name="mberPasswordManageVO">
+			<field property="oldPassword" depends="required">
+				<arg0 key="이전비밀번호" resource="true"/>
+			</field>
+			<field property="password" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호" resource="false"/>
+			</field>
+			<field property="password2" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호확인" resource="false"/>
+			</field>
+		</form>
+
+		<!-- MtgPlaceManageVO (EgovMtgPlaceManageController.java) / 화면 검증 폼: mtgPlaceManage -->
+		<form name="mtgPlaceManageVO">
+			<field property="mtgPlaceNm" depends="required, maxlength">
+				<arg0 key="comUssIonMtg.mtgPlaceManageList.mtgPlaceNm" resource="true"/>
+				<arg1 key="255" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>255</var-value>
+				</var>
+			</field>
+			<field property="opnBeginTm" depends="required">
+				<arg0 key="comUssIonMtg.mtgPlaceRegist.openTimeFrom" resource="true"/>
+			</field>
+			<field property="opnEndTm" depends="required">
+				<arg0 key="comUssIonMtg.mtgPlaceRegist.openTimeTo" resource="true"/>
+			</field>
+			<field property="aceptncPosblNmpr" depends="required, integer, intRange">
+				<arg0 key="comUssIonMtg.mtgPlaceRegist.occupancy" resource="true"/>
+				<arg1 key="1" resource="false"/>
+				<arg2 key="2147483647" resource="false"/>
+				<var>
+					<var-name>min</var-name>
+					<var-value>1</var-value>
+				</var>
+				<var>
+					<var-name>max</var-name>
+					<var-value>2147483647</var-value>
+				</var>
+			</field>
+			<field property="lcSe" depends="required">
+				<arg0 key="comUssIonMtg.mtgPlaceRegist.locationSelection" resource="true"/>
+			</field>
+			<field property="lcDetail" depends="required, maxlength">
+				<arg0 key="comUssIonMtg.mtgPlaceRegist.locationDetail" resource="true"/>
+				<arg1 key="200" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>200</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- MtgPlaceResveVO (EgovMtgPlaceManageController.java) / 화면 검증 폼: mtgPlaceResve -->
+		<form name="mtgPlaceResveVO">
+			<field property="mtgSj" depends="required, maxlength">
+				<arg0 key="comUssIonMtg.mtgPlaceResveRegist.mtgSj" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+			<field property="resveDe" depends="required, maxlength, mask">
+				<arg0 key="comUssIonMtg.mtgPlaceResveRegist.resveDe" resource="true"/>
+				<arg1 key="10" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>10</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^\d{4}-\d{2}-\d{2}$</var-value>
+				</var>
+			</field>
+			<field property="resveBeginTm" depends="required">
+				<arg0 key="comUssIonMtg.mtgPlaceResveRegist.resveBeginTm" resource="true"/>
+			</field>
+			<field property="resveEndTm" depends="required">
+				<arg0 key="comUssIonMtg.mtgPlaceResveRegist.resveEndTm" resource="true"/>
+			</field>
+			<field property="mtgCn" depends="maxlength">
+				<arg0 key="comUssIonMtg.mtgPlaceResveRegist.mtgCn" resource="true"/>
+				<arg1 key="200" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>200</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- NoteManageVO (EgovNoteManageController.java) / 화면 검증 폼: noteManage -->
+		<form name="noteManageVO">
+			<field property="noteCn" depends="required, maxlength">
+				<arg0 key="comUssIonNtm.NoteMange.content" resource="true"/>
+				<arg1 key="4000" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4000</var-value>
+				</var>
+			</field>
+			<field property="noteSj" depends="required, maxlength">
+				<arg0 key="comUssIonNtm.NoteManage.title" resource="true"/>
+				<arg1 key="255" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>255</var-value>
+				</var>
+			</field>
+			<field property="recptnEmpList" depends="required">
+				<arg0 key="comUssIonNtm.NoteMange.receiverList" resource="true"/>
+			</field>
+		</form>
+
+		<!-- NotificationVO (EgovNotificationController.java) / 화면 검증 폼: notification -->
+		<form name="notificationVO">
+			<field property="ntfcSj" depends="required, maxlength">
+				<arg0 key="ussIonNoi.ntfcRegist.validate.ntfcSj" />
+				<arg1 key="30" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>30</var-value>
+				</var>
+			</field>
+			<field property="ntfcCn" depends="required, maxlength">
+				<arg0 key="ussIonNoi.ntfcRegist.validate.ntfcCn" />
+				<arg1 key="50" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>50</var-value>
+				</var>
+			</field>
+			<field property="ntfcDate" depends="required">
+				<arg0 key="ussIonNoi.ntfcRegist.validate.ntfcDate" />
+			</field>
+			<field property="bhNtfcIntrvl" depends="minlength">
+				<arg0 key="ussIonNoi.ntfcRegist.validate.bhNtfcIntrvl" />
+				<arg1 key="1" resource="false"/>
+				<var>
+					<var-name>minlength</var-name>
+					<var-value>1</var-value>
+				</var>
+			</field>
+			<field property="ntfcHH" depends="required">
+				<arg0 key="ussIonNoi.ntfcRegist.validate.ntfcHH" />
+			</field>
+			<field property="ntfcMM" depends="required">
+				<arg0 key="ussIonNoi.ntfcRegist.validate.ntfcMM" />
+			</field>
+		</form>
+
+		<!-- OnlinePollItem (EgovOnlinePollManageController.java) -->
+		<form name="onlinePollItem">
+			<field property="pollIemNm" depends="required">
+				<arg0 key="pollIemNm" resource="false"/>
+			</field>
+		</form>
+
+		<!-- Scrap (EgovArticleScrapController.java) / 화면 검증 폼: articleScrapVO -->
+		<form name="scrap">
+			<field property="scrapNm" depends="required">
+				<arg0 key="comCopScp.articleScrapVO.regist.scrapNm" />
+			</field>
+		</form>
+
+		<!-- SearchIdRequestVO (EgovLoginController.java) / 화면 검증 폼: passwordVO -->
+		<form name="searchIdRequestVO">
+			<field property="name" depends="required">
+				<arg0 key="이름" resource="true"/>
+			</field>
+			<field property="email" depends="required, email">
+				<arg0 key="이메일" resource="true"/>
+			</field>
+		</form>
+
+		<!-- SearchPasswordRequestVO (EgovLoginController.java) / 화면 검증 폼: passwordVO -->
+		<form name="searchPasswordRequestVO">
+			<field property="id" depends="required">
+				<arg0 key="아이디" resource="true"/>
+			</field>
+			<field property="name" depends="required">
+				<arg0 key="이름" resource="true"/>
+			</field>
+			<field property="email" depends="required, email">
+				<arg0 key="이메일" resource="true"/>
+			</field>
+			<field property="passwordHint" depends="required">
+				<arg0 key="비밀번호힌트" resource="true"/>
+			</field>
+			<field property="passwordCnsr" depends="required">
+				<arg0 key="비밀번호정답" resource="true"/>
+			</field>
+		</form>
+
+		<!-- SysHistory (EgovSysHistoryController.java) / 화면 검증 폼: history -->
+		<form name="sysHistory">
+			<field property="histCn" depends="required, maxlength">
+				<arg0 key="comSymLogSlg.sysHistManage.validate.histCn" />
+				<arg1 key="2000" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>2000</var-value>
+				</var>
+			</field>
+			<field property="histSeCode" depends="required">
+				<arg0 key="comSymLogSlg.sysHistManage.validate.histSeCode" />
+			</field>
+			<field property="sysNm" depends="required, maxlength">
+				<arg0 key="comSymLogSlg.sysHistManage.validate.sysNm" />
+				<arg1 key="120" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>120</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- TmprPasswordChangeVO (EgovTmprPasswordController.java) / 화면 검증 폼: passwordChgVO -->
+		<form name="tmprPasswordChangeVO">
+			<field property="oldPassword" depends="required">
+				<arg0 key="이전비밀번호" resource="true"/>
+			</field>
+			<field property="password" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호" resource="false"/>
+			</field>
+			<field property="password2" depends="required">
+				<arg0 key="비밀번호확인" resource="false"/>
+			</field>
+		</form>
+
+		<!-- TroblProcess (EgovTroblProcessController.java) -->
+		<form name="troblProcess">
+			<field property="troblProcessResult" depends="required">
+				<arg0 key="troblProcessResult" resource="false"/>
+			</field>
+			<field property="troblOpetrNm" depends="required, maxlength">
+				<arg0 key="troblOpetrNm" resource="false"/>
+				<arg1 key="30" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>30</var-value>
+				</var>
+			</field>
+			<field property="troblProcessTime" depends="required, minlength">
+				<arg0 key="troblProcessTime" resource="false"/>
+				<arg1 key="14" resource="false"/>
+				<var>
+					<var-name>minlength</var-name>
+					<var-value>14</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- TroblReqst (EgovTroblReqstController.java) -->
+		<form name="troblReqst">
+			<field property="troblNm" depends="required, maxlength">
+				<arg0 key="troblNm" resource="false"/>
+				<arg1 key="30" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>30</var-value>
+				</var>
+			</field>
+			<field property="troblKnd" depends="required">
+				<arg0 key="troblKnd" resource="false"/>
+			</field>
+			<field property="troblDc" depends="required">
+				<arg0 key="troblDc" resource="false"/>
+			</field>
+			<field property="troblOccrrncTime" depends="required, minlength">
+				<arg0 key="troblOccrrncTime" resource="false"/>
+				<arg1 key="14" resource="false"/>
+				<var>
+					<var-name>minlength</var-name>
+					<var-value>14</var-value>
+				</var>
+			</field>
+			<field property="troblRqesterNm" depends="required, maxlength">
+				<arg0 key="troblRqesterNm" resource="false"/>
+				<arg1 key="30" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>30</var-value>
+				</var>
+			</field>
+		</form>
+
+		<!-- UserAbsnceVO (EgovUserAbsnceController.java) -->
+		<form name="userAbsnceVO">
+			<field property="userId" depends="required, maxlength">
+				<arg0 key="userId" resource="false"/>
+				<arg1 key="20" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>20</var-value>
+				</var>
+			</field>
+			<field property="userNm" depends="required, maxlength">
+				<arg0 key="userNm" resource="false"/>
+				<arg1 key="60" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>60</var-value>
+				</var>
+			</field>
+			<field property="userAbsnceAt" depends="required">
+				<arg0 key="userAbsnceAt" resource="false"/>
+			</field>
+			<field property="frstRegisterPnttm" depends="required">
+				<arg0 key="frstRegisterPnttm" resource="false"/>
+			</field>
+		</form>
+
+		<!-- VcatnManageVO (EgovVcatnManageController.java) / 화면 검증 폼: vcatnManage -->
+		<form name="vcatnManageVO">
+			<field property="vcatnSe" depends="required">
+				<arg0 key="comUssIonVct.vcatnManage.validate.vcatnSe" resource="true"/>
+			</field>
+			<field property="bgnde" depends="required, maxlength">
+				<arg0 key="comUssIonVct.vcatnManage.validate.bgnde" resource="true"/>
+				<arg1 key="8" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>8</var-value>
+				</var>
+			</field>
+			<field property="endde" depends="required, maxlength">
+				<arg0 key="comUssIonVct.vcatnManage.validate.endde" resource="true"/>
+				<arg1 key="8" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>8</var-value>
+				</var>
+			</field>
+			<field property="vcatnResn" depends="required, maxlength">
+				<arg0 key="comUssIonVct.vcatnManage.validate.vcatnResn" resource="true"/>
+				<arg1 key="200" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>200</var-value>
+				</var>
+			</field>
+			<field property="sanctnerId" depends="required">
+				<arg0 key="승인권자" resource="false"/>
+			</field>
+		</form>
+
+		<!-- 기업회원 수정 화면(EgovEntrprsSelectUpdt.jsp) 클라이언트 검증 전용 : 화면 입력 이름(password 등) 기준 -->
+		<form name="entrprsManageUpdt">
+			<field property="adres" depends="required, maxlength">
+				<arg0 key="주소" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+			<field property="applcntNm" depends="required">
+				<arg0 key="신청자이름" resource="true"/>
+			</field>
+			<field property="bizrno" depends="required">
+				<arg0 key="사업자등록번호" resource="true"/>
+			</field>
+			<field property="cmpnyNm" depends="required, maxlength">
+				<arg0 key="회사명" resource="true"/>
+				<arg1 key="50" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>50</var-value>
+				</var>
+			</field>
+			<field property="entrprsmberId" depends="required, maxlength">
+				<arg0 key="기업회원아이디" resource="true"/>
+				<arg1 key="20" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>20</var-value>
+				</var>
+			</field>
+			<field property="password" depends="required, password1, pwdCheckSeries, pwdCheckRepeat, pwdCheckComb3">
+				<arg0 key="비밀번호" resource="true"/>
+			</field>
+			<field property="passwordCnsr" depends="required, maxlength">
+				<arg0 key="비밀번호정답" resource="true"/>
+				<arg1 key="100" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>100</var-value>
+				</var>
+			</field>
+			<field property="passwordHint" depends="required">
+				<arg0 key="비밀번호힌트" resource="true"/>
+			</field>
+			<field property="entrprsMberSttus" depends="required">
+				<arg0 key="사용자상태코드" resource="true"/>
+			</field>
+			<field property="areaNo" depends="required, maxlength, mask">
+				<arg0 key="회사지역번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="entrprsEndTelno" depends="required, maxlength, mask">
+				<arg0 key="회사마지막전화번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="entrprsMiddleTelno" depends="required, maxlength, mask">
+				<arg0 key="회사중간전화번호" resource="true"/>
+				<arg1 key="4" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>4</var-value>
+				</var>
+				<var>
+					<var-name>mask</var-name>
+					<var-value>^[0-9]*$</var-value>
+				</var>
+			</field>
+			<field property="zip" depends="required">
+				<arg0 key="우편번호" resource="true"/>
+			</field>
+			<field property="applcntEmailAdres" depends="required, maxlength, email">
+				<arg0 key="신청자이메일주소" resource="true"/>
+				<arg1 key="50" resource="false"/>
+				<var>
+					<var-name>maxlength</var-name>
+					<var-value>50</var-value>
+				</var>
+			</field>
+		</form>
+
+    </formset>
+
+</form-validation>

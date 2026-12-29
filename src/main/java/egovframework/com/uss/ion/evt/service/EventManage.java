@@ -2,6 +2,7 @@ package egovframework.com.uss.ion.evt.service;
 
 import egovframework.com.cmm.ComDefaultVO;
 
+
 /**
  * 개요
  * - 행사관리에 대한 model 클래스를 정의한다.
@@ -291,14 +292,14 @@ public class EventManage extends ComDefaultVO {
 	}
 
 	/**
-	 * @return the garden
+	 * @return the psncpa
 	 */
 	public int getPsncpa() {
 		return psncpa;
 	}
 
 	/**
-	 * @param garden the garden to set
+	 * @param psncpa the psncpa to set
 	 */
 	public void setPsncpa(int psncpa) {
 		this.psncpa = psncpa;

@@ -55,6 +55,7 @@
 		<result property="frstRegisterId" column="FRST_REGISTER_ID"/>
 		<result property="frstRegisterNm" column="FRST_REGISTER_NM"/>
 		<result property="frstRegisterPnttm" column="FRST_REGIST_PNTTM"/>
+		<result property="lastUpdusrId" column="LAST_UPDUSR_ID"/>
 	</resultMap>
 	
 	<resultMap id="selectBlogDetail" type="egovframework.com.cop.bbs.service.BlogVO">
@@ -211,7 +212,7 @@
 				TO_CHAR(a.FRST_REGIST_PNTTM, 'YYYY-MM-DD') as FRST_REGIST_PNTTM,
 				a.FRST_REGISTER_ID, 
 				b.USER_NM as FRST_REGISTER_NM,
-				a.BBS_ID, d.AUTHOR_CODE
+				a.BBS_ID, a.LAST_UPDUSR_ID, d.AUTHOR_CODE
 			FROM
 				COMTNBLOG a
 			LEFT OUTER JOIN COMVNUSERMASTER b
@@ -298,6 +299,62 @@
 			 #{tmplatId}, #{useAt}, #{frstRegisterId}, SYSDATE, #{bbsId}, #{blogAt})
 		
 	</insert>
+
+	<resultMap id="BlogMaster" type="egovframework.com.cop.bbs.service.BlogVO">
+		<result property="blogId" column="BLOG_ID"/>
+		<result property="bbsId" column="BBS_ID"/>
+		<result property="blogNm" column="BLOG_NM"/>
+		<result property="blogIntrcn" column="BLOG_INTRCN"/>
+		<result property="useAt" column="USE_AT"/>
+		<result property="frstRegisterPnttm" column="FRST_REGIST_PNTTM"/>
+		<result property="frstRegisterId" column="FRST_REGISTER_ID"/>
+		<result property="frstRegisterNm" column="FRST_REGISTER_NM"/>
+		<result property="lastUpdusrId" column="LAST_UPDUSR_ID"/>
+	</resultMap>
+
+	<!-- 블로그관리 상세·수정 화면용 -->
+	<select id="selectBlogMaster" parameterType="egovframework.com.cop.bbs.service.BlogVO" resultMap="BlogMaster">
+			SELECT
+				a.BLOG_ID, a.BBS_ID, a.BLOG_NM, a.BLOG_INTRCN, a.USE_AT,
+				TO_CHAR(a.FRST_REGIST_PNTTM, 'YYYY-MM-DD') as FRST_REGIST_PNTTM,
+				a.FRST_REGISTER_ID,
+				b.USER_NM as FRST_REGISTER_NM,
+				a.LAST_UPDUSR_ID
+			FROM
+				COMTNBLOG a
+			LEFT OUTER JOIN COMVNUSERMASTER b
+				ON a.FRST_REGISTER_ID = b.ESNTL_ID
+			WHERE a.BLOG_ID = #{blogId}
+	</select>
+
+	<!-- 개설자 본인의 블로그일 때만 바꾼다. 관리자가 중지한 블로그는 개설자가 바꿀 수 없다 -->
+	<update id="updateBlogMaster" parameterType="egovframework.com.cop.bbs.service.Blog">
+			UPDATE COMTNBLOG
+			SET
+				BLOG_NM = #{blogNm},
+				BLOG_INTRCN = #{blogIntrcn},
+				USE_AT = #{useAt},
+				LAST_UPDUSR_ID = #{lastUpdusrId},
+				LAST_UPDT_PNTTM = SYSDATE
+			WHERE BLOG_ID = #{blogId}
+			AND FRST_REGISTER_ID = #{frstRegisterId}
+			AND (USE_AT &lt;&gt; 'N' OR LAST_UPDUSR_ID IS NULL OR LAST_UPDUSR_ID = FRST_REGISTER_ID)
+	</update>
+
+	<!-- 개설자 본인의 블로그일 때만 바꾼다. frstRegisterId 가 null 이면(관리자) 개설자를 따지지 않는다.
+	     중지 상태이고 마지막으로 바꾼 사람이 개설자가 아니면 관리자가 중지한 것이므로 개설자는 바꿀 수 없다 -->
+	<update id="updateBlogUseAt" parameterType="egovframework.com.cop.bbs.service.Blog">
+			UPDATE COMTNBLOG
+			SET
+				USE_AT = #{useAt},
+				LAST_UPDUSR_ID = #{lastUpdusrId},
+				LAST_UPDT_PNTTM = SYSDATE
+			WHERE BLOG_ID = #{blogId}
+			<if test="frstRegisterId != null">AND
+				FRST_REGISTER_ID = #{frstRegisterId}
+			AND (USE_AT &lt;&gt; 'N' OR LAST_UPDUSR_ID IS NULL OR LAST_UPDUSR_ID = FRST_REGISTER_ID)
+			</if>
+	</update>
 	
 		<select id="selectBlogListPortlet" parameterType="egovframework.com.cop.bbs.service.BlogVO" resultMap="BlogListPortlet">
 		

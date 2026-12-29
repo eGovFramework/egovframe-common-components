@@ -15,7 +15,7 @@
   *  @version 1.0
   *  @see
   *
-  *  Copyright (C) 2009 by MOPAS  All right reserved.
+  *  Copyright (C) 2009 by MOPAS  All rights reserved.
   */
 %>
 
@@ -40,7 +40,10 @@
  * 목록 으로 가기
  ******************************************************** */
 function fn_egov_list_CntcInstt(){
-	location.href = "<c:url value='/ssi/syi/iis/getCntcInsttList.do' />";
+	var varForm = document.cntcInstt;
+	varForm.cmd.value = "";
+	varForm.action = "<c:url value='/ssi/syi/iis/getCntcInsttList.do' />";
+	varForm.submit();
 }
 /* ********************************************************
  * 등록처리
@@ -65,6 +68,10 @@ function fn_egov_regist_CntcInstt(form){
 
 <form:form modelAttribute="cntcInstt" name="cntcInstt" method="post">
 <input name="cmd" type="hidden" value="<c:out value='Regist'/>"/>
+<!-- 검색조건 유지 -->
+<input type="hidden" name="searchCondition" value="<c:out value='${searchVO.searchCondition}'/>"/>
+<input type="hidden" name="searchKeyword" value="<c:out value='${searchVO.searchKeyword}'/>"/>
+<input type="hidden" name="pageIndex" value="<c:out value='${searchVO.pageIndex}' default='1'/>"/>
 
 <div class="wTableFrm">
 	<!-- 타이틀 -->
@@ -95,7 +102,7 @@ function fn_egov_regist_CntcInstt(form){
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input class="s_submit" type="submit" value="<spring:message code="button.save" />" onclick="fn_egov_regist_CntcInstt(document.cntcInstt); return false;" /><!-- 저장 -->
-		<span class="btn_s"><a href="<c:url value='/ssi/syi/iis/getCntcInsttList.do'/>" onclick=""><spring:message code="button.list"/></a></span><!-- 목록 -->
+		<span class="btn_s"><a href="#" onclick="fn_egov_list_CntcInstt(); return false;"><spring:message code="button.list"/></a></span><!-- 목록 -->
 	</div>
 	<div style="clear:both;"></div>
 </div>

@@ -436,43 +436,25 @@
 		</if>
 	</select>
 
-	<!-- 2021.05.30, 정진오, 디지털원패스 로그인을 위한 쿼리 추가 -->
-	<select id="onepassLogin" resultMap="login">
-		SELECT mber_id AS id
-		     , mber_nm AS name
-		     , password AS password
-		     , ihidNum AS ihidNum
-		     , mber_email_adres AS email
-		     , 'GNR' AS userSe
-		     , '-' AS orgnztId
-		     , esntl_id AS uniqId
-		  FROM COMTNGNRLMBER
-		 WHERE mber_id = #{id}
-		   AND mber_sttus = 'P'
-		UNION ALL
-		SELECT ENTRPRS_MBER_ID AS id
-		     , cmpny_nm AS name
-		     , entrprs_mber_password AS password
-		     , bizrno AS ihidNum
-		     , applcnt_email_adres AS email
-		     , 'ENT' AS userSe
-		     , '-' AS orgnztId
-		     , esntl_id AS uniqId
-		  FROM COMTNENTRPRSMBER
-		 WHERE ENTRPRS_MBER_ID = #{id}
-		   AND entrprs_mber_sttus = 'P'
-		UNION ALL
-		SELECT emplyr_id AS id
-		     , user_nm AS name
-		     , password AS password
-		     , ihidnum AS ihidNum
-		     , email_adres AS email
-		     , 'USR' AS userSe
-		     , orgnzt_id AS orgnztId
-		     , esntl_id AS uniqId
-		  FROM COMTNEMPLYRINFO
-		 WHERE emplyr_id = #{id}
-		   AND emplyr_sttus_code = 'P'
+
+	<!-- 2026.12.10 KISA 보안취약점 조치(KVE-2026-3639) 임시 비밀번호 발급 내역 -->
+	<select id="selectTmprPassword" parameterType="java.util.Map" resultType="egovMap">
+		SELECT PASSWORD     AS PASSWORD
+		     , EXPIRE_PNTTM AS EXPIRE_PNTTM
+		  FROM COMTNTMPRPASSWORD
+		 WHERE USER_SE = #{userSe,jdbcType=VARCHAR}
+		   AND USER_ID = #{id,jdbcType=VARCHAR}
 	</select>
+
+	<insert id="insertTmprPassword" parameterType="java.util.Map">
+		INSERT INTO COMTNTMPRPASSWORD (USER_SE, USER_ID, PASSWORD, ISSU_PNTTM, EXPIRE_PNTTM)
+		VALUES (#{userSe,jdbcType=VARCHAR}, #{id,jdbcType=VARCHAR}, #{password,jdbcType=VARCHAR}, #{issuPnttm,jdbcType=VARCHAR}, #{expirePnttm,jdbcType=VARCHAR})
+	</insert>
+
+	<delete id="deleteTmprPassword" parameterType="java.util.Map">
+		DELETE FROM COMTNTMPRPASSWORD
+		 WHERE USER_SE = #{userSe,jdbcType=VARCHAR}
+		   AND USER_ID = #{id,jdbcType=VARCHAR}
+	</delete>
 
 </mapper>

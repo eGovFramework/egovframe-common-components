@@ -2,6 +2,7 @@ package egovframework.com.sym.ccm.cca.service;
 
 import java.io.Serializable;
 
+
 /**
 * 공통코드 모델 클래스
 * @author 공통서비스 개발팀 이중호

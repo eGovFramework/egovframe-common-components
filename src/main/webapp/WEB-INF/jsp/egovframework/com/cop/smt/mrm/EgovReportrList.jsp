@@ -3,6 +3,7 @@
 <%@ taglib prefix="ui" uri="http://egovframework.gov/ctl/ui"%>
 <%@ taglib uri="http://java.sun.com/jsp/jstl/functions" prefix="fn" %>
 <%@ taglib prefix="spring" uri="http://www.springframework.org/tags"%>
+<%@ taglib prefix="form" uri="http://www.springframework.org/tags/form" %>
 <% 
 /**
  * @Class Name : EgovReportrList.jsp
@@ -34,7 +35,6 @@
 		getDialogArguments();
 		var opener = parent.window.dialogArguments;
 		
-		//document.frm.title.value = opener[1]; 
 		parent.document.title = opener[1] + " 목록조회"; 
 	}
 	
@@ -80,7 +80,7 @@
 <div class="board" style="width:765px">
 	<h1><spring:message code="comCopSmtMrm.reportrList.select"/></h1><!-- 보고대상자 선택 -->
 
-	<form name="frm" method="post" action="<c:url value='/cop/smt/mrm/selectReportrList.do'/>">
+	<form:form name="frm" modelAttribute="searchVO" method="post" action="${pageContext.request.contextPath}/cop/smt/mrm/selectReportrList.do">
 
 	<input name="pageIndex" type="hidden" value="<c:out value='${searchVO.pageIndex}'/>">
 	
@@ -100,16 +100,15 @@
 		</ul>
 	</div>
 	
-	</form>
+	</form:form>
 
 	<table class="board_list">
 		<caption></caption>
 		<colgroup>
 			<col style="width:10%" />
-			<col style="width:25%" />
-			<col style="width:15%" />
-			<col style="width:15%" />
+			<col style="width:30%" />
 			<col style="width:20%" />
+			<col style="width:25%" />
 			<col style="width:15%" />
 		</colgroup>
 		<thead>
@@ -117,7 +116,6 @@
 			   <th scope="col"><spring:message code="table.num" /></th><!-- 조회 -->
 			   <th scope="col"><spring:message code="comCopSmtMrm.reportrList.orgnztNm"/></th><!-- 부서명 -->
 			   <th scope="col"><spring:message code="comCopSmtMrm.reportrList.ofcpsNm"/></th><!-- 직위 -->
-			   <th scope="col"><spring:message code="comCopSmtMrm.reportrList.emplNo"/></th><!-- 사번 -->
 			   <th scope="col"><spring:message code="comCopSmtMrm.reportrList.emplyrNm"/></th><!-- 사원명 -->
 			   <th scope="col"><spring:message code="table.select" /></th><!-- 선택 -->
 			</tr>
@@ -128,16 +126,15 @@
 			    <td><c:out value="${(searchVO.pageIndex-1) * searchVO.pageSize + status.count}"/></td>		    
 			    <td><c:out value="${result.orgnztNm}"/></td>
 			    <td><c:out value="${result.ofcpsNm}"/></td>
-			    <td><c:out value="${result.emplNo}"/></td>
 			    <td><c:out value="${result.emplyrNm}"/></td>
 			    <td>
-					<span class="link"><input type="submit" value="<spring:message code="table.select" />" onclick="javascript:fn_egov_inqire_reportr('<c:out value="${result.uniqId}"/>', '<c:out value="${result.emplNo}"/>', '<c:out value="${result.emplyrNm}"/>', '<c:out value="${result.orgnztNm}"/>'); return false;"></span>
+					<span class="link"><input type="submit" value="<spring:message code="table.select" />" onclick="javascript:fn_egov_inqire_reportr('<c:out value="${result.uniqId}"/>', '', '<c:out value="${result.emplyrNm}"/>', '<c:out value="${result.orgnztNm}"/>'); return false;"></span>
 				</td>
 			  </tr>
 			 </c:forEach>	  
 			 <c:if test="${fn:length(resultList) == 0}">
 			  <tr>
-			    <td colspan="6"><spring:message code="common.nodata.msg" /></td>  
+			    <td colspan="5"><spring:message code="common.nodata.msg" /></td>  
 			  </tr>		 
 			 </c:if>
 		</tbody>

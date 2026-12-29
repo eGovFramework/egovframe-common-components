@@ -1,5 +1,6 @@
 package egovframework.com.dam.map.mat.service;
 
+
 /**
  * 개요
  * - 지식맵(지식유형)에 대한 model 클래스를 정의한다.

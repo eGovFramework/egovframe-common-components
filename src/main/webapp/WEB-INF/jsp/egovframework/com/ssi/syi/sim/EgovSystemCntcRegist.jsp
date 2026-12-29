@@ -16,7 +16,7 @@
   *  @version 1.0
   *  @see
   *
-  *  Copyright (C) 2009 by MOPAS  All right reserved.
+  *  Copyright (C) 2009 by MOPAS  All rights reserved.
   */
 %>
 
@@ -92,7 +92,6 @@ function fn_egov_list_SystemCntc(){
  ******************************************************** */
 function fn_egov_regist_SystemCntc(form){
 	if(confirm("<spring:message code='common.save.msg' />")){
-		debugger;
 		if(!validateSystemCntc(form)){
 			return;
 		}else{
@@ -110,7 +109,11 @@ function fn_egov_regist_SystemCntc(form){
 * CodeList 가져오기
 ******************************************************** */
 function fn_egov_get_CodeList(form,choose){
-	form.cmd.value = "";
+	// cmd 파라미터 제거 (params="!cmd" 매핑을 위해)
+	var cmdInput = form.querySelector('input[name="cmd"]');
+	if (cmdInput) {
+		cmdInput.parentNode.removeChild(cmdInput);
+	}
 
 	if(choose == 'provdInsttId') {
 		form.provdSysId.value = "";

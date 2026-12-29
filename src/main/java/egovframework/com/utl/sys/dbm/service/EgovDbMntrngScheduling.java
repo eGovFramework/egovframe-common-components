@@ -3,14 +3,9 @@ package egovframework.com.utl.sys.dbm.service;
 import java.util.Iterator;
 import java.util.List;
 
-import egovframework.com.utl.fcc.service.EgovStringUtil;
-
 import org.apache.commons.lang.StringUtils;
 import org.egovframe.rte.fdl.cmmn.EgovAbstractServiceImpl;
 import org.egovframe.rte.fdl.idgnr.EgovIdGnrService;
-
-import javax.annotation.Resource;
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,9 +14,12 @@ import org.springframework.mail.MailSender;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.stereotype.Service;
 
+import egovframework.com.utl.fcc.service.EgovStringUtil;
+import javax.annotation.Resource;
+
 /**
  * @Class Name : EgovDbMntrngScheduling.java
- * @Description : DB서비스모니터링을 위한 스케쥴링 클래스
+ * @Description : DB서비스모니터링을 위한 스케줄링 클래스
  * @Modification Information
  *
  *    수정일       수정자         수정내용

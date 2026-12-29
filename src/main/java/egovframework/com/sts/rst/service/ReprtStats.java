@@ -2,6 +2,7 @@ package egovframework.com.sts.rst.service;
 
 import egovframework.com.cmm.ComDefaultVO;
 
+
 /**
  * 개요
  * - 보고서통계에 대한 model 클래스를 정의한다.

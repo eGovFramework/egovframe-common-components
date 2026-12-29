@@ -7,8 +7,9 @@
   * @
   * @  수정일              수정자            수정내용
   * @ ----------   --------   ---------------------------
-  * @ 2009.03.10   이용              최초 생성
-  *   2018.09.03   신용호            공통컴포넌트 3.8 개선
+  * @ 2009.03.10   이용			최초 생성
+  *   2018.09.03   신용호		공통컴포넌트 3.8 개선
+  *   2024.10.29   권태성		등록 페이지 신규 경로로 변경
   *
   *  @author 공통서비스 개발팀 이용
   *  @since 2009.03.10
@@ -86,7 +87,7 @@ function selectList(){
   <tr>
     <td width="700">
 <!-- ********** 여기서 부터 본문 내용 *************** -->
-<form:form modelAttribute="progrmManageVO" method="post" >
+<form:form modelAttribute="progrmManageVO" method="post" action="${pageContext.request.contextPath}/sym/prm/EgovProgramListRegist.do">
 
 <div class="wTableFrm">
 	<!-- 타이틀 -->
@@ -102,35 +103,35 @@ function selectList(){
 			<th><spring:message code="comSymPrm.programListRegist.progrmFileNm"/><span class="pilsu">*</span></th><!-- 프로그램파일명 -->
 			<td class="left">
 			    <form:input path="progrmFileNm" size="50"  maxlength="50" id="F1" title="${vprogrmFileNm}"/><!-- 프로그램파일명 -->
-      			<form:errors path="progrmFileNm" />
+      			<div><form:errors path="progrmFileNm" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
 			<th><spring:message code="comSymPrm.programListRegist.progrmStrePath"/><span class="pilsu">*</span></th><!-- 저장경로 -->
 			<td class="left">
 			    <form:input path="progrmStrePath"  size="60"   maxlength="60" title="${vprogrmStrePath}"/><!-- 저장경로 -->
-      			<form:errors path="progrmStrePath" />
+      			<div><form:errors path="progrmStrePath" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
 			<th><spring:message code="comSymPrm.programListRegist.progrmKoreanNm"/> <span class="pilsu">*</span></th><!-- 한글명 -->
 			<td class="left">
-			    <form:input path="progrmKoreanNm" size="60"  maxlength="60" title="${vprogrmKoreanNm}"/><!-- 한글명 -->
-      			<form:errors path="progrmKoreanNm"/>
+			    <form:input path="progrmKoreanNm" size="60"  maxlength="50" title="${vprogrmKoreanNm}"/><!-- 한글명 -->
+      			<div><form:errors path="progrmKoreanNm" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
 			<th><spring:message code="comSymPrm.programListRegist.url"/> <span class="pilsu">*</span></th>
 			<td class="left">
-			    <form:input path="URL" size="60"    maxlength="60" title="${vurl}"/>
-      			<form:errors path="URL"/>
+			    <form:input path="URL" size="60" maxlength="60" title="${vurl}"/>
+			    <div><form:errors path="URL" cssClass="error" /></div>
 			</td>
 		</tr>
 		<tr>
-			<th><spring:message code="comSymPrm.programListRegist.progrmDc"/></th><!-- 프로그램설명 -->
+			<th><spring:message code="comSymPrm.programListRegist.progrmDc"/> <span class="pilsu">*</span></th><!-- 프로그램설명 -->
 			<td class="left">
 			    <form:textarea path="progrmDc" rows="14" cols="75" cssClass="txaClass" title="${vprogrmDc}"/><!-- 프로그램설명 -->
-      			<form:errors path="progrmDc"/>
+      			<div><form:errors path="progrmDc" cssClass="error" /></div>
 			</td>
 		</tr>
 	</table>
@@ -138,7 +139,7 @@ function selectList(){
 	<!-- 하단 버튼 -->
 	<div class="btn">
 		<input class="s_submit" type="submit" value='<spring:message code="button.save" />' onclick="insertProgramListManage(document.forms[0]); return false;" /><!-- 저장 -->
-		<span class="btn_s"><a href="<c:url value='/sym/prm/EgovProgramListManageSelect.do'/>" onclick="selectList(); return false;"><spring:message code="button.list" /></a></span><!-- 목록 -->
+		<span class="btn_s"><a href="javascript:void(0);" onclick="selectList(); return false;"><spring:message code="button.list" /></a></span><!-- 목록 -->
 	</div>
 	<div style="clear:both;"></div>
 </div>

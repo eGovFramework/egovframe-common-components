@@ -7,7 +7,6 @@ import static org.quartz.TriggerBuilder.newTrigger;
 import java.util.List;
 
 import org.egovframe.rte.fdl.idgnr.EgovIdGnrService;
-
 import org.quartz.CronTrigger;
 import org.quartz.JobDetail;
 import org.quartz.JobKey;
@@ -215,7 +214,7 @@ public class BackupScheduler {
 
 	/**
 	 * 백업작업서비스 리턴
-	 * @return the egovBackupSchdulService
+	 * @return the egovBackupOpertService
 	 */
 	public EgovBackupOpertService getEgovBackupOpertService() {
 		return egovBackupOpertService;
