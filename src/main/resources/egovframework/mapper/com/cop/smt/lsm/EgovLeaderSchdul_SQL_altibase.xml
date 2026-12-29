@@ -325,7 +325,7 @@
 		 	B.USER_NM LIKE '%'||#{searchWrd}||'%' 		
 	 </if>
 	 <if test="searchCnd == 2">AND
-		 	D.CODE_NM LIKE '%'||#{searchWrd}||'%' 		
+		 	E.CODE_NM LIKE '%'||#{searchWrd}||'%' 		
 	 </if>
 	 
 		ORDER BY B.USER_NM ASC
