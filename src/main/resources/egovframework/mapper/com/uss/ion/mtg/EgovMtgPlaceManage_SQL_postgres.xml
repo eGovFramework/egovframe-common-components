@@ -351,8 +351,8 @@
 			SELECT count(resve_id) from COMTNMTGPLACERESVE
 			WHERE  RESVE_DE      = #{resveDe} 
 			AND    MTGRUM_ID  = #{mtgPlaceId} 
-			AND    (resve_begin_tm::NUMERIC BETWEEN cast(#{resveBeginTm} as NUMERIC)+1 and cast(#{resveEndTm} as NUMERIC)-1
-			       or RESVE_END_TM::NUMERIC BETWEEN cast(#{resveBeginTm} as NUMERIC)+1 and cast(#{resveEndTm} as NUMERIC)-1 )
+			AND    resve_begin_tm::NUMERIC &lt; cast(#{resveEndTm} as NUMERIC)
+			AND    RESVE_END_TM::NUMERIC &gt; cast(#{resveBeginTm} as NUMERIC)
         
 		 <if test="resveId != null and resveId != ''"><![CDATA[AND
 		  RESVE_ID <> #{resveId}    ]]>
