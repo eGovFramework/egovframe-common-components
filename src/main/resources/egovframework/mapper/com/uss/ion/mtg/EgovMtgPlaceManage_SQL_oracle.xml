@@ -358,8 +358,8 @@
 			SELECT count(resve_id) from COMTNMTGPLACERESVE
 			WHERE  RESVE_DE      = #{resveDe} 
 			AND    MTGRUM_ID  = #{mtgPlaceId} 
-			AND    (resve_begin_tm BETWEEN  TRUNC(#{resveBeginTm})+1 and TRUNC(#{resveEndTm})-1
-			       or RESVE_END_TM BETWEEN  TRUNC(#{resveBeginTm})+1 and TRUNC(#{resveEndTm})-1)
+			AND    resve_begin_tm &lt; TRUNC(#{resveEndTm})
+			AND    RESVE_END_TM &gt; TRUNC(#{resveBeginTm})
         
 		 <if test="resveId != null and resveId != ''"><![CDATA[AND
 		  RESVE_ID <> #{resveId}    ]]>
