@@ -51,7 +51,7 @@ SELECT * FROM ( SELECT rownum rn, TB.* FROM (
             WHERE 1=1
             AND (#{ownerOnly} = 'N' OR ESNTL_ID = #{ownerUniqId})
             <if test='sbscrbSttus != null and sbscrbSttus neq "0" and sbscrbSttus neq ""'>
-                MBER_STTUS LIKE  #{sbscrbSttus}
+                AND MBER_STTUS LIKE  #{sbscrbSttus}
             </if>
             <if test="@egovframework.com.cmm.util.EgovMybatisUtil@isNotEmpty(searchKeyword)">
             <if test="searchCondition == 0">
