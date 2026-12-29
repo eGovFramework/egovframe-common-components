@@ -39,6 +39,7 @@ class EgovVcatnManageServiceImplConfmOwnershipTest {
 		StubDAO(String sanctnerUniqId) {
 			this.stored = new VcatnManageVO();
 			this.stored.setSanctnerId(sanctnerUniqId);
+			this.stored.setConfmAt("A");
 		}
 
 		@Override
