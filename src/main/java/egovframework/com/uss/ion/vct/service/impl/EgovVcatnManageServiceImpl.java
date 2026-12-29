@@ -437,6 +437,10 @@ public class EgovVcatnManageServiceImpl extends EgovAbstractServiceImpl implemen
 				throw new EgovBizException("권한이 없습니다.");
 			}
 		}
+		// 신청중(A)인 건만 처리한다. 같은 반려가 다시 들어오면 연차가 한 번 더 반환된다
+		if (!"A".equals(existing.getConfmAt())) {
+			throw new EgovBizException("이미 승인 또는 반려된 휴가신청입니다.");
+		}
 
 		// KISA 보안약점 조치 (2018-10-29, 윤창원)
 		if ("C".equals(vcatnManageVO.getConfmAt())) {
