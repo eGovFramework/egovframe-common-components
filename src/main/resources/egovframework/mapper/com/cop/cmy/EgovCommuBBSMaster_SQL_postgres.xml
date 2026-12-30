@@ -16,7 +16,7 @@
 	<select id="selectCommuBBSMasterListMain" parameterType="egovframework.com.cop.bbs.service.BoardMasterVO" resultMap="boardMasterList">
 		
 			SELECT 
-				a.BBS_ID, a.BBS_TY_CODE, 
+				RTRIM(a.BBS_ID) AS BBS_ID, a.BBS_TY_CODE,
 				a.BBS_NM
 			FROM
 				COMTNBBSMASTER a
