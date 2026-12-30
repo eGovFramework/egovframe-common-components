@@ -90,7 +90,9 @@
 		<br>elapsedTimeExpiration = ${elapsedTimeExpiration}
 		-->
 		<script type="text/javaScript" language="javascript">
-			parent.frames["_top"].location.reload();
+			if (parent.frames["_top"] != undefined) {
+				parent.frames["_top"].location.reload();
+			}
 			if (parent.frames["_left"] != undefined) {
 				parent.frames["_left"].location.reload();
 			}
