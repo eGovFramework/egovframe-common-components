@@ -161,8 +161,9 @@ function fnInit() {
     </c:if>
     
     // reload "_top", "_left" frame page after login
-    if (parent.frames["_top"] == undefined)
-    parent.frames["_top"].location.reload();
+    if (parent.frames["_top"] != undefined) {
+        parent.frames["_top"].location.reload();
+    }
     if (parent.frames["_left"] != undefined) {
     	parent.frames["_left"].location.reload();
     }
