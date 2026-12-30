@@ -11,15 +11,13 @@ import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.ResourceAccessException;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import jakarta.servlet.http.HttpSession;
 
@@ -34,22 +32,18 @@ public class EgovXOAuthService {
     private static final String REDIRECT_URI = "http://localhost:8080/egovframe-template-common-components/twitter/callback.do";
 
     private static final String AUTH_URL = "https://twitter.com/i/oauth2/authorize";
-    private static final String TOKEN_URL = "https://api.x.com/2/oauth2/token";
     private static final String SESSION_OAUTH_CTX_PREFIX = "TWITTER_OAUTH_CTX_";
     private static final Pattern ACCESS_TOKEN_PATTERN =
             Pattern.compile("\"access_token\"\\s*:\\s*\"([^\"]+)\"");
 
-    // 안정성: 기본 RestTemplate 은 connect/read 타임아웃이 없어(무한 대기) 외부 X(Twitter)
-    // API 무응답 시 호출 스레드가 영구 블록될 수 있다(CWE-400). 타임아웃을 설정해 사용한다.
-    private static final int CONNECT_TIMEOUT_MS = 5000;
-    private static final int READ_TIMEOUT_MS = 30000;
-    private final RestTemplate restTemplate = createRestTemplate();
+    private final RestClient restClient;
 
-    private static RestTemplate createRestTemplate() {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(CONNECT_TIMEOUT_MS);
-        factory.setReadTimeout(READ_TIMEOUT_MS);
-        return new RestTemplate(factory);
+    public EgovXOAuthService() {
+        this(EgovXRestClient.BASE_URL);
+    }
+
+    EgovXOAuthService(String baseUrl) {
+        this.restClient = EgovXRestClient.create(baseUrl);
     }
 
     /**
@@ -142,22 +136,21 @@ public class EgovXOAuthService {
         // state는 1회용이다. 토큰 발급 성공/실패와 무관하게 컨텍스트를 제거해 재사용을 막는다.
         session.removeAttribute(attrKey);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-        headers.setBasicAuth(context.clientId, context.clientSecret, StandardCharsets.UTF_8);
-
-        String body = "grant_type=authorization_code" +
-                "&client_id=" + context.clientId +
-                "&client_secret=" + URLEncoder.encode(context.clientSecret, StandardCharsets.UTF_8) +
-                "&redirect_uri=" + URLEncoder.encode(REDIRECT_URI, StandardCharsets.UTF_8) +
-                "&code=" + URLEncoder.encode(code, StandardCharsets.UTF_8) +
-                "&code_verifier=" + URLEncoder.encode(context.codeVerifier, StandardCharsets.UTF_8);
-
-        HttpEntity<String> entity = new HttpEntity<>(body, headers);
+        MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+        form.add("grant_type", "authorization_code");
+        form.add("client_id", context.clientId);
+        form.add("client_secret", context.clientSecret);
+        form.add("redirect_uri", REDIRECT_URI);
+        form.add("code", code);
+        form.add("code_verifier", context.codeVerifier);
 
         try {
-            ResponseEntity<String> response = restTemplate.postForEntity(TOKEN_URL, entity, String.class);
-            return extractAccessToken(response.getBody());
+            String response = EgovXRestClient.exchange(restClient.post()
+                    .uri("/oauth2/token")
+                    .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                    .headers(headers -> headers.setBasicAuth(context.clientId, context.clientSecret, StandardCharsets.UTF_8))
+                    .body(form)).getBody();
+            return extractAccessToken(response);
         } catch (HttpStatusCodeException e) {
             LOGGER.error("Token API failed. status={}, body={}", e.getStatusCode(), e.getResponseBodyAsString());
             throw new IllegalStateException("토큰 발급 실패: " + e.getStatusCode());

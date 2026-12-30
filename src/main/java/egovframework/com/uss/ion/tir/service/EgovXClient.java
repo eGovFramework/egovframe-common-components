@@ -1,19 +1,16 @@
 package egovframework.com.uss.ion.tir.service;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.util.Collections;
+import java.util.function.Consumer;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpStatusCodeException;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 /**
  * Twitter(X) REST API를 직접 호출하는 HTTP 클라이언트 컴포넌트.
@@ -23,32 +20,21 @@ public class EgovXClient {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(EgovXClient.class);
 
-    private static final String BASE_URL = "https://api.x.com/2";
+    private final RestClient restClient;
 
-    private final RestTemplate restTemplate;
-
-    /**
-     * REST API 호출용 RestTemplate을 초기화한다.
-     */
     public EgovXClient() {
-        // 안정성: 외부 X(Twitter) API 무응답 시 스레드 무한 블록 방지(CWE-400)
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(5000);
-        factory.setReadTimeout(30000);
-        this.restTemplate = new RestTemplate(factory);
+        this(EgovXRestClient.BASE_URL);
     }
 
-    /**
-     * Bearer 토큰 기반 공통 요청 헤더를 생성한다.
-     *
-     * @param bearerToken OAuth 액세스 토큰
-     * @return Authorization/Content-Type 헤더가 포함된 객체
-     */
-    private HttpHeaders createHeaders(String bearerToken) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setBearerAuth(bearerToken);
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        return headers;
+    EgovXClient(String baseUrl) {
+        this.restClient = EgovXRestClient.create(baseUrl);
+    }
+
+    private static Consumer<HttpHeaders> bearerHeaders(String bearerToken) {
+        return headers -> {
+            headers.setBearerAuth(bearerToken);
+            headers.setContentType(MediaType.APPLICATION_JSON);
+        };
     }
 
     /**
@@ -58,16 +44,13 @@ public class EgovXClient {
      * @return 계정 정보 JSON 문자열
      */
     public String getMe(String bearerToken) {
-        String url = BASE_URL + "/users/me";
-
         LOGGER.info("=== Twitter API CALL START ===");
-        LOGGER.info("URL = {}", url);
-
-        HttpEntity<?> entity = new HttpEntity<>(createHeaders(bearerToken));
+        LOGGER.info("URL = /users/me");
 
         try {
-            ResponseEntity<String> response =
-                    restTemplate.exchange(url, HttpMethod.GET, entity, String.class);
+            ResponseEntity<String> response = EgovXRestClient.exchange(restClient.get()
+                    .uri("/users/me")
+                    .headers(bearerHeaders(bearerToken)));
 
             LOGGER.info("STATUS = {}", response.getStatusCode());
             LOGGER.info("BODY = {}", response.getBody());
@@ -88,14 +71,10 @@ public class EgovXClient {
      * @return 등록 결과 JSON 문자열
      */
     public String createTweet(String bearerToken, String text) {
-        String url = BASE_URL + "/tweets";
-
-        Map<String, Object> body = new HashMap<>();
-        body.put("text", text);
-
-        HttpEntity<?> entity = new HttpEntity<>(body, createHeaders(bearerToken));
-
-        return restTemplate.exchange(url, HttpMethod.POST, entity, String.class).getBody();
+        return EgovXRestClient.exchange(restClient.post()
+                .uri("/tweets")
+                .headers(bearerHeaders(bearerToken))
+                .body(Collections.singletonMap("text", text))).getBody();
     }
 
     /**
@@ -106,11 +85,9 @@ public class EgovXClient {
      * @return 삭제 결과 JSON 문자열
      */
     public String deleteTweet(String bearerToken, String tweetId) {
-        String url = BASE_URL + "/tweets/" + tweetId;
-
-        HttpEntity<?> entity = new HttpEntity<>(createHeaders(bearerToken));
-
-        return restTemplate.exchange(url, HttpMethod.DELETE, entity, String.class).getBody();
+        return EgovXRestClient.exchange(restClient.delete()
+                .uri("/tweets/{tweetId}", tweetId)
+                .headers(bearerHeaders(bearerToken))).getBody();
     }
 
     /**
@@ -122,11 +99,9 @@ public class EgovXClient {
      * @return 트윗 목록 JSON 문자열
      */
     public String getUserTweets(String bearerToken, String userId, int maxResults) {
-        String url = BASE_URL + "/users/" + userId + "/tweets?max_results=" + maxResults;
-
-        HttpEntity<?> entity = new HttpEntity<>(createHeaders(bearerToken));
-
-        return restTemplate.exchange(url, HttpMethod.GET, entity, String.class).getBody();
+        return EgovXRestClient.exchange(restClient.get()
+                .uri("/users/{userId}/tweets?max_results={maxResults}", userId, maxResults)
+                .headers(bearerHeaders(bearerToken))).getBody();
     }
 
     /**
@@ -138,10 +113,8 @@ public class EgovXClient {
      * @return 다음 트윗 목록 JSON 문자열
      */
     public String getUserTweetsNext(String bearerToken, String userId, String paginationToken) {
-        String url = BASE_URL + "/users/" + userId + "/tweets?pagination_token=" + paginationToken;
-
-        HttpEntity<?> entity = new HttpEntity<>(createHeaders(bearerToken));
-
-        return restTemplate.exchange(url, HttpMethod.GET, entity, String.class).getBody();
+        return EgovXRestClient.exchange(restClient.get()
+                .uri("/users/{userId}/tweets?pagination_token={token}", userId, paginationToken)
+                .headers(bearerHeaders(bearerToken))).getBody();
     }
 }
