@@ -189,11 +189,14 @@ public class OwnListScopeMapperTest extends EgovTestAbstractDAO {
 
 	@Test
 	void respondentListIsScopedToRegistrant() {
-		Map<String, Object> parent = jdbc
-				.queryForMap("SELECT QUSTNR_TMPLAT_ID, QESTNR_ID FROM COMTNQESTNRINFO ORDER BY QESTNR_ID LIMIT 1");
+		String templateId = "QTPL_TEST00000000001";
+		String surveyId = "QSUR_TEST00000000001";
+		jdbc.update("INSERT INTO COMTNQUSTNRTMPLAT (QUSTNR_TMPLAT_ID) VALUES (?)", templateId);
+		jdbc.update("INSERT INTO COMTNQESTNRINFO (QUSTNR_TMPLAT_ID, QESTNR_ID, QUSTNR_SJ) VALUES (?, ?, ?)",
+				templateId, surveyId, MARK);
 		jdbc.update("INSERT INTO COMTNQUSTNRRESPONDINFO (QUSTNR_TMPLAT_ID, QESTNR_ID, QUSTNR_RESPOND_ID, RESPOND_NM,"
 				+ " FRST_REGISTER_ID, FRST_REGIST_PNTTM) VALUES (?, ?, 'QRPD_TEST00000000001', ?, ?, NOW())",
-				parent.get("QUSTNR_TMPLAT_ID"), parent.get("QESTNR_ID"), MARK, EMP);
+				templateId, surveyId, MARK, EMP);
 
 		assertEquals(0, qustnrRespondManageDao.selectQustnrRespondManageList(respondSearch(GNR, false)).size(),
 				"다른 사람이 등록한 응답자 정보는 조회되면 안 된다.");

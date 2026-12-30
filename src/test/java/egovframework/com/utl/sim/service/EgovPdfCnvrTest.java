@@ -125,9 +125,16 @@ class EgovPdfCnvrTest {
 		List<String> before = list(store);
 		long connections = officeConnections();
 
-		// 확장자는 xls 인데 내용은 엑셀이 아니다
-		RuntimeException e = assertThrows(RuntimeException.class,
-			() -> EgovPdfCnvr.getPDF("brokenXls", multipartRequest("sample.xls"), null));
+		// LibreOffice가 확장자와 다른 입력도 변환할 수 있어 출력 경로의 부모를 일반 파일로 만듭니다.
+		Files.createDirectories(store.toPath());
+		File blocker = File.createTempFile("pdfCnvr", ".tmp", store);
+		RuntimeException e;
+		try {
+			e = assertThrows(RuntimeException.class,
+				() -> EgovPdfCnvr.getPDF(blocker.getName() + "/output", multipartRequest(), null));
+		} finally {
+			Files.delete(blocker.toPath());
+		}
 
 		assertAll(e.toString(),
 			() -> assertEquals(before, list(store), "저장 폴더에 남은 파일"),
