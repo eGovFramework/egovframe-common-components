@@ -10,7 +10,7 @@ name: Java CI with Maven
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "ci/**" ]
   pull_request:
     branches: [ "main" ]
 
@@ -18,19 +18,43 @@ jobs:
   build:
 
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [17, 21, 25]
 
     steps:
     - uses: actions/checkout@v7
-    - name: Set up JDK 17
+    - name: Set up JDK ${{ matrix.java }}
       uses: actions/setup-java@v6
       with:
-        java-version: '17'
+        java-version: ${{ matrix.java }}
         distribution: 'temurin'
         cache: maven
-    - name: Build & Test
-      run: mvn -B verify --file pom.xml -DskipTests
+    - name: Install PDF conversion tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libreoffice-writer poppler-utils
+    - name: Initialize MySQL for integration tests
+      run: |
+        # Match mixed-case mapper names and allow connection pools from cached Spring contexts.
+        docker run -d --name mysql -p 127.0.0.1:3306:3306 \
+          -e MYSQL_RANDOM_ROOT_PASSWORD=yes -e MYSQL_DATABASE=com \
+          -e MYSQL_USER=com -e MYSQL_PASSWORD=com01 \
+          mysql:8.0 --lower-case-table-names=1 --max-connections=1000
+        db() {
+          docker exec -i mysql mysql -h127.0.0.1 -ucom -pcom01 --default-character-set=utf8mb4 com "$@"
+        }
+        for attempt in {1..60}; do
+          if db -e 'SELECT 1' 2>/dev/null; then break; fi
+          sleep 2
+        done
+        db < script/ddl/mysql/com_DDL_mysql.sql
+        db < script/dml/mysql/com_DML_mysql.sql
+    - name: Build and test
+      run: mvn -B -ntp verify -Ptest -DskipTests=false -DfailIfNoTests=true
 
     # Optional: Uploads the full dependency graph to GitHub to improve the quality of Dependabot alerts this repository can receive
     - name: Update dependency graph
-      if: github.event_name == 'push'  # main 푸시에서만 그래프를 올린다 (PR 에서는 토큰이 읽기 전용이라 403)
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.java == 17
       uses: advanced-security/maven-dependency-submission-action@a64327a7329c9939cf675e458452febe1894a70c

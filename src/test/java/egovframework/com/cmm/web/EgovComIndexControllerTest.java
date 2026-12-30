@@ -7,9 +7,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.view;
 
 import org.egovframe.rte.fdl.cmmn.exception.BaseRuntimeException;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import egovframework.com.cmm.service.EgovProperties;
+import egovframework.com.cmm.service.EgovUserDetailsService;
+import egovframework.com.cmm.service.impl.EgoDummyUserDetailsServiceImpl;
+import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.test.EgovAbstractTestJUnit;
 
 /**
@@ -31,6 +36,21 @@ import egovframework.com.test.EgovAbstractTestJUnit;
  *      </pre>
  */
 public class EgovComIndexControllerTest extends EgovAbstractTestJUnit {
+
+	private final EgovUserDetailsHelper helper = new EgovUserDetailsHelper();
+	private EgovUserDetailsService previous;
+
+	@BeforeEach
+	void useDummyProfileUser() {
+		// 다른 테스트가 정적 서비스를 교체해도 캐시된 Spring 컨텍스트는 다시 초기화되지 않습니다.
+		previous = helper.getEgovUserDetailsService();
+		helper.setEgovUserDetailsService(new EgoDummyUserDetailsServiceImpl());
+	}
+
+	@AfterEach
+	void restoreUserDetailsService() {
+		helper.setEgovUserDetailsService(previous);
+	}
 
 	@Test
 	public void test1index() throws BaseRuntimeException, Exception {
