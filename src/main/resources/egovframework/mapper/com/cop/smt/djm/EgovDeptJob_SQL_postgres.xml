@@ -262,7 +262,7 @@
 		SET  
 			DEPT_ID=#{deptId},
 			DEPT_JOBBX_NM=#{deptJobBxNm},
-			INDICT_ORDR=#{indictOrdr},
+			INDICT_ORDR=#{indictOrdr,jdbcType=NUMERIC},
 			LAST_UPDT_PNTTM = NOW(),
 			LAST_UPDUSR_ID = #{lastUpdusrId}
 		WHERE DEPT_JOBBX_ID = #{deptJobBxId}
@@ -291,15 +291,15 @@
 			<if test='ordrCnd != null and ordrCnd != ""'>
 				<if test='ordrCnd == "up"'>
 				<![CDATA[ AND
-				 	 INDICT_ORDR <= #{indictOrdr} ]]>
+				 	 INDICT_ORDR <= #{indictOrdr,jdbcType=NUMERIC} ]]>
 			 	</if>
 				<if test='ordrCnd == "down"'>
 				<![CDATA[ AND
-					 INDICT_ORDR >= #{indictOrdr} ]]>
+					 INDICT_ORDR >= #{indictOrdr,jdbcType=NUMERIC} ]]>
 				</if>
 			</if>
 			<if test='ordrCnd == null or ordrCnd == ""'>
-				AND INDICT_ORDR = #{indictOrdr} 
+				AND INDICT_ORDR = #{indictOrdr,jdbcType=NUMERIC}
 			</if>
 			 AND DEPT_JOBBX_ID != #{deptJobBxId} 
 		 
@@ -311,7 +311,7 @@
 		SET  
 			INDICT_ORDR = INDICT_ORDR + 1
 		WHERE DEPT_ID=#{deptId}
-			AND INDICT_ORDR = #{indictOrdr}
+			AND INDICT_ORDR = #{indictOrdr,jdbcType=NUMERIC}
 	</update>
 	
 	<!-- 부서업무함::순서 수정  -->
@@ -320,14 +320,14 @@
 		SET  
 			INDICT_ORDR = INDICT_ORDR - 1
 		WHERE DEPT_ID=#{deptId}
-			AND INDICT_ORDR = #{indictOrdr}
+			AND INDICT_ORDR = #{indictOrdr,jdbcType=NUMERIC}
 	</update>
 	
 	<!-- 부서업무함::순서 수정  -->
 	<update id="updateDeptJobBxOrdr" parameterType="egovframework.com.cop.smt.djm.service.DeptJobBx"> 
 		UPDATE COMTNDEPTJOBBX 
 		SET  
-			INDICT_ORDR = #{indictOrdr}
+			INDICT_ORDR = #{indictOrdr,jdbcType=NUMERIC}
 		WHERE DEPT_JOBBX_ID = #{deptJobBxId}
 	</update>
 	
@@ -337,7 +337,7 @@
 		SET  
 			INDICT_ORDR = INDICT_ORDR + 1
 		WHERE DEPT_ID=#{deptId}
-				AND INDICT_ORDR >= #{indictOrdr} 
+				AND INDICT_ORDR >= #{indictOrdr,jdbcType=NUMERIC}
 	</update>
 	
 	<!-- 부서업무함::삭제  -->
@@ -365,7 +365,7 @@
 			#{deptJobBxId},
 			#{deptId},
 			#{deptJobBxNm},
-			#{indictOrdr},
+			#{indictOrdr,jdbcType=NUMERIC},
 			NOW(),
 			#{frstRegisterId},
 			NOW(),
