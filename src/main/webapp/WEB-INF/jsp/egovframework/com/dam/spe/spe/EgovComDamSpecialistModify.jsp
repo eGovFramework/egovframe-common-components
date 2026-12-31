@@ -128,6 +128,7 @@
 			<form:hidden path="userNm"/>
 			<form:hidden path="knoTypeCd"/>
 			<form:hidden path="speId"/>
+			<form:hidden path="appTypeCd"/><!-- 수정 전 등급(PK) -->
 			
 			<div class="wTableFrm">
 				<!-- 타이틀 -->
@@ -160,10 +161,11 @@
 					<tr>
 						<th><spring:message code="comDamSpeSpe.comDamSpecialistModify.rank"/> <span class="pilsu">*</span></th><!-- 등급 -->
 						<td class="left">
-						    <select name="appTypeCd" title="<spring:message code="comDamSpeSpe.comDamSpecialistModify.rank"/>">
-							<option value="1" <c:if test="${knoSpecialist.appTypeCd == '1'}">selected</c:if> ><spring:message code="comDamSpeSpe.comDamSpecialistModify.rankType1"/></option><!-- 수석 -->
-							<option value="2" <c:if test="${knoSpecialist.appTypeCd == '2'}">selected</c:if> ><spring:message code="comDamSpeSpe.comDamSpecialistModify.rankType2"/></option><!-- 책임 -->
-							<option value="3" <c:if test="${knoSpecialist.appTypeCd == '3'}">selected</c:if> ><spring:message code="comDamSpeSpe.comDamSpecialistModify.rankType3"/></option><!-- 선임 -->
+						    <c:set var="grade" value="${empty knoSpecialist.appTypeNm ? knoSpecialist.appTypeCd : knoSpecialist.appTypeNm}"/>
+						    <select name="appTypeNm" title="<spring:message code="comDamSpeSpe.comDamSpecialistModify.rank"/>">
+							<option value="1" <c:if test="${grade == '1'}">selected</c:if> ><spring:message code="comDamSpeSpe.comDamSpecialistModify.rankType1"/></option><!-- 수석 -->
+							<option value="2" <c:if test="${grade == '2'}">selected</c:if> ><spring:message code="comDamSpeSpe.comDamSpecialistModify.rankType2"/></option><!-- 책임 -->
+							<option value="3" <c:if test="${grade == '3'}">selected</c:if> ><spring:message code="comDamSpeSpe.comDamSpecialistModify.rankType3"/></option><!-- 선임 -->
 							</select>
 							<div><form:errors path="appTypeCd"/></div>
 						</td>
