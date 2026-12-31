@@ -19,7 +19,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.UnsupportedEncodingException;
 import java.sql.Timestamp;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -41,6 +40,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.FileCopyUtils;
 import org.springframework.web.multipart.MultipartFile;
 
+import egovframework.com.cmm.EgovDownloadHeaders;
 import egovframework.com.cmm.EgovWebUtil;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
@@ -427,8 +427,7 @@ public class EgovFileMngUtil {
 			throw new BaseRuntimeException(downFileName);
 		}
 
-		response.setContentType("application/x-msdownload");
-		response.setHeader("Content-Disposition", buildContentDispositionHeader(request));
+		EgovDownloadHeaders.apply(response, resolveRequestAttribute(request, "orginFile"));
 		response.setHeader("Content-Transfer-Encoding", "binary");
 		response.setHeader("Pragma", "no-cache");
 		response.setHeader("Expires", "0");
@@ -453,23 +452,6 @@ public class EgovFileMngUtil {
 	static String resolveRequestAttribute(HttpServletRequest request, String attributeName) {
 		Object attributeValue = request.getAttribute(attributeName);
 		return (attributeValue == null) ? "" : (String) attributeValue;
-	}
-
-	/**
-	 * 표준프레임워크 파일 다운로드 가이드가 안내하는 request attribute("orginFile")에서 원본 파일명을 읽어
-	 * Content-Disposition 응답 헤더값을 구성한다.
-	 *
-	 * @param request
-	 * @return
-	 */
-	static String buildContentDispositionHeader(HttpServletRequest request) {
-		String orgFileName = resolveRequestAttribute(request, "orginFile").replaceAll("\r", "").replaceAll("\n", "");
-
-		try {
-			return "attachment; filename=" + new String(orgFileName.getBytes(), "UTF-8");
-		} catch (UnsupportedEncodingException e) {
-			throw new BaseRuntimeException(e);
-		}
 	}
 
 	/**
@@ -542,7 +524,6 @@ public class EgovFileMngUtil {
 		String downFilePath = EgovWebUtil.filePathBlackList(FILE_STORE_PATH + File.separator + streFileNm);
 		// String downFilePath =
 		// EgovWebUtil.filePathBlackList(streFileNm,FILE_STORE_PATH);
-		String orgFileName = orignFileNm;
 
 		File file = new File(downFilePath);
 
@@ -557,11 +538,7 @@ public class EgovFileMngUtil {
 		long fSize = file.length();
 		if (fSize > 0) {
 			try (BufferedInputStream in = new BufferedInputStream(new FileInputStream(file));) {
-				String mimetype = "application/x-msdownload";
-
-				// response.setBufferSize(fSize);
-				response.setContentType(mimetype);
-				response.setHeader("Content-Disposition", "attachment; filename=" + orgFileName);
+				EgovDownloadHeaders.apply(response, orignFileNm);
 				response.setContentLengthLong(fSize);
 				// response.setHeader("Content-Transfer-Encoding","binary");
 				// response.setHeader("Pragma","no-cache");

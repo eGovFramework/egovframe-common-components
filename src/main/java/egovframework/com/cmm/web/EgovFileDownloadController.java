@@ -7,7 +7,6 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.util.Base64;
-import java.util.HashMap;
 import java.util.Map;
 
 import org.apache.commons.lang.StringUtils;
@@ -18,7 +17,7 @@ import org.springframework.util.FileCopyUtils;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 
-import egovframework.com.cmm.EgovBrowserUtil;
+import egovframework.com.cmm.EgovDownloadHeaders;
 import egovframework.com.cmm.EgovWebUtil;
 import egovframework.com.cmm.exception.EgovAccessDeniedException;
 import egovframework.com.cmm.service.EgovFileMngService;
@@ -129,20 +128,7 @@ public class EgovFileDownloadController {
 			long fSize = uFile.length();
 
 			if (fSize > 0) {
-				String mimetype = "application/x-msdownload";
-
-				String userAgent = request.getHeader("User-Agent");
-				HashMap<String, String> result = EgovBrowserUtil.getBrowser(userAgent);
-				if (!EgovBrowserUtil.MSIE.equals(result.get(EgovBrowserUtil.TYPEKEY))) {
-					mimetype = "application/x-stuff";
-				}
-
-				String contentDisposition = EgovBrowserUtil.getDisposition(fvo.getOrignlFileNm(), userAgent, "UTF-8");
-				// response.setBufferSize(fSize); // OutOfMemeory 발생
-				response.setContentType(mimetype);
-				// response.setHeader("Content-Disposition", "attachment; filename=\"" +
-				// contentDisposition + "\"");
-				response.setHeader("Content-Disposition", contentDisposition);
+				EgovDownloadHeaders.apply(response, fvo.getOrignlFileNm());
 				response.setContentLengthLong(fSize);
 
 				/*
