@@ -25,6 +25,7 @@ import egovframework.com.cmm.service.CmmnDetailCode;
 import egovframework.com.cmm.service.EgovCmmUseService;
 import egovframework.com.cmm.util.EgovAuthorityReloader;
 import egovframework.com.cmm.util.EgovAuthorizationHelper;
+import egovframework.com.cmm.util.EgovDeletedMemberSessions;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.cmm.web.EgovComUtlController;
 import egovframework.com.uss.umt.service.EgovMberManageService;
@@ -74,6 +75,9 @@ public class EgovMberManageController {
 
 	@Resource(name = "egovAuthorityReloader")
 	private EgovAuthorityReloader egovAuthorityReloader;
+
+	@Resource(name = "egovDeletedMemberSessions")
+	private EgovDeletedMemberSessions egovDeletedMemberSessions;
 
 	/** cmmUseService */
 	@Resource(name = "EgovCmmUseService")
@@ -430,6 +434,7 @@ public class EgovMberManageController {
 			model.addAttribute("resultMsg", "digital.onepass.delete.alert");
 		} else {
 			mberManageService.deleteMber(checkedIdForDel);
+			egovDeletedMemberSessions.expire(checkedIdForDel);
 			egovAuthorityReloader.reload();
 			model.addAttribute("resultMsg", "success.common.delete");
 		}

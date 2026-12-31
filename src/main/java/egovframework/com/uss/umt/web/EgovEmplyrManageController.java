@@ -26,6 +26,7 @@ import egovframework.com.cmm.service.CmmnDetailCode;
 import egovframework.com.cmm.service.EgovCmmUseService;
 import egovframework.com.cmm.util.EgovAuthorityReloader;
 import egovframework.com.cmm.util.EgovAuthorizationHelper;
+import egovframework.com.cmm.util.EgovDeletedMemberSessions;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.cmm.web.EgovComUtlController;
 import egovframework.com.uss.umt.service.EgovEmplyrManageService;
@@ -72,6 +73,9 @@ public class EgovEmplyrManageController {
 
 	@Resource(name = "egovAuthorityReloader")
 	private EgovAuthorityReloader egovAuthorityReloader;
+
+	@Resource(name = "egovDeletedMemberSessions")
+	private EgovDeletedMemberSessions egovDeletedMemberSessions;
 
 	/** cmmUseService */
 	@Resource(name = "EgovCmmUseService")
@@ -441,6 +445,7 @@ public class EgovEmplyrManageController {
 		}
 
 		emplyrManageService.deleteEmplyr(checkedIdForDel);
+		egovDeletedMemberSessions.expire(checkedIdForDel);
 		egovAuthorityReloader.reload();
 		// Exception 없이 진행시 등록성공메시지
 		model.addAttribute("resultMsg", "success.common.delete");

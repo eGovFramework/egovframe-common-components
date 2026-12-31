@@ -23,6 +23,7 @@ import egovframework.com.cmm.EgovMessageSource;
 import egovframework.com.cmm.LoginVO;
 import egovframework.com.cmm.service.EgovUserDetailsService;
 import egovframework.com.cmm.util.EgovAuthorityReloader;
+import egovframework.com.cmm.util.EgovDeletedMemberSessions;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.sec.drm.service.DeptAuthor;
 import egovframework.com.sec.drm.service.EgovDeptAuthorService;
@@ -113,13 +114,13 @@ class EgovAuthorityReloadTest {
 						new RedirectAttributesModelMap())),
 				change("권한 목록 삭제", 2, t -> t.authorController().deleteAuthorList("ROLE_A;ROLE_B", new AuthorManage(),
 						new ExtendedModelMap(), new RedirectAttributesModelMap())),
-				change("업무사용자 삭제", 1, t -> t.connect(new EgovEmplyrManageController(), "emplyrManageService",
+				change("업무사용자 삭제", 1, t -> t.memberController(new EgovEmplyrManageController(), "emplyrManageService",
 						EgovEmplyrManageService.class)
 						.deleteUser("USR03:USER1", new UserDefaultVO(), new ExtendedModelMap())),
-				change("일반회원 삭제", 1, t -> t.connect(new EgovMberManageController(), "mberManageService",
+				change("일반회원 삭제", 1, t -> t.memberController(new EgovMberManageController(), "mberManageService",
 						EgovMberManageService.class)
 						.deleteMber("USR01:USER1", new UserDefaultVO(), loggedInRequest(), new ExtendedModelMap())),
-				change("기업회원 삭제", 1, t -> t.connect(new EgovEntrprsManageController(), "entrprsManageService",
+				change("기업회원 삭제", 1, t -> t.memberController(new EgovEntrprsManageController(), "entrprsManageService",
 						EgovEntrprsManageService.class)
 						.deleteEntrprsMber("USR02:USER1", new UserDefaultVO(), loggedInRequest(), new ExtendedModelMap())));
 	}
@@ -158,6 +159,11 @@ class EgovAuthorityReloadTest {
 				return code;
 			}
 		});
+		return connect(controller, serviceField, serviceType);
+	}
+
+	private <T> T memberController(T controller, String serviceField, Class<?> serviceType) {
+		ReflectionTestUtils.setField(controller, "egovDeletedMemberSessions", new EgovDeletedMemberSessions());
 		return connect(controller, serviceField, serviceType);
 	}
 
