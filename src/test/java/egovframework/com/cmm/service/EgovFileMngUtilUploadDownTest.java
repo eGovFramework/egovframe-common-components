@@ -1,8 +1,8 @@
 package egovframework.com.cmm.service;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
@@ -12,18 +12,16 @@ import java.nio.file.Files;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockMultipartFile;
 
-import jakarta.servlet.ServletOutputStream;
-import jakarta.servlet.WriteListener;
 import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 
 class EgovFileMngUtilUploadDownTest {
 
 	private static final byte[] CONTENT = "upload-down".getBytes(StandardCharsets.UTF_8);
 
-	private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+	private final MockHttpServletResponse response = new MockHttpServletResponse();
 	private String storedName;
 
 	@BeforeEach
@@ -39,41 +37,44 @@ class EgovFileMngUtilUploadDownTest {
 
 	@Test
 	void downFile_byRequestAttribute_returnsUploadedFile() {
-		HttpServletRequest request = stub(HttpServletRequest.class, "getAttribute", "downFile", storedName);
+		EgovFileMngUtil.downFile(request("한 글.PDF"), response);
 
-		EgovFileMngUtil.downFile(request, response());
+		assertEquals("application/pdf", response.getContentType());
+		assertEquals("attachment; filename=\"_ _.PDF\"; filename*=UTF-8''%ED%95%9C%20%EA%B8%80.PDF",
+				response.getHeader("Content-Disposition"));
+		assertArrayEquals(CONTENT, response.getContentAsByteArray());
+	}
 
-		assertArrayEquals(CONTENT, body.toByteArray());
+	@Test
+	void downFile_withoutOriginalName_returnsAttachment() {
+		EgovFileMngUtil.downFile(request(null), response);
+
+		assertEquals("application/octet-stream", response.getContentType());
+		assertEquals("attachment", response.getHeader("Content-Disposition"));
+		assertArrayEquals(CONTENT, response.getContentAsByteArray());
 	}
 
 	@Test
 	void downFile_byStoredName_returnsUploadedFile() {
-		new EgovFileMngUtil().downFile(response(), storedName, "a.txt");
+		new EgovFileMngUtil().downFile(response, storedName, "photo 1.jpg");
 
-		assertArrayEquals(CONTENT, body.toByteArray());
+		assertEquals("image/jpeg", response.getContentType());
+		assertEquals("attachment; filename=\"photo 1.jpg\"", response.getHeader("Content-Disposition"));
+		assertArrayEquals(CONTENT, response.getContentAsByteArray());
 	}
 
-	private HttpServletResponse response() {
-		return stub(HttpServletResponse.class, "getOutputStream", null, new ServletOutputStream() {
-			@Override
-			public void write(int b) {
-				body.write(b);
-			}
-
-			@Override
-			public boolean isReady() {
-				return true;
-			}
-
-			@Override
-			public void setWriteListener(WriteListener writeListener) {
-			}
-		});
-	}
-
-	private static <T> T stub(Class<T> type, String methodName, Object argument, Object result) {
-		return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] { type },
-				(proxy, method, args) -> methodName.equals(method.getName())
-						&& (argument == null || argument.equals(args[0])) ? result : null));
+	private HttpServletRequest request(String originalName) {
+		return (HttpServletRequest) Proxy.newProxyInstance(HttpServletRequest.class.getClassLoader(),
+				new Class<?>[] { HttpServletRequest.class }, (proxy, method, args) -> {
+					if ("getAttribute".equals(method.getName())) {
+						if ("downFile".equals(args[0])) {
+							return storedName;
+						}
+						if ("orginFile".equals(args[0])) {
+							return originalName;
+						}
+					}
+					return null;
+				});
 	}
 }
