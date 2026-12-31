@@ -7,10 +7,12 @@ import java.util.LinkedHashMap;
 import java.util.stream.Stream;
 
 import org.egovframe.rte.fdl.security.bean.EgovReloadableFilterInvocationSecurityMetadataSource;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.ui.ExtendedModelMap;
 import org.springframework.ui.ModelMap;
@@ -18,6 +20,10 @@ import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.web.servlet.mvc.support.RedirectAttributesModelMap;
 
 import egovframework.com.cmm.EgovMessageSource;
+import egovframework.com.cmm.LoginVO;
+import egovframework.com.cmm.service.EgovUserDetailsService;
+import egovframework.com.cmm.util.EgovAuthorityReloader;
+import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.sec.drm.service.DeptAuthor;
 import egovframework.com.sec.drm.service.EgovDeptAuthorService;
 import egovframework.com.sec.drm.web.EgovDeptAuthorController;
@@ -32,6 +38,13 @@ import egovframework.com.sec.rmt.service.EgovRoleManageService;
 import egovframework.com.sec.rmt.service.RoleManage;
 import egovframework.com.sec.rmt.service.RoleManageVO;
 import egovframework.com.sec.rmt.web.EgovRoleManageController;
+import egovframework.com.uss.umt.service.EgovEmplyrManageService;
+import egovframework.com.uss.umt.service.EgovEntrprsManageService;
+import egovframework.com.uss.umt.service.EgovMberManageService;
+import egovframework.com.uss.umt.service.UserDefaultVO;
+import egovframework.com.uss.umt.web.EgovEmplyrManageController;
+import egovframework.com.uss.umt.web.EgovEntrprsManageController;
+import egovframework.com.uss.umt.web.EgovMberManageController;
 
 /**
  * 관리 화면에서 저장한 권한 변경이 서버를 다시 시작하지 않아도 판정에 쓰이는지 확인한다.
@@ -50,9 +63,19 @@ class EgovAuthorityReloadTest {
 	private int applied;
 
 	private EgovAuthorityReloader reloader;
+	private EgovUserDetailsService originalUserDetailsService;
+
+	@AfterEach
+	void restoreUserDetailsService() {
+		new EgovUserDetailsHelper().setEgovUserDetailsService(originalUserDetailsService);
+	}
 
 	@BeforeEach
 	void setUp() {
+		originalUserDetailsService = new EgovUserDetailsHelper().getEgovUserDetailsService();
+		new EgovUserDetailsHelper().setEgovUserDetailsService((EgovUserDetailsService) Proxy.newProxyInstance(
+				getClass().getClassLoader(), new Class<?>[] { EgovUserDetailsService.class },
+				(proxy, method, args) -> "isAuthenticated".equals(method.getName()) ? Boolean.TRUE : null));
 		reloader = new EgovAuthorityReloader();
 		ReflectionTestUtils.setField(reloader, "egovReloadableFilterInvocationSecurityMetadataSource",
 				new EgovReloadableFilterInvocationSecurityMetadataSource(new LinkedHashMap<>()) {
@@ -89,7 +112,16 @@ class EgovAuthorityReloadTest {
 				change("권한 삭제", 1, t -> t.authorController().deleteAuthor(new AuthorManage(), new ExtendedModelMap(),
 						new RedirectAttributesModelMap())),
 				change("권한 목록 삭제", 2, t -> t.authorController().deleteAuthorList("ROLE_A;ROLE_B", new AuthorManage(),
-						new ExtendedModelMap(), new RedirectAttributesModelMap())));
+						new ExtendedModelMap(), new RedirectAttributesModelMap())),
+				change("업무사용자 삭제", 1, t -> t.connect(new EgovEmplyrManageController(), "emplyrManageService",
+						EgovEmplyrManageService.class)
+						.deleteUser("USR03:USER1", new UserDefaultVO(), new ExtendedModelMap())),
+				change("일반회원 삭제", 1, t -> t.connect(new EgovMberManageController(), "mberManageService",
+						EgovMberManageService.class)
+						.deleteMber("USR01:USER1", new UserDefaultVO(), loggedInRequest(), new ExtendedModelMap())),
+				change("기업회원 삭제", 1, t -> t.connect(new EgovEntrprsManageController(), "entrprsManageService",
+						EgovEntrprsManageService.class)
+						.deleteEntrprsMber("USR02:USER1", new UserDefaultVO(), loggedInRequest(), new ExtendedModelMap())));
 	}
 
 	@ParameterizedTest(name = "{0}")
@@ -105,6 +137,12 @@ class EgovAuthorityReloadTest {
 		return Arguments.of(name, count, change);
 	}
 
+	private static MockHttpServletRequest loggedInRequest() {
+		MockHttpServletRequest request = new MockHttpServletRequest();
+		request.getSession().setAttribute("loginVO", new LoginVO());
+		return request;
+	}
+
 	private EgovRoleManageController roleController() {
 		return controller(new EgovRoleManageController(), "egovRoleManageService", EgovRoleManageService.class);
 	}
@@ -114,6 +152,16 @@ class EgovAuthorityReloadTest {
 	}
 
 	private <T> T controller(T controller, String serviceField, Class<?> serviceType) {
+		ReflectionTestUtils.setField(controller, "egovMessageSource", new EgovMessageSource() {
+			@Override
+			public String getMessage(String code) {
+				return code;
+			}
+		});
+		return connect(controller, serviceField, serviceType);
+	}
+
+	private <T> T connect(T controller, String serviceField, Class<?> serviceType) {
 		Object service = Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] { serviceType },
 				(proxy, method, args) -> {
 					saved++;
@@ -121,12 +169,6 @@ class EgovAuthorityReloadTest {
 				});
 		ReflectionTestUtils.setField(controller, serviceField, service);
 		ReflectionTestUtils.setField(controller, "egovAuthorityReloader", reloader);
-		ReflectionTestUtils.setField(controller, "egovMessageSource", new EgovMessageSource() {
-			@Override
-			public String getMessage(String code) {
-				return code;
-			}
-		});
 		return controller;
 	}
 

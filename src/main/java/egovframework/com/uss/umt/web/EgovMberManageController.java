@@ -23,6 +23,7 @@ import egovframework.com.cmm.annotation.RequireAdmin;
 import egovframework.com.cmm.exception.EgovAccessDeniedException;
 import egovframework.com.cmm.service.CmmnDetailCode;
 import egovframework.com.cmm.service.EgovCmmUseService;
+import egovframework.com.cmm.util.EgovAuthorityReloader;
 import egovframework.com.cmm.util.EgovAuthorizationHelper;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.cmm.web.EgovComUtlController;
@@ -70,6 +71,9 @@ public class EgovMberManageController {
 	/** mberManageService */
 	@Resource(name = "mberManageService")
 	private EgovMberManageService mberManageService;
+
+	@Resource(name = "egovAuthorityReloader")
+	private EgovAuthorityReloader egovAuthorityReloader;
 
 	/** cmmUseService */
 	@Resource(name = "EgovCmmUseService")
@@ -426,6 +430,7 @@ public class EgovMberManageController {
 			model.addAttribute("resultMsg", "digital.onepass.delete.alert");
 		} else {
 			mberManageService.deleteMber(checkedIdForDel);
+			egovAuthorityReloader.reload();
 			model.addAttribute("resultMsg", "success.common.delete");
 		}
 

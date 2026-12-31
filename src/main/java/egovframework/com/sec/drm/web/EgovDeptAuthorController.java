@@ -16,12 +16,12 @@ import egovframework.com.cmm.SessionVO;
 import egovframework.com.cmm.annotation.IncludedInfo;
 import egovframework.com.cmm.annotation.RequireAdmin;
 import egovframework.com.cmm.web.EgovComAbstractController;
+import egovframework.com.cmm.util.EgovAuthorityReloader;
 import egovframework.com.sec.drm.service.DeptAuthor;
 import egovframework.com.sec.drm.service.DeptAuthorVO;
 import egovframework.com.sec.drm.service.EgovDeptAuthorService;
 import egovframework.com.sec.ram.service.AuthorManageVO;
 import egovframework.com.sec.ram.service.EgovAuthorManageService;
-import egovframework.com.sec.ram.web.EgovAuthorityReloader;
 import jakarta.annotation.Resource;
 
 /**

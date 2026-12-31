@@ -1,4 +1,4 @@
-package egovframework.com.sec.ram.web;
+package egovframework.com.cmm.util;
 
 import org.egovframe.rte.fdl.access.bean.AuthorityResourceMetadata;
 import org.egovframe.rte.fdl.security.bean.EgovReloadableFilterInvocationSecurityMetadataSource;
