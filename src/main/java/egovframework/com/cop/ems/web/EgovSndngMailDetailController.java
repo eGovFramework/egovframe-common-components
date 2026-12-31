@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 
+import egovframework.com.cmm.EgovDownloadHeaders;
 import egovframework.com.cmm.EgovWebUtil;
 import egovframework.com.cmm.LoginVO;
 import egovframework.com.cmm.exception.EgovAccessDeniedException;
@@ -185,11 +186,7 @@ public class EgovSndngMailDetailController {
 		int fSize = (int) uFile.length();
 
 		if (fSize > 0) {
-			String mimetype = "application/x-msdownload;charset=UTF-8";
-
-			response.setContentType(mimetype);
-			response.setHeader("Content-Disposition",
-					"attachment; filename=\"" + EgovWebUtil.removeCRLF(uFile.getName()) + "\"");
+			EgovDownloadHeaders.applyMailXml(response, uFile.getName());
 			response.setContentLength(fSize);
 
 			BufferedInputStream in = null;
