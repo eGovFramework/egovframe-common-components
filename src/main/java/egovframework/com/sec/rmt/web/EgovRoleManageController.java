@@ -25,6 +25,7 @@ import egovframework.com.cmm.service.CmmnDetailCode;
 import egovframework.com.cmm.service.EgovCmmUseService;
 import egovframework.com.sec.ram.service.AuthorManageVO;
 import egovframework.com.sec.ram.service.EgovAuthorManageService;
+import egovframework.com.sec.ram.web.EgovAuthorityReloader;
 import egovframework.com.sec.rmt.service.EgovRoleManageService;
 import egovframework.com.sec.rmt.service.RoleManage;
 import egovframework.com.sec.rmt.service.RoleManageVO;
@@ -63,6 +64,9 @@ public class EgovRoleManageController {
 
     @Resource(name = "egovAuthorManageService")
     private EgovAuthorManageService egovAuthorManageService;
+
+    @Resource(name = "egovAuthorityReloader")
+    private EgovAuthorityReloader egovAuthorityReloader;
 
     /** EgovPropertyService */
     @Resource(name = "propertiesService")
@@ -234,6 +238,7 @@ public class EgovRoleManageController {
 			return "egovframework/com/sec/rmt/EgovRoleUpdate";
 		} else {
     	egovRoleManageService.updateRole(roleManage);
+    	egovAuthorityReloader.reload();
     	model.addAttribute("message", egovMessageSource.getMessage("success.common.update"));
     	//return "forward:/sec/rmt/EgovRole.do";
     	return "forward:/sec/rmt/EgovRoleList.do";
@@ -251,6 +256,7 @@ public class EgovRoleManageController {
 	public String deleteRole(@ModelAttribute("roleManage") RoleManage roleManage,
             ModelMap model) throws Exception {
     	egovRoleManageService.deleteRole(roleManage);
+    	egovAuthorityReloader.reload();
     	model.addAttribute("message", egovMessageSource.getMessage("success.common.delete"));
     	return "forward:/sec/rmt/EgovRoleList.do";
 
@@ -278,6 +284,7 @@ public class EgovRoleManageController {
 			roleManage.setRoleCode(strRoleCode);
 			egovRoleManageService.deleteRole(roleManage);
 		}
+		egovAuthorityReloader.reload();
 		
 		model.addAttribute("message", egovMessageSource.getMessage("success.common.delete"));
 		return "forward:/sec/rmt/EgovRoleList.do";

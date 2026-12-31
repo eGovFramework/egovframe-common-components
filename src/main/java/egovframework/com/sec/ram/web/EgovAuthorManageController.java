@@ -54,6 +54,9 @@ public class EgovAuthorManageController {
     @Resource(name = "egovAuthorManageService")
     private EgovAuthorManageService egovAuthorManageService;
 
+    @Resource(name = "egovAuthorityReloader")
+    private EgovAuthorityReloader egovAuthorityReloader;
+
     /** EgovPropertyService */
     @Resource(name = "propertiesService")
     protected EgovPropertyService propertiesService;
@@ -201,6 +204,7 @@ public class EgovAuthorManageController {
     		                    Model model, RedirectAttributes redirectAttributes) throws Exception {
 
     	egovAuthorManageService.deleteAuthor(authorManage);
+    	egovAuthorityReloader.reload();
     	// 2026.09.21 Spring 6 이관 조치 - RedirectAttributes 로 명시 전달
     	redirectAttributes.addAttribute("message", egovMessageSource.getMessage("success.common.delete"));
 		redirectAttributes.addAttribute("searchCondition", authorManage.getSearchCondition());
@@ -232,6 +236,7 @@ public class EgovAuthorManageController {
 			authorManage.setAuthorCode(strAuthorCode);
 			egovAuthorManageService.deleteAuthor(authorManage);
 		}
+		egovAuthorityReloader.reload();
     	
 		// 2026.09.21 Spring 6 이관 조치 - RedirectAttributes 로 명시 전달
 		redirectAttributes.addAttribute("message", egovMessageSource.getMessage("success.common.delete"));

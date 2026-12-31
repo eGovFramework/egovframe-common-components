@@ -4,8 +4,6 @@ import java.util.Map;
 
 import org.egovframe.rte.fdl.property.EgovPropertyService;
 import org.egovframe.rte.ptl.mvc.tags.ui.pagination.PaginationInfo;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.ModelMap;
 import org.springframework.util.ObjectUtils;
@@ -16,14 +14,10 @@ import org.springframework.web.bind.annotation.RequestParam;
 
 import egovframework.com.cmm.EgovMessageSource;
 import egovframework.com.cmm.annotation.RequireAdmin;
-import egovframework.com.cmm.service.EgovProperties;
 import egovframework.com.sec.ram.service.AuthorRoleManage;
 import egovframework.com.sec.ram.service.AuthorRoleManageVO;
 import egovframework.com.sec.ram.service.EgovAuthorRoleManageService;
 import jakarta.annotation.Resource;
-import org.egovframe.rte.fdl.access.bean.AuthorityResourceMetadata;
-import org.egovframe.rte.fdl.security.bean.EgovReloadableFilterInvocationSecurityMetadataSource;
-import org.springframework.beans.factory.annotation.Autowired;
 
 /**
  * 권한별 롤관리에 관한 controller 클래스를 정의한다.
@@ -44,8 +38,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 @Controller
 public class EgovAuthorRoleController {
 
-	private static final Logger LOGGER = LoggerFactory.getLogger(EgovAuthorRoleController.class);
-
 	@Resource(name="egovMessageSource")
     private EgovMessageSource egovMessageSource;
 
@@ -56,13 +48,8 @@ public class EgovAuthorRoleController {
     @Resource(name = "propertiesService")
     private EgovPropertyService propertiesService;
 
-    /** Security Role Reload  */
-    @Autowired(required = false)
-    private EgovReloadableFilterInvocationSecurityMetadataSource egovReloadableFilterInvocationSecurityMetadataSource;
-
-    /** Access(Session) Role Reload */
-    @Autowired(required = false)
-    private AuthorityResourceMetadata authorityResourceMetadata;
+    @Resource(name = "egovAuthorityReloader")
+    private EgovAuthorityReloader egovAuthorityReloader;
 
     /**
 	 * 권한 롤 관계 화면 이동
@@ -139,25 +126,7 @@ public class EgovAuthorRoleController {
 
 	    	// 전체 목록을 서비스 메서드 하나로 넘겨 한 트랜잭션에서 처리한다(부분실패 시 정합성 보호).
 	    	egovAuthorRoleManageService.updateAuthorRoleList(authorRoleManage, strRoleCodes, strRegYns);
-		
-
-    	if ("security".equals(EgovProperties.getProperty("Globals.Auth").trim())) {
-    		if (egovReloadableFilterInvocationSecurityMetadataSource != null) {
-    			egovReloadableFilterInvocationSecurityMetadataSource.reload();
-    			LOGGER.info("### Security - Role Mappings reloaded after author role update.");
-    		} else {
-    			LOGGER.debug("### Security - EgovReloadableFilterInvocationSecurityMetadataSource bean not available.");
-    		}
-    	} else if ("session".equals(EgovProperties.getProperty("Globals.Auth").trim())) {
-    		if (authorityResourceMetadata != null) {
-    			authorityResourceMetadata.reload();
-    			LOGGER.info("### Access(Session) - Role Mappings reloaded after author role update.");
-    		} else {
-    			LOGGER.debug("### Access(Session) - AuthorityResourceMetadata bean not available.");
-    		}
-    	} else {
-    		LOGGER.debug("### Role Mappings reloaded after author role update.");
-    	}
+    	egovAuthorityReloader.reload();
 
     	return "redirect:/sec/ram/EgovAuthorRoleList.do?searchKeyword="+authorCode;
 	}
