@@ -23,9 +23,8 @@ import egovframework.com.cmm.annotation.RequireAdmin;
 import egovframework.com.cmm.exception.EgovAccessDeniedException;
 import egovframework.com.cmm.service.CmmnDetailCode;
 import egovframework.com.cmm.service.EgovCmmUseService;
-import egovframework.com.cmm.util.EgovAuthorityReloader;
 import egovframework.com.cmm.util.EgovAuthorizationHelper;
-import egovframework.com.cmm.util.EgovDeletedMemberSessions;
+import egovframework.com.cmm.util.EgovMemberAccess;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.cmm.web.EgovComUtlController;
 import egovframework.com.uss.umt.service.EgovEntrprsManageService;
@@ -74,11 +73,8 @@ public class EgovEntrprsManageController {
 	@Resource(name = "entrprsManageService")
 	private EgovEntrprsManageService entrprsManageService;
 
-	@Resource(name = "egovAuthorityReloader")
-	private EgovAuthorityReloader egovAuthorityReloader;
-
-	@Resource(name = "egovDeletedMemberSessions")
-	private EgovDeletedMemberSessions egovDeletedMemberSessions;
+	@Resource(name = "egovMemberAccess")
+	private EgovMemberAccess egovMemberAccess;
 
 	/** cmmUseService */
 	@Resource(name = "EgovCmmUseService")
@@ -340,6 +336,7 @@ public class EgovEntrprsManageController {
 				entrprsManageVO.setGroupId(null);
 			}
 			entrprsManageService.updateEntrprsmber(entrprsManageVO);
+			egovMemberAccess.statusChanged(currentEntrprs.getUniqId(), currentEntrprs.getEntrprsMberSttus(), entrprsManageVO.getEntrprsMberSttus());
 			model.addAttribute("resultMsg", "success.common.update");
 			return "forward:/uss/umt/EgovEntrprsManage.do";
 		}
@@ -375,8 +372,7 @@ public class EgovEntrprsManageController {
 			model.addAttribute("resultMsg", "digital.onepass.delete.alert");
 		} else {
 			entrprsManageService.deleteEntrprsmber(checkedIdForDel);
-			egovDeletedMemberSessions.expire(checkedIdForDel);
-			egovAuthorityReloader.reload();
+			egovMemberAccess.deleted(checkedIdForDel);
 			model.addAttribute("resultMsg", "success.common.delete");
 		}
 

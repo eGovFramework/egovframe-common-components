@@ -23,9 +23,8 @@ import egovframework.com.cmm.annotation.RequireAdmin;
 import egovframework.com.cmm.exception.EgovAccessDeniedException;
 import egovframework.com.cmm.service.CmmnDetailCode;
 import egovframework.com.cmm.service.EgovCmmUseService;
-import egovframework.com.cmm.util.EgovAuthorityReloader;
 import egovframework.com.cmm.util.EgovAuthorizationHelper;
-import egovframework.com.cmm.util.EgovDeletedMemberSessions;
+import egovframework.com.cmm.util.EgovMemberAccess;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.cmm.web.EgovComUtlController;
 import egovframework.com.uss.umt.service.EgovMberManageService;
@@ -73,11 +72,8 @@ public class EgovMberManageController {
 	@Resource(name = "mberManageService")
 	private EgovMberManageService mberManageService;
 
-	@Resource(name = "egovAuthorityReloader")
-	private EgovAuthorityReloader egovAuthorityReloader;
-
-	@Resource(name = "egovDeletedMemberSessions")
-	private EgovDeletedMemberSessions egovDeletedMemberSessions;
+	@Resource(name = "egovMemberAccess")
+	private EgovMemberAccess egovMemberAccess;
 
 	/** cmmUseService */
 	@Resource(name = "EgovCmmUseService")
@@ -398,6 +394,7 @@ public class EgovMberManageController {
 				mberManageVO.setGroupId(null);
 			}
 			mberManageService.updateMber(mberManageVO);
+			egovMemberAccess.statusChanged(currentMber.getUniqId(), currentMber.getMberSttus(), mberManageVO.getMberSttus());
 			// Exception 없이 진행시 수정성공메시지
 			model.addAttribute("resultMsg", "success.common.update");
 			return "forward:/uss/umt/EgovMberManage.do";
@@ -434,8 +431,7 @@ public class EgovMberManageController {
 			model.addAttribute("resultMsg", "digital.onepass.delete.alert");
 		} else {
 			mberManageService.deleteMber(checkedIdForDel);
-			egovDeletedMemberSessions.expire(checkedIdForDel);
-			egovAuthorityReloader.reload();
+			egovMemberAccess.deleted(checkedIdForDel);
 			model.addAttribute("resultMsg", "success.common.delete");
 		}
 

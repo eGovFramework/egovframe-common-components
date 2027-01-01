@@ -24,7 +24,7 @@
     </bean>
     <bean id="egovUserDetailsSecurityService" class="egovframework.com.sec.ram.service.impl.EgovUserDetailsSecurityServiceImpl"/>
 
-    <!-- 로그인 세션 목록: 실행환경의 동시 접속 제한과 삭제한 회원의 세션 만료에 함께 쓴다 -->
+    <!-- 로그인 세션 목록: 실행환경의 동시 접속 제한과 삭제·승인 취소한 회원의 세션 만료에 함께 쓴다 -->
     <bean id="sessionRegistry" class="org.springframework.security.core.session.SessionRegistryImpl"/>
 </beans>
 

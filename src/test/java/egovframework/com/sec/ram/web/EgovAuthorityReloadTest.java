@@ -23,7 +23,7 @@ import egovframework.com.cmm.EgovMessageSource;
 import egovframework.com.cmm.LoginVO;
 import egovframework.com.cmm.service.EgovUserDetailsService;
 import egovframework.com.cmm.util.EgovAuthorityReloader;
-import egovframework.com.cmm.util.EgovDeletedMemberSessions;
+import egovframework.com.cmm.util.EgovMemberAccess;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.sec.drm.service.DeptAuthor;
 import egovframework.com.sec.drm.service.EgovDeptAuthorService;
@@ -159,23 +159,25 @@ class EgovAuthorityReloadTest {
 				return code;
 			}
 		});
-		return connect(controller, serviceField, serviceType);
+		ReflectionTestUtils.setField(controller, serviceField, service(serviceType));
+		ReflectionTestUtils.setField(controller, "egovAuthorityReloader", reloader);
+		return controller;
 	}
 
 	private <T> T memberController(T controller, String serviceField, Class<?> serviceType) {
-		ReflectionTestUtils.setField(controller, "egovDeletedMemberSessions", new EgovDeletedMemberSessions());
-		return connect(controller, serviceField, serviceType);
+		EgovMemberAccess access = new EgovMemberAccess();
+		ReflectionTestUtils.setField(access, "egovAuthorityReloader", reloader);
+		ReflectionTestUtils.setField(controller, serviceField, service(serviceType));
+		ReflectionTestUtils.setField(controller, "egovMemberAccess", access);
+		return controller;
 	}
 
-	private <T> T connect(T controller, String serviceField, Class<?> serviceType) {
-		Object service = Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] { serviceType },
+	private Object service(Class<?> serviceType) {
+		return Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] { serviceType },
 				(proxy, method, args) -> {
 					saved++;
 					return null;
 				});
-		ReflectionTestUtils.setField(controller, serviceField, service);
-		ReflectionTestUtils.setField(controller, "egovAuthorityReloader", reloader);
-		return controller;
 	}
 
 }
