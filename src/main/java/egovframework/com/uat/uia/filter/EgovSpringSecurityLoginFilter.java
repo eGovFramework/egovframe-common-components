@@ -7,8 +7,11 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Vector;
 
+import org.egovframe.rte.fdl.security.userdetails.EgovUserDetails;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.stereotype.Component;
@@ -131,12 +134,6 @@ public class EgovSpringSecurityLoginFilter extends OncePerRequestFilter {
 
 			if (resultVO != null && StringUtils.hasText(resultVO.getId())) {
 
-				// 세션 고정 방지는 Spring Security(session fixation protection)에 위임한다.
-				// invalidate()는 CSRF 토큰·SecurityContext·frameset(_left) 세션을 깨뜨린다.
-				jakarta.servlet.http.HttpSession session = request.getSession();
-				session.setAttribute("loginVO", resultVO);
-				session.setAttribute("accessUser", resultVO.getUserSe().concat(resultVO.getId()));
-
 				String securityUser = resultVO.getUserSe().concat(resultVO.getId());
 				String securityPass = password.trim();
 				if (!StringUtils.hasText(securityPass)) {
@@ -147,6 +144,15 @@ public class EgovSpringSecurityLoginFilter extends OncePerRequestFilter {
 
 				HttpServletRequest wrapped = new LoginFormSpringSecurityParameterWrapper(request, securityUser, securityPass);
 				filterChain.doFilter(wrapped, response);
+
+				// CSRF 오류나 동시 접속 제한으로 거부된 로그인이 기존 사용자의 로그인 정보를 덮어쓰지 않도록 인증된 뒤에 저장한다.
+				// 세션 고정 방지는 Spring Security(session fixation protection)에 위임한다.
+				// invalidate()는 CSRF 토큰·SecurityContext·frameset(_left) 세션을 깨뜨린다.
+				if (isAuthenticated(request, resultVO)) {
+					jakarta.servlet.http.HttpSession session = request.getSession();
+					session.setAttribute("loginVO", resultVO);
+					session.setAttribute("accessUser", securityUser);
+				}
 			} else {
 				forwardToLoginFailure(request, response);
 			}
@@ -157,6 +163,14 @@ public class EgovSpringSecurityLoginFilter extends OncePerRequestFilter {
 			logLoginBridgeFailure(e);
 			forwardToLoginFailure(request, response);
 		}
+	}
+
+	/** Spring Security 가 세션에 저장한 인증 정보가 지금 로그인한 회원의 것인지 확인한다. */
+	private static boolean isAuthenticated(HttpServletRequest request, LoginVO loginVO) {
+		Authentication authentication = new HttpSessionSecurityContextRepository().loadDeferredContext(request).get().getAuthentication();
+		return authentication != null && authentication.getPrincipal() instanceof EgovUserDetails user
+				&& user.getEgovUserVO() instanceof LoginVO authenticated
+				&& loginVO.getUniqId().equals(authenticated.getUniqId());
 	}
 
 	private LoginVO invokeActionLogin(LoginVO loginVO) {

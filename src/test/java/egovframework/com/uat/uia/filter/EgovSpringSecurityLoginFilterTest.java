@@ -3,9 +3,12 @@ package egovframework.com.uat.uia.filter;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
+import java.lang.reflect.Proxy;
 import java.util.Locale;
 
+import org.egovframe.rte.fdl.security.userdetails.EgovUserDetails;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -13,9 +16,17 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextImpl;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import egovframework.com.cmm.EgovMessageSource;
+import egovframework.com.cmm.LoginVO;
+import egovframework.com.cmm.config.EgovLoginConfig;
+import egovframework.com.uat.uia.service.EgovLoginService;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.http.HttpServletRequest;
 
 /**
  * KISA 보안취약점(KVE-2026-3789) - 인코딩한 로그인 주소로 로그인 필터를 건너뛸 수 없는지 확인한다.
@@ -103,6 +114,68 @@ class EgovSpringSecurityLoginFilterTest {
 			filter.doFilter(request("POST", "", uri, uri), response, chain);
 			assertNotNull(chain.getRequest(), "잘못 차단됨 : " + uri);
 		}
+	}
+
+	@Test
+	void acceptedLoginIsStoredInSession() throws Exception {
+		MockHttpServletRequest request = loginRequest();
+		LoginVO bob = member("BOB");
+
+		login(request, bob, (req, res) -> authenticate((HttpServletRequest) req, "BOB"));
+
+		assertSame(bob, request.getSession().getAttribute("loginVO"));
+		assertEquals("GNRBOB", request.getSession().getAttribute("accessUser"));
+	}
+
+	/** 아이디와 비밀번호가 맞아도 CSRF 오류나 동시 접속 제한으로 Spring Security 가 로그인을 거부할 수 있다. */
+	@Test
+	void refusedLoginIsNotStoredInSession() throws Exception {
+		MockHttpServletRequest request = loginRequest();
+
+		login(request, member("BOB"), (req, res) -> { });
+
+		assertNull(request.getSession().getAttribute("loginVO"));
+		assertNull(request.getSession().getAttribute("accessUser"));
+	}
+
+	@Test
+	void refusedLoginKeepsCurrentMember() throws Exception {
+		MockHttpServletRequest request = loginRequest();
+		LoginVO alice = member("ALICE");
+		login(request, alice, (req, res) -> authenticate((HttpServletRequest) req, "ALICE"));
+
+		login(request, member("BOB"), (req, res) -> { });
+
+		assertSame(alice, request.getSession().getAttribute("loginVO"));
+		assertEquals("GNRALICE", request.getSession().getAttribute("accessUser"));
+	}
+
+	private void login(MockHttpServletRequest request, LoginVO member, FilterChain springSecurity) throws Exception {
+		ReflectionTestUtils.setField(filter, "egovLoginConfig", new EgovLoginConfig());
+		ReflectionTestUtils.setField(filter, "loginService", Proxy.newProxyInstance(getClass().getClassLoader(),
+				new Class<?>[] { EgovLoginService.class }, (proxy, method, args) -> "actionLogin".equals(method.getName()) ? member : null));
+		filter.doFilter(request, response, springSecurity);
+	}
+
+	private static void authenticate(HttpServletRequest request, String id) {
+		EgovUserDetails principal = new EgovUserDetails(id, "password", true, member(id));
+		request.getSession().setAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY,
+				new SecurityContextImpl(new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities())));
+	}
+
+	private static LoginVO member(String id) {
+		LoginVO member = new LoginVO();
+		member.setId(id);
+		member.setUserSe("GNR");
+		member.setUniqId(id);
+		return member;
+	}
+
+	private static MockHttpServletRequest loginRequest() {
+		MockHttpServletRequest request = request("POST", "", ACTION_LOGIN_PATH, ACTION_LOGIN_PATH);
+		request.addParameter("id", "BOB");
+		request.addParameter("password", "password1!");
+		return request;
 	}
 
 	private static MockHttpServletRequest request(String method, String contextPath, String uri, String servletPath) {
