@@ -16,6 +16,7 @@ import egovframework.com.cmm.SessionVO;
 import egovframework.com.cmm.annotation.IncludedInfo;
 import egovframework.com.cmm.annotation.RequireAdmin;
 import egovframework.com.cmm.web.EgovComAbstractController;
+import egovframework.com.cmm.util.EgovAuthorityReloader;
 import egovframework.com.sec.drm.service.DeptAuthor;
 import egovframework.com.sec.drm.service.DeptAuthorVO;
 import egovframework.com.sec.drm.service.EgovDeptAuthorService;
@@ -54,6 +55,9 @@ public class EgovDeptAuthorController extends EgovComAbstractController {
 
     @Resource(name = "egovAuthorManageService")
     private EgovAuthorManageService egovAuthorManageService;
+
+    @Resource(name = "egovAuthorityReloader")
+    private EgovAuthorityReloader egovAuthorityReloader;
 
     /** EgovPropertyService */
     @Resource(name = "propertiesService")
@@ -141,6 +145,7 @@ public class EgovDeptAuthorController extends EgovComAbstractController {
 
     	// 전체 목록을 서비스 메서드 하나로 넘겨 한 트랜잭션에서 처리한다(부분실패 시 정합성 보호).
     	egovDeptAuthorService.updateDeptAuthorList(deptAuthor, strUserIds, strAuthorCodes, strRegYns);
+    	egovAuthorityReloader.reload();
 		 
         model.addAttribute("message", egovMessageSource.getMessage("success.common.insert"));
 		return "forward:/sec/drm/EgovDeptAuthorList.do";
@@ -168,6 +173,7 @@ public class EgovDeptAuthorController extends EgovComAbstractController {
     	String [] strUserIds = userIds.split(";");
     	// 전체 목록을 서비스 메서드 하나로 넘겨 한 트랜잭션에서 처리한다(부분실패 시 정합성 보호).
     	egovDeptAuthorService.deleteDeptAuthorList(deptAuthor, strUserIds);
+    	egovAuthorityReloader.reload();
 		
 		model.addAttribute("message", egovMessageSource.getMessage("success.common.delete"));
 		return "forward:/sec/drm/EgovDeptAuthorList.do";

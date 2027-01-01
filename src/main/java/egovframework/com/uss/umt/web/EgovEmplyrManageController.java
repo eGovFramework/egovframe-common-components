@@ -25,6 +25,7 @@ import egovframework.com.cmm.annotation.RequireAdmin;
 import egovframework.com.cmm.service.CmmnDetailCode;
 import egovframework.com.cmm.service.EgovCmmUseService;
 import egovframework.com.cmm.util.EgovAuthorizationHelper;
+import egovframework.com.cmm.util.EgovMemberAccess;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.cmm.web.EgovComUtlController;
 import egovframework.com.uss.umt.service.EgovEmplyrManageService;
@@ -68,6 +69,9 @@ public class EgovEmplyrManageController {
 	/** emplyrManageService */
 	@Resource(name = "emplyrManageService")
 	private EgovEmplyrManageService emplyrManageService;
+
+	@Resource(name = "egovMemberAccess")
+	private EgovMemberAccess egovMemberAccess;
 
 	/** cmmUseService */
 	@Resource(name = "EgovCmmUseService")
@@ -410,6 +414,7 @@ public class EgovEmplyrManageController {
 				emplyrManageVO.setGroupId(null);
 			}
 			emplyrManageService.updateEmplyr(emplyrManageVO);
+			egovMemberAccess.statusChanged(currentEmplyr.getUniqId(), currentEmplyr.getEmplyrSttusCode(), emplyrManageVO.getEmplyrSttusCode());
 			// Exception 없이 진행시 수정성공메시지
 			model.addAttribute("resultMsg", "success.common.update");
 			return forwardAfterUpdate();
@@ -437,6 +442,7 @@ public class EgovEmplyrManageController {
 		}
 
 		emplyrManageService.deleteEmplyr(checkedIdForDel);
+		egovMemberAccess.deleted(checkedIdForDel);
 		// Exception 없이 진행시 등록성공메시지
 		model.addAttribute("resultMsg", "success.common.delete");
 		return "forward:/uss/umt/EgovEmplyrManage.do";

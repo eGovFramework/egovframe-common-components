@@ -17,6 +17,8 @@ import org.springframework.validation.BindingResult;
 
 import egovframework.com.cmm.LoginVO;
 import egovframework.com.cmm.service.EgovUserDetailsService;
+import egovframework.com.cmm.util.EgovAuthorityReloader;
+import egovframework.com.cmm.util.EgovMemberAccess;
 import egovframework.com.cmm.util.EgovUserDetailsHelper;
 import egovframework.com.uss.umt.service.EgovEmplyrManageService;
 import egovframework.com.uss.umt.service.EmplyrManageVO;
@@ -81,6 +83,9 @@ class EgovEmplyrManageControllerAdminCanModifyOthersTest {
 
 	private EgovEmplyrManageController newControllerWithStub(EmplyrManageVO currentEmplyr) {
 		EgovEmplyrManageController controller = new EgovEmplyrManageController();
+		EgovMemberAccess access = new EgovMemberAccess();
+		ReflectionTestUtils.setField(access, "egovAuthorityReloader", new EgovAuthorityReloader());
+		ReflectionTestUtils.setField(controller, "egovMemberAccess", access);
 		ReflectionTestUtils.setField(controller, "emplyrManageService", serviceStub(currentEmplyr));
 		return controller;
 	}
